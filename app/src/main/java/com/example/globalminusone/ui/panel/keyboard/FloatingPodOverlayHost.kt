@@ -44,9 +44,11 @@ import androidx.compose.ui.unit.dp
 import com.example.globalminusone.data.ComponentType
 import com.example.globalminusone.data.policy.FloatingPodHorizontalAnchor
 import com.example.globalminusone.data.policy.FloatingPodStyleSpec
+import com.example.globalminusone.data.policy.KeyboardCandidateOrderMode
 import com.example.globalminusone.data.policy.KeyboardCardColorTokens
 import com.example.globalminusone.data.policy.KeyboardCardLayout
 import com.example.globalminusone.data.policy.KeyboardSideErgonomicsSpec
+import com.example.globalminusone.data.policy.UnifiedSearchSourceItem
 import com.example.globalminusone.data.TriggerSide
 import com.example.globalminusone.data.resolvedContainerPopupMs
 import com.example.globalminusone.data.policy.computeDetachedCandidatePlacement
@@ -83,7 +85,8 @@ internal enum class FloatingPodKind {
     BATTERY_DETAIL,
     SINGLE_IMAGE,
     PHOTO_CUBE,
-    HITOKOTO
+    HITOKOTO,
+    CALCULATOR, COUNTDOWN, QR_CODE, TRANSFER_STASH
 }
 
 internal data class KeyboardCandidateOverlayState(
@@ -114,7 +117,11 @@ internal data class KeyboardCandidateOverlayState(
     val onDismissOverlay: () -> Unit,
     val totalMatchCount: Int = candidates.size,
     val showAllCandidates: Boolean = false,
-    val onToggleShowAll: () -> Unit = {}
+    val onToggleShowAll: () -> Unit = {},
+    val candidateOrderMode: KeyboardCandidateOrderMode = KeyboardCandidateOrderMode.THUMB_FIRST,
+    val onToggleCandidateOrderMode: () -> Unit = {},
+    val extraResults: List<UnifiedSearchSourceItem> = emptyList(),
+    val onSelectExtraResult: (UnifiedSearchSourceItem) -> Unit = {}
 )
 
 internal data class FunctionalPodOverlayState(
@@ -383,9 +390,15 @@ internal fun KeyboardCandidateOverlayLayer(
                 val candMaxWidthDp = resolveDetachedCandidateWidthDp(hostWidthDp)
                 val candMaxWidthPx = with(density) { candMaxWidthDp.dp.roundToPx() }
                 val candMaxHeightDp = with(density) { candMaxHeightPx.toDp().value }
+                val estKbdW = with(density) { podDims.podWidthDp.dp.roundToPx() }
+                val estKbdH = with(density) { estPodHeightDp.dp.roundToPx() }
+                val estKbdPos = computeFloatingPodPlacement(
+                    hostW, hostH, estKbdW, estKbdH, anchor.left, anchor.top, anchor.right, anchor.bottom,
+                    activeKbd.activeSide, FloatingPodHorizontalAnchor.DOCK_ACTIVE_SIDE, 0,
+                    safeTopPx, safeBottomPx, candGapPx, false
+                )
                 val candPlacedAbove = computeDetachedCandidatePlacement(
-                    hostW, hostH, with(density) { kbdTopDp.dp.roundToPx() },
-                    with(density) { (kbdTopDp + estPodHeightDp).dp.roundToPx() },
+                    hostW, hostH, estKbdPos.y, estKbdPos.y + estKbdH,
                     safeTopPx, safeBottomPx, 0, candGapPx, candMaxHeightPx, candMinPrefPx
                 ).placedAbove
                 PlacedKeyboardWithCandidatesLayout(

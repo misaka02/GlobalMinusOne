@@ -17,7 +17,7 @@ import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import com.example.globalminusone.data.*
 import com.example.globalminusone.theme.SettingsTheme
-import com.example.globalminusone.ui.settings.ThemeSettingsScreen
+import com.example.globalminusone.ui.settings.WorkspaceAppearanceTab
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.*
@@ -80,7 +80,7 @@ class ContinuousNativeScrollInteractionTest {
         val before = repo.state.value
         compose.setContent {
             SettingsTheme(false) {
-                Box(Modifier.size(320.dp, 420.dp)) { ThemeSettingsScreen(repository = repo, onBack = {}) }
+                Box(Modifier.size(320.dp, 420.dp)) { WorkspaceAppearanceTab(repository = repo) }
             }
         }
         assertRepeatedScrolling()

@@ -16,8 +16,8 @@ android {
         minSdk = 26
         targetSdk = 36
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 139
-        versionName = "2.4.133"
+        versionCode = 145
+        versionName = "2.7.0"
     }
 
     androidResources {
@@ -104,7 +104,8 @@ android {
                 "/META-INF/{AL2.0,LGPL2.1}",
                 "/META-INF/*.kotlin_module",
                 "/META-INF/version-control-info.textproto",
-                "/kotlin/**"
+                "/kotlin/**",
+                "DebugProbesKt.bin"
             )
         }
     }

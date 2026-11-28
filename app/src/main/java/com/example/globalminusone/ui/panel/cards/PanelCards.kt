@@ -100,15 +100,16 @@ import com.example.globalminusone.ui.panel.container.LocalFolderOpenProperties
 import com.example.globalminusone.ui.panel.container.LocalInContainerChild
 import com.example.globalminusone.ui.panel.layout.LocalPageViewportActive
 import com.example.globalminusone.ui.panel.LocalPanelActions
-import com.example.globalminusone.ui.panel.LocalPanelMenuPalette
 import com.example.globalminusone.ui.panel.LocalPanelPalette
 import com.example.globalminusone.ui.panel.container.NestedContainerContent
-import com.example.globalminusone.ui.panel.PanelDropdownMenu
-import com.example.globalminusone.ui.panel.PanelMenuItem
 import com.example.globalminusone.ui.panel.editor.cardLongPressToEdit
 import com.example.globalminusone.ui.panel.gesture.panelCardBounds
 import com.example.globalminusone.ui.panel.editor.rememberCardDestinationPicker
 import com.example.globalminusone.ui.panel.editor.rememberCardPropertyEditors
+import com.example.globalminusone.ui.panel.tools.ClipboardQrCardContent
+import com.example.globalminusone.ui.panel.tools.CountdownTimerCardContent
+import com.example.globalminusone.ui.panel.tools.QuickCalculatorCardContent
+import com.example.globalminusone.ui.panel.tools.TransferStashCardContent
 
 // -----------------------------------------------------------------------------------------
 // 卡片内高对比度配色辅助系统 (针对默认白底卡片优化，彻底告别浅灰字与隐形底圈)
@@ -301,6 +302,8 @@ internal fun ComponentWrapperContent(
 
     val isWrap = item.autoHeight && !item.containerCompact && (item.type == ComponentType.CONTAINER_BOX || item.type == ComponentType.OPERATION_BAR)
     val layoutLocked = LocalLayoutLocked.current
+    val panelOpen = LocalPanelOpen.current
+    LaunchedEffect(panelOpen, layoutLocked) { if (!panelOpen || layoutLocked) showMenu = false }
     val folderEdit = LocalFolderEditAction.current
     val insideContainerChild = LocalInContainerChild.current
     val ordinaryHoldEditsLayout = !isAppContextMenuCardType(item.type) &&
@@ -442,194 +445,26 @@ internal fun ComponentWrapperContent(
                                 )
                             }
 
-                            PanelDropdownMenu(
-                                expanded = showMenu && !LocalLayoutLocked.current,
-                                onDismissRequest = { showMenu = false }
-                            ) {
-                                com.example.globalminusone.ui.Android12WindowKeyGuard()
-                                val menuPalette = checkNotNull(LocalPanelMenuPalette.current)
-                                val pageLayoutType = layoutActions?.observe()?.pages?.getOrNull(pageIndex)?.layoutType
-                                val isFreePage = pageLayoutType == PageLayoutType.FREE
-                                val isGridPage = pageLayoutType == PageLayoutType.GRID && folderEdit == null
-
-                                if (isGridPage) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text("占格", fontSize = 12.sp, color = menuPalette.secondary)
-                                        listOf(
-                                            Triple("1×1", 1, 1),
-                                            Triple("2×1", 2, 1),
-                                            Triple("2×2", 2, 2),
-                                            Triple("整行×1", com.example.globalminusone.data.policy.GRID_SPAN_FULL_ROW, 1),
-                                            Triple("整行×2", com.example.globalminusone.data.policy.GRID_SPAN_FULL_ROW, 2)
-                                        ).forEach { (spanLabel, sx, sy) ->
-                                            val selectedSpan = item.gridSpanX == sx && item.gridSpanY == sy
-                                            Surface(
-                                                onClick = {
-                                                    showMenu = false
-                                                    layoutActions?.updateComponent(pageIndex, item.id) { cur ->
-                                                        if (cur.type in com.example.globalminusone.data.policy.POPOUT_CAPABLE_CARD_TYPES) {
-                                                            if (sx == 1 && sy == 1) {
-                                                                com.example.globalminusone.data.policy.withCardPresentationMode(
-                                                                    cur,
-                                                                    com.example.globalminusone.data.policy.LauncherCardPresentationMode.POPUP_ICON
-                                                                )
-                                                            } else {
-                                                                val base = if (com.example.globalminusone.data.policy.isSingleIconLauncherItem(cur)) {
-                                                                    com.example.globalminusone.data.policy.withCardPresentationMode(
-                                                                        cur,
-                                                                        com.example.globalminusone.data.policy.LauncherCardPresentationMode.INLINE_CARD
-                                                                    )
-                                                                } else cur
-                                                                base.copy(gridSpanX = sx, gridSpanY = sy, autoHeight = false)
-                                                            }
-                                                        } else {
-                                                            cur.copy(gridSpanX = sx, gridSpanY = sy, autoHeight = false)
-                                                        }
-                                                    }
-                                                },
-                                                shape = RoundedCornerShape(6.dp),
-                                                color = if (selectedSpan) menuPalette.selectedChip else menuPalette.chip
-                                            ) {
-                                                Text(
-                                                    spanLabel,
-                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
-                                                    fontSize = 11.sp,
-                                                    fontWeight = if (selectedSpan) FontWeight.Bold else FontWeight.Normal,
-                                                    color = if (selectedSpan) menuPalette.accent else menuPalette.text
-                                                )
-                                            }
-                                        }
-                                    }
-                                    HorizontalDivider()
-                                }
-
-                                if (item.type.isContainerType()) {
-                                    PanelMenuItem(
-                                        text = { Text("添加子卡片", fontSize = 13.sp, fontWeight = FontWeight.Medium) },
-                                        enabled = addToContainer != null && layoutActions != null,
-                                        onClick = {
-                                            showMenu = false
-                                            addToContainer?.invoke(item.id)
-                                        }
-                                    )
-                                    HorizontalDivider()
-                                    PanelMenuItem(
-                                        text = { Text(if (item.containerCompact) "切换为平铺展开" else "切换为紧凑气泡", fontSize = 13.sp) },
-                                        onClick = {
-                                            showMenu = false
-                                            layoutActions?.updateComponent(pageIndex, item.id) {
-                                                it.copy(containerCompact = !it.containerCompact)
-                                            }
-                                        }
-                                    )
-                                    PanelMenuItem(
-                                        text = {
-                                            Text(
-                                                if (item.containerLayout == ContainerLayoutType.GRID) "内部排列：切换自由布局" else "内部排列：切换网格布局",
-                                                fontSize = 13.sp
-                                            )
-                                        },
-                                        onClick = {
-                                            showMenu = false
-                                            layoutActions?.updateComponent(pageIndex, item.id) {
-                                                it.copy(
-                                                    containerLayout = if (it.containerLayout == ContainerLayoutType.GRID) {
-                                                        ContainerLayoutType.FREE
-                                                    } else {
-                                                        ContainerLayoutType.GRID
-                                                    }
-                                                )
-                                            }
-                                        }
-                                    )
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text("网格", fontSize = 12.sp, color = menuPalette.secondary)
-                                        listOf(2, 3, 4, 5, 6).forEach { cols ->
-                                            val selectedCols = item.containerLayout == ContainerLayoutType.GRID &&
-                                                item.containerColumns.coerceIn(1, 8) == cols
-                                            Surface(
-                                                onClick = {
-                                                    showMenu = false
-                                                    layoutActions?.updateComponent(pageIndex, item.id) {
-                                                        it.copy(containerLayout = ContainerLayoutType.GRID, containerColumns = cols)
-                                                    }
-                                                },
-                                                shape = RoundedCornerShape(6.dp),
-                                                color = if (selectedCols) menuPalette.selectedChip else menuPalette.chip
-                                            ) {
-                                                Text(
-                                                    "${cols}列",
-                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
-                                                    fontSize = 11.sp,
-                                                    fontWeight = if (selectedCols) FontWeight.Bold else FontWeight.Normal,
-                                                    color = if (selectedCols) menuPalette.accent else menuPalette.text
-                                                )
-                                            }
-                                        }
-                                    }
-                                    HorizontalDivider()
-                                }
-                                if (addAboveComponent != null && !isFreePage && folderEdit == null) {
-                                    PanelMenuItem(
-                                        text = { Text("在上方添加卡片", fontSize = 13.sp) },
-                                        enabled = !layoutLocked,
-                                        onClick = {
-                                            showMenu = false
-                                            addAboveComponent.invoke(item.id)
-                                        }
-                                    )
-                                }
-                                PanelMenuItem(
-                                    text = { Text("卡片属性", fontSize = 13.sp) },
-                                    onClick = {
-                                        showMenu = false
-                                        onOpenEditDialog?.invoke(item)
-                                    }
-                                )
-                                if (item.type in com.example.globalminusone.data.policy.POPOUT_CAPABLE_CARD_TYPES) {
-                                    val isPopOut = com.example.globalminusone.data.policy.isSingleIconLauncherItem(item)
-                                    val nextMode = if (isPopOut) {
-                                        com.example.globalminusone.data.policy.LauncherCardPresentationMode.INLINE_CARD
-                                    } else {
-                                        com.example.globalminusone.data.policy.LauncherCardPresentationMode.POPUP_ICON
-                                    }
-                                    PanelMenuItem(
-                                        text = { Text("切换为${nextMode.label}", fontSize = 13.sp) },
-                                        enabled = layoutActions != null && !layoutLocked,
-                                        onClick = {
-                                            showMenu = false
-                                            layoutActions?.updateComponent(pageIndex, item.id) {
-                                                com.example.globalminusone.data.policy.withCardPresentationMode(it, nextMode)
-                                            }
-                                        }
-                                    )
-                                }
-                                if (item.type.isContainerType()) {
-                                    HorizontalDivider()
-                                    PanelMenuItem(
-                                        text = { Text("清空子项…", color = menuPalette.danger, fontSize = 13.sp) },
-                                        onClick = {
-                                            showMenu = false
-                                            requestDestructive(CardDestructiveAction.CLEAR_CHILDREN)
-                                        }
-                                    )
-                                }
-                                PanelMenuItem(
-                                    text = { Text("删除卡片…", color = menuPalette.danger, fontSize = 13.sp) },
-                                    onClick = {
-                                        showMenu = false
-                                        requestDestructive(CardDestructiveAction.DELETE)
-                                    }
-                                )
-                            }
+                            val pageLayoutType = layoutActions?.observe()?.pages?.getOrNull(pageIndex)?.layoutType
+                            AppContextActionSheetHost(
+                                visible = showMenu && !layoutLocked,
+                                model = buildCardOptionsSheetModel(
+                                    item = item,
+                                    pageIndex = pageIndex,
+                                    pageLayoutType = pageLayoutType,
+                                    inFolderEdit = folderEdit != null,
+                                    layoutLocked = layoutLocked,
+                                    layoutActions = layoutActions,
+                                    canAddChild = addToContainer != null,
+                                    canAddAbove = addAboveComponent != null,
+                                    onDismiss = { showMenu = false },
+                                    onAddChild = { addToContainer?.invoke(item.id) },
+                                    onAddAbove = { addAboveComponent?.invoke(item.id) },
+                                    onOpenProperties = { onOpenEditDialog?.invoke(item) },
+                                    onRequestDestructive = ::requestDestructive
+                                ),
+                                onDismiss = { showMenu = false }
+                            )
                             }
                         }
                     }
@@ -919,13 +754,15 @@ fun RenderComponentItem(
                         AppWidgetCardContent(
                             item = item,
                             factory = widgetFactory,
+                            widgetSafeMode = state.advancedConfig.widgetSafeMode,
                             onLongPressEdit = onWidgetLongPressEdit
                         )
                     },
                     podContent = {
                         AppWidgetCardContent(
                             item = item,
-                            factory = widgetFactory
+                            factory = widgetFactory,
+                            widgetSafeMode = state.advancedConfig.widgetSafeMode
                         )
                     }
                 )
@@ -1220,7 +1057,56 @@ fun RenderComponentItem(
                     onClick = openFiles
                 )
             }
+            ComponentType.CALCULATOR_CARD, ComponentType.COUNTDOWN_CARD,
+            ComponentType.QR_CODE_CARD, ComponentType.TRANSFER_STASH_CARD -> {
+                Stage3ToolCardPopOut(item = item, isEditMode = isEditMode, state = state, systemController = systemController)
+            }
         }
+    }
+}
+
+@Composable
+private fun Stage3ToolCardPopOut(
+    item: ComponentItem,
+    isEditMode: Boolean,
+    state: GlobalMinusOneState,
+    systemController: SystemController
+) {
+    val anchor = com.example.globalminusone.data.policy.FloatingPodHorizontalAnchor.DOCK_ACTIVE_SIDE
+    when (item.type) {
+        ComponentType.CALCULATOR_CARD -> FunctionalCardPopOutWrapper(
+            item = item, podKind = FloatingPodKind.CALCULATOR, defaultTitle = "计算器",
+            icon = Icons.Rounded.Calculate, isEditMode = isEditMode, horizontalAnchor = anchor,
+            podWidthDp = 280f, podHeightDp = 310f, showHeader = true,
+            inlineContent = { QuickCalculatorCardContent() }, podContent = { QuickCalculatorCardContent() }
+        )
+        ComponentType.COUNTDOWN_CARD -> FunctionalCardPopOutWrapper(
+            item = item, podKind = FloatingPodKind.COUNTDOWN, defaultTitle = "倒计时",
+            icon = Icons.Rounded.AccessTime, isEditMode = isEditMode, horizontalAnchor = anchor,
+            podWidthDp = 300f, podHeightDp = 175f, showHeader = true,
+            inlineContent = { CountdownTimerCardContent() }, podContent = { CountdownTimerCardContent() }
+        )
+        ComponentType.QR_CODE_CARD -> {
+            val clipAccess = rememberClipboardTextAccess(systemController)
+            FunctionalCardPopOutWrapper(
+                item = item, podKind = FloatingPodKind.QR_CODE, defaultTitle = "二维码",
+                icon = Icons.Rounded.QrCodeScanner, isEditMode = isEditMode, horizontalAnchor = anchor,
+                podWidthDp = 260f, podHeightDp = 290f, showHeader = true,
+                inlineContent = { ClipboardQrCardContent(state.clipboardHistory, clipAccess) },
+                podContent = { ClipboardQrCardContent(state.clipboardHistory, clipAccess) }
+            )
+        }
+        ComponentType.TRANSFER_STASH_CARD -> {
+            val clipAccess = rememberClipboardTextAccess(systemController)
+            FunctionalCardPopOutWrapper(
+                item = item, podKind = FloatingPodKind.TRANSFER_STASH, defaultTitle = "中转站",
+                icon = Icons.Rounded.SwapHoriz, isEditMode = isEditMode, horizontalAnchor = anchor,
+                podWidthDp = 312f, podHeightDp = 280f, showHeader = true,
+                inlineContent = { TransferStashCardContent(clipAccess) },
+                podContent = { TransferStashCardContent(clipAccess) }
+            )
+        }
+        else -> {}
     }
 }
 
@@ -1347,43 +1233,6 @@ fun OperationBarComponent(
         }
     }
 }
-
-@Composable
-fun OperationBarButton(
-    title: String,
-    icon: ImageVector,
-    active: Boolean,
-    onClick: () -> Unit
-) {
-    val cardColors = LocalCardColors.current
-    Surface(
-        modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(8.dp),
-        color = if (active) cardColors.accent.copy(alpha = 0.25f) else Color.Transparent
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = title,
-                tint = if (active) cardColors.accent else cardColors.textPrimary,
-                modifier = Modifier.size(14.dp)
-            )
-            Spacer(modifier = Modifier.width(3.dp))
-            Text(
-                text = title,
-                color = if (active) cardColors.accent else cardColors.textPrimary,
-                fontSize = 10.sp,
-                fontWeight = if (active) FontWeight.Bold else FontWeight.Normal
-            )
-        }
-    }
-}
-
 
 @Composable
 fun AppDrawerComponent(

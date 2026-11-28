@@ -236,7 +236,11 @@ class V2487PopOutPodsMenuUnificationFastOcrAndWhiteBgTest {
                 ComponentType.STAT_BATTERY_DETAIL,
                 ComponentType.SINGLE_IMAGE,
                 ComponentType.PHOTO_CUBE,
-                ComponentType.HITOKOTO_CARD
+                ComponentType.HITOKOTO_CARD,
+                ComponentType.CALCULATOR_CARD,
+                ComponentType.COUNTDOWN_CARD,
+                ComponentType.QR_CODE_CARD,
+                ComponentType.TRANSFER_STASH_CARD
             ),
             POPOUT_CAPABLE_CARD_TYPES
         )

@@ -7,4 +7,5 @@
     <cache-path name="screen_extracts" path="screen_extracts/" />
     <cache-path name="ocr_extensions" path="ocr_extensions/" />
     <files-path name="image_clipboard" path="image_clipboard/" />
+    <files-path name="transfer_stash" path="transfer_stash/" />
 </paths>

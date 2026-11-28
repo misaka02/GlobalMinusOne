@@ -1,0 +1,114 @@
+package com.example.globalminusone.data.storage
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.io.File
+
+internal object TransferStashStore {
+    private const val PREF_NAME = "gmo_transfer_stash_v1"
+    private const val KEY_ITEMS = "items_json"
+    private const val KEY_BURN = "burn_after_read"
+
+    @Volatile private var loaded = false
+    private val _items = MutableStateFlow<List<TransferStashItem>>(emptyList())
+    private val _burnAfterRead = MutableStateFlow(false)
+
+    val items: StateFlow<List<TransferStashItem>> = _items.asStateFlow()
+    val burnAfterRead: StateFlow<Boolean> = _burnAfterRead.asStateFlow()
+
+    @Synchronized
+    fun ensureLoaded(context: Context) {
+        if (loaded) return
+        val prefs = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        _items.value = TransferStashOperations.decode(prefs.getString(KEY_ITEMS, null))
+        _burnAfterRead.value = prefs.getBoolean(KEY_BURN, false)
+        loaded = true
+    }
+
+    @Synchronized
+    fun setBurnAfterRead(context: Context, enabled: Boolean) {
+        ensureLoaded(context)
+        _burnAfterRead.value = enabled
+        context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_BURN, enabled).apply()
+    }
+
+    @Synchronized
+    fun addText(context: Context, text: String) {
+        ensureLoaded(context)
+        saveItems(context, TransferStashOperations.addText(_items.value, text))
+    }
+
+    fun stashCacheDir(context: Context): File =
+        File(context.applicationContext.filesDir, "transfer_stash").apply { mkdirs() }
+
+    @Synchronized
+    fun addUri(
+        context: Context,
+        uriString: String,
+        title: String,
+        mimeType: String = "",
+        localCachePath: String = ""
+    ) {
+        ensureLoaded(context)
+        saveItems(context, TransferStashOperations.addUri(_items.value, uriString, title, mimeType, localCachePath = localCachePath))
+    }
+
+    @Synchronized
+    fun togglePin(context: Context, id: String) {
+        ensureLoaded(context)
+        saveItems(context, TransferStashOperations.togglePin(_items.value, id))
+    }
+
+    @Synchronized
+    fun remove(context: Context, id: String) {
+        ensureLoaded(context)
+        saveItems(context, TransferStashOperations.remove(_items.value, id))
+    }
+
+    @Synchronized
+    fun clearUnpinned(context: Context) {
+        ensureLoaded(context)
+        saveItems(context, TransferStashOperations.clearUnpinned(_items.value))
+    }
+
+    @Synchronized
+    fun consumeAfterUse(context: Context, id: String) {
+        ensureLoaded(context)
+        val next = TransferStashOperations.consumeItem(_items.value, id, _burnAfterRead.value)
+        if (next != _items.value) saveItems(context, next)
+    }
+
+    private fun saveItems(context: Context, next: List<TransferStashItem>) {
+        val dropped = TransferStashOperations.droppedItems(_items.value, next)
+        _items.value = next
+        context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_ITEMS, TransferStashOperations.encode(next)).apply()
+        cleanupDroppedArtifacts(context.applicationContext, dropped)
+    }
+
+    private fun cleanupDroppedArtifacts(appContext: Context, dropped: List<TransferStashItem>) {
+        val ownAuthority = "${appContext.packageName}.files"
+        val rootDir = File(appContext.filesDir, "transfer_stash").canonicalFile
+        dropped.forEach { entry ->
+            entry.localCachePath.takeIf { it.isNotBlank() }?.let { raw ->
+                runCatching {
+                    val f = File(raw).canonicalFile
+                    if (f.parentFile == rootDir && f.exists()) f.delete()
+                }
+            }
+            if (entry.kind == TransferStashKind.URI && entry.uriString.isNotBlank()) {
+                val parsed = runCatching { Uri.parse(entry.uriString) }.getOrNull()
+                if (parsed != null && parsed.authority != ownAuthority) {
+                    runCatching {
+                        appContext.contentResolver.releasePersistableUriPermission(parsed, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                }
+            }
+        }
+    }
+}

@@ -135,7 +135,11 @@ fun defaultPageGridSpan(type: ComponentType, totalColumns: Int): Pair<Int, Int> 
         ComponentType.CLIPBOARD_CARD,
         ComponentType.STAT_BATTERY_DETAIL,
         ComponentType.RECENT_APPS_CARD,
-        ComponentType.FILE_BROWSER -> cols to 2
+        ComponentType.FILE_BROWSER,
+        ComponentType.CALCULATOR_CARD,
+        ComponentType.COUNTDOWN_CARD,
+        ComponentType.QR_CODE_CARD,
+        ComponentType.TRANSFER_STASH_CARD -> cols to 2
 
         ComponentType.SUB_PANEL_ENTRY -> 1 to 1
 

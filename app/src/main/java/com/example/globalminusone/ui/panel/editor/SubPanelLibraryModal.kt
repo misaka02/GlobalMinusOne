@@ -32,7 +32,11 @@ import com.example.globalminusone.data.operations.SubPanelTemplate
 import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.panel.LocalPanelPalette
 import com.example.globalminusone.ui.panel.PanelAlertDialog
+import com.example.globalminusone.ui.panel.PanelOverlayTokens
 import com.example.globalminusone.ui.panel.PanelPalette
+import com.example.globalminusone.ui.panel.panelOverlayTokens
+import com.example.globalminusone.ui.panel.shell.InspectorSheetConfig
+import com.example.globalminusone.ui.panel.shell.InspectorSheetContainer
 
 @Composable
 internal fun SubPanelLibraryModal(
@@ -43,115 +47,41 @@ internal fun SubPanelLibraryModal(
 ) {
     val context = LocalContext.current
     val palette = LocalPanelPalette.current
+    val tokens = panelOverlayTokens(palette)
     val state by repository.state.collectAsState()
     val library = state.subPanelLibrary
-    val surface = if (palette.isDark) Color(0xFF1E222B) else Color(0xFFFFFFFF)
     var renamingTemplate by remember { mutableStateOf<SubPanelTemplate?>(null) }
     var renameText by remember { mutableStateOf("") }
     var deletingTemplate by remember { mutableStateOf<SubPanelTemplate?>(null) }
+    PropertyModalBack { onDismiss() }
 
-    Box(
-        Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.42f))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onDismiss
-            ),
-        contentAlignment = Alignment.Center
+    InspectorSheetContainer(
+        config = InspectorSheetConfig(
+            title = if (pickerMode) "从子面板仓库选择" else "子面板仓库管理",
+            subtitle = if (pickerMode) "选中模板后将按模板配置与分页新建子面板并关联"
+            else "共 ${library.size} 个子面板模板，可在子面板配置中随时存入",
+            showPeekToggle = false,
+            allowAutoPeek = false
+        ),
+        accent = palette.accent,
+        tokens = tokens,
+        onDismiss = onDismiss
     ) {
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth(0.9f)
-                .heightIn(min = 200.dp, max = 480.dp)
-                .pointerInput(Unit) {
-                    awaitPointerEventScope { while (true) awaitPointerEvent(PointerEventPass.Final) }
-                },
-            shape = RoundedCornerShape(18.dp),
-            color = surface,
-            border = BorderStroke(1.dp, palette.cardBorder),
-            shadowElevation = 12.dp
-        ) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            if (pickerMode) "从子面板仓库选择" else "子面板仓库管理",
-                            fontSize = 15.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary
-                        )
-                        Text(
-                            if (pickerMode) "选中模板后将按模板配置与分页新建子面板并关联"
-                            else "共 ${library.size} 个子面板模板，可在子面板配置中随时存入",
-                            fontSize = 11.sp, color = palette.textSecondary
-                        )
-                    }
-                    TextButton(onClick = onDismiss) { Text("关闭") }
+        Box(Modifier.weight(1f, fill = false).padding(top = 10.dp)) {
+            if (library.isEmpty()) {
+                Box(Modifier.fillMaxWidth().padding(vertical = 28.dp), contentAlignment = Alignment.Center) {
+                    Text(
+                        "仓库暂无子面板模板。\n请先进入任意子面板设置，点击「存入子面板仓库」。",
+                        fontSize = 12.sp,
+                        color = tokens.textSecondary
+                    )
                 }
-
-                if (library.isEmpty()) {
-                    Box(Modifier.fillMaxWidth().padding(vertical = 28.dp), contentAlignment = Alignment.Center) {
-                        Text(
-                            "仓库暂无子面板模板。\n请先进入任意子面板右上/左上设置，点击「存入子面板仓库」。",
-                            fontSize = 12.sp,
-                            color = palette.textSecondary
-                        )
-                    }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(library, key = { it.id }) { tpl ->
-                            val geomText = if (tpl.config.inheritGeometry) "继承尺寸"
-                            else "${tpl.config.panelWidthPercent}%×${tpl.config.panelHeightPercent}%"
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = palette.cardBackground.copy(alpha = 0.72f),
-                                border = BorderStroke(0.8.dp, palette.cardBorder),
-                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(enabled = pickerMode) {
-                                    onSelectTemplate?.invoke(tpl)
-                                }
-                            ) {
-                                Row(
-                                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(
-                                            tpl.name,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = palette.textPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            "${tpl.pages.size} 页 · ${tpl.cardCount()} 个组件 · $geomText",
-                                            fontSize = 11.sp,
-                                            color = palette.textSecondary
-                                        )
-                                    }
-                                    if (pickerMode) {
-                                        TextButton(onClick = { onSelectTemplate?.invoke(tpl) }) {
-                                            Text("选用", fontSize = 12.sp)
-                                        }
-                                    }
-                                    IconButton(
-                                        onClick = { renamingTemplate = tpl; renameText = tpl.name },
-                                        modifier = Modifier.size(30.dp)
-                                    ) {
-                                        Icon(Icons.Rounded.Edit, "重命名", Modifier.size(16.dp), tint = palette.textSecondary)
-                                    }
-                                    IconButton(
-                                        onClick = { deletingTemplate = tpl },
-                                        modifier = Modifier.size(30.dp)
-                                    ) {
-                                        Icon(Icons.Rounded.Delete, "删除模板", Modifier.size(16.dp), tint = Color(0xFFE53935))
-                                    }
-                                }
-                            }
-                        }
+            } else {
+                LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 340.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(library, key = { it.id }) { tpl ->
+                        SubPanelTemplateRow(tpl, pickerMode, tokens, onSelectTemplate, {
+                            renamingTemplate = tpl; renameText = tpl.name
+                        }) { deletingTemplate = tpl }
                     }
                 }
             }
@@ -174,8 +104,7 @@ internal fun SubPanelLibraryModal(
             confirmButton = {
                 TextButton(onClick = {
                     val ok = repository.renameSubPanelTemplate(target.id, renameText)
-                    if (!ok) Toast.makeText(context, "名称不能为空", Toast.LENGTH_SHORT).show()
-                    else renamingTemplate = null
+                    if (!ok) Toast.makeText(context, "名称不能为空", Toast.LENGTH_SHORT).show() else renamingTemplate = null
                 }) { Text("保存") }
             },
             dismissButton = { TextButton(onClick = { renamingTemplate = null }) { Text("取消") } }
@@ -188,13 +117,55 @@ internal fun SubPanelLibraryModal(
             title = { Text("删除模板「${target.name}」？") },
             text = { Text("仅从子面板仓库移除该模板，已创建的子面板不受影响。") },
             confirmButton = {
-                TextButton(onClick = {
-                    repository.deleteSubPanelTemplate(target.id)
-                    deletingTemplate = null
-                }) { Text("删除", color = Color(0xFFE53935)) }
+                TextButton(onClick = { repository.deleteSubPanelTemplate(target.id); deletingTemplate = null }) {
+                    Text("删除", color = tokens.danger)
+                }
             },
             dismissButton = { TextButton(onClick = { deletingTemplate = null }) { Text("取消") } }
         )
+    }
+}
+
+@Composable
+private fun SubPanelTemplateRow(
+    tpl: SubPanelTemplate,
+    pickerMode: Boolean,
+    tokens: PanelOverlayTokens,
+    onSelectTemplate: ((SubPanelTemplate) -> Unit)?,
+    onRename: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val geomText = if (tpl.config.inheritGeometry) "继承尺寸" else "${tpl.config.panelWidthPercent}%×${tpl.config.panelHeightPercent}%"
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = tokens.cardBg,
+        border = BorderStroke(0.8.dp, tokens.border),
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(enabled = pickerMode) {
+            onSelectTemplate?.invoke(tpl)
+        }
+    ) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    tpl.name,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = tokens.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text("${tpl.pages.size} 页 · ${tpl.cardCount()} 个组件 · $geomText", fontSize = 11.sp, color = tokens.textSecondary)
+            }
+            if (pickerMode) {
+                TextButton(onClick = { onSelectTemplate?.invoke(tpl) }) { Text("选用", fontSize = 12.sp) }
+            }
+            IconButton(onClick = onRename, modifier = Modifier.size(30.dp)) {
+                Icon(Icons.Rounded.Edit, "重命名", Modifier.size(16.dp), tint = tokens.textSecondary)
+            }
+            IconButton(onClick = onDelete, modifier = Modifier.size(30.dp)) {
+                Icon(Icons.Rounded.Delete, "删除模板", Modifier.size(16.dp), tint = tokens.danger)
+            }
+        }
     }
 }
 

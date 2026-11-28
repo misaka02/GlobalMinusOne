@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -40,6 +41,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.TriggerSide
+import com.example.globalminusone.data.policy.KeyboardCandidateOrderMode
 import com.example.globalminusone.data.policy.KeyboardCardColorTokens
 import com.example.globalminusone.system.AppAndIntentLauncher
 import com.example.globalminusone.ui.panel.cards.rememberUserIconBitmap
@@ -116,7 +118,8 @@ internal fun KeyboardCandidateStrip(
     activeSide: TriggerSide,
     enabled: Boolean,
     onLaunchApp: (KeyboardCandidateEntry) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    orderMode: KeyboardCandidateOrderMode = KeyboardCandidateOrderMode.THUMB_FIRST
 ) {
     if (candidates.isEmpty()) {
         Box(
@@ -138,15 +141,22 @@ internal fun KeyboardCandidateStrip(
         return
     }
 
+    val listState = rememberLazyListState()
+    val topPackage = candidates.firstOrNull()?.packageName
+    LaunchedEffect(query, orderMode, topPackage) {
+        listState.scrollToItem(0)
+    }
+
     LazyRow(
+        state = listState,
         modifier = modifier.ownPanelScrollGestures(enabled, axis = PanelGestureAxis.Horizontal),
-        reverseLayout = activeSide == TriggerSide.RIGHT,
+        reverseLayout = orderMode == KeyboardCandidateOrderMode.THUMB_FIRST && activeSide == TriggerSide.RIGHT,
         flingBehavior = rememberPanelFlingBehavior(),
         contentPadding = PaddingValues(horizontal = 2.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        items(items = candidates, key = { it.packageName }) { candidate ->
+        items(items = candidates, key = { "$query|${orderMode.name}|${it.packageName}" }) { candidate ->
             KeyboardCandidateChip(
                 context = context,
                 candidate = candidate,

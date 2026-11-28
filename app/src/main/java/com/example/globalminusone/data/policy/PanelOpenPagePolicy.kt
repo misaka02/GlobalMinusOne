@@ -85,29 +85,39 @@ private fun containsSubPanelLink(items: List<ComponentItem>, targetSubId: String
     }
 
 /**
- * Returns the exact target page and full ancestor sub-panel stack to snap to when
- * [PanelOpenPageMode.LOCKED_PAGE] is enabled, or `null` in [PanelOpenPageMode.LAST_VISITED].
+ * Returns the target page and ancestor sub-panel stack for [foregroundPackage] (when a matching
+ * enabled [ScenarioModeItem] specifies [targetPageId]) or [PanelOpenPageMode.LOCKED_PAGE],
+ * or `null` in [PanelOpenPageMode.LAST_VISITED].
  */
-fun resolvePanelOpenTarget(state: GlobalMinusOneState): PanelOpenPageTarget? {
-    if (state.advancedConfig.panelOpenPageMode != PanelOpenPageMode.LOCKED_PAGE) return null
-    val lockedId = state.advancedConfig.lockedOpenPageId
-    if (lockedId.isNotBlank()) {
-        val targetIdx = state.pages.indexOfFirst { it.id == lockedId }
-        if (targetIdx >= 0) {
-            val targetPage = state.pages[targetIdx]
-            if (targetPage.subPanelId.isEmpty()) {
-                return PanelOpenPageTarget(targetIdx, SubPanelNavStack())
-            }
-            if (state.subPanels.any { it.id == targetPage.subPanelId }) {
-                return PanelOpenPageTarget(
-                    pageIndex = targetIdx,
-                    subPanelStack = resolveSubPanelStackForId(state, targetPage.subPanelId)
-                )
-            }
+fun resolvePanelOpenTarget(
+    state: GlobalMinusOneState,
+    foregroundPackage: String = ""
+): PanelOpenPageTarget? {
+    if (foregroundPackage.isNotBlank()) {
+        val rule = state.advancedConfig.scenarioModes.firstOrNull {
+            it.enabled && it.packageName == foregroundPackage && it.targetPageId.isNotBlank()
+        }
+        if (rule != null) {
+            resolvePageTargetById(state, rule.targetPageId)?.let { return it }
         }
     }
+    if (state.advancedConfig.panelOpenPageMode != PanelOpenPageMode.LOCKED_PAGE) return null
+    resolvePageTargetById(state, state.advancedConfig.lockedOpenPageId)?.let { return it }
     val fallbackRoot = state.pages.indexOfFirst { it.subPanelId.isEmpty() }.coerceAtLeast(0)
     return PanelOpenPageTarget(fallbackRoot, SubPanelNavStack())
+}
+
+private fun resolvePageTargetById(
+    state: GlobalMinusOneState,
+    pageId: String
+): PanelOpenPageTarget? {
+    if (pageId.isBlank()) return null
+    val targetIdx = state.pages.indexOfFirst { it.id == pageId }
+    if (targetIdx < 0) return null
+    val targetPage = state.pages[targetIdx]
+    if (targetPage.subPanelId.isEmpty()) return PanelOpenPageTarget(targetIdx, SubPanelNavStack())
+    if (state.subPanels.none { it.id == targetPage.subPanelId }) return null
+    return PanelOpenPageTarget(targetIdx, resolveSubPanelStackForId(state, targetPage.subPanelId))
 }
 
 private fun buildSubPanelAdjacency(

@@ -21,8 +21,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.MinusOneRepository
 import kotlinx.coroutines.delay
-import com.example.globalminusone.ui.panel.PanelDropdownMenu
-import com.example.globalminusone.ui.panel.PanelMenuItem
 
 fun nextPhotoCubeIndex(index: Int, count: Int): Int = if (count <= 0) 0 else (index + 1).mod(count)
 
@@ -94,6 +92,33 @@ fun PhotoCubeCard(item: ComponentItem, active: Boolean, onChoose: () -> Unit, on
         }
     }
     var menuOpen by remember { mutableStateOf(false) }
+    val panelOpen = LocalPanelOpen.current
+    LaunchedEffect(panelOpen) { if (!panelOpen) menuOpen = false }
+    AppContextActionSheetHost(
+        visible = menuOpen,
+        model = AppContextSheetModel(
+            title = "图片魔方",
+            subtitle = "${uris.size} 张图片 · 每 ${interval} 秒切换",
+            primaryTiles = listOf(2, 5, 10, 30).map { seconds ->
+                AppContextSheetAction(
+                    label = if (interval == seconds) "✓ ${seconds}秒" else "每 ${seconds} 秒",
+                    icon = Icons.History
+                ) {
+                    interval = seconds
+                    onIntervalChange(seconds)
+                    menuOpen = false
+                }
+            },
+            secondaryActions = listOf(
+                AppContextSheetAction("选择 / 替换图片", Icons.Rounded.Image) {
+                    menuOpen = false
+                    onChoose()
+                }
+            ),
+            destructiveActions = emptyList()
+        ),
+        onDismiss = { menuOpen = false }
+    )
     Box(Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize().clickable {
             if (uris.isEmpty() || failed.size == uris.size) onChoose()
@@ -106,15 +131,6 @@ fun PhotoCubeCard(item: ComponentItem, active: Boolean, onChoose: () -> Unit, on
         Box(Modifier.align(Alignment.TopEnd)) {
             IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(36.dp).background(Color.Black.copy(alpha = .45f))) {
                 Icon(Icons.MoreVert, "图片魔方设置", tint = Color.White, modifier = Modifier.size(20.dp))
-            }
-            PanelDropdownMenu(menuOpen, { menuOpen = false }) {
-                com.example.globalminusone.ui.Android12WindowKeyGuard()
-
-                PanelMenuItem(text = { Text("选择/替换图片") }, onClick = { menuOpen = false; onChoose() })
-                listOf(2, 5, 10, 30).forEach { seconds ->
-                    PanelMenuItem(text = { Text("${if (interval == seconds) "✓ " else ""}每 ${seconds} 秒切换") },
-                        onClick = { interval = seconds; onIntervalChange(seconds); menuOpen = false })
-                }
             }
         }
         if (uris.isNotEmpty()) Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth()

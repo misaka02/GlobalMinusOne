@@ -207,15 +207,6 @@ internal fun NoteCardContent(item: ComponentItem, onTextChanged: (String) -> Uni
 }
 
 @Composable
-fun TextLabelComponent(
-    item: ComponentItem,
-    pageIndex: Int,
-    repository: MinusOneRepository
-) {
-    TextLabelCardContent(item) { repository.updateComponentText(pageIndex, item.id, it) }
-}
-
-@Composable
 internal fun TextLabelCardContent(item: ComponentItem, onTextChanged: (String) -> Unit) {
     val cardColors = LocalCardColors.current
     val isEditMode = LocalIsEditMode.current

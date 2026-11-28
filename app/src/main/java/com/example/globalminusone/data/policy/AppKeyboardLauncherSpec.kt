@@ -14,10 +14,12 @@ enum class LauncherCardPresentationMode(val label: String) {
     INLINE_CARD("内嵌大卡片")
 }
 
-/**
- * Pure-Kotlin spec for [ComponentType.APP_KEYBOARD_LAUNCHER], persisted inside
- * ComponentItem.intentUri with a backward-compatible `gmo-kbd-v1:` prefix.
- */
+enum class KeyboardCandidateOrderMode(val label: String) {
+    THUMB_FIRST("贴近键盘"),
+    READING_ORDER("从上到下")
+}
+
+/** Spec for [ComponentType.APP_KEYBOARD_LAUNCHER], stored in ComponentItem.intentUri. */
 data class AppKeyboardLauncherSpec(
     val layout: KeyboardCardLayout = KeyboardCardLayout.QWERTY,
     val showNumberRow: Boolean = true,
@@ -25,7 +27,8 @@ data class AppKeyboardLauncherSpec(
     val autoLaunchSingleMatch: Boolean = false,
     val maxCandidates: Int = DEFAULT_MAX_CANDIDATES,
     val showAppLabels: Boolean = true,
-    val presentationMode: LauncherCardPresentationMode = LauncherCardPresentationMode.INLINE_CARD
+    val presentationMode: LauncherCardPresentationMode = LauncherCardPresentationMode.INLINE_CARD,
+    val candidateOrderMode: KeyboardCandidateOrderMode = KeyboardCandidateOrderMode.THUMB_FIRST
 ) {
     fun encodeToIntentUri(): String {
         val safeMax = maxCandidates.coerceIn(4, 48)
@@ -39,6 +42,9 @@ data class AppKeyboardLauncherSpec(
             append("&labels=").append(if (showAppLabels) 1 else 0)
             if (presentationMode == LauncherCardPresentationMode.POPUP_ICON) {
                 append("&mode=").append(LauncherCardPresentationMode.POPUP_ICON.name)
+            }
+            if (candidateOrderMode != KeyboardCandidateOrderMode.THUMB_FIRST) {
+                append("&order=").append(candidateOrderMode.name)
             }
         }
     }
@@ -60,24 +66,18 @@ data class AppKeyboardLauncherSpec(
             val layout = params["layout"]?.let { n -> KeyboardCardLayout.entries.firstOrNull { it.name == n } }
                 ?: KeyboardCardLayout.QWERTY
             val rawMax = params["max"]?.toIntOrNull()
-            val maxCand = if (params["mv"] == null && rawMax == 8) {
-                DEFAULT_MAX_CANDIDATES
-            } else {
-                rawMax?.coerceIn(4, 48) ?: DEFAULT_MAX_CANDIDATES
-            }
+            val maxCand = if (params["mv"] == null && rawMax == 8) DEFAULT_MAX_CANDIDATES
+            else rawMax?.coerceIn(4, 48) ?: DEFAULT_MAX_CANDIDATES
             val mode = if (params["mode"] == LauncherCardPresentationMode.POPUP_ICON.name) {
                 LauncherCardPresentationMode.POPUP_ICON
-            } else {
-                LauncherCardPresentationMode.INLINE_CARD
-            }
+            } else LauncherCardPresentationMode.INLINE_CARD
+            val orderMode = params["order"]?.let { n -> KeyboardCandidateOrderMode.entries.firstOrNull { it.name == n } }
+                ?: KeyboardCandidateOrderMode.THUMB_FIRST
             return AppKeyboardLauncherSpec(
-                layout = layout,
-                showNumberRow = params["nums"] != "0",
-                clearAfterLaunch = params["clear"] != "0",
-                autoLaunchSingleMatch = params["auto"] == "1",
-                maxCandidates = maxCand,
-                showAppLabels = params["labels"] != "0",
-                presentationMode = mode
+                layout = layout, showNumberRow = params["nums"] != "0",
+                clearAfterLaunch = params["clear"] != "0", autoLaunchSingleMatch = params["auto"] == "1",
+                maxCandidates = maxCand, showAppLabels = params["labels"] != "0",
+                presentationMode = mode, candidateOrderMode = orderMode
             )
         }
     }
@@ -131,18 +131,13 @@ fun isSingleIconLauncherItem(item: ComponentItem): Boolean {
 }
 
 val POPOUT_CAPABLE_CARD_TYPES: Set<ComponentType> = setOf(
-    ComponentType.APP_KEYBOARD_LAUNCHER,
-    ComponentType.APP_DRAWER_CARD,
-    ComponentType.BRIGHTNESS_BAR,
-    ComponentType.VOLUME_BAR,
-    ComponentType.RECENT_APPS_CARD,
-    ComponentType.CLIPBOARD_CARD,
-    ComponentType.NOTE_CARD,
-    ComponentType.APP_WIDGET,
-    ComponentType.STAT_BATTERY_DETAIL,
-    ComponentType.SINGLE_IMAGE,
-    ComponentType.PHOTO_CUBE,
-    ComponentType.HITOKOTO_CARD
+    ComponentType.APP_KEYBOARD_LAUNCHER, ComponentType.APP_DRAWER_CARD,
+    ComponentType.BRIGHTNESS_BAR, ComponentType.VOLUME_BAR,
+    ComponentType.RECENT_APPS_CARD, ComponentType.CLIPBOARD_CARD, ComponentType.NOTE_CARD,
+    ComponentType.APP_WIDGET, ComponentType.STAT_BATTERY_DETAIL,
+    ComponentType.SINGLE_IMAGE, ComponentType.PHOTO_CUBE, ComponentType.HITOKOTO_CARD,
+    ComponentType.CALCULATOR_CARD, ComponentType.COUNTDOWN_CARD,
+    ComponentType.QR_CODE_CARD, ComponentType.TRANSFER_STASH_CARD
 )
 
 const val GENERIC_CARD_POD_URI_PREFIX = "gmo://card_pod?"

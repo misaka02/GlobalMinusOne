@@ -286,13 +286,10 @@ internal fun AboutSettingsScreen(
     }
 
     if (showResetConfirmDialog) {
-        AlertDialog(
-            onDismissRequest = { showResetConfirmDialog = false },
-            title = {
-                com.example.globalminusone.ui.Android12WindowKeyGuard()
-                Text("恢复初始默认布局", fontWeight = FontWeight.Bold)
-            },
-            text = { Text("此操作将清除所有自定义卡片与排版，恢复为默认的线性卡片流（应用、快捷方式、支付、网站与操作栏），是否确认重置？") },
+        WorkspaceDialogFrame(
+            title = "恢复初始默认布局",
+            subtitle = "此操作将重置自定义卡片与排版",
+            onDismiss = { showResetConfirmDialog = false },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -304,124 +301,98 @@ internal fun AboutSettingsScreen(
                         }
                         showResetConfirmDialog = false
                     }
-                ) {
-                    Text("确认重置", color = MaterialTheme.colorScheme.error)
-                }
+                ) { Text("确认重置", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
-                TextButton(onClick = { showResetConfirmDialog = false }) {
-                    Text("取消", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
+                TextButton(onClick = { showResetConfirmDialog = false }) { Text("取消") }
             }
-        )
+        ) {
+            Text("此操作将清除所有自定义卡片与排版，恢复为默认的线性卡片流（应用、快捷方式、支付、网站与操作栏），是否确认重置？")
+        }
     }
 
     if (showPrivacyDialog) {
-        AlertDialog(
-            onDismissRequest = { showPrivacyDialog = false },
-            title = {
-                com.example.globalminusone.ui.Android12WindowKeyGuard()
-                Text("隐私政策与合规声明", fontWeight = FontWeight.Bold)
-            },
-            text = {
-                Text(
-                    text = "《全局负一屏》严格保护您的隐私数据：\n\n" +
-                            "1. 本软件为纯本地离线效率工具，无需任何网络服务器，不收集、不出售任何个人隐私或设备信息；\n" +
-                            "2. 悬浮窗与无障碍服务权限仅用于在屏幕边缘识别滑动或触摸以呼出负一屏面板，不监听任何按键或文本输入；\n" +
-                            "3. 存储权限仅用于读取与备份用户自定义的配置文件；\n" +
-                            "4. 所有应用列表、快捷方式与配置数据仅保存在您手机本地的私有存储空间中。"
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = { showPrivacyDialog = false }) {
-                    Text("同意并关闭", color = MaterialTheme.colorScheme.primary)
-                }
-            }
-        )
+        WorkspaceDialogFrame(
+            title = "隐私政策与合规声明",
+            onDismiss = { showPrivacyDialog = false },
+            confirmButton = { TextButton(onClick = { showPrivacyDialog = false }) { Text("同意并关闭") } }
+        ) {
+            Text(
+                text = "《全局负一屏》严格保护您的隐私数据：\n\n" +
+                    "1. 本软件为纯本地离线效率工具，无需任何网络服务器，不收集、不出售任何个人隐私或设备信息；\n" +
+                    "2. 悬浮窗与无障碍服务权限仅用于在屏幕边缘识别滑动或触摸以呼出负一屏面板，不监听任何按键或文本输入；\n" +
+                    "3. 存储权限仅用于读取与备份用户自定义的配置文件；\n" +
+                    "4. 所有应用列表、快捷方式与配置数据仅保存在您手机本地的私有存储空间中。"
+            )
+        }
     }
 
     if (showLicensesDialog) {
-        AlertDialog(
-            onDismissRequest = { showLicensesDialog = false },
-            title = {
-                com.example.globalminusone.ui.Android12WindowKeyGuard()
-                Text("开源许可与第三方声明", fontWeight = FontWeight.Bold)
-            },
-            text = {
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    item {
-                        Text(
-                            text = "本应用以 Apache License 2.0 协议开源，灵感与设计延续自已停更的原《全局负一屏》，由 AI 辅助与主导独立重构并由 $PROJECT_DEVELOPER 维护发布（项目地址：$PROJECT_REPO_URL）。感谢并声明所使用第三方开源组件：",
-                            fontSize = 13.sp,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                    item {
-                        Text(
-                            text = "• AndroidX / Jetpack Compose / Kotlin / Kotlinx Serialization (Apache-2.0)\n" +
-                                "• Google RE2/J 1.8 (Go / BSD-3-Clause, Copyright 2009 The Go Authors)\n" +
-                                "• RikkaApps Shizuku API 13.1.5 (MIT License, Copyright 2021 RikkaW)\n" +
-                                "• topjohnwu libsu 6.0.0 (Apache-2.0，包含本地 root-session-retry 补丁；完整许可原文打包于应用 assets/licenses 及 assets/third_party/)",
-                            fontSize = 12.sp,
-                            lineHeight = 18.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+        WorkspaceDialogFrame(
+            title = "开源许可与第三方声明",
+            onDismiss = { showLicensesDialog = false },
+            confirmButton = { TextButton(onClick = { showLicensesDialog = false }) { Text("关闭") } }
+        ) {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
+                    Text(
+                        text = "本应用以 Apache License 2.0 协议开源，灵感与设计延续自已停更的原《全局负一屏》，由 AI 辅助与主导独立重构并由 $PROJECT_DEVELOPER 维护发布（项目地址：$PROJECT_REPO_URL）。感谢并声明所使用第三方开源组件：",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { showLicensesDialog = false }) {
-                    Text("关闭", color = MaterialTheme.colorScheme.primary)
+                item {
+                    Text(
+                        text = "• AndroidX / Jetpack Compose / Kotlin / Kotlinx Serialization (Apache-2.0)\n" +
+                            "• Google RE2/J 1.8 (Go / BSD-3-Clause, Copyright 2009 The Go Authors)\n" +
+                            "• RikkaApps Shizuku API 13.1.5 (MIT License, Copyright 2021 RikkaW)\n" +
+                            "• topjohnwu libsu 6.0.0 (Apache-2.0，包含本地 root-session-retry 补丁；完整许可原文打包于应用 assets/licenses 及 assets/third_party/)",
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
-        )
+        }
     }
 }
 
 @Composable
 internal fun TutorialDialog(onDismiss: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            com.example.globalminusone.ui.Android12WindowKeyGuard()
-            Text("全局负一屏 · 使用教程", fontWeight = FontWeight.Bold)
-        },
-        text = {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                item {
-                    Text(
-                        text = "1. 侧边滑出：\n在任意界面从屏幕预设边缘（默认左侧70%高度处）向内滑动，即可呼出沉浸式负一屏面板。",
-                        fontSize = 14.sp,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-                item {
-                    Text(
-                        text = "2. 底部呼出 9 键菜单：\n在负一屏面板非卡片区域，从屏幕底部向上轻滑超过50px，或点击卡片底部的【+】操作栏卡片，即可呼出底部的 9 键管理浮层工具栏！",
-                        fontSize = 14.sp,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-                item {
-                    Text(
-                        text = "3. 编辑与组件添加：\n在 9 键工具栏中点击【编辑模式】，卡片右上角会出现红色序号，长按卡片可修改尺寸、坐标与外观；点击【添加】可自由选用 22 类系统功能组件。",
-                        fontSize = 14.sp,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-                item {
-                    Text(
-                        text = "4. 自由布局网格：\n支持新建自由布局分页，支持在 32 等分网格坐标系中拖动移动、拉伸 4 个边缘缩放，随心所欲定制您的专属桌面！",
-                        fontSize = 14.sp,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
+    WorkspaceDialogFrame(
+        title = "全局负一屏 · 使用教程",
+        onDismiss = onDismiss,
+        confirmButton = { TextButton(onClick = onDismiss) { Text("我知道了") } }
+    ) {
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            item {
+                Text(
+                    text = "1. 侧边滑出：\n在任意界面从屏幕预设边缘（默认左侧70%高度处）向内滑动，即可呼出沉浸式负一屏面板。",
+                    fontSize = 13.5.sp,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("我知道了", color = MaterialTheme.colorScheme.primary)
+            item {
+                Text(
+                    text = "2. 底部工具栏：\n在负一屏底部操作栏可一键打开添加组件、编辑布局、文件浏览或控制中心操作台！",
+                    fontSize = 13.5.sp,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+            item {
+                Text(
+                    text = "3. 编辑与组件添加：\n点击底部「编辑」，可拖动组件或调节坐标、尺寸与外观；点击「添加」可选用丰富系统功能组件。",
+                    fontSize = 13.5.sp,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+            item {
+                Text(
+                    text = "4. 自由布局网格：\n支持网格与自由布局分页，支持 32 等分网格坐标系中拖动移动、拉伸 4 个边缘缩放。",
+                    fontSize = 13.5.sp,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
             }
         }
-    )
+    }
 }

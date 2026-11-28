@@ -56,7 +56,7 @@ import com.example.globalminusone.ActionPickerKind
 import com.example.globalminusone.data.AppLaunchMode
 import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.ComponentType
-import com.example.globalminusone.data.policy.DefaultPresets
+import com.example.globalminusone.data.policy.ALL_PRESET_SHORTCUTS
 import com.example.globalminusone.data.policy.SHELL_COMMAND_TEMPLATES
 import com.example.globalminusone.data.policy.ShellCommandSpec
 import com.example.globalminusone.data.policy.ShellExecutionMode
@@ -346,12 +346,12 @@ internal fun AddComponentShortcutSubPage(
     val installedPresets = remember(snap, q) {
         val base = if (snap != null) {
             ShortcutDiscoveryPolicy.filterBuiltInPresets(
-                DefaultPresets.builtInShortcuts,
+                ALL_PRESET_SHORTCUTS,
                 snap.installedPackageNames,
                 includeUninstalled = false
             ).first
         } else {
-            DefaultPresets.builtInShortcuts
+            ALL_PRESET_SHORTCUTS
         }
         base.filter {
             q.isBlank() || it.title.contains(q, true) || it.subtitle.contains(q, true)

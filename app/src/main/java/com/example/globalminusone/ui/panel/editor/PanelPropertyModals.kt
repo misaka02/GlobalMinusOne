@@ -29,8 +29,6 @@ import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.*
 import com.example.globalminusone.system.file.PanelFileBrowser
 import com.example.globalminusone.ui.AppIcons as Icons
-import com.example.globalminusone.ui.motion.overlayScrim
-import com.example.globalminusone.ui.motion.overlaySheetMotion
 import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.ComponentOrientation
 import com.example.globalminusone.data.ComponentType
@@ -56,10 +54,11 @@ import com.example.globalminusone.ui.panel.LocalPanelModalHost
 import com.example.globalminusone.ui.panel.LocalPanelPalette
 import com.example.globalminusone.ui.panel.PanelAlertDialog
 import com.example.globalminusone.ui.panel.PanelModalBackHandler
-import com.example.globalminusone.ui.panel.PanelOverlayRadii
 import com.example.globalminusone.ui.panel.PanelPalette
 import com.example.globalminusone.ui.panel.panelOverlayTokens
 import com.example.globalminusone.ui.panel.cards.RadioControlSettings
+import com.example.globalminusone.ui.panel.shell.InspectorSheetConfig
+import com.example.globalminusone.ui.panel.shell.InspectorSheetContainer
 
 internal class ComponentEditDraft(item: ComponentItem) {
     var containerLayout by mutableStateOf(item.containerLayout)
@@ -240,64 +239,21 @@ fun ComponentEditModal(
     }
 
     val isLivePreviewSection = section != "重置与删除"
-    var peekCanvas by remember(item.id) { mutableStateOf(false) }
-    val scrimAlpha = if (peekCanvas) 0f else 0.18f
+    val modalTitle = draft.titleText.ifBlank { item.type.label }
+    val modalSubtitle = if (draft.titleText.isNotBlank()) "卡片属性 · ${item.type.label}" else "卡片属性"
 
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .imePadding()
-            .overlayScrim(Color.Black, scrimAlpha)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) { if (peekCanvas) peekCanvas = false else requestClose() },
-        contentAlignment = Alignment.BottomCenter
+    InspectorSheetContainer(
+        config = InspectorSheetConfig(
+            title = modalTitle,
+            subtitle = modalSubtitle,
+            peekLabel = "正在预览画布 · 点击恢复编辑",
+            showPeekToggle = isLivePreviewSection
+        ),
+        accent = palette.accent,
+        tokens = tokens,
+        onDismiss = ::requestClose
     ) {
-        if (peekCanvas) {
-            com.example.globalminusone.ui.panel.PeekCanvasOverlayBar(
-                label = "正在预览画布 · 点击恢复编辑",
-                accent = palette.accent,
-                tokens = tokens,
-                onRestore = { peekCanvas = false }
-            )
-        } else {
-        Surface(
-            modifier = Modifier
-                .widthIn(max = 480.dp)
-                .fillMaxWidth(0.94f)
-                .heightIn(max = (maxHeight - 24.dp).coerceAtLeast(1.dp).coerceAtMost(580.dp))
-                .padding(bottom = 12.dp)
-                .overlaySheetMotion()
-                .clip(RoundedCornerShape(PanelOverlayRadii.Sheet))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) {},
-            color = modalBg,
-            shape = RoundedCornerShape(PanelOverlayRadii.Sheet),
-            border = BorderStroke(1.dp, modalBorder),
-            tonalElevation = 0.dp,
-            shadowElevation = 12.dp
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp)
-            ) {
-                ComponentEditHeader(
-                    itemTypeLabel = item.type.label,
-                    titleText = draft.titleText,
-                    isLivePreviewSection = isLivePreviewSection,
-                    peekCanvas = peekCanvas,
-                    accent = palette.accent,
-                    modalTrack = modalTrack,
-                    modalTextPrimary = modalTextPrimary,
-                    modalTextSecondary = modalTextSecondary,
-                    onTogglePeek = { peekCanvas = !peekCanvas },
-                    onClose = ::requestClose
-                )
-
+        Column(modifier = Modifier.weight(1f, fill = false)) {
                 ComponentEditQuickTabs(
                     itemType = item.type,
                     section = section,
@@ -418,8 +374,6 @@ fun ComponentEditModal(
                         Text(if (pendingDraft) "重试并完成" else "完成", fontWeight = FontWeight.SemiBold)
                     }
                 }
-            }
-        }
         }
     }
 
@@ -472,80 +426,6 @@ fun ComponentEditModal(
             confirmButton = { TextButton(onClick = { if (syncLive()) { exitConfirmation = false; onDismiss() } }) { Text("重试并关闭") } },
             dismissButton = { TextButton(onClick = { exitConfirmation = false; onDismiss() }) { Text("放弃未应用输入") } }
         )
-    }
-}
-
-@Composable
-private fun ComponentEditHeader(
-    itemTypeLabel: String,
-    titleText: String,
-    isLivePreviewSection: Boolean,
-    peekCanvas: Boolean,
-    accent: Color,
-    modalTrack: Color,
-    modalTextPrimary: Color,
-    modalTextSecondary: Color,
-    onTogglePeek: () -> Unit,
-    onClose: () -> Unit
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                text = titleText.ifBlank { itemTypeLabel },
-                color = modalTextPrimary,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-            Text(
-                text = "卡片属性 · $itemTypeLabel",
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                color = modalTextSecondary,
-                fontSize = 11.sp
-            )
-        }
-        if (isLivePreviewSection) {
-            Surface(
-                onClick = onTogglePeek,
-                shape = RoundedCornerShape(9.dp),
-                color = if (peekCanvas) accent else accent.copy(alpha = 0.12f)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        if (peekCanvas) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
-                        contentDescription = null,
-                        tint = if (peekCanvas) Color.White else accent,
-                        modifier = Modifier.size(13.dp)
-                    )
-                    Text(
-                        text = if (peekCanvas) "恢复弹窗" else "透视画布",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (peekCanvas) Color.White else accent
-                    )
-                }
-            }
-        }
-        Surface(
-            onClick = onClose,
-            shape = CircleShape,
-            color = modalTrack,
-            modifier = Modifier.size(34.dp)
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(Icons.Rounded.Close, "关闭", tint = modalTextSecondary, modifier = Modifier.size(17.dp))
-            }
-        }
     }
 }
 

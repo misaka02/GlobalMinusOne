@@ -3,6 +3,7 @@ package com.example.globalminusone.service.overlay
 import com.example.globalminusone.data.TriggerConfig
 import com.example.globalminusone.data.TriggerPosition
 import com.example.globalminusone.data.TriggerWay
+import com.example.globalminusone.data.policy.effectiveTriggerWidthPercent
 import kotlin.math.roundToInt
 
 /** Pixel geometry only. The service retains inset acquisition, gravity and window ownership. */
@@ -15,12 +16,14 @@ internal fun calculateEdgeTriggerWindowLayout(
     density: Float,
     config: TriggerConfig,
     systemGestureInsets: Pair<Int, Int>,
-    imeBottomPx: Int
+    imeBottomPx: Int,
+    narrowEdgeWidth: Boolean = false
 ): EdgeTriggerWindowLayout {
     val availableVerticalHeight = (screenHeight - imeBottomPx).coerceAtLeast((72 * density).roundToInt())
+    val widthPercent = effectiveTriggerWidthPercent(config.touchWidthPercent, narrowEdgeWidth)
     return when (position) {
         TriggerPosition.LEFT, TriggerPosition.RIGHT -> {
-            val widthPx = (screenWidth * (config.touchWidthPercent.coerceIn(1, 20) / 100f)).roundToInt()
+            val widthPx = (screenWidth * (widthPercent / 100f)).roundToInt()
                 .coerceAtLeast((10 * density).roundToInt())
             val heightPx = (screenHeight * (config.touchHeightPercent.coerceIn(5, 100) / 100f)).roundToInt()
                 .coerceAtLeast((36 * density).roundToInt())
@@ -42,7 +45,7 @@ internal fun calculateEdgeTriggerWindowLayout(
         TriggerPosition.TOP, TriggerPosition.BOTTOM -> {
             val widthPx = (screenWidth * (config.touchHeightPercent.coerceIn(5, 100) / 100f)).roundToInt()
                 .coerceAtLeast((36 * density).roundToInt())
-            val heightPx = (screenHeight * (config.touchWidthPercent.coerceIn(1, 20) / 100f)).roundToInt()
+            val heightPx = (screenHeight * (widthPercent / 100f)).roundToInt()
                 .coerceAtLeast((10 * density).roundToInt())
             val xPos = ((screenWidth - widthPx) * (config.touchOffsetPercent.coerceIn(0, 100) / 100f)).roundToInt()
             EdgeTriggerWindowLayout(widthPx, heightPx, xPos, 0)

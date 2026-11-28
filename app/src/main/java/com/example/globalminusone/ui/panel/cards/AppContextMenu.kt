@@ -23,7 +23,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onLongClick
@@ -53,11 +52,8 @@ import com.example.globalminusone.ui.panel.container.LocalFolderIconSizeDp
 import com.example.globalminusone.ui.panel.container.LocalFolderItemInteraction
 import com.example.globalminusone.ui.panel.container.LocalFolderReturnState
 import com.example.globalminusone.ui.panel.LocalPanelActions
-import com.example.globalminusone.ui.panel.LocalPanelMenuPalette
 import com.example.globalminusone.ui.panel.LocalPanelPalette
 import com.example.globalminusone.ui.panel.PanelAlertDialog
-import com.example.globalminusone.ui.panel.PanelDropdownMenu
-import com.example.globalminusone.ui.panel.PanelMenuItem
 import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.panel.container.RenderContainerActionIcon
 import com.example.globalminusone.ui.panel.editor.cardLongPressToEdit
@@ -118,6 +114,11 @@ internal fun AppContextMenuTarget(
     val editable = actions != null && !locked
     var expanded by remember(packageName, label) { mutableStateOf(false) }
     var heldMenu by remember(packageName, label) { mutableStateOf(false) }
+    var dialog by remember { mutableStateOf("") }
+    val panelOpen = LocalPanelOpen.current
+    LaunchedEffect(panelOpen) {
+        if (!panelOpen) { expanded = false; heldMenu = false; dialog = "" }
+    }
     val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
     val latestClick by rememberUpdatedState(onClick)
     DisposableEffect(folderInteraction, packageName, label) {
@@ -141,7 +142,6 @@ internal fun AppContextMenuTarget(
             }
         }
     }
-    var dialog by remember { mutableStateOf("") }
     val panelActions = LocalPanelActions.current
     val openEmbedded = panelActions.openEmbeddedApplication
     val closePanel = panelActions.closePanelForExternalApp
@@ -175,85 +175,54 @@ internal fun AppContextMenuTarget(
     }.cardLongPressToEdit(packageName to label, effectiveEnabled && (folderInteraction == null || locked)) { expanded = true }
         .clickable(enabled = effectiveEnabled, onClick = onClick)) {
         content()
-        PanelDropdownMenu(
-            expanded = expanded && effectiveEnabled,
-            properties = PopupProperties(focusable = !heldMenu),
-            onDismissRequest = { expanded = false; heldMenu = false }
-        ) {
-            com.example.globalminusone.ui.Android12WindowKeyGuard()
-            val menuPalette = checkNotNull(LocalPanelMenuPalette.current)
-            val openCardOrApp: () -> Unit = {
-                expanded = false
-                if (card?.type == ComponentType.APP_ICON && card.appLaunchMode == AppLaunchMode.FLOATING) {
-                    com.example.globalminusone.system.AppAndIntentLauncher.launchApp(context, packageName)
-                    if (liveState?.autoCloseOnWidgetClick == true) closePanel?.invoke()
-                } else onClick()
+        val openCardOrApp: () -> Unit = {
+            expanded = false
+            if (card?.type == ComponentType.APP_ICON && card.appLaunchMode == AppLaunchMode.FLOATING) {
+                com.example.globalminusone.system.AppAndIntentLauncher.launchApp(context, packageName)
+                if (liveState?.autoCloseOnWidgetClick == true) closePanel?.invoke()
+            } else onClick()
+        }
+        val openIconPicker: () -> Unit = {
+            expanded = false
+            when {
+                legacyAction != null -> dialog = "legacy-icon"
+                card != null -> { folderReturn?.clear(); PanelFileBrowser.requestComponentIcon(context, env!!.pageId, card.id) }
+                packageName.isNotBlank() -> { folderReturn?.clear(); PanelFileBrowser.requestAppIcon(context, packageName) }
             }
-            val openIconPicker: () -> Unit = {
+        }
+        val primaryTiles = listOfNotNull(
+            AppContextSheetAction(if (isPopOutLauncherIcon) "展开" else "打开", Icons.Rounded.OpenInNew, true) { openCardOrApp() },
+            if (onEdit != null) AppContextSheetAction("属性", Icons.Rounded.Edit, !locked) { expanded = false; onEdit.invoke() } else null,
+            if (actions != null) AppContextSheetAction("换图标", Icons.Rounded.Image, editable) { openIconPicker() } else null,
+            if (actions != null) AppContextSheetAction("布局", Icons.Rounded.GridView, editable) {
                 expanded = false
-                when {
-                    legacyAction != null -> dialog = "legacy-icon"
-                    card != null -> { folderReturn?.clear(); PanelFileBrowser.requestComponentIcon(context, env!!.pageId, card.id) }
-                    packageName.isNotBlank() -> { folderReturn?.clear(); PanelFileBrowser.requestAppIcon(context, packageName) }
-                }
-            }
-            AppContextQuickActionHeader(
-                label = label,
-                isPopOutLauncherIcon = isPopOutLauncherIcon,
-                showEditProp = onEdit != null,
-                editPropEnabled = !locked,
-                editDesc = editLabel,
-                showIconAction = actions != null,
-                showRemoveAction = actions != null && (card != null || legacyAction != null),
-                editable = editable,
-                onOpen = openCardOrApp,
-                onEditProp = { expanded = false; onEdit?.invoke() },
-                onChangeIcon = openIconPicker,
-                onRemove = { expanded = false; dialog = "remove" }
-            )
+                val current = actions.currentLayout
+                val target = current.pages.firstOrNull { it.id == env?.pageId }?.components?.findComponent(env?.item?.id.orEmpty())
+                if (target != null && !current.layoutLocked) {
+                    if (folderEdit != null) folderEdit() else actions.setEditMode(true)
+                    actions.selectComponent(target.id)
+                } else failed()
+            } else null
+        )
+        val secondaryActions = buildList {
             if (embeddedComponent != null && openEmbedded != null) {
-                PanelMenuItem(text = { Text("面板小窗") }, onClick = {
-                    expanded = false
-                    openEmbedded(EmbeddedApplicationTarget(embeddedComponent, label))
+                add(AppContextSheetAction("面板小窗", Icons.Rounded.OpenInNew) {
+                    expanded = false; openEmbedded(EmbeddedApplicationTarget(embeddedComponent, label))
                 })
             }
             if (actions != null) {
-                PanelMenuItem(text = { Text("编辑布局") }, enabled = editable,
-                    onClick = {
-                        expanded = false
-                        val current = actions.currentLayout
-                        val target = current.pages.firstOrNull { it.id == env?.pageId }?.components?.findComponent(env?.item?.id.orEmpty())
-                        if (target != null && !current.layoutLocked) {
-                            if (folderEdit != null) folderEdit() else actions.setEditMode(true)
-                            actions.selectComponent(target.id)
-                        } else failed()
-                    })
                 if (card != null && card.type in POPOUT_CAPABLE_CARD_TYPES) {
-                    PanelMenuItem(
-                        text = { Text("弹窗尺寸与样式…") },
-                        enabled = editable,
-                        onClick = {
-                            expanded = false
-                            dialog = "pod-style"
-                        }
-                    )
+                    add(AppContextSheetAction("弹窗样式", Icons.Rounded.Tune, editable) { expanded = false; dialog = "pod-style" })
                     val nextMode = if (isSingleIconLauncherItem(card)) {
                         LauncherCardPresentationMode.INLINE_CARD
-                    } else {
-                        LauncherCardPresentationMode.POPUP_ICON
-                    }
-                    PanelMenuItem(
-                        text = { Text("切换为${nextMode.label}") },
-                        enabled = editable,
-                        onClick = {
-                            if (mutateCard { withCardPresentationMode(it, nextMode) }) expanded = false else failed()
-                        }
-                    )
+                    } else LauncherCardPresentationMode.POPUP_ICON
+                    add(AppContextSheetAction("切为${nextMode.label}", Icons.Rounded.SwapHoriz, editable) {
+                        if (mutateCard { withCardPresentationMode(it, nextMode) }) expanded = false else failed()
+                    })
                 }
-                PanelMenuItem(text = { Text("重命名") }, enabled = editable,
-                    onClick = { expanded = false; rename = label; dialog = "rename" })
+                add(AppContextSheetAction("重命名", Icons.Rounded.EditNote, editable) { expanded = false; rename = label; dialog = "rename" })
                 if (showRestoreIcon) {
-                    PanelMenuItem(text = { Text("恢复默认图标") }, enabled = editable, onClick = {
+                    add(AppContextSheetAction("恢复图标", Icons.Rounded.RestartAlt, editable) {
                         val saved = when {
                             legacyAction != null -> mutateLegacy { it.copy(iconName = "bolt") }
                             card != null -> mutateCard { it.copy(iconUri = "") }
@@ -263,30 +232,55 @@ internal fun AppContextMenuTarget(
                     })
                 }
                 if (showRestoreName) {
-                    PanelMenuItem(text = { Text("恢复应用原名") }, enabled = editable, onClick = {
+                    add(AppContextSheetAction("恢复原名", Icons.Rounded.RestartAlt, editable) {
                         if (actions.updateAppAppearance(packageName, displayName = "")) expanded = false else failed()
                     })
                 }
-                HorizontalDivider()
-                PanelMenuItem(text = { Text(if (card != null) "复制到页面 / 容器" else "添加到页面 / 容器") },
-                    enabled = editable, onClick = { expanded = false; dialog = "copy" })
-                if (card != null) PanelMenuItem(text = { Text("移动到页面 / 容器") }, enabled = editable,
-                    onClick = { expanded = false; dialog = "move" })
+                add(AppContextSheetAction(if (card != null) "复制到…" else "添加到…", Icons.Rounded.ContentCopy, editable) {
+                    expanded = false; dialog = "copy"
+                })
+                if (card != null) add(AppContextSheetAction("移动到…", Icons.Rounded.SwapHoriz, editable) {
+                    expanded = false; dialog = "move"
+                })
             }
             if (packageName.isNotBlank()) {
-                HorizontalDivider()
-                PanelMenuItem(text = { Text("应用详情") }, onClick = {
+                add(AppContextSheetAction("应用详情", Icons.Rounded.Info) {
                     expanded = false
-                    try { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-                    catch (_: Exception) { Toast.makeText(context, "无法打开应用详情", Toast.LENGTH_SHORT).show() }
+                    try {
+                        val uri = Uri.parse("package:$packageName")
+                        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, uri)
+                        context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    } catch (_: Exception) {
+                        Toast.makeText(context, "无法打开应用详情", Toast.LENGTH_SHORT).show()
+                    }
                 })
             }
-            if (applicationInfo != null && packageName != context.packageName &&
-                applicationInfo.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0)
-                PanelMenuItem(text = { Text("卸载应用", color = menuPalette.danger) }, onClick = {
+        }
+        val canUninstall = applicationInfo != null && packageName != context.packageName &&
+            applicationInfo.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0
+        val destructiveActions = buildList {
+            if (actions != null && (card != null || legacyAction != null)) {
+                add(AppContextSheetAction("移除卡片", Icons.Rounded.DeleteOutline, editable, destructive = true) {
+                    expanded = false; dialog = "remove"
+                })
+            }
+            if (canUninstall) {
+                add(AppContextSheetAction("卸载应用", Icons.Rounded.Delete, true, destructive = true) {
                     expanded = false; dialog = "uninstall"
                 })
+            }
         }
+        AppContextActionSheetHost(
+            visible = expanded && effectiveEnabled && panelOpen,
+            model = AppContextSheetModel(
+                title = label,
+                subtitle = packageName.ifBlank { editLabel },
+                primaryTiles = primaryTiles,
+                secondaryActions = secondaryActions,
+                destructiveActions = destructiveActions
+            ),
+            onDismiss = { expanded = false; heldMenu = false }
+        )
     }
     if (dialog == "uninstall") PanelAlertDialog(onDismissRequest = { dialog = "" }, title = { Text("卸载“$label”？") },
         text = { Text("将交给系统再次确认卸载，应用数据可能被删除。") },
@@ -388,22 +382,24 @@ internal fun ComponentDestinationDialog(repository: MinusOneRepository, excluded
     onDismiss: () -> Unit, onSelect: (String, String?) -> Unit) {
     val state by repository.state.collectAsState()
     val palette = LocalPanelPalette.current
+    val tokens = com.example.globalminusone.ui.panel.panelOverlayTokens(palette)
     val excluded = state.pages.asSequence().mapNotNull { it.components.findComponent(excludedSubtreeId.orEmpty()) }.firstOrNull()
     val excludedIds = excluded?.let { listOf(it).flattenComponents().map { child -> child.id }.toSet() }.orEmpty()
     PanelAlertDialog(onDismissRequest = onDismiss, title = { Text(title, fontWeight = FontWeight.Bold) }, text = {
         Column(Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("选择目标页面或容器；内容将置于已有卡片下方。", fontSize = 12.sp, color = palette.textSecondary)
+            Text("选择目标页面或容器；内容将置于已有卡片下方。", fontSize = 12.sp, color = tokens.textSecondary)
             state.pages.forEachIndexed { idx, page ->
                 Surface(
                     onClick = { onSelect(page.id, null) },
                     enabled = !state.advancedConfig.layoutLocked,
-                    shape = RoundedCornerShape(8.dp),
-                    color = palette.accent.copy(alpha = 0.08f),
+                    shape = RoundedCornerShape(12.dp),
+                    color = palette.accent.copy(alpha = 0.12f),
+                    border = androidx.compose.foundation.BorderStroke(0.8.dp, palette.accent.copy(alpha = 0.25f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -411,7 +407,7 @@ internal fun ComponentDestinationDialog(repository: MinusOneRepository, excluded
                             text = "第 ${idx + 1} 页 · ${page.name.ifBlank { "页面 ${idx + 1}" }}",
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = palette.textPrimary
+                            color = tokens.textPrimary
                         )
                         Text(page.layoutType.label, fontSize = 11.sp, color = palette.accent)
                     }
@@ -421,15 +417,15 @@ internal fun ComponentDestinationDialog(repository: MinusOneRepository, excluded
                     Surface(
                         onClick = { onSelect(page.id, container.id) },
                         enabled = !state.advancedConfig.layoutLocked,
-                        shape = RoundedCornerShape(8.dp),
-                        color = palette.cardBackground,
-                        border = androidx.compose.foundation.BorderStroke(1.dp, palette.cardBorder),
+                        shape = RoundedCornerShape(10.dp),
+                        color = tokens.cardBg,
+                        border = androidx.compose.foundation.BorderStroke(0.8.dp, tokens.border),
                         modifier = Modifier.fillMaxWidth().padding(start = 12.dp)
                     ) {
                         Text(
                             text = "↳ ${page.name} / ${path.joinToString(" / ")}",
                             fontSize = 12.sp,
-                            color = palette.textPrimary,
+                            color = tokens.textPrimary,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
                         )
                     }

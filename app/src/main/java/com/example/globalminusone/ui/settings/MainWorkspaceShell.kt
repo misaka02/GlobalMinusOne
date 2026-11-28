@@ -1,0 +1,413 @@
+package com.example.globalminusone.ui.settings
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.globalminusone.data.GlobalMinusOneState
+import com.example.globalminusone.data.MinusOneRepository
+import com.example.globalminusone.data.resolvedModalMenuMs
+import com.example.globalminusone.ui.motion.SettingsScreenTransition
+
+@Stable
+private class WorkspaceRouteController(initialDest: MainWorkspaceDestination, initialRaw: String?) {
+    var activeTab by mutableStateOf(initialDest.tab)
+    var triggerSegment by mutableStateOf(initialDest.triggerSegment)
+    var toolsSegment by mutableStateOf(initialDest.toolsSegment)
+    var showAbout by mutableStateOf(initialDest.showAbout)
+    var searchOpen by mutableStateOf(false)
+    var searchQuery by mutableStateOf("")
+    var permissionsExpanded by mutableStateOf(initialDest.expandPermissions)
+    var showTutorial by mutableStateOf(initialDest.showTutorial)
+    var lastNonce by mutableLongStateOf(0L)
+    var forceExpandOcrToken by mutableLongStateOf(if (initialDest.toolsSegment == ToolsSegment.SCREEN) 1L else 0L)
+    var autoLaunchImportToken by mutableLongStateOf(if (initialRaw == "CONFIG_IMPORT_PAGE") 1L else 0L)
+    var pendingGroup by mutableStateOf("")
+    var pendingJumpNonce by mutableLongStateOf(0L)
+
+    fun applyRoute(screen: String, group: String = "", expandOcr: Boolean = false) {
+        val dest = resolveWorkspaceDestination(screen)
+        activeTab = dest.tab
+        triggerSegment = dest.triggerSegment
+        toolsSegment = dest.toolsSegment
+        showAbout = dest.showAbout
+        if (dest.expandPermissions) permissionsExpanded = true
+        if (dest.showTutorial) showTutorial = true
+        pendingGroup = if (group.isNotEmpty()) group else if (screen == "SCREEN_ASSISTANT") "OCR" else ""
+        pendingJumpNonce += 1L
+        if (expandOcr || screen == "SCREEN_ASSISTANT") forceExpandOcrToken += 1L
+        if (screen == "CONFIG_IMPORT_PAGE") autoLaunchImportToken += 1L
+    }
+
+    companion object {
+        val Saver = listSaver<WorkspaceRouteController, Any>(
+            save = { c ->
+                listOf(
+                    c.activeTab.name, c.triggerSegment.name, c.toolsSegment.name,
+                    c.showAbout, c.searchOpen, c.searchQuery, c.permissionsExpanded,
+                    c.showTutorial, c.lastNonce, c.forceExpandOcrToken, c.autoLaunchImportToken,
+                    c.pendingGroup, c.pendingJumpNonce
+                )
+            },
+            restore = { saved ->
+                val tab = MainWorkspaceTab.valueOf(saved[0] as String)
+                val ctrl = WorkspaceRouteController(MainWorkspaceDestination(tab), null)
+                ctrl.triggerSegment = TriggerSegment.valueOf(saved[1] as String)
+                ctrl.toolsSegment = ToolsSegment.valueOf(saved[2] as String)
+                ctrl.showAbout = saved[3] as Boolean
+                ctrl.searchOpen = saved[4] as Boolean
+                ctrl.searchQuery = saved[5] as String
+                ctrl.permissionsExpanded = saved[6] as Boolean
+                ctrl.showTutorial = saved[7] as Boolean
+                ctrl.lastNonce = saved[8] as Long
+                ctrl.forceExpandOcrToken = saved[9] as Long
+                ctrl.autoLaunchImportToken = saved[10] as Long
+                ctrl.pendingGroup = saved[11] as String
+                ctrl.pendingJumpNonce = saved[12] as Long
+                ctrl
+            }
+        )
+    }
+}
+
+@Composable
+internal fun MainWorkspaceShell(
+    repository: MinusOneRepository,
+    initialScreen: String? = null,
+    navigationRequest: SettingsNavigationRequest? = null,
+    onReturnToPanel: () -> Unit = {}
+) {
+    val state by repository.state.collectAsState()
+    if (state.editMode) {
+        EditDraftBlockingScreen(repository = repository, onReturnToPanel = onReturnToPanel)
+        return
+    }
+    MainWorkspaceContent(
+        state = state,
+        repository = repository,
+        initialScreen = initialScreen,
+        navigationRequest = navigationRequest
+    )
+}
+
+@Composable
+private fun MainWorkspaceContent(
+    state: GlobalMinusOneState,
+    repository: MinusOneRepository,
+    initialScreen: String?,
+    navigationRequest: SettingsNavigationRequest?
+) {
+    val initialRaw = navigationRequest?.screen ?: initialScreen
+    val controller = rememberSaveable(saver = WorkspaceRouteController.Saver) {
+        WorkspaceRouteController(resolveWorkspaceDestination(initialRaw ?: "MAIN"), initialRaw)
+    }
+
+    LaunchedEffect(navigationRequest) {
+        if (SettingsNavigationPolicy.shouldApply(navigationRequest, controller.lastNonce)) {
+            navigationRequest?.let { req ->
+                controller.lastNonce = req.nonce
+                controller.applyRoute(req.screen)
+            }
+        }
+    }
+    LaunchedEffect(initialScreen) {
+        if (navigationRequest == null && !initialScreen.isNullOrBlank()) controller.applyRoute(initialScreen)
+    }
+
+    BackHandler(enabled = controller.searchOpen || controller.showAbout || controller.activeTab != MainWorkspaceTab.OVERVIEW) {
+        when {
+            controller.searchOpen -> {
+                controller.searchOpen = false
+                controller.searchQuery = ""
+            }
+            controller.showAbout -> controller.showAbout = false
+            else -> controller.activeTab = MainWorkspaceTab.OVERVIEW
+        }
+    }
+
+    val permissions = rememberOverviewPermissions()
+    val serviceReady by repository.isOverlayServiceRunning.collectAsState()
+    val isServiceRunning = state.triggerConfig.serviceEnabled && permissions.canDrawOverlays && serviceReady
+
+    MainWorkspaceViewport(
+        state = state,
+        repository = repository,
+        controller = controller,
+        permissions = permissions,
+        isServiceRunning = isServiceRunning
+    )
+}
+
+@Composable
+private fun MainWorkspaceViewport(
+    state: GlobalMinusOneState,
+    repository: MinusOneRepository,
+    controller: WorkspaceRouteController,
+    permissions: OverviewPermissionStatus,
+    isServiceRunning: Boolean
+) {
+    when {
+        controller.showAbout -> Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding()) {
+            AboutSettingsScreen(repository = repository, onBack = { controller.showAbout = false })
+        }
+        controller.searchOpen -> WorkspaceSearchOverlay(
+            query = controller.searchQuery,
+            onQueryChange = { controller.searchQuery = it },
+            onClose = {
+                controller.searchOpen = false
+                controller.searchQuery = ""
+            },
+            onSelectEntry = { entry ->
+                controller.searchOpen = false
+                controller.searchQuery = ""
+                controller.applyRoute(entry.targetScreen, entry.targetGroup, entry.expandOcrSection)
+            }
+        )
+        else -> MainWorkspaceScaffold(
+            state = state,
+            repository = repository,
+            controller = controller,
+            permissions = permissions,
+            isServiceRunning = isServiceRunning
+        )
+    }
+}
+
+@Composable
+private fun MainWorkspaceScaffold(
+    state: GlobalMinusOneState,
+    repository: MinusOneRepository,
+    controller: WorkspaceRouteController,
+    permissions: OverviewPermissionStatus,
+    isServiceRunning: Boolean
+) {
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding()) {
+        WorkspaceTopHeader(activeTab = controller.activeTab, onOpenSearch = { controller.searchOpen = true })
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            SettingsScreenTransition(
+                targetScreen = controller.activeTab.name,
+                animMs = state.themeConfig.resolvedModalMenuMs()
+            ) { name ->
+                WorkspaceActiveTabBody(
+                    tab = MainWorkspaceTab.valueOf(name),
+                    state = state,
+                    repository = repository,
+                    controller = controller,
+                    permissions = permissions,
+                    isServiceRunning = isServiceRunning
+                )
+            }
+        }
+        WorkspaceBottomNavBar(activeTab = controller.activeTab, onSelectTab = { controller.activeTab = it })
+    }
+    if (controller.showTutorial) TutorialDialog(onDismiss = { controller.showTutorial = false })
+}
+
+@Suppress("LongParameterList")
+@Composable
+private fun WorkspaceActiveTabBody(
+    tab: MainWorkspaceTab,
+    state: GlobalMinusOneState,
+    repository: MinusOneRepository,
+    controller: WorkspaceRouteController,
+    permissions: OverviewPermissionStatus,
+    isServiceRunning: Boolean
+) {
+    when (tab) {
+        MainWorkspaceTab.OVERVIEW -> MainOverviewTab(
+            state = state,
+            repository = repository,
+            isServiceRunning = isServiceRunning,
+            permissions = permissions,
+            permissionsExpanded = controller.permissionsExpanded,
+            onTogglePermissions = { controller.permissionsExpanded = !controller.permissionsExpanded },
+            onCollapsePermissions = { controller.permissionsExpanded = false },
+            onOpenTab = { controller.activeTab = it },
+            onOpenBackupTools = {
+                controller.activeTab = MainWorkspaceTab.TOOLS
+                controller.toolsSegment = ToolsSegment.BACKUP
+            },
+            onOpenTutorial = { controller.showTutorial = true },
+            onOpenAbout = { controller.showAbout = true }
+        )
+        MainWorkspaceTab.TRIGGER -> WorkspaceTriggerTab(
+            repository = repository,
+            segment = controller.triggerSegment,
+            pendingGroup = controller.pendingGroup,
+            pendingJumpNonce = controller.pendingJumpNonce,
+            onSelectSegment = { controller.triggerSegment = it }
+        )
+        MainWorkspaceTab.APPEARANCE -> WorkspaceAppearanceTab(
+            repository = repository,
+            initialGroup = controller.pendingGroup,
+            jumpNonce = controller.pendingJumpNonce
+        )
+        MainWorkspaceTab.TOOLS -> WorkspaceToolsTab(
+            repository = repository,
+            segment = controller.toolsSegment,
+            onSelectSegment = { controller.toolsSegment = it },
+            pendingGroup = controller.pendingGroup,
+            pendingJumpNonce = controller.pendingJumpNonce,
+            forceExpandOcrToken = controller.forceExpandOcrToken,
+            autoLaunchImportToken = controller.autoLaunchImportToken,
+            onBackRoot = { controller.activeTab = MainWorkspaceTab.OVERVIEW }
+        )
+    }
+}
+
+@Composable
+private fun WorkspaceTriggerTab(
+    repository: MinusOneRepository,
+    segment: TriggerSegment,
+    pendingGroup: String,
+    pendingJumpNonce: Long,
+    onSelectSegment: (TriggerSegment) -> Unit
+) {
+    val latestSelectSegment by androidx.compose.runtime.rememberUpdatedState(onSelectSegment)
+    LaunchedEffect(pendingGroup, pendingJumpNonce) {
+        if (pendingGroup == "悬浮球") latestSelectSegment(TriggerSegment.BALL)
+    }
+    Column(Modifier.fillMaxSize()) {
+        WorkspaceSegmentedBar(TriggerSegment.entries, segment, { it.label }, onSelectSegment)
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            when (segment) {
+                TriggerSegment.GESTURE -> WorkspaceGestureSection(
+                    repository = repository,
+                    initialGroup = pendingGroup,
+                    jumpNonce = pendingJumpNonce,
+                    onNavigateToBall = { onSelectSegment(TriggerSegment.BALL) }
+                )
+                TriggerSegment.BALL -> WorkspaceBallSection(
+                    repository = repository,
+                    initialGroup = pendingGroup,
+                    jumpNonce = pendingJumpNonce
+                )
+                TriggerSegment.BEHAVIOR -> WorkspaceBehaviorSection(
+                    repository = repository,
+                    initialGroup = pendingGroup,
+                    jumpNonce = pendingJumpNonce
+                )
+            }
+        }
+    }
+}
+
+@Suppress("LongParameterList")
+@Composable
+private fun WorkspaceToolsTab(
+    repository: MinusOneRepository,
+    segment: ToolsSegment,
+    onSelectSegment: (ToolsSegment) -> Unit,
+    pendingGroup: String,
+    pendingJumpNonce: Long,
+    forceExpandOcrToken: Long,
+    autoLaunchImportToken: Long,
+    onBackRoot: () -> Unit
+) {
+    Column(Modifier.fillMaxSize()) {
+        WorkspaceSegmentedBar(ToolsSegment.entries, segment, { it.label }, onSelectSegment)
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            CompositionLocalProvider(LocalEmbeddedSettingsTab provides true) {
+                when (segment) {
+                    ToolsSegment.SCREEN -> ScreenAssistantSettingsScreen(
+                        repository = repository,
+                        forceExpandOcrToken = forceExpandOcrToken,
+                        initialExpandedGroup = pendingGroup,
+                        jumpNonce = pendingJumpNonce,
+                        onBack = onBackRoot
+                    )
+                    ToolsSegment.EXTEND -> WorkspaceExtendSection(
+                        repository = repository,
+                        initialGroup = pendingGroup,
+                        jumpNonce = pendingJumpNonce
+                    )
+                    ToolsSegment.BACKUP -> ConfigSettingsScreen(
+                        repository = repository,
+                        autoLaunchPageImportToken = autoLaunchImportToken,
+                        onBack = onBackRoot
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun <T> WorkspaceSegmentedBar(
+    options: List<T>,
+    selected: T,
+    labelOf: (T) -> String,
+    onSelect: (T) -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Row(Modifier.fillMaxWidth().padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            options.forEach { option ->
+                WorkspaceSegmentChip(
+                    label = labelOf(option),
+                    active = option == selected,
+                    onClick = { onSelect(option) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WorkspaceSegmentChip(
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val bg = if (active) MaterialTheme.colorScheme.surfaceContainerLowest else Color.Transparent
+    val fg = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+    val weight = if (active) FontWeight.SemiBold else FontWeight.Medium
+    Surface(
+        onClick = onClick,
+        modifier = modifier.heightIn(min = 36.dp),
+        shape = RoundedCornerShape(10.dp),
+        color = bg,
+        shadowElevation = if (active) 1.dp else 0.dp
+    ) {
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp)) {
+            Text(label, fontSize = 12.5.sp, fontWeight = weight, color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}

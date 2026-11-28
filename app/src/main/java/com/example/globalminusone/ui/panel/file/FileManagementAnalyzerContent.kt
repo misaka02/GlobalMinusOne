@@ -690,13 +690,6 @@ internal fun ColumnScope.FileManagementAnalyzerPane(
                                     OutlinedButton(onClick = { state.categoryMenu = true }, modifier = Modifier.height(34.dp)) {
                                         Text("类型：${category.label}", fontSize = 11.5.sp)
                                     }
-                                    DropdownMenu(state.categoryMenu, { state.categoryMenu = false }) {
-                                        com.example.globalminusone.ui.Android12WindowKeyGuard()
-
-                                        FileCategory.entries.forEach { type ->
-                                            DropdownMenuItem({ Text(type.label) }, { analyzer.updateCategory(type); state.categoryMenu = false })
-                                        }
-                                    }
                                 }
                                 FilledTonalButton(
                                     onClick = {

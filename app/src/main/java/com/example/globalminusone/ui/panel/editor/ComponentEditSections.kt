@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.*
 import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.data.policy.AppKeyboardLauncherSpec
+import com.example.globalminusone.data.policy.KeyboardCandidateOrderMode
 import com.example.globalminusone.data.AppLaunchMode
 import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.ComponentOrientation
@@ -365,6 +366,16 @@ internal fun ComponentEditContentSection(
                     selected = currentKbdSpec.layout == layoutMode,
                     onClick = { updateKbdSpec(currentKbdSpec.copy(layout = layoutMode)) },
                     label = { Text(layoutMode.label) }
+                )
+            }
+        }
+        Text("候选排序方向", color = palette.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            KeyboardCandidateOrderMode.entries.forEach { orderMode ->
+                FilterChip(
+                    selected = currentKbdSpec.candidateOrderMode == orderMode,
+                    onClick = { updateKbdSpec(currentKbdSpec.copy(candidateOrderMode = orderMode)) },
+                    label = { Text(orderMode.label) }
                 )
             }
         }

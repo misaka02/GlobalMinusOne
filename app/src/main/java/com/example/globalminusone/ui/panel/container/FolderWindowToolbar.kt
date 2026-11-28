@@ -27,13 +27,12 @@ import com.example.globalminusone.data.ContainerLayoutType
 import com.example.globalminusone.data.policy.containerIconSizeDp
 import com.example.globalminusone.data.policy.containerRowGapDp
 import com.example.globalminusone.ui.AppIcons as Icons
+import com.example.globalminusone.ui.panel.cards.AppContextActionSheetHost
+import com.example.globalminusone.ui.panel.cards.AppContextSheetAction
+import com.example.globalminusone.ui.panel.cards.AppContextSheetModel
 import com.example.globalminusone.ui.panel.editor.ContainerPopupAnimationSyncRow
 import com.example.globalminusone.ui.panel.editor.GridDimensionControls
-import com.example.globalminusone.ui.panel.LocalPanelMenuPalette
 import com.example.globalminusone.ui.panel.LocalPanelPalette
-import com.example.globalminusone.ui.panel.PanelDropdownMenu
-import com.example.globalminusone.ui.panel.PanelMenuItem
-import com.example.globalminusone.ui.panel.PanelMenuSectionTitle
 import com.example.globalminusone.ui.panel.gesture.shouldEnableChildHorizontalScroll
 
 internal data class FolderToolbarDensity(
@@ -81,7 +80,6 @@ internal fun FolderWindowToolbar(
     onClose: () -> Unit
 ) {
     val palette = LocalPanelPalette.current
-    val menuPalette = LocalPanelMenuPalette.current
     val totalCount = item.containerComponents.size + item.containerActions.size
     val groupBg = if (palette.isDark) Color(0xFF282E38) else Color(0xFFF3F5F8)
     val groupBorder = if (palette.isDark) Color(0xFF39414F) else Color(0xFFE3E7EE)
@@ -189,67 +187,24 @@ internal fun FolderWindowToolbar(
                             )
                         }
                     }
-                    fun runAction(action: () -> Unit) {
-                        onMenu(false)
-                        action()
-                    }
-                    PanelDropdownMenu(
-                        expanded = menuExpanded,
-                        onDismissRequest = { onMenu(false) }
-                    ) {
-                        com.example.globalminusone.ui.Android12WindowKeyGuard()
-                        val mPalette = checkNotNull(LocalPanelMenuPalette.current)
-                        PanelMenuItem(
-                            text = {
-                                Text(
-                                    if (editing) "完成内部编辑" else "编辑内部布局",
-                                    fontSize = 13.sp,
-                                    fontWeight = if (editing) FontWeight.SemiBold else FontWeight.Medium,
-                                    color = if (editing) mPalette.accent else mPalette.text
-                                )
-                            },
-                            onClick = { runAction(onEdit) }
-                        )
-                        PanelMenuItem(
-                            text = { Text("文件夹属性", fontSize = 13.sp) },
-                            onClick = { runAction { onOpenSection("") } }
-                        )
-                        HorizontalDivider()
-                        PanelMenuSectionTitle("内容与布局")
-                        if (onAdd != null) {
-                            PanelMenuItem(
-                                text = { Text("添加项目", fontSize = 13.sp) },
-                                onClick = { runAction { onAdd.invoke() } }
-                            )
-                        }
-                        PanelMenuItem(
-                            text = {
-                                Text(
-                                    if (item.containerLayout == ContainerLayoutType.GRID) {
-                                        "排列与间距（网格 · ${item.containerColumns}列）"
-                                    } else {
-                                        "排列与间距（自由摆放）"
-                                    },
-                                    fontSize = 13.sp
-                                )
-                            },
-                            onClick = { runAction { onOpenSection("内部排列") } }
-                        )
-                        PanelMenuItem(
-                            text = { Text("图标与文字留白", fontSize = 13.sp) },
-                            onClick = { runAction { onOpenSection("图标与文字留白") } }
-                        )
-                        HorizontalDivider()
-                        PanelMenuSectionTitle("窗口与关闭")
-                        PanelMenuItem(
-                            text = { Text("窗口大小", fontSize = 13.sp) },
-                            onClick = { runAction { onOpenSection("文件夹窗口") } }
-                        )
-                        PanelMenuItem(
-                            text = { Text("关闭文件夹", fontSize = 13.sp) },
-                            onClick = { runAction(onClose) }
-                        )
-                    }
+                    AppContextActionSheetHost(
+                        visible = menuExpanded,
+                        model = buildFolderToolbarSheetModel(
+                            item = item,
+                            editing = editing,
+                            hasAdd = onAdd != null,
+                            onDismiss = { onMenu(false) },
+                            onEdit = onEdit,
+                            onAction = { key ->
+                                when (key) {
+                                    "add" -> onAdd?.invoke()
+                                    "close" -> onClose()
+                                    else -> onOpenSection(key)
+                                }
+                            }
+                        ),
+                        onDismiss = { onMenu(false) }
+                    )
                 }
             }
             Surface(
@@ -269,7 +224,7 @@ internal fun FolderWindowToolbar(
         }
 
         if (editing && !locked && selectedChild != null) {
-            val dangerColor = menuPalette?.danger ?: Color(0xFFD93025)
+            val dangerColor = if (palette.isDark) Color(0xFFF87171) else Color(0xFFD93025)
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(10.dp),
@@ -409,4 +364,36 @@ private fun FolderQuickTag(
             softWrap = false
         )
     }
+}
+
+private fun buildFolderToolbarSheetModel(
+    item: ComponentItem,
+    editing: Boolean,
+    hasAdd: Boolean,
+    onDismiss: () -> Unit,
+    onEdit: () -> Unit,
+    onAction: (String) -> Unit
+): AppContextSheetModel {
+    val layoutLabel = if (item.containerLayout == ContainerLayoutType.GRID) {
+        "排列与间距（网格 · ${item.containerColumns}列）"
+    } else {
+        "排列与间距（自由摆放）"
+    }
+    val secondary = buildList {
+        add(AppContextSheetAction(if (editing) "完成内部编辑" else "编辑内部布局", Icons.Rounded.Edit) { onDismiss(); onEdit() })
+        add(AppContextSheetAction("文件夹属性", Icons.Rounded.Tune) { onDismiss(); onAction("") })
+        if (hasAdd) add(AppContextSheetAction("添加项目", Icons.Rounded.Add) { onDismiss(); onAction("add") })
+        add(AppContextSheetAction(layoutLabel, Icons.Rounded.GridView) { onDismiss(); onAction("内部排列") })
+        add(AppContextSheetAction("图标与文字留白", Icons.Rounded.TextFields) { onDismiss(); onAction("图标与文字留白") })
+        add(AppContextSheetAction("窗口大小", Icons.Rounded.OpenInNew) { onDismiss(); onAction("文件夹窗口") })
+    }
+    return AppContextSheetModel(
+        title = item.title.ifBlank { "文件夹" },
+        subtitle = if (item.containerLayout == ContainerLayoutType.GRID) "网格 · ${item.containerColumns}列" else "自由摆放",
+        primaryTiles = emptyList(),
+        secondaryActions = secondary,
+        destructiveActions = listOf(
+            AppContextSheetAction("关闭文件夹", Icons.Rounded.Close, destructive = false) { onDismiss(); onAction("close") }
+        )
+    )
 }

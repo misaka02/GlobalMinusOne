@@ -3,79 +3,63 @@ package com.example.globalminusone.ui.panel.cards
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.runtime.produceState
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import com.example.globalminusone.ui.AppIcons as Icons
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.globalminusone.data.ComponentItem
-import com.example.globalminusone.data.policy.DefaultPresets
-import com.example.globalminusone.data.GlobalMinusOneState
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.service.WidgetHostManager
-import com.example.globalminusone.system.AppAndIntentLauncher
+import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.panel.LocalPanelPalette
-import com.example.globalminusone.ui.panel.PanelDropdownMenu
-import com.example.globalminusone.ui.panel.PanelMenuItem
-
-@Composable
-fun AppWidgetComponent(
-    item: ComponentItem,
-    widgetHostManager: WidgetHostManager
-) {
-    AppWidgetCardContent(item, rememberWidgetCardViewFactory(widgetHostManager))
-}
 
 @Composable
 internal fun AppWidgetCardContent(
     item: ComponentItem,
     factory: WidgetCardViewFactory,
+    widgetSafeMode: Boolean = false,
     onLongPressEdit: (() -> Unit)? = null
 ) {
     val cardColors = LocalCardColors.current
+    if (widgetSafeMode) {
+        Box(modifier = Modifier.fillMaxSize().padding(6.dp), contentAlignment = Alignment.Center) {
+            Text(
+                text = "安全模式已暂停渲染",
+                color = cardColors.textSecondary,
+                fontSize = 11.sp,
+                textAlign = TextAlign.Center
+            )
+        }
+        return
+    }
     val context = LocalContext.current
     val isEditMode = LocalIsEditMode.current
     val currentOnLongPressEdit by rememberUpdatedState(onLongPressEdit)
@@ -274,121 +258,3 @@ internal fun SingleImageCardContent(
         }
     }
 }
-
-@Composable
-fun WebsiteLinkComponent(
-    item: ComponentItem,
-    state: GlobalMinusOneState,
-    repository: MinusOneRepository,
-    onRequestClose: () -> Unit
-) {
-    WebsiteLinkCardContent(state.appearanceConfig, { repository.updateAppearanceConfig(it) }, onRequestClose)
-}
-
-@Composable
-internal fun WebsiteLinkCardContent(
-    appearance: com.example.globalminusone.data.AppearanceConfig,
-    onAppearanceChange: ((com.example.globalminusone.data.AppearanceConfig) -> com.example.globalminusone.data.AppearanceConfig) -> Unit,
-    onRequestClose: () -> Unit
-) {
-    val context = LocalContext.current
-    val cardColors = LocalCardColors.current
-    val isEditMode = LocalIsEditMode.current
-    var searchInput by remember { mutableStateOf("") }
-    var isEngineMenuOpen by remember { mutableStateOf(false) }
-
-    val onSearch = {
-        val query = searchInput.trim()
-        if (query.isNotEmpty()) {
-            AppAndIntentLauncher.launchSearch(context, appearance.searchEngineUrl, query)
-            onRequestClose()
-        }
-    }
-
-    Row(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        // 引擎切换
-        Box {
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .clickable(enabled = !isEditMode) { isEngineMenuOpen = true }
-                    .padding(horizontal = 4.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = appearance.searchEngineName,
-                    color = cardColors.accent,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Icon(
-                    imageVector = Icons.Rounded.ArrowDropDown,
-                    contentDescription = null,
-                    tint = cardColors.accent,
-                    modifier = Modifier.size(14.dp)
-                )
-            }
-
-            PanelDropdownMenu(
-                expanded = isEngineMenuOpen,
-                onDismissRequest = { isEngineMenuOpen = false }
-            ) {
-                com.example.globalminusone.ui.Android12WindowKeyGuard()
-
-                DefaultPresets.searchEngines.forEach { (engineName, engineUrl) ->
-                    PanelMenuItem(
-                        text = { Text(text = engineName, fontSize = 12.sp) },
-                        onClick = {
-                            isEngineMenuOpen = false
-                            onAppearanceChange {
-                                it.copy(searchEngineName = engineName, searchEngineUrl = engineUrl)
-                            }
-                        }
-                    )
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.width(4.dp))
-
-        BasicTextField(
-            value = searchInput,
-            onValueChange = { searchInput = it },
-            enabled = !isEditMode,
-            modifier = Modifier.weight(1f),
-            singleLine = true,
-            textStyle = TextStyle(color = cardColors.textPrimary, fontSize = 12.sp),
-            cursorBrush = SolidColor(cardColors.accent),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { onSearch() }),
-            decorationBox = { inner ->
-                if (searchInput.isEmpty()) {
-                    Text(text = "搜索关键词或网址...", color = cardColors.textPlaceholder, fontSize = 11.sp)
-                }
-                inner()
-            }
-        )
-
-        IconButton(
-            onClick = onSearch,
-            enabled = !isEditMode,
-            modifier = Modifier.size(28.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Search,
-                contentDescription = "搜索",
-                tint = cardColors.accent,
-                modifier = Modifier.size(16.dp)
-            )
-        }
-    }
-}
-
-// -----------------------------------------------------------------------------------------
-// 兼容旧版的通用卡片与老接口
-// -----------------------------------------------------------------------------------------

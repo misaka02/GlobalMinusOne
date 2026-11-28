@@ -19,7 +19,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.globalminusone.ui.AppIcons as Icons
 
-/** Unified overlay modal, sheet, and floating chrome surface tokens for panel editors and menus. */
+/** Unified overlay modal, sheet, and floating chrome surface tokens (UI 3.0 Swiss Graphite & Porcelain). */
 @Immutable
 internal data class PanelOverlayTokens(
     val sheetBg: Color,
@@ -38,40 +38,40 @@ internal data class PanelOverlayTokens(
 )
 
 internal object PanelOverlayRadii {
-    val Sheet = 22.dp
-    val Card = 16.dp
+    val Sheet = 24.dp
+    val Card = 18.dp
     val Control = 12.dp
     val Chip = 10.dp
 }
 
 private val DarkOverlayTokens = PanelOverlayTokens(
-    sheetBg = Color(0xFF171B22),
-    elevatedSurface = Color(0xFF1F242E),
-    cardBg = Color(0xFF252B36),
-    chipBg = Color(0xFF2B3240),
-    inputBg = Color(0xFF2B3240),
-    border = Color(0xFF323A47),
-    divider = Color(0xFF323A47),
-    textPrimary = Color(0xFFF3F6FA),
-    textSecondary = Color(0xFF9EA8B8),
+    sheetBg = Color(0xFF12161C),
+    elevatedSurface = Color(0xFF181E27),
+    cardBg = Color(0xFF1F2631),
+    chipBg = Color(0xFF262F3C),
+    inputBg = Color(0xFF262F3C),
+    border = Color(0xFF2E3847),
+    divider = Color(0xFF2E3847),
+    textPrimary = Color(0xFFF2F4F7),
+    textSecondary = Color(0xFF98A2B0),
     textDisabled = Color(0xFF566070),
-    handle = Color(0xFF434C5C),
+    handle = Color(0xFF3E4857),
     danger = Color(0xFFF87171),
     isDark = true
 )
 
 private val LightOverlayTokens = PanelOverlayTokens(
     sheetBg = Color(0xFFFFFFFF),
-    elevatedSurface = Color(0xFFF5F7FB),
+    elevatedSurface = Color(0xFFF6F7F5),
     cardBg = Color(0xFFFFFFFF),
-    chipBg = Color(0xFFEEF2F7),
-    inputBg = Color(0xFFEEF2F7),
-    border = Color(0xFFE2E8F0),
-    divider = Color(0xFFE2E8F0),
-    textPrimary = Color(0xFF0F172A),
-    textSecondary = Color(0xFF526075),
-    textDisabled = Color(0xFFAEB8C6),
-    handle = Color(0xFFD2DAE6),
+    chipBg = Color(0xFFECEEE9),
+    inputBg = Color(0xFFECEEE9),
+    border = Color(0xFFE1E4DC),
+    divider = Color(0xFFE1E4DC),
+    textPrimary = Color(0xFF141619),
+    textSecondary = Color(0xFF5A626D),
+    textDisabled = Color(0xFFADB5C0),
+    handle = Color(0xFFD5D9D0),
     danger = Color(0xFFDC2626),
     isDark = false
 )

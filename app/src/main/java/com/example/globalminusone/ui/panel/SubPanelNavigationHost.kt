@@ -138,13 +138,14 @@ internal class SubPanelNavigationController(
         transitionDirection = SubPanelTransitionDirection.NONE
         transitionAnchorBounds = null
         suppressPageAnimUntilMs = 0L
+        reconcileActiveScope(applyLocked = true)
     }
 
     fun applyOpenPagePolicyIfLocked() = reconcileActiveScope(applyLocked = true)
 
     fun reconcileActiveScope(applyLocked: Boolean = true) {
         val latest = repository.state.value
-        val target = if (applyLocked) resolvePanelOpenTarget(latest) else null
+        val target = if (applyLocked) resolvePanelOpenTarget(latest, repository.currentForegroundPackage.value) else null
         if (target != null) {
             if (target.subPanelStack != stack) {
                 stack = target.subPanelStack

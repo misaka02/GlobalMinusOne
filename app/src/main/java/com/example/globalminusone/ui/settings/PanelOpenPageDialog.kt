@@ -86,77 +86,36 @@ private fun PanelOpenPageDialog(
         choices.firstOrNull { it.pageId == lockedId }?.pageId ?: fallbackRootId
     } else ""
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("唤出时默认页面", fontWeight = FontWeight.Bold) },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 380.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                OpenPageRadioRow(
-                    title = PanelOpenPageMode.LAST_VISITED.label,
-                    subtitle = "保留退出前的页面或子面板位置",
-                    selected = mode == PanelOpenPageMode.LAST_VISITED,
-                    onClick = onChooseLastPage
-                )
-                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                choices.forEach { choice ->
-                    OpenPageChoiceItem(
-                        choice = choice,
-                        selected = mode == PanelOpenPageMode.LOCKED_PAGE && activeLockedId == choice.pageId,
-                        onClick = { onSelectLockPage(choice.pageId) }
-                    )
-                }
-            }
-        },
+    WorkspaceDialogFrame(
+        title = "唤出时默认页面",
+        subtitle = "选择记住上次位置或锁定打开指定页/子面板",
+        onDismiss = onDismiss,
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
+            TextButton(onClick = onDismiss) { Text("关闭") }
         }
-    )
-}
-
-@Composable
-private fun OpenPageChoiceItem(
-    choice: PanelOpenPageChoice,
-    selected: Boolean,
-    onClick: () -> Unit
-) {
-    OpenPageRadioRow(
-        title = choice.label,
-        subtitle = choice.subtitle,
-        selected = selected,
-        onClick = onClick
-    )
-}
-
-@Composable
-private fun OpenPageRadioRow(
-    title: String,
-    subtitle: String,
-    selected: Boolean,
-    onClick: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick)
-            .padding(vertical = 7.dp, horizontal = 4.dp),
-        verticalAlignment = Alignment.CenterVertically
     ) {
-        RadioButton(
-            selected = selected,
-            onClick = null,
-            colors = RadioButtonDefaults.colors(selectedColor = MaterialTheme.colorScheme.primary)
-        )
-        Spacer(modifier = Modifier.width(8.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(text = title, fontSize = 14.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
-            Text(text = subtitle, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 380.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            WorkspaceDialogChoiceRow(
+                label = PanelOpenPageMode.LAST_VISITED.label,
+                subtitle = "保留退出前的页面或子面板位置",
+                selected = mode == PanelOpenPageMode.LAST_VISITED,
+                onClick = onChooseLastPage
+            )
+            HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+            choices.forEach { choice ->
+                WorkspaceDialogChoiceRow(
+                    label = choice.label,
+                    subtitle = choice.subtitle,
+                    selected = mode == PanelOpenPageMode.LOCKED_PAGE && activeLockedId == choice.pageId,
+                    onClick = { onSelectLockPage(choice.pageId) }
+                )
+            }
         }
     }
 }

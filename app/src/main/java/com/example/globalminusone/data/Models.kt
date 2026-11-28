@@ -260,6 +260,9 @@ data class ThemeConfig(
     val cardSpacingDp: Int = 8,
     val panelBgColorHex: Long = 0x00000000,
     val panelBgAlphaPercent: Int = 0,
+    val dockBgColorHex: Long? = null,
+    val dockBgAlphaPercent: Int = 94,
+    val dockCornerRadiusDp: Int = 18,
     val defaultCardBgColorHex: Long = 0xFFFFFFFF,
     val cardBgAlphaPercent: Int = 100,
     val defaultTextColorHex: Long = 0xFF1F2329,
@@ -322,7 +325,10 @@ data class ScenarioModeItem(
     val appLabel: String,
     val volumePercent: Int = -1,
     val brightnessPercent: Int = -1,
-    val enabled: Boolean = true
+    val enabled: Boolean = true,
+    val targetPageId: String = "",
+    val triggerProtection: com.example.globalminusone.data.policy.ScenarioTriggerProtection =
+        com.example.globalminusone.data.policy.ScenarioTriggerProtection.NORMAL
 )
 
 /**
@@ -424,7 +430,8 @@ data class AdvancedConfig(
     val scenarioModes: List<ScenarioModeItem> = emptyList(),
     val screenAssistantConfig: ScreenAssistantConfig = ScreenAssistantConfig(),
     val panelOpenPageMode: PanelOpenPageMode = PanelOpenPageMode.LAST_VISITED,
-    val lockedOpenPageId: String = ""
+    val lockedOpenPageId: String = "",
+    val widgetSafeMode: Boolean = false
 )
 
 /** 页面布局类型（0: 线性布局，1: 自由布局，2: 网格布局） */
@@ -539,7 +546,11 @@ enum class ComponentType(
     ACTION_REGION_SCREENSHOT(65, "区域截屏", ComponentCategory.SYSTEM_ACTION, 8, 6),
     ACTION_SCREEN_ASSISTANT(66, "全局识屏", ComponentCategory.SYSTEM_ACTION, 8, 6),
     ACTION_BREENO_TOUCH(67, "小布识屏", ComponentCategory.SYSTEM_ACTION, 8, 6),
-    SUB_PANEL_ENTRY(69, "子面板", ComponentCategory.CONTAINER, 8, 8);
+    SUB_PANEL_ENTRY(69, "子面板", ComponentCategory.CONTAINER, 8, 8),
+    CALCULATOR_CARD(70, "计算器", ComponentCategory.NOTE, 32, 16),
+    COUNTDOWN_CARD(71, "倒计时", ComponentCategory.NOTE, 32, 11),
+    QR_CODE_CARD(72, "二维码", ComponentCategory.NOTE, 32, 16),
+    TRANSFER_STASH_CARD(73, "临时中转站", ComponentCategory.FILES, 32, 14);
 
     companion object {
         fun fromCnum(cnum: Int): ComponentType? = values().firstOrNull { it.cnum == cnum }
@@ -681,9 +692,7 @@ data class PageConfig(
     val subPanelId: String = ""
 )
 
-/**
- * 配置文件方案元数据
- */
+/** 配置文件方案元数据 */
 @Immutable
 @Serializable
 data class ConfigProfile(
@@ -695,9 +704,7 @@ data class ConfigProfile(
     val stateJson: String = ""
 )
 
-/**
- * 待办事项
- */
+/** 待办事项 */
 @Immutable
 @Serializable
 data class TodoItem(
@@ -707,9 +714,7 @@ data class TodoItem(
     val createdAt: Long = System.currentTimeMillis()
 )
 
-/**
- * 剪贴板记录
- */
+/** 剪贴板记录 */
 @Immutable
 @Serializable
 data class ClipboardRecord(
@@ -719,9 +724,7 @@ data class ClipboardRecord(
     val timestamp: Long = System.currentTimeMillis()
 )
 
-/**
- * 组件方向样式：自动随宽高适配，或固定横排 / 竖排
- */
+/** 组件方向样式：自动随宽高适配，或固定横排 / 竖排 */
 @Serializable
 enum class ComponentOrientation(val label: String) {
     AUTO("自动"),

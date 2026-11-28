@@ -1,0 +1,211 @@
+package com.example.globalminusone.ui.panel.editor
+
+import android.content.Context
+import android.widget.Toast
+import com.example.globalminusone.ActionPickerKind
+import com.example.globalminusone.PhotoCubePickerActivity
+import com.example.globalminusone.data.ComponentItem
+import com.example.globalminusone.data.ComponentType
+import com.example.globalminusone.data.ContainerLayoutType
+import com.example.globalminusone.data.policy.AppDrawerCardSpec
+import com.example.globalminusone.data.policy.AppKeyboardLauncherSpec
+import com.example.globalminusone.data.policy.GENERIC_CARD_POD_URI_PREFIX
+import com.example.globalminusone.data.policy.LauncherCardPresentationMode
+import com.example.globalminusone.system.file.PanelFileBrowser
+
+internal fun dispatchCatalogCategory(catId: Int, context: Context, host: AddCatalogHost) {
+    if (dispatchLaunchOrContainerCategory(catId, context, host)) return
+    if (dispatchDisplayOrCardCategory(catId, host)) return
+    dispatchControlOrSubPanelCategory(catId, context, host)
+}
+
+private fun dispatchLaunchOrContainerCategory(catId: Int, context: Context, host: AddCatalogHost): Boolean {
+    when (catId) {
+        1 -> host.onOpenSubPage("APP")
+        2 -> host.onSelectAction(ActionPickerKind.ACTIVITY)
+        3 -> host.onOpenSubPage("SHORTCUT")
+        4 -> host.onOpenSubPage("WEBSITE")
+        5 -> host.onSelectAction(ActionPickerKind.CONTACT)
+        6 -> host.onOpenSubPage("FILE")
+        7 -> host.onOpenSubPage("SHELL")
+        8 -> requestImageOrCube(context, host, launchCube = false)
+        15 -> requestImageOrCube(context, host, launchCube = true)
+        9 -> {
+            host.folderReturn?.clear()
+            host.targetPageId?.let(host.onRequestBindWidget)
+            host.onDismiss()
+        }
+        24 -> host.onAddAndDismiss(
+            ComponentItem(
+                type = ComponentType.CONTAINER_BOX, title = "网格容器", containerColumns = 4,
+                containerLayout = ContainerLayoutType.GRID, showTitle = true, w = 32, h = 12, autoHeight = true
+            ),
+            "已添加网格容器（默认4列）"
+        )
+        10 -> host.onAddAndDismiss(
+            ComponentItem(
+                type = ComponentType.CONTAINER_BOX, title = "自由容器", containerColumns = 4,
+                containerLayout = ContainerLayoutType.FREE, showTitle = true, w = 32, h = 12, autoHeight = true
+            ),
+            "已添加自由容器"
+        )
+        23 -> host.onAddAndDismiss(
+            ComponentItem(
+                type = ComponentType.FOLDER, title = "文件夹", containerColumns = 4,
+                containerLayout = ContainerLayoutType.GRID, showTitle = false, w = 8, h = 8, autoHeight = true
+            ),
+            "已添加文件夹"
+        )
+        else -> return false
+    }
+    return true
+}
+
+private fun dispatchDisplayOrCardCategory(catId: Int, host: AddCatalogHost): Boolean {
+    when (catId) {
+        11 -> host.onAddAndDismiss(
+            ComponentItem(type = ComponentType.OPERATION_BAR, title = "操作栏", showTitle = false, w = 32, h = 4),
+            "已添加操作栏"
+        )
+        12 -> host.onAddAndDismiss(
+            ComponentItem(
+                type = ComponentType.TEXT_LABEL, title = "文字", textContent = "自定义文字",
+                showTitle = true, w = 32, h = 5, autoHeight = true
+            ),
+            "已添加文字卡"
+        )
+        13 -> host.onAddAndDismiss(
+            ComponentItem(type = ComponentType.HITOKOTO_CARD, title = "一言", showTitle = true, w = 32, h = 7),
+            "已添加一言卡片"
+        )
+        14 -> host.onAddAndDismiss(
+            ComponentItem(
+                type = ComponentType.NOTE_CARD, title = "便签", textContent = "随手记便签",
+                showTitle = true, w = 32, h = 12
+            ),
+            "已添加便签卡片"
+        )
+        16 -> host.onAddAndDismiss(
+            ComponentItem(
+                type = ComponentType.APP_DRAWER_CARD, title = "应用抽屉", showTitle = false,
+                w = 8, h = 8, gridSpanX = 1, gridSpanY = 1,
+                intentUri = AppDrawerCardSpec(LauncherCardPresentationMode.POPUP_ICON).encodeToIntentUri()
+            ),
+            "已添加应用抽屉图标"
+        )
+        30 -> host.onAddAndDismiss(
+            ComponentItem(
+                type = ComponentType.APP_KEYBOARD_LAUNCHER, title = "键盘快启", showTitle = false,
+                w = 8, h = 8, gridSpanX = 1, gridSpanY = 1,
+                intentUri = AppKeyboardLauncherSpec(presentationMode = LauncherCardPresentationMode.POPUP_ICON).encodeToIntentUri()
+            ),
+            "已添加键盘快启图标"
+        )
+        else -> return false
+    }
+    return true
+}
+
+private fun dispatchControlOrSubPanelCategory(catId: Int, context: Context, host: AddCatalogHost) {
+    when (catId) {
+        17 -> host.onAddAndDismiss(
+            ComponentItem(type = ComponentType.STAT_BATTERY_BAR, title = "剩余电量", showTitle = true, w = 10, h = 6),
+            "已添加电量条"
+        )
+        18 -> host.onOpenSubPage("VOLUME_STYLE")
+        19 -> host.onOpenSubPage("BRIGHTNESS_STYLE")
+        20 -> host.onAddAndDismiss(
+            ComponentItem(type = ComponentType.RECENT_APPS_CARD, title = "最近运行", showTitle = true, w = 32, h = 8),
+            "已添加最近运行卡片"
+        )
+        21 -> host.onOpenSubPage("SWITCH")
+        22 -> host.onOpenSubPage("STAT")
+        25 -> host.onAddAndDismiss(
+            ComponentItem(
+                type = ComponentType.STAT_BATTERY_DETAIL, title = ComponentType.STAT_BATTERY_DETAIL.label,
+                w = ComponentType.STAT_BATTERY_DETAIL.defaultW, h = ComponentType.STAT_BATTERY_DETAIL.defaultH
+            ),
+            "已添加电量详情"
+        )
+        28 -> host.onOpenSubPage("SYSTEM_ACTION")
+        29 -> host.onAddAndDismiss(
+            ComponentItem(
+                type = ComponentType.CLIPBOARD_CARD, title = "剪贴板", showTitle = true,
+                w = ComponentType.CLIPBOARD_CARD.defaultW, h = ComponentType.CLIPBOARD_CARD.defaultH
+            ),
+            "已添加剪贴板卡片"
+        )
+        33 -> handleAddSubPanelEntry(context, host)
+        34 -> addToolPod(ComponentType.CALCULATOR_CARD, "轻量计算器", host)
+        35 -> addToolPod(ComponentType.COUNTDOWN_CARD, "悬浮倒计时", host)
+        36 -> addToolPod(ComponentType.QR_CODE_CARD, "剪贴板二维码", host)
+        37 -> addToolPod(ComponentType.TRANSFER_STASH_CARD, "临时中转站", host)
+    }
+}
+
+private fun addToolPod(type: ComponentType, title: String, host: AddCatalogHost) {
+    host.onAddAndDismiss(
+        ComponentItem(
+            type = type,
+            title = title,
+            showTitle = false,
+            w = 8,
+            h = 8,
+            gridSpanX = 1,
+            gridSpanY = 1,
+            intentUri = "${GENERIC_CARD_POD_URI_PREFIX}mode=POPUP_ICON"
+        ),
+        "已添加「$title」"
+    )
+}
+
+private fun handleAddSubPanelEntry(context: Context, host: AddCatalogHost) {
+    val cur = host.repository.state.value
+    if (cur.subPanels.isNotEmpty() || cur.subPanelLibrary.isNotEmpty()) {
+        host.onOpenSubPage("SUB_PANEL_ENTRY")
+        return
+    }
+    val createdSubPanel = host.repository.createSubPanel("子面板")
+    if (createdSubPanel == null) {
+        Toast.makeText(context, "编辑未解锁或已达子面板上限", Toast.LENGTH_SHORT).show()
+        return
+    }
+    val item = ComponentItem(
+        type = ComponentType.SUB_PANEL_ENTRY,
+        title = createdSubPanel.name,
+        subPanelId = createdSubPanel.id,
+        w = ComponentType.SUB_PANEL_ENTRY.defaultW,
+        h = ComponentType.SUB_PANEL_ENTRY.defaultH
+    )
+    if (!host.onAddAndDismiss(item, "已添加子面板「${createdSubPanel.name}」")) {
+        host.repository.deleteSubPanel(createdSubPanel.id)
+    }
+}
+
+private fun requestImageOrCube(context: Context, host: AddCatalogHost, launchCube: Boolean) {
+    val latest = host.repository.state.value
+    if (latest.advancedConfig.layoutLocked) {
+        Toast.makeText(context, "布局已锁定，请先解锁", Toast.LENGTH_SHORT).show()
+        return
+    }
+    val page = latest.pages.firstOrNull { it.id == host.targetPageId } ?: return
+    host.folderReturn?.clear()
+    host.onDismiss()
+    if (launchCube) {
+        PhotoCubePickerActivity.start(
+            context,
+            page.id,
+            containerId = host.targetContainerId,
+            beforeId = host.beforeComponentId,
+            targetGridCell = host.targetGridCell
+        )
+    } else {
+        PanelFileBrowser.requestImage(
+            context,
+            page.id,
+            targetContainerId = host.targetContainerId,
+            beforeId = host.beforeComponentId,
+            targetGridCell = host.targetGridCell
+        )
+    }
+}

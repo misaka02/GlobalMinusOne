@@ -54,8 +54,10 @@ import com.example.globalminusone.data.policy.AppKeyboardLauncherSpec
 import com.example.globalminusone.data.policy.AppQuickSearchMatcher
 import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.policy.IndexedSearchApp
+import com.example.globalminusone.data.policy.KeyboardCandidateOrderMode
 import com.example.globalminusone.data.policy.KeyboardCardLayout
 import com.example.globalminusone.data.policy.LauncherCardPresentationMode
+import com.example.globalminusone.data.policy.matchUnifiedExtras
 import com.example.globalminusone.data.TriggerSide
 import com.example.globalminusone.data.policy.isSingleIconLauncherItem
 import com.example.globalminusone.data.policy.parseFloatingPodStyle
@@ -74,6 +76,7 @@ import com.example.globalminusone.ui.panel.cards.LocalAppMenuEnvironment
 import com.example.globalminusone.ui.panel.cards.LocalCardColors
 import com.example.globalminusone.ui.panel.container.LocalContainerPopupId
 import com.example.globalminusone.ui.panel.layout.LocalPageViewportActive
+import com.example.globalminusone.ui.panel.LocalPanelActions
 import com.example.globalminusone.ui.panel.LocalPanelPalette
 import com.example.globalminusone.ui.panel.cards.rememberAppAppearanceOverrides
 
@@ -116,6 +119,7 @@ fun AppKeyboardLauncherCard(
     var podExpanded by remember(item.id) { mutableStateOf(false) }
     var showAllCandidates by remember(item.id, query) { mutableStateOf(false) }
     var activeLayout by rememberSaveable(item.id, spec.layout) { mutableStateOf(spec.layout) }
+    var activeOrderMode by rememberSaveable(item.id, spec.candidateOrderMode) { mutableStateOf(spec.candidateOrderMode) }
     var installedApps by remember(listGen) { mutableStateOf<List<InstalledAppInfo>>(emptyList()) }
     var cardBoundsInWindow by remember { mutableStateOf(IntRect.Zero) }
     val ownerToken = remember { Any() }
@@ -166,68 +170,69 @@ fun AppKeyboardLauncherCard(
     }
 
     val isT9 = activeLayout == KeyboardCardLayout.T9
-    val recencySnapshot = remember(KeyboardLauncherRecencyStore.snapshot().first, query) {
-        KeyboardLauncherRecencyStore.snapshot().second
+    val panelActions = LocalPanelActions.current
+    val unifiedIndex = rememberUnifiedSearchIndex()
+    val extraResults = remember(unifiedIndex, query, isT9) {
+        if (query.trim().isEmpty()) emptyList() else matchUnifiedExtras(unifiedIndex, query, t9Mode = isT9)
     }
-
+    var overlayDismissedForQuery by remember(item.id) { mutableStateOf(false) }
+    val recencySnapshot = remember(KeyboardLauncherRecencyStore.snapshot().first, query) { KeyboardLauncherRecencyStore.snapshot().second }
     val allMatchedCandidates = remember(indexedApps, query, isT9, recencySnapshot) {
-        AppQuickSearchMatcher.matchApps(
-            indexed = indexedApps,
-            rawQuery = query,
-            t9Mode = isT9,
-            recentPackages = recencySnapshot,
-            maxResults = Int.MAX_VALUE
-        )
+        AppQuickSearchMatcher.matchApps(indexedApps, query, t9Mode = isT9, recentPackages = recencySnapshot, maxResults = Int.MAX_VALUE)
     }
     val candidates = remember(allMatchedCandidates, query, showAllCandidates, spec.maxCandidates) {
-        if (query.isNotEmpty() || showAllCandidates) {
-            allMatchedCandidates
-        } else {
-            allMatchedCandidates.take(spec.maxCandidates)
-        }
+        if (query.isNotEmpty() || showAllCandidates) allMatchedCandidates else allMatchedCandidates.take(spec.maxCandidates)
     }
-
     val reachableKeys = remember(indexedApps, query, isT9) {
-        if (query.isEmpty()) null
-        else AppQuickSearchMatcher.nextReachableKeys(
-            indexed = indexedApps,
-            currentQuery = query,
-            candidateKeys = if (isT9) T9_SEARCH_CHARS else QWERTY_SEARCH_CHARS,
-            t9Mode = isT9
+        if (query.isEmpty()) null else AppQuickSearchMatcher.nextReachableKeys(
+            indexedApps, query, if (isT9) T9_SEARCH_CHARS else QWERTY_SEARCH_CHARS, isT9
         )
     }
-
+    fun resetOverlayAfterPick() {
+        overlayDismissedForQuery = true
+        if (spec.clearAfterLaunch) query = ""
+        candidatePopupExpanded = false; podExpanded = false; showAllCandidates = false
+        overlayHost?.unregister(ownerToken)
+    }
     fun launchCandidate(candidate: KeyboardCandidateEntry) {
         if (isEditMode) return
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         if (AppAndIntentLauncher.launchApp(context, candidate.packageName)) {
             KeyboardLauncherRecencyStore.recordLaunch(context, candidate.packageName)
-            if (spec.clearAfterLaunch) query = ""
-            candidatePopupExpanded = false
-            podExpanded = false
-            showAllCandidates = false
-            overlayHost?.unregister(ownerToken)
+            resetOverlayAfterPick()
             onRequestClose()
         }
     }
-
     fun backspace() {
         if (isEditMode || query.isEmpty()) return
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        query = query.dropLast(1)
+        overlayDismissedForQuery = false; query = query.dropLast(1)
     }
-
     fun clearQuery() {
         if (isEditMode) return
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        query = ""
-        candidatePopupExpanded = false
+        overlayDismissedForQuery = false; query = ""; candidatePopupExpanded = false
     }
 
     fun toggleLayout() {
         if (isEditMode) return
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        activeLayout = if (isT9) KeyboardCardLayout.QWERTY else KeyboardCardLayout.T9
+        val nextLayout = if (isT9) KeyboardCardLayout.QWERTY else KeyboardCardLayout.T9
+        activeLayout = nextLayout
+        environment?.actions?.updateKeyboardLauncherLayout(item.id, nextLayout)
+            ?: com.example.globalminusone.data.MinusOneRepository.getInstance(context).updateKeyboardLauncherLayout(item.id, nextLayout)
+    }
+
+    fun toggleOrderMode() {
+        if (isEditMode) return
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        val nextMode = if (activeOrderMode == KeyboardCandidateOrderMode.THUMB_FIRST) {
+            KeyboardCandidateOrderMode.READING_ORDER
+        } else KeyboardCandidateOrderMode.THUMB_FIRST
+        val saved = environment?.actions?.updateKeyboardLauncherOrderMode(item.id, nextMode)
+            ?: com.example.globalminusone.data.MinusOneRepository.getInstance(context)
+                .updateKeyboardLauncherOrderMode(item.id, nextMode)
+        if (saved) activeOrderMode = nextMode
     }
 
     DisposableEffect(overlayHost, ownerToken) {
@@ -269,23 +274,16 @@ fun AppKeyboardLauncherCard(
         fun appendKey(ch: Char) {
             if (isEditMode) return
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            candidatePopupExpanded = false
-            if (overlayHost != null && podDims.shouldUsePopOutPod && !podExpanded) {
-                podExpanded = true
-            }
+            overlayDismissedForQuery = false; candidatePopupExpanded = false
+            if (overlayHost != null && podDims.shouldUsePopOutPod && !podExpanded) podExpanded = true
             val nextQuery = (query + ch.lowercaseChar()).take(24)
             query = nextQuery
             if (spec.autoLaunchSingleMatch) {
                 val narrow = AppQuickSearchMatcher.matchApps(
-                    indexed = indexedApps,
-                    rawQuery = nextQuery,
-                    t9Mode = isT9,
-                    recentPackages = recencySnapshot,
-                    maxResults = 2
+                    indexedApps, nextQuery, t9Mode = isT9, recentPackages = recencySnapshot, maxResults = 2
                 )
-                if (narrow.size == 1) {
-                    launchCandidate(narrow.first())
-                }
+                val extra = matchUnifiedExtras(unifiedIndex, nextQuery, t9Mode = isT9, maxResults = 1)
+                if (narrow.size == 1 && extra.isEmpty()) launchCandidate(narrow.first())
             }
         }
 
@@ -298,17 +296,13 @@ fun AppKeyboardLauncherCard(
         val hasDetachedOutsideRoom = if (safeRangePx != null && cardBoundsInWindow != IntRect.Zero) {
             val gapPx = with(density) { 8.dp.roundToPx() }
             val minSidePx = with(density) { 124.dp.roundToPx() }
-            val spareTop = cardBoundsInWindow.top - safeRangePx.first - gapPx
-            val spareBottom = safeRangePx.second - cardBoundsInWindow.bottom - gapPx
-            maxOf(spareTop, spareBottom) >= minSidePx
-        } else {
-            true
-        }
+            maxOf(cardBoundsInWindow.top - safeRangePx.first - gapPx, safeRangePx.second - cardBoundsInWindow.bottom - gapPx) >= minSidePx
+        } else true
         val shouldShowFloatingOverlay = pageActive && !isEditMode && (
             podExpanded ||
                 (!singleIconMode && overlayHost != null && hasDetachedOutsideRoom &&
-                    (query.isNotEmpty() || candidatePopupExpanded))
-            )
+                    ((query.isNotEmpty() && !overlayDismissedForQuery) || candidatePopupExpanded))
+        )
         val podStyle = remember(item.intentUri) { parseFloatingPodStyle(item.intentUri) }
         val podVisuals = remember(podStyle, panelPalette, palette) {
             resolvePodVisuals(podStyle, panelPalette, palette, defaultCornerDp = 16)
@@ -342,21 +336,27 @@ fun AppKeyboardLauncherCard(
                     onToggleLayout = ::toggleLayout,
                     onLaunchApp = ::launchCandidate,
                     onDismissOverlay = {
-                        podExpanded = false
-                        candidatePopupExpanded = false
-                        showAllCandidates = false
+                        overlayDismissedForQuery = true; podExpanded = false
+                        candidatePopupExpanded = false; showAllCandidates = false
                         overlayHost.unregister(ownerToken)
                     },
                     totalMatchCount = allMatchedCandidates.size,
                     showAllCandidates = showAllCandidates,
-                    onToggleShowAll = { showAllCandidates = !showAllCandidates }
+                    onToggleShowAll = { showAllCandidates = !showAllCandidates },
+                    candidateOrderMode = activeOrderMode,
+                    onToggleCandidateOrderMode = ::toggleOrderMode,
+                    extraResults = extraResults,
+                    onSelectExtraResult = { res ->
+                        dispatchUnifiedSearchResult(context, res, panelActions.openBrowserUrl, panelActions.openFileShortcut)
+                        resetOverlayAfterPick()
+                    }
                 )
             )
         }
 
         LaunchedEffect(
-            overlayHost, shouldShowFloatingOverlay, activeSide, query, activeLayout, candidates,
-            allMatchedCandidates.size, showAllCandidates,
+            overlayHost, shouldShowFloatingOverlay, activeSide, query, activeLayout, activeOrderMode, candidates,
+            extraResults, allMatchedCandidates.size, showAllCandidates,
             reachableKeys, installedApps.isEmpty(), podExpanded, candidatePopupExpanded, isEditMode,
             pageActive, singleIconMode, spec.showAppLabels, spec.showNumberRow, podStyle, podVisuals,
             cardBoundsInWindow
@@ -619,15 +619,34 @@ fun AppKeyboardLauncherCard(
                 val effectiveKeypadMaxH = if (tightInline) availKbdDp else podDims.keypadHeightDp
                 if (showInlineStrip) {
                     val stripAlign = if (activeSide == TriggerSide.RIGHT) Alignment.BottomEnd else Alignment.BottomStart
-                    Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = stripAlign) {
-                        KeyboardCandidateStrip(
-                            context = context, candidates = candidates, query = query,
-                            showAppLabels = spec.showAppLabels, isLoadingApps = installedApps.isEmpty(),
-                            kbdColors = kbdColors, accentColor = palette.accent, activeSide = activeSide,
-                            enabled = !isEditMode,
-                            modifier = Modifier.widthIn(max = podDims.candidateMaxStripWidthDp.dp).fillMaxWidth().height(inlineBarH.dp),
-                            onLaunchApp = ::launchCandidate
-                        )
+                    val hAlign = if (activeSide == TriggerSide.RIGHT) Alignment.End else Alignment.Start
+                    Column(
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.Bottom),
+                        horizontalAlignment = hAlign
+                    ) {
+                        if (extraResults.isNotEmpty()) {
+                            UnifiedSearchResultsStrip(
+                                extraResults = extraResults,
+                                kbdColors = kbdColors,
+                                accentColor = palette.accent,
+                                onSelect = { res ->
+                                    dispatchUnifiedSearchResult(context, res, panelActions.openBrowserUrl, panelActions.openFileShortcut)
+                                    resetOverlayAfterPick()
+                                },
+                                modifier = Modifier.widthIn(max = podDims.candidateMaxStripWidthDp.dp)
+                            )
+                        }
+                        Box(Modifier.fillMaxWidth(), contentAlignment = stripAlign) {
+                            KeyboardCandidateStrip(
+                                context = context, candidates = candidates, query = query,
+                                showAppLabels = spec.showAppLabels, isLoadingApps = installedApps.isEmpty(),
+                                kbdColors = kbdColors, accentColor = palette.accent,
+                                activeSide = activeSide, orderMode = activeOrderMode, enabled = !isEditMode,
+                                modifier = Modifier.widthIn(max = podDims.candidateMaxStripWidthDp.dp).fillMaxWidth().height(inlineBarH.dp),
+                                onLaunchApp = ::launchCandidate
+                            )
+                        }
                     }
                 } else {
                     Spacer(modifier = Modifier.weight(1f))

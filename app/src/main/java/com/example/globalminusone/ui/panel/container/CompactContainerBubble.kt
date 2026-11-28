@@ -63,30 +63,6 @@ import com.example.globalminusone.ui.panel.editor.rememberCardPropertyEditors
 import com.example.globalminusone.ui.panel.gesture.rememberContainerScrollRoute
 import com.example.globalminusone.ui.panel.cards.rememberLegacyContainerActions
 
-/** An in-place collapsible container card with compact header controls and zero wasted footer space. */
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-fun CompactContainerBubble(
-    item: ComponentItem, state: GlobalMinusOneState, repository: MinusOneRepository?,
-    systemController: SystemController?, isEditMode: Boolean,
-    onRequestClose: () -> Unit, onOpenMainApp: () -> Unit, pageIndex: Int = 0,
-    nestedContent: (@Composable () -> Unit)? = null
-) {
-    CompactContainerContent(
-        item = item,
-        state = state.cardLayoutSnapshot(),
-        layoutActions = repository?.let { rememberCardLayoutActions(it) },
-        propertyEditors = repository?.let { rememberCardPropertyEditors(it, systemController) },
-        legacyActions = rememberLegacyContainerActions(repository, systemController),
-        eyeProtectionEnabled = state.advancedConfig.eyeProtectionEnabled,
-        isEditMode = isEditMode,
-        onRequestClose = onRequestClose,
-        onOpenMainApp = onOpenMainApp,
-        pageIndex = pageIndex,
-        nestedContent = nestedContent
-    )
-}
-
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun CompactContainerContent(

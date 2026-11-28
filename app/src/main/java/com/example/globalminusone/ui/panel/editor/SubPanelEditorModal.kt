@@ -1,9 +1,7 @@
 package com.example.globalminusone.ui.panel.editor
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -13,8 +11,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -22,11 +19,16 @@ import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.PageConfig
 import com.example.globalminusone.data.PageLayoutType
 import com.example.globalminusone.data.operations.SubPanelConfig
-import kotlin.math.roundToInt
 import com.example.globalminusone.ui.panel.LocalPanelPalette
 import com.example.globalminusone.ui.panel.PanelAlertDialog
+import com.example.globalminusone.ui.panel.PanelOverlayTokens
+import com.example.globalminusone.ui.panel.PanelPalette
+import com.example.globalminusone.ui.panel.panelOverlayTokens
+import com.example.globalminusone.ui.panel.shell.InspectorSheetConfig
+import com.example.globalminusone.ui.panel.shell.InspectorSheetContainer
+import kotlin.math.roundToInt
 
-/** Configures an isolated sub-panel: geometry/appearance inheritance or overrides, plus its pages. */
+/** Configures an isolated sub-panel inside a peekable UI 3.0 inspector sheet. */
 @Composable
 internal fun SubPanelEditorModal(
     subPanel: SubPanelConfig,
@@ -38,243 +40,280 @@ internal fun SubPanelEditorModal(
     onDismiss: () -> Unit
 ) {
     val palette = LocalPanelPalette.current
-    val surface = if (palette.isDark) Color(0xFF1E222B) else Color(0xFFFFFFFF)
+    val tokens = panelOverlayTokens(palette)
     var name by remember(subPanel.id) { mutableStateOf(subPanel.name) }
     var confirmDelete by remember(subPanel.id) { mutableStateOf(false) }
     var showSaveTemplateDialog by remember(subPanel.id) { mutableStateOf(false) }
     var templateNameDraft by remember(subPanel.id) { mutableStateOf(subPanel.name) }
     var showLibraryManager by remember(subPanel.id) { mutableStateOf(false) }
     val state by repository.state.collectAsState()
-    val context = androidx.compose.ui.platform.LocalContext.current
+    val context = LocalContext.current
 
     val handleDismiss: () -> Unit = {
-        val cleaned = name.trim()
-        if (cleaned.isEmpty()) {
+        if (name.trim().isEmpty()) {
             repository.updateSubPanel(subPanel.id) { cur -> cur.copy(name = "子面板") }
         }
         onDismiss()
     }
+    PropertyModalBack { handleDismiss() }
 
-    Box(
-        Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.36f))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = handleDismiss
-            )
-            .imePadding(),
-        contentAlignment = Alignment.Center
+    InspectorSheetContainer(
+        config = InspectorSheetConfig(
+            title = "子面板配置",
+            subtitle = "拖动滑条自动透视画布",
+            peekLabel = "正在预览子面板 · 点击恢复编辑",
+            allowAutoPeek = true
+        ),
+        accent = palette.accent,
+        tokens = tokens,
+        onDismiss = handleDismiss
     ) {
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth(0.9f)
-                .heightIn(max = 520.dp)
-                // Non-consuming hit-test barrier so inner controls work without falling through to scrim.
-                .pointerInput(Unit) {
-                    awaitPointerEventScope {
-                        while (true) {
-                            awaitPointerEvent(PointerEventPass.Final)
-                        }
-                    }
-                },
-            shape = RoundedCornerShape(18.dp),
-            color = surface,
-            border = BorderStroke(1.dp, palette.cardBorder),
-            shadowElevation = 10.dp
+        Column(
+            Modifier.weight(1f, fill = false).padding(top = 10.dp).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Column(
-                Modifier.padding(16.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("子面板配置", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
-                    TextButton(onClick = handleDismiss) { Text("关闭") }
-                }
-
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { nextName ->
-                        name = nextName
-                        val trimmed = nextName.trim()
-                        if (trimmed.isNotEmpty()) {
-                            repository.updateSubPanel(subPanel.id) { cur -> cur.copy(name = trimmed) }
-                        }
-                    },
-                    label = { Text("子面板名称") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("继承主面板尺寸与位置", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
-                        Text("关闭后可独立调节本子面板宽高和对齐位置", fontSize = 11.sp, color = palette.textSecondary)
-                    }
-                    Switch(
-                        checked = subPanel.inheritGeometry,
-                        onCheckedChange = { inherit ->
-                            repository.updateSubPanel(subPanel.id) { it.copy(inheritGeometry = inherit) }
-                        }
-                    )
-                }
-
-                if (!subPanel.inheritGeometry) {
-                    SubPanelPercentSlider("面板宽度 (%)", subPanel.panelWidthPercent, 10..100, palette.accent, palette.textPrimary) { v ->
-                        repository.updateSubPanel(subPanel.id) { it.copy(panelWidthPercent = v) }
-                    }
-                    SubPanelPercentSlider("面板高度 (%)", subPanel.panelHeightPercent, 15..100, palette.accent, palette.textPrimary) { v ->
-                        repository.updateSubPanel(subPanel.id) { it.copy(panelHeightPercent = v) }
-                    }
-                    SubPanelPercentSlider("垂直位置 (%)", subPanel.panelVerticalPositionPercent, 0..100, palette.accent, palette.textPrimary) { v ->
-                        repository.updateSubPanel(subPanel.id) { it.copy(panelVerticalPositionPercent = v) }
-                    }
-                    SubPanelPercentSlider("侧边偏移 (%)", subPanel.panelHorizontalOffsetPercent, 0..80, palette.accent, palette.textPrimary) { v ->
-                        repository.updateSubPanel(subPanel.id) { it.copy(panelHorizontalOffsetPercent = v) }
-                    }
-                }
-
-                HorizontalDivider()
-
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("继承主面板外观主题", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
-                        Text("关闭后可单独设定明暗模式、背景透明度与卡片圆角", fontSize = 11.sp, color = palette.textSecondary)
-                    }
-                    Switch(
-                        checked = subPanel.inheritAppearance,
-                        onCheckedChange = { inherit ->
-                            repository.updateSubPanel(subPanel.id) { it.copy(inheritAppearance = inherit) }
-                        }
-                    )
-                }
-
-                if (!subPanel.inheritAppearance) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("深色模式", fontSize = 12.sp, color = palette.textPrimary)
-                        Switch(
-                            checked = subPanel.isDarkMode,
-                            onCheckedChange = { dark ->
-                                repository.updateSubPanel(subPanel.id) { it.copy(isDarkMode = dark) }
-                            }
-                        )
-                    }
-                    SubPanelPercentSlider("背景透明度 (%)", subPanel.panelBgAlphaPercent, 0..100, palette.accent, palette.textPrimary) { v ->
-                        repository.updateSubPanel(subPanel.id) { it.copy(panelBgAlphaPercent = v) }
-                    }
-                    SubPanelPercentSlider("卡片圆角 (dp)", subPanel.cardCornerRadiusDp, 0..32, palette.accent, palette.textPrimary) { v ->
-                        repository.updateSubPanel(subPanel.id) { it.copy(cardCornerRadiusDp = v) }
-                    }
-                }
-
-                SubPanelAnimationSyncBlock(palette.themeConfig, repository, palette)
-
-                HorizontalDivider()
-
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("子面板分页（${ownedPages.size}）", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
-                    TextButton(onClick = {
-                        val addedIdx = repository.addPage(PageLayoutType.GRID, "${subPanel.name} ${ownedPages.size + 1}", subPanel.id)
-                        if (addedIdx >= 0) onSelectPage(addedIdx)
-                    }) { Text("＋新增页") }
-                }
-                ownedPages.forEach { (trueIdx, page) ->
-                    val active = trueIdx == currentTruePageIndex
-                    Surface(
-                        onClick = { onSelectPage(trueIdx) },
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (active) palette.accent.copy(alpha = 0.14f) else palette.cardBackground.copy(alpha = 0.7f),
-                        border = BorderStroke(0.8.dp, if (active) palette.accent else palette.cardBorder)
-                    ) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                "${page.name} (${page.layoutType.label} · ${page.components.size}项)",
-                                fontSize = 12.sp,
-                                color = if (active) palette.accent else palette.textPrimary,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
-                            )
-                            if (ownedPages.size > 1) {
-                                Text(
-                                    "删页",
-                                    fontSize = 11.sp,
-                                    color = Color(0xFFE53935),
-                                    modifier = Modifier.clickable { repository.deletePage(trueIdx) }.padding(horizontal = 6.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilledTonalButton(
-                        onClick = { templateNameDraft = name.trim().ifBlank { subPanel.name }; showSaveTemplateDialog = true },
-                        modifier = Modifier.weight(1f)
-                    ) { Text("存入子面板仓库", fontSize = 12.sp) }
-                    OutlinedButton(
-                        onClick = { showLibraryManager = true },
-                        modifier = Modifier.weight(1f)
-                    ) { Text("管理仓库 (${state.subPanelLibrary.size})", fontSize = 12.sp) }
-                }
-
-                OutlinedButton(
-                    onClick = { confirmDelete = true },
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFE53935))
-                ) { Text("删除此子面板及其所有分页") }
-            }
+            OutlinedTextField(
+                value = name,
+                onValueChange = { nextName ->
+                    name = nextName
+                    val trimmed = nextName.trim()
+                    if (trimmed.isNotEmpty()) repository.updateSubPanel(subPanel.id) { it.copy(name = trimmed) }
+                },
+                label = { Text("子面板名称") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            SubPanelGeometrySection(subPanel, repository, palette.accent, tokens)
+            SubPanelAppearanceSection(subPanel, repository, palette, tokens)
+            HorizontalDivider(color = tokens.divider, thickness = 0.6.dp)
+            SubPanelPagesSection(subPanel, ownedPages, currentTruePageIndex, repository, palette.accent, tokens, onSelectPage)
+            SubPanelTemplateActionsRow(state.subPanelLibrary.size, tokens, {
+                templateNameDraft = name.trim().ifBlank { subPanel.name }
+                showSaveTemplateDialog = true
+            }, { showLibraryManager = true }, { confirmDelete = true })
         }
     }
 
     if (showLibraryManager) {
         SubPanelLibraryModal(repository = repository, pickerMode = false, onDismiss = { showLibraryManager = false })
     }
-
     if (showSaveTemplateDialog) {
-        PanelAlertDialog(
-            onDismissRequest = { showSaveTemplateDialog = false },
-            title = { Text("存入子面板仓库") },
-            text = {
-                OutlinedTextField(
-                    value = templateNameDraft,
-                    onValueChange = { templateNameDraft = it },
-                    label = { Text("模板名称") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val saved = repository.saveSubPanelToLibrary(subPanel.id, templateNameDraft)
-                    showSaveTemplateDialog = false
-                    android.widget.Toast.makeText(
-                        context,
-                        if (saved != null) "已保存模板「${saved.name}」至子面板仓库" else "仓库已满或保存失败",
-                        android.widget.Toast.LENGTH_SHORT
-                    ).show()
-                }) { Text("保存") }
-            },
-            dismissButton = { TextButton(onClick = { showSaveTemplateDialog = false }) { Text("取消") } }
-        )
+        SubPanelSaveTemplateDialog(templateNameDraft, { templateNameDraft = it }, {
+            val saved = repository.saveSubPanelToLibrary(subPanel.id, templateNameDraft)
+            showSaveTemplateDialog = false
+            android.widget.Toast.makeText(
+                context,
+                if (saved != null) "已保存模板「${saved.name}」至子面板仓库" else "仓库已满或保存失败",
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+        }) { showSaveTemplateDialog = false }
     }
-
     if (confirmDelete) {
-        PanelAlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            title = { Text("删除子面板？") },
-            text = { Text("将删除「${subPanel.name}」的全部页面以及指向它的子面板入口卡片，主面板不受影响。") },
-            confirmButton = {
-                TextButton(onClick = { confirmDelete = false; onDeleteSubPanel() }) {
-                    Text("删除", color = Color(0xFFE53935))
-                }
-            },
-            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("取消") } }
-        )
+        SubPanelDeleteConfirmDialog(subPanel.name, { confirmDelete = false; onDeleteSubPanel() }) { confirmDelete = false }
     }
+}
+
+@Composable
+private fun SubPanelGeometrySection(
+    subPanel: SubPanelConfig,
+    repository: MinusOneRepository,
+    accent: Color,
+    tokens: PanelOverlayTokens
+) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("继承主面板尺寸与位置", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = tokens.textPrimary)
+            Text("关闭后可独立调节本子面板宽高和对齐位置", fontSize = 11.sp, color = tokens.textSecondary)
+        }
+        Switch(checked = subPanel.inheritGeometry, onCheckedChange = { inherit ->
+            repository.updateSubPanel(subPanel.id) { it.copy(inheritGeometry = inherit) }
+        })
+    }
+    if (!subPanel.inheritGeometry) {
+        SubPanelPercentSlider("面板宽度 (%)", subPanel.panelWidthPercent, 10..100, accent, tokens.textPrimary) { v ->
+            repository.updateSubPanel(subPanel.id) { it.copy(panelWidthPercent = v) }
+        }
+        SubPanelPercentSlider("面板高度 (%)", subPanel.panelHeightPercent, 15..100, accent, tokens.textPrimary) { v ->
+            repository.updateSubPanel(subPanel.id) { it.copy(panelHeightPercent = v) }
+        }
+        SubPanelPercentSlider("垂直位置 (%)", subPanel.panelVerticalPositionPercent, 0..100, accent, tokens.textPrimary) { v ->
+            repository.updateSubPanel(subPanel.id) { it.copy(panelVerticalPositionPercent = v) }
+        }
+        SubPanelPercentSlider("侧边偏移 (%)", subPanel.panelHorizontalOffsetPercent, 0..80, accent, tokens.textPrimary) { v ->
+            repository.updateSubPanel(subPanel.id) { it.copy(panelHorizontalOffsetPercent = v) }
+        }
+    }
+}
+
+@Composable
+private fun SubPanelAppearanceSection(
+    subPanel: SubPanelConfig,
+    repository: MinusOneRepository,
+    palette: PanelPalette,
+    tokens: PanelOverlayTokens
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("继承主面板外观主题", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = tokens.textPrimary)
+                Text("关闭后可单独设定明暗模式、背景透明度与卡片圆角", fontSize = 11.sp, color = tokens.textSecondary)
+            }
+            Switch(checked = subPanel.inheritAppearance, onCheckedChange = { inherit ->
+                repository.updateSubPanel(subPanel.id) { it.copy(inheritAppearance = inherit) }
+            })
+        }
+        if (!subPanel.inheritAppearance) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("深色模式", fontSize = 12.sp, color = tokens.textPrimary)
+                Switch(checked = subPanel.isDarkMode, onCheckedChange = { dark ->
+                    repository.updateSubPanel(subPanel.id) { it.copy(isDarkMode = dark) }
+                })
+            }
+            SubPanelPercentSlider("背景透明度 (%)", subPanel.panelBgAlphaPercent, 0..100, palette.accent, tokens.textPrimary) { v ->
+                repository.updateSubPanel(subPanel.id) { it.copy(panelBgAlphaPercent = v) }
+            }
+            SubPanelPercentSlider("卡片圆角 (dp)", subPanel.cardCornerRadiusDp, 0..32, palette.accent, tokens.textPrimary) { v ->
+                repository.updateSubPanel(subPanel.id) { it.copy(cardCornerRadiusDp = v) }
+            }
+        }
+        SubPanelAnimationSyncBlock(palette.themeConfig, repository, palette)
+    }
+}
+
+@Composable
+private fun SubPanelPagesSection(
+    subPanel: SubPanelConfig,
+    ownedPages: List<Pair<Int, PageConfig>>,
+    currentTruePageIndex: Int,
+    repository: MinusOneRepository,
+    accent: Color,
+    tokens: PanelOverlayTokens,
+    onSelectPage: (Int) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("子面板分页（${ownedPages.size}）", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = tokens.textPrimary)
+            TextButton(onClick = {
+                val addedIdx = repository.addPage(PageLayoutType.GRID, "${subPanel.name} ${ownedPages.size + 1}", subPanel.id)
+                if (addedIdx >= 0) onSelectPage(addedIdx)
+            }) { Text("＋新增页") }
+        }
+        ownedPages.forEach { (trueIdx, page) ->
+            SubPanelOwnedPageRow(
+                page = page,
+                active = trueIdx == currentTruePageIndex,
+                canDelete = ownedPages.size > 1,
+                accent = accent,
+                tokens = tokens,
+                onSelect = { onSelectPage(trueIdx) },
+                onDelete = { repository.deletePage(trueIdx) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun SubPanelOwnedPageRow(
+    page: PageConfig,
+    active: Boolean,
+    canDelete: Boolean,
+    accent: Color,
+    tokens: PanelOverlayTokens,
+    onSelect: () -> Unit,
+    onDelete: () -> Unit
+) {
+    Surface(
+        onClick = onSelect,
+        shape = RoundedCornerShape(12.dp),
+        color = if (active) accent.copy(alpha = 0.14f) else tokens.cardBg,
+        border = BorderStroke(0.8.dp, if (active) accent else tokens.border)
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                "${page.name} (${page.layoutType.label} · ${page.components.size}项)",
+                fontSize = 12.sp,
+                color = if (active) accent else tokens.textPrimary,
+                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+            )
+            if (canDelete) {
+                Text(
+                    "删页",
+                    fontSize = 11.sp,
+                    color = tokens.danger,
+                    modifier = Modifier.clickable(onClick = onDelete).padding(horizontal = 6.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SubPanelTemplateActionsRow(
+    libraryCount: Int,
+    tokens: PanelOverlayTokens,
+    onSaveTemplate: () -> Unit,
+    onOpenLibrary: () -> Unit,
+    onDeleteSubPanel: () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilledTonalButton(onClick = onSaveTemplate, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) {
+                Text("存入子面板仓库", fontSize = 12.sp)
+            }
+            OutlinedButton(onClick = onOpenLibrary, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) {
+                Text("管理仓库 ($libraryCount)", fontSize = 12.sp)
+            }
+        }
+        OutlinedButton(
+            onClick = onDeleteSubPanel,
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(10.dp),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = tokens.danger)
+        ) { Text("删除此子面板及其所有分页") }
+    }
+}
+
+@Composable
+private fun SubPanelSaveTemplateDialog(
+    draft: String,
+    onDraftChange: (String) -> Unit,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    PanelAlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("存入子面板仓库") },
+        text = {
+            OutlinedTextField(
+                value = draft,
+                onValueChange = onDraftChange,
+                label = { Text("模板名称") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+        },
+        confirmButton = { TextButton(onClick = onConfirm) { Text("保存") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+    )
+}
+
+@Composable
+private fun SubPanelDeleteConfirmDialog(
+    subPanelName: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    PanelAlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("删除子面板？") },
+        text = { Text("将删除「$subPanelName」的全部页面以及指向它的子面板入口卡片，主面板不受影响。") },
+        confirmButton = { TextButton(onClick = onConfirm) { Text("删除", color = Color(0xFFE53935)) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+    )
 }
 
 @Composable

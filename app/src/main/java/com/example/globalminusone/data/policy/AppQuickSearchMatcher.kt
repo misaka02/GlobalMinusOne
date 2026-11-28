@@ -292,6 +292,10 @@ data class IndexedSearchApp<T>(
 )
 
 object AppQuickSearchMatcher {
+    private val GENERIC_PACKAGE_SEGMENTS = setOf(
+        "com", "cn", "org", "net", "io", "android", "app", "apps", "mobile", "client"
+    )
+
     fun <T> indexApps(
         apps: List<T>,
         label: (T) -> String,
@@ -306,7 +310,8 @@ object AppQuickSearchMatcher {
             packageName = pkg,
             label = lbl,
             keys = provider.buildTextSearchKeys(lbl),
-            packageSegments = pkgLower.split('.', '_', '-').filter { it.isNotEmpty() },
+            packageSegments = pkgLower.split('.', '_', '-')
+                .filter { it.isNotEmpty() && it !in GENERIC_PACKAGE_SEGMENTS },
             packageCompact = pkgLower.filter { it.isLetterOrDigit() }
         )
     }
@@ -379,8 +384,8 @@ object AppQuickSearchMatcher {
         val k = entry.keys
         val textScore = scoreKeys(k, q, t9Mode)
         if (textScore > 0) return textScore
-        if (entry.packageSegments.any { it.startsWith(q) }) return 520
-        if (entry.packageCompact.contains(q)) return 460
+        if (q.length >= 2 && entry.packageSegments.any { it.startsWith(q) }) return 520
+        if (q.length >= 3 && entry.packageCompact.contains(q)) return 460
         if (q.length >= 2) {
             if (isOrderedSubsequence(k.compactLower, q) ||
                 k.initials.any { isOrderedSubsequence(it, q) } ||

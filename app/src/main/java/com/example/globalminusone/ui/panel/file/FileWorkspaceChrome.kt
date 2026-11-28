@@ -38,6 +38,30 @@ import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
 internal data class FileWorkspaceAction(val title: String, val icon: ImageVector,
     val enabled: Boolean = true, val destructive: Boolean = false, val onClick: () -> Unit)
 
+internal fun buildFilePreviewSheetActions(
+    canEdit: Boolean,
+    externalEnabled: Boolean,
+    onEdit: () -> Unit,
+    onOpenExternal: () -> Unit,
+    onShare: () -> Unit
+): List<FileWorkspaceAction> = buildList {
+    if (canEdit) add(FileWorkspaceAction("编辑文本", Icons.Edit, onClick = onEdit))
+    add(FileWorkspaceAction("其他应用", Icons.OpenInNew, enabled = externalEnabled, onClick = onOpenExternal))
+    add(FileWorkspaceAction("分享", Icons.Share, enabled = externalEnabled, onClick = onShare))
+}
+
+internal fun buildFileSearchSheetActions(
+    includeSubdirs: Boolean,
+    regexMode: Boolean,
+    onToggleSubdirs: () -> Unit,
+    onToggleRegex: () -> Unit,
+    onClearQuery: () -> Unit
+): List<FileWorkspaceAction> = listOf(
+    FileWorkspaceAction(if (includeSubdirs) "✓ 包含子目录" else "包含子目录", Icons.Folder, onClick = onToggleSubdirs),
+    FileWorkspaceAction(if (regexMode) "✓ 正则模式 RE2" else "正则模式 RE2", Icons.Code, onClick = onToggleRegex),
+    FileWorkspaceAction("清空关键词", Icons.Close, onClick = onClearQuery)
+)
+
 @Composable
 internal fun FileWorkspaceActionSheet(title: String, actions: List<FileWorkspaceAction>, onDismiss: () -> Unit) {
     val palette = opaqueFilePalette(LocalPanelPalette.current)
@@ -106,16 +130,19 @@ private fun FileActionSheetTile(
         action.destructive -> MaterialTheme.colorScheme.error
         else -> palette.textPrimary
     }
-    TextButton(
+    val tileBg = if (action.destructive && action.enabled) {
+        MaterialTheme.colorScheme.error.copy(alpha = 0.09f)
+    } else palette.cardBorder.copy(alpha = 0.28f)
+    Surface(
         onClick = action.onClick,
         enabled = action.enabled,
-        modifier = modifier.heightIn(min = 48.dp),
-        shape = RoundedCornerShape(8.dp),
-        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+        modifier = modifier.padding(3.dp).heightIn(min = 46.dp),
+        shape = RoundedCornerShape(12.dp),
+        color = tileBg
     ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Icon(action.icon, null, Modifier.size(20.dp), tint = tint)
-            Spacer(Modifier.width(10.dp))
+        Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(action.icon, null, Modifier.size(18.dp), tint = tint)
+            Spacer(Modifier.width(8.dp))
             Text(action.title, Modifier.weight(1f), fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, color = tint)
         }
     }
@@ -237,5 +264,40 @@ internal fun FileWorkspaceBottomBar(actions: List<FileWorkspaceAction>) {
                 }
             }
         }
+    }
+}
+
+@Suppress("LongParameterList")
+@Composable
+internal fun FileManagementExtraSheets(
+    navigationMenu: Boolean,
+    categoryMenu: Boolean,
+    selectedCategory: FileCategory,
+    onDismissNavigation: () -> Unit,
+    onSelectDestination: (String) -> Unit,
+    onDismissCategory: () -> Unit,
+    onSelectCategory: (FileCategory) -> Unit
+) {
+    if (navigationMenu) {
+        FileWorkspaceActionSheet(
+            title = "切换工作区",
+            actions = listOf(
+                FileWorkspaceAction("存储分析与清理", Icons.Storage) { onSelectDestination("分析查找") },
+                FileWorkspaceAction("最近与收藏", Icons.History) { onSelectDestination("最近收藏") }
+            ),
+            onDismiss = onDismissNavigation
+        )
+    }
+    if (categoryMenu) {
+        FileWorkspaceActionSheet(
+            title = "筛选文件类型",
+            actions = FileCategory.entries.map { type ->
+                FileWorkspaceAction(
+                    title = if (selectedCategory == type) "✓ ${type.label}" else type.label,
+                    icon = Icons.Folder
+                ) { onSelectCategory(type) }
+            },
+            onDismiss = onDismissCategory
+        )
     }
 }

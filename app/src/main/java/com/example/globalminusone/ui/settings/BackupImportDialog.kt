@@ -30,64 +30,62 @@ internal fun BackupExportOptionsDialog(
             setOfNotNull(state.pages.getOrNull(state.currentPageIndex)?.id ?: state.pages.firstOrNull()?.id)
         )
     }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("选择导出范围") },
-        text = {
-            Column(
-                Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                BackupExportMode.values().forEach { candidate ->
-                    Row(
-                        Modifier.fillMaxWidth().clickable { mode = candidate }.padding(vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        RadioButton(selected = mode == candidate, onClick = { mode = candidate })
-                        Text(candidate.label, fontSize = 13.sp, modifier = Modifier.padding(start = 4.dp))
-                    }
-                }
-                if (mode == BackupExportMode.SELECTED_PAGES) {
-                    HorizontalDivider()
-                    Text(
-                        "勾选要导出的页面（含关联子面板与图片资源）",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    state.pages.forEach { page ->
-                        val checked = page.id in selectedPages
-                        val scopeTag = if (page.subPanelId.isEmpty()) "主面板" else "子面板"
-                        Row(
-                            Modifier.fillMaxWidth().clickable {
-                                selectedPages = if (checked) selectedPages - page.id else selectedPages + page.id
-                            }.padding(vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Checkbox(
-                                checked = checked,
-                                onCheckedChange = { on -> selectedPages = if (on) selectedPages + page.id else selectedPages - page.id }
-                            )
-                            Column(Modifier.padding(start = 4.dp)) {
-                                Text(page.name, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                                Text(
-                                    "$scopeTag · ${page.layoutType.label} · ${page.components.size} 卡片",
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        },
+    WorkspaceDialogFrame(
+        title = "选择导出范围",
+        subtitle = "支持全量备份或按页面增量导出",
+        onDismiss = onDismiss,
         confirmButton = {
-            TextButton(
+            FilledTonalButton(
                 enabled = mode != BackupExportMode.SELECTED_PAGES || selectedPages.isNotEmpty(),
                 onClick = { onConfirm(mode, selectedPages) }
             ) { Text("导出为 ZIP") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
-    )
+    ) {
+        Column(
+            Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            BackupExportMode.values().forEach { candidate ->
+                WorkspaceDialogChoiceRow(
+                    label = candidate.label,
+                    selected = mode == candidate,
+                    onClick = { mode = candidate }
+                )
+            }
+            if (mode == BackupExportMode.SELECTED_PAGES) {
+                HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                Text(
+                    "勾选要导出的页面（含关联子面板与图片资源）",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                state.pages.forEach { page ->
+                    val checked = page.id in selectedPages
+                    val scopeTag = if (page.subPanelId.isEmpty()) "主面板" else "子面板"
+                    Row(
+                        Modifier.fillMaxWidth().clickable {
+                            selectedPages = if (checked) selectedPages - page.id else selectedPages + page.id
+                        }.padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = checked,
+                            onCheckedChange = { on -> selectedPages = if (on) selectedPages + page.id else selectedPages - page.id }
+                        )
+                        Column(Modifier.padding(start = 4.dp)) {
+                            Text(page.name, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Text(
+                                "$scopeTag · ${page.layoutType.label} · ${page.components.size} 卡片",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -134,14 +132,50 @@ internal fun BackupRestoreOptionsDialog(
         if (compatibilityIssues.isNotEmpty()) applySourceGeometry = false
     }
 
-    AlertDialog(
-        onDismissRequest = { if (!busy) onDismiss() },
-        title = { Text("确认导入备份") },
-        text = {
-            Column(
-                Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+    WorkspaceDialogFrame(
+        title = "确认导入备份",
+        subtitle = "支持一键完整导入或按模块/页面选取",
+        onDismiss = { if (!busy) onDismiss() },
+        dismissOnClickOutside = !busy,
+        confirmButton = {
+            val hasSelectedModules = fullReplace || importTheme || importTriggers ||
+                importBrowser || importProfiles || (!isSettingsOnly && selectedPages.isNotEmpty())
+            FilledTonalButton(
+                enabled = !busy && restoreAllowed && hasSelectedModules,
+                onClick = {
+                    val sel = if (fullReplace) {
+                        BackupImportSelection(
+                            importThemeAndPanel = true,
+                            importTriggersAndBall = true,
+                            importBrowserData = !backup.payload.configurationOnly,
+                            importProfiles = true,
+                            selectedPageIds = if (isSettingsOnly) emptySet() else incoming.pages.map { it.id }.toSet(),
+                            pageImportMode = if (isSettingsOnly) PageImportMode.APPEND else PageImportMode.REPLACE_ALL,
+                            applySourcePanelGeometry = applySourceGeometry,
+                            restoreFullUserData = backup.payload.isFullBackupExport()
+                        )
+                    } else {
+                        BackupImportSelection(
+                            importThemeAndPanel = importTheme,
+                            importTriggersAndBall = importTriggers,
+                            importBrowserData = importBrowser && !backup.payload.configurationOnly,
+                            importProfiles = importProfiles,
+                            selectedPageIds = if (isSettingsOnly) emptySet() else selectedPages,
+                            pageImportMode = if (isSettingsOnly) PageImportMode.APPEND else pageImportMode,
+                            applySourcePanelGeometry = applySourceGeometry,
+                            restoreFullUserData = false
+                        )
+                    }
+                    onConfirm(sel)
+                }
+            ) { Text(if (fullReplace) "一键替换" else "导入所选项") }
+        },
+        dismissButton = { TextButton(enabled = !busy, onClick = onDismiss) { Text("取消") } }
+    ) {
+        Column(
+            Modifier.heightIn(max = 390.dp).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(true to "一键完整导入", false to "自定义部分/单页导入").forEach { (isFull, label) ->
                         FilterChip(
@@ -242,43 +276,8 @@ internal fun BackupRestoreOptionsDialog(
                 }
 
                 backup.payload.warnings.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
-            }
-        },
-        confirmButton = {
-            val hasSelectedModules = fullReplace || importTheme || importTriggers ||
-                importBrowser || importProfiles || (!isSettingsOnly && selectedPages.isNotEmpty())
-            TextButton(
-                enabled = !busy && restoreAllowed && hasSelectedModules,
-                onClick = {
-                    val sel = if (fullReplace) {
-                        BackupImportSelection(
-                            importThemeAndPanel = true,
-                            importTriggersAndBall = true,
-                            importBrowserData = !backup.payload.configurationOnly,
-                            importProfiles = true,
-                            selectedPageIds = if (isSettingsOnly) emptySet() else incoming.pages.map { it.id }.toSet(),
-                            pageImportMode = if (isSettingsOnly) PageImportMode.APPEND else PageImportMode.REPLACE_ALL,
-                            applySourcePanelGeometry = applySourceGeometry,
-                            restoreFullUserData = backup.payload.isFullBackupExport()
-                        )
-                    } else {
-                        BackupImportSelection(
-                            importThemeAndPanel = importTheme,
-                            importTriggersAndBall = importTriggers,
-                            importBrowserData = importBrowser && !backup.payload.configurationOnly,
-                            importProfiles = importProfiles,
-                            selectedPageIds = if (isSettingsOnly) emptySet() else selectedPages,
-                            pageImportMode = if (isSettingsOnly) PageImportMode.APPEND else pageImportMode,
-                            applySourcePanelGeometry = applySourceGeometry,
-                            restoreFullUserData = false
-                        )
-                    }
-                    onConfirm(sel)
-                }
-            ) { Text(if (fullReplace) "一键替换" else "导入所选项") }
-        },
-        dismissButton = { TextButton(enabled = !busy, onClick = onDismiss) { Text("取消") } }
-    )
+        }
+    }
 }
 
 @Composable

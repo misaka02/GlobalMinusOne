@@ -248,7 +248,7 @@ object SettingsSearchIndex {
             category = "主题外观",
             targetScreen = "THEME",
             targetGroup = "面板底框",
-            keywords = listOf("面板底框", "底框颜色", "底框透明度", "面板背景")
+            keywords = listOf("面板底框", "底框颜色", "底框透明度", "面板背景", "工具栏底框", "底栏", "工具栏透明", "工具栏圆角")
         ),
         SettingsSearchEntry(
             id = "theme_panel_geometry",
@@ -344,12 +344,12 @@ object SettingsSearchIndex {
         ),
         SettingsSearchEntry(
             id = "adv_widget_close",
-            title = "点击小部件自动收起",
-            subtitle = "点击嵌套的桌面 AppWidget 后自动关闭负一屏面板",
+            title = "点击小部件自动收起与小部件安全模式",
+            subtitle = "点击 AppWidget 后自动关闭面板，或开启安全模式暂挂/移除异常小部件",
             category = "高级设置",
             targetScreen = "ADVANCE",
             targetGroup = "启动与自动收起",
-            keywords = listOf("小部件收起", "小部件", "widget", "点击收起")
+            keywords = listOf("小部件收起", "小部件", "widget", "点击收起", "小部件安全模式", "异常移除")
         ),
         SettingsSearchEntry(
             id = "adv_layer_grid_divs",

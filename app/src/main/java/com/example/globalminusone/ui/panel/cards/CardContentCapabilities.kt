@@ -62,6 +62,14 @@ internal data class AppMenuReadState(val layoutLocked: Boolean, val autoCloseOnW
 internal interface AppCardMutationAccess {
     val currentLayout: CardLayoutSnapshot
     fun updateComponent(pageIndex: Int, componentId: String, transform: (ComponentItem) -> ComponentItem): Boolean
+    fun updateKeyboardLauncherLayout(
+        componentId: String,
+        layout: com.example.globalminusone.data.policy.KeyboardCardLayout
+    ): Boolean = false
+    fun updateKeyboardLauncherOrderMode(
+        componentId: String,
+        orderMode: com.example.globalminusone.data.policy.KeyboardCandidateOrderMode
+    ): Boolean = false
 }
 internal interface AppCardMenuActions : AppCardMutationAccess {
     val currentAppearanceOverrides: Map<String, AppAppearanceOverride>
@@ -84,6 +92,14 @@ internal fun rememberAppCardMenuActions(repository: MinusOneRepository): AppCard
         override val appearanceOverrides: Flow<Map<String, AppAppearanceOverride>> get() = repository.state.map { it.appAppearanceOverrides }.distinctUntilChanged()
         @Composable override fun observeMenuState(): AppMenuReadState = streams.observeMenu()
         override fun updateComponent(pageIndex: Int, componentId: String, transform: (ComponentItem) -> ComponentItem) = repository.updateComponent(pageIndex, componentId, transform)
+        override fun updateKeyboardLauncherLayout(
+            componentId: String,
+            layout: com.example.globalminusone.data.policy.KeyboardCardLayout
+        ) = repository.updateKeyboardLauncherLayout(componentId, layout)
+        override fun updateKeyboardLauncherOrderMode(
+            componentId: String,
+            orderMode: com.example.globalminusone.data.policy.KeyboardCandidateOrderMode
+        ) = repository.updateKeyboardLauncherOrderMode(componentId, orderMode)
         override fun setEditMode(enabled: Boolean) = repository.setEditMode(enabled)
         override fun selectComponent(componentId: String?) = repository.selectComponent(componentId)
         override fun updateAppAppearance(packageName: String, displayName: String?, iconUri: String?) = repository.updateAppAppearance(packageName, displayName, iconUri)

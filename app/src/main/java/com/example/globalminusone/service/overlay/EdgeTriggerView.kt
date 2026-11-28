@@ -26,6 +26,8 @@ import kotlin.math.roundToInt
 internal interface EdgeTriggerHost {
     val triggerConfig: TriggerConfig
     val panelWidthPercent: Int
+    val forceSecondSlide: Boolean get() = false
+    val foregroundPackage: String get() = ""
     var activeSide: TriggerSide
     fun setOpenProgress(progress: Float)
     fun getScreenSize(): Pair<Int, Int>
@@ -97,6 +99,7 @@ internal class EdgeTriggerView(
 
     // 二次滑动防误触状态
     private var lastFirstTouchTimeMs = 0L
+    private var firstTouchForegroundPkg = ""
     private var firstTouchX = 0f
     private var firstTouchY = 0f
     private var isSecondSlideHighlighted = false
@@ -230,12 +233,15 @@ internal class EdgeTriggerView(
                 val now = android.os.SystemClock.elapsedRealtime()
 
                 // 二次滑动防误触判定 (BUG-017: 支持自定义二次滑出时间窗口)
-                if (config.triggerWay == TriggerWay.SECOND_SLIDE) {
+                if (config.triggerWay == TriggerWay.SECOND_SLIDE || host.forceSecondSlide) {
                     val timeoutMs = config.secondSlideTimeoutMs.coerceIn(400, 3000).toLong()
-                    if (lastFirstTouchTimeMs == 0L || now - lastFirstTouchTimeMs !in 0..timeoutMs ||
+                    val curPkg = host.foregroundPackage
+                    if (lastFirstTouchTimeMs == 0L || curPkg != firstTouchForegroundPkg ||
+                        now - lastFirstTouchTimeMs !in 0..timeoutMs ||
                         hypot(event.rawX - firstTouchX, event.rawY - firstTouchY) > 48f * density) {
                         // 第一次触摸：仅临时高亮 timeoutMs，不执行手势
                         lastFirstTouchTimeMs = now
+                        firstTouchForegroundPkg = curPkg
                         firstTouchX = event.rawX
                         firstTouchY = event.rawY
                         isSecondSlideHighlighted = true

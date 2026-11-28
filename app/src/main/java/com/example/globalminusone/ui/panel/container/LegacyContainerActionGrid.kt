@@ -59,15 +59,6 @@ import com.example.globalminusone.ui.panel.cards.rememberLegacyContainerActions
 import com.example.globalminusone.ui.panel.gesture.shouldEnableChildHorizontalScroll
 import com.example.globalminusone.ui.panel.editor.stableScreenPositionFactory
 
-/** Legacy quick actions keep their IDs and data while gaining the same drag ordering as cards. */
-@Composable
-internal fun LegacyContainerActionGrid(item: ComponentItem, pageIndex: Int, state: GlobalMinusOneState,
-    repository: MinusOneRepository, system: SystemController?, editing: Boolean, onClose: () -> Unit,
-    onMain: () -> Unit, onEdit: (QuickActionItem) -> Unit) {
-    LegacyContainerGridContent(item, pageIndex, state.advancedConfig.layoutLocked, state.advancedConfig.eyeProtectionEnabled,
-        rememberCardLayoutActions(repository), rememberLegacyContainerActions(repository, system), editing, onClose, onMain, onEdit)
-}
-
 @Composable
 internal fun LegacyContainerGridContent(item: ComponentItem, pageIndex: Int, layoutLocked: Boolean, eyeProtectionEnabled: Boolean,
     layoutActions: CardLayoutActions, legacyActions: LegacyContainerActions, editing: Boolean, onClose: () -> Unit,

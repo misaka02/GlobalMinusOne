@@ -439,47 +439,33 @@ internal fun NewConfigProfileDialog(
     val context = LocalContext.current
     var profileName by remember { mutableStateOf("") }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            com.example.globalminusone.ui.Android12WindowKeyGuard()
-            Text("新建配置方案", fontWeight = FontWeight.Bold) },
-        text = {
-            Column {
-                Text("将当前负一屏所有设置与卡片排版保存为一个全新方案：", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(modifier = Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = profileName,
-                    onValueChange = { profileName = it },
-                    placeholder = { Text("例如：极简工作风、游戏模式...") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true
-                )
-            }
-        },
+    WorkspaceDialogFrame(
+        title = "新建配置方案",
+        subtitle = "将当前设置与卡片排版保存为新方案",
+        onDismiss = onDismiss,
         confirmButton = {
-            TextButton(
-                onClick = {
-                    val name = profileName.trim().ifBlank { "配置方案" }
-                    runCatching { repository.createConfigProfile(name = name) }
-                        .onSuccess {
-                            Toast.makeText(context, "已新建方案：$name", Toast.LENGTH_SHORT).show()
-                            onDismiss()
-                        }.onFailure {
-                            Toast.makeText(context, repository.persistenceError.value ?: it.message ?: "方案未保存，请重试", Toast.LENGTH_LONG).show()
-                            repository.acknowledgePersistenceError()
-                        }
-                }
-            ) {
-                Text("保存", color = MaterialTheme.colorScheme.primary)
-            }
+            FilledTonalButton(onClick = {
+                val name = profileName.trim().ifBlank { "配置方案" }
+                runCatching { repository.createConfigProfile(name = name) }
+                    .onSuccess {
+                        Toast.makeText(context, "已新建方案：$name", Toast.LENGTH_SHORT).show()
+                        onDismiss()
+                    }.onFailure {
+                        Toast.makeText(context, repository.persistenceError.value ?: it.message ?: "方案未保存，请重试", Toast.LENGTH_LONG).show()
+                        repository.acknowledgePersistenceError()
+                    }
+            }) { Text("保存") }
         },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("取消", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-    )
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+    ) {
+        OutlinedTextField(
+            value = profileName,
+            onValueChange = { profileName = it },
+            placeholder = { Text("例如：极简工作风、游戏模式...") },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true
+        )
+    }
 }
 
 @Composable
@@ -490,69 +476,47 @@ internal fun ProfileDetailActionDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            com.example.globalminusone.ui.Android12WindowKeyGuard()
-            Text(text = profile.name, fontWeight = FontWeight.Bold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("作者：${profile.author}", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (profile.description.isNotBlank()) {
-                    Text("说明：${profile.description}", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Text("状态：${if (isActive) "当前正在使用" else "未启用"}", fontSize = 13.sp, color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+    WorkspaceDialogFrame(
+        title = profile.name,
+        subtitle = "作者：${profile.author} · ${if (isActive) "当前正在使用" else "未启用"}",
+        onDismiss = onDismiss,
+        dismissButton = {
+            if (!isActive && profile.id != "default") {
+                TextButton(onClick = {
+                    repository.deleteConfigProfile(profile.id)
+                    Toast.makeText(context, "已删除配置方案", Toast.LENGTH_SHORT).show()
+                    onDismiss()
+                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
             }
+            TextButton(onClick = {
+                val code = repository.exportConfigProfileCode(profile.id)
+                if (code == null) {
+                    Toast.makeText(context, "配置方案无效，无法导出", Toast.LENGTH_SHORT).show()
+                    return@TextButton
+                }
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("Config Code", code))
+                Toast.makeText(context, "已复制配置码到剪贴板！", Toast.LENGTH_SHORT).show()
+                onDismiss()
+            }) { Text("导出配置码") }
         },
         confirmButton = {
-            Column(horizontalAlignment = Alignment.End) {
-                if (!isActive) {
-                    TextButton(
-                        onClick = {
-                            if (!repository.applyConfigProfile(profile.id)) {
-                                Toast.makeText(context, if (repository.state.value.advancedConfig.layoutLocked) "请先解锁布局，再切换方案" else "配置方案无效，无法切换", Toast.LENGTH_SHORT).show()
-                                return@TextButton
-                            }
-                            Toast.makeText(context, "已切换为：${profile.name}", Toast.LENGTH_SHORT).show()
-                            onDismiss()
-                        }
-                    ) {
-                        Text("使用此配置", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+            if (!isActive) {
+                FilledTonalButton(onClick = {
+                    if (!repository.applyConfigProfile(profile.id)) {
+                        Toast.makeText(context, if (repository.state.value.advancedConfig.layoutLocked) "请先解锁布局，再切换方案" else "配置方案无效，无法切换", Toast.LENGTH_SHORT).show()
+                        return@FilledTonalButton
                     }
-                }
-                TextButton(
-                    onClick = {
-                        val code = repository.exportConfigProfileCode(profile.id)
-                        if (code == null) {
-                            Toast.makeText(context, "配置方案无效，无法导出", Toast.LENGTH_SHORT).show()
-                            return@TextButton
-                        }
-                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cm.setPrimaryClip(ClipData.newPlainText("Config Code", code))
-                        Toast.makeText(context, "已复制配置码到剪贴板！", Toast.LENGTH_SHORT).show()
-                        onDismiss()
-                    }
-                ) {
-                    Text("导出配置码", color = MaterialTheme.colorScheme.primary)
-                }
-                if (!isActive && profile.id != "default") {
-                    TextButton(
-                        onClick = {
-                            repository.deleteConfigProfile(profile.id)
-                            Toast.makeText(context, "已删除配置方案", Toast.LENGTH_SHORT).show()
-                            onDismiss()
-                        }
-                    ) {
-                        Text("删除此方案", color = MaterialTheme.colorScheme.error)
-                    }
-                }
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("关闭", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Toast.makeText(context, "已切换为：${profile.name}", Toast.LENGTH_SHORT).show()
+                    onDismiss()
+                }) { Text("使用此配置") }
+            } else {
+                TextButton(onClick = onDismiss) { Text("关闭") }
             }
         }
-    )
+    ) {
+        if (profile.description.isNotBlank()) {
+            Text("说明：${profile.description}", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
 }

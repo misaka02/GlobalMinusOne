@@ -188,7 +188,13 @@ fun NativeBackupEntry(
             }
         )
     }
-    message?.let { text -> AlertDialog(onDismissRequest = { message = null }, title = { Text("备份与恢复") },
-        text = { Text(text, Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) },
-        confirmButton = { TextButton(onClick = { message = null }) { Text("知道了") } }) }
+    message?.let { text ->
+        WorkspaceDialogFrame(
+            title = "备份与恢复",
+            onDismiss = { message = null },
+            confirmButton = { TextButton(onClick = { message = null }) { Text("知道了") } }
+        ) {
+            Text(text, Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()))
+        }
+    }
 }

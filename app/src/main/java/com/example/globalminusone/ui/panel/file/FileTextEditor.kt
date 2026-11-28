@@ -116,6 +116,7 @@ internal fun FileTextEditor(
         title = { Text("错误详情") },
         text = { Text(requireNotNull(error), Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState())) },
         confirmButton = { TextButton(onClick = { errorDetails = false }) { Text("关闭") } })
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(if (entry == null) "新建文本" else "编辑 ${entry.name}", Modifier.weight(1f),
@@ -251,34 +252,8 @@ internal fun FileTextEditor(
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("有未完成原文备份", Modifier.weight(1f), style = MaterialTheme.typography.labelSmall,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Box {
-                        TextButton(onClick = { backupMenu = true }, enabled = !busy,
-                            modifier = Modifier.heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text("备份 ▾") }
-                        DropdownMenu(expanded = backupMenu, onDismissRequest = { backupMenu = false }) {
-                            com.example.globalminusone.ui.Android12WindowKeyGuard()
-
-                            DropdownMenuItem(text = { Text("分享原文备份") }, onClick = {
-                                backupMenu = false
-                                busy = true; keyboard?.hide(); focus.clearFocus()
-                                scope.launch {
-                                    try { manager.shareTextRecovery(requireNotNull(entry), backup) }
-                                    catch (e: CancellationException) { throw e }
-                                    catch (e: Exception) { error = e.message ?: "无法分享备份" }
-                                    finally { busy = false }
-                                }
-                            }, enabled = !busy)
-                            DropdownMenuItem(text = { Text("核对并恢复原文") }, onClick = {
-                                backupMenu = false
-                                busy = true; keyboard?.hide(); focus.clearFocus()
-                                scope.launch {
-                                    try { safReview = manager.reviewTextRecovery(requireNotNull(entry), backup) }
-                                    catch (e: CancellationException) { throw e }
-                                    catch (e: Exception) { error = e.message ?: "无法核对当前文件；备份仍保留" }
-                                    finally { busy = false }
-                                }
-                            }, enabled = !busy && writable)
-                        }
-                    }
+                    TextButton(onClick = { backupMenu = true }, enabled = !busy,
+                        modifier = Modifier.heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text("备份 ▾") }
                 }
             }
             if (rootTarget && !writable && original != null && !busy) TextButton(onClick = {
@@ -312,6 +287,34 @@ internal fun FileTextEditor(
                 .ownPanelScrollGestures(true).semantics { contentDescription = "UTF-8 正文" }, minLines = 2,
                 enabled = !busy && (entry == null || original != null), readOnly = !writable,
                 label = { Text("UTF-8 正文") })
+        }
+        }
+        val activeBackup = safRecovery
+        if (backupMenu && activeBackup != null) {
+            FileWorkspaceActionSheet(
+                title = "原文备份操作",
+                actions = listOf(
+                    FileWorkspaceAction("分享原文备份", com.example.globalminusone.ui.AppIcons.Share, enabled = !busy) {
+                        backupMenu = false; busy = true; keyboard?.hide(); focus.clearFocus()
+                        scope.launch {
+                            try { manager.shareTextRecovery(requireNotNull(entry), activeBackup) }
+                            catch (e: CancellationException) { throw e }
+                            catch (e: Exception) { error = e.message ?: "无法分享备份" }
+                            finally { busy = false }
+                        }
+                    },
+                    FileWorkspaceAction("核对并恢复原文", com.example.globalminusone.ui.AppIcons.RestartAlt, enabled = !busy && writable) {
+                        backupMenu = false; busy = true; keyboard?.hide(); focus.clearFocus()
+                        scope.launch {
+                            try { safReview = manager.reviewTextRecovery(requireNotNull(entry), activeBackup) }
+                            catch (e: CancellationException) { throw e }
+                            catch (e: Exception) { error = e.message ?: "无法核对当前文件；备份仍保留" }
+                            finally { busy = false }
+                        }
+                    }
+                ),
+                onDismiss = { backupMenu = false }
+            )
         }
     }
 }

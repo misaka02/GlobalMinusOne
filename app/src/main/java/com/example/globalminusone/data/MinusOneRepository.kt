@@ -1035,6 +1035,12 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences) {
         }
     }
 
+    /** Persists runtime QWERTY/T9 and candidate order toggles even when layout is locked. */
+    fun updateKeyboardLauncherLayout(componentId: String, layout: com.example.globalminusone.data.policy.KeyboardCardLayout): Boolean =
+        updateState { current -> RepositoryStateOperations.updateKeyboardLauncherLayoutState(current, componentId, layout) ?: current }
+    fun updateKeyboardLauncherOrderMode(componentId: String, mode: com.example.globalminusone.data.policy.KeyboardCandidateOrderMode): Boolean =
+        updateState { current -> RepositoryStateOperations.updateKeyboardLauncherOrderModeState(current, componentId, mode) ?: current }
+
     fun updateFileBrowserConfig(transform: (FileBrowserConfig) -> FileBrowserConfig): Boolean {
         return updateState { it.copy(fileBrowserConfig = transform(it.fileBrowserConfig)) }
     }

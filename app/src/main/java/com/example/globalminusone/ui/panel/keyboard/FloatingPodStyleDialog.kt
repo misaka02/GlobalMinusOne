@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -50,9 +51,13 @@ import com.example.globalminusone.data.policy.parseFloatingPodStyle
 import com.example.globalminusone.data.policy.parseRgbHexColor
 import kotlin.math.roundToInt
 import com.example.globalminusone.ui.panel.LocalPanelPalette
+import com.example.globalminusone.ui.panel.PanelOverlayTokens
 import com.example.globalminusone.ui.panel.editor.NumberStepper
-import com.example.globalminusone.ui.panel.PanelAlertDialog
+import com.example.globalminusone.ui.panel.editor.PropertyModalBack
 import com.example.globalminusone.ui.panel.cards.resolveCardPalette
+import com.example.globalminusone.ui.panel.panelOverlayTokens
+import com.example.globalminusone.ui.panel.shell.InspectorSheetConfig
+import com.example.globalminusone.ui.panel.shell.InspectorSheetContainer
 
 private val POD_BG_PRESETS = listOf<Pair<String, Long?>>(
     "跟随主题" to null,
@@ -95,10 +100,10 @@ internal fun FloatingPodStyleDialog(
         mutableStateOf(initial.textColorHex?.let(::formatRgbHexColor).orEmpty())
     }
 
-    val modalTrack = if (palette.isDark) Color(0xFF2A313D) else Color(0xFFF1F3F6)
-    val modalTextPrimary = if (palette.isDark) Color(0xFFF3F6FA) else Color(0xFF181D26)
-    val modalTextSecondary = if (palette.isDark) Color(0xFFA7B1C2) else Color(0xFF5A6577)
-
+    val tokens = panelOverlayTokens(palette)
+    val modalTrack = tokens.chipBg
+    val modalTextPrimary = tokens.textPrimary
+    val modalTextSecondary = tokens.textSecondary
     val previewVisuals = remember(draft, palette, baseCardColors, defaultCornerDp) {
         resolvePodVisuals(draft, palette, baseCardColors, defaultCornerDp)
     }
@@ -106,223 +111,185 @@ internal fun FloatingPodStyleDialog(
     val effectiveHeight = if (draft.heightDp > 0) draft.heightDp else bounds.defaultHeightDp
     val effectiveAlpha = if (draft.bgAlphaPercent in 10..100) draft.bgAlphaPercent else 96
     val effectiveCorner = previewVisuals.cornerRadiusDp
+    PropertyModalBack { onDismiss() }
 
-    PanelAlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(
-                text = "弹窗尺寸与样式 · ${item.title.ifBlank { item.type.label }}",
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold
-            )
-        },
-        text = {
+    InspectorSheetContainer(
+        config = InspectorSheetConfig(
+            title = "弹窗尺寸与样式",
+            subtitle = "${item.title.ifBlank { item.type.label }} · 拖动滑条自动透视",
+            peekLabel = "正在预览弹窗效果 · 点击恢复编辑",
+            allowAutoPeek = true
+        ),
+        accent = palette.accent,
+        tokens = tokens,
+        onDismiss = onDismiss
+    ) {
+        Column(Modifier.weight(1f, fill = false).padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            PodStylePreviewHeader(item, effectiveWidth, effectiveHeight, effectiveAlpha, effectiveCorner, palette.accent, previewVisuals)
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 460.dp)
-                    .verticalScroll(rememberScrollState()),
+                modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Surface(
-                    shape = RoundedCornerShape(effectiveCorner.dp),
-                    color = previewVisuals.surfaceColor,
-                    border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.45f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Text(
-                            text = "${item.title.ifBlank { item.type.label }} · 弹窗实时预览",
-                            color = previewVisuals.cardColors.textPrimary,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = "${effectiveWidth}×${effectiveHeight}dp · 不透明 $effectiveAlpha% · 圆角 ${effectiveCorner}dp",
-                            color = previewVisuals.cardColors.textSecondary,
-                            fontSize = 11.sp
-                        )
-                    }
-                }
-
                 PodSizeEditorBlock(
-                    title = "弹窗宽度 (dp)",
-                    currentCustom = draft.widthDp,
-                    effectiveValue = effectiveWidth,
-                    minVal = bounds.minWidthDp,
-                    maxVal = bounds.maxWidthDp,
-                    defaultVal = bounds.defaultWidthDp,
-                    presets = bounds.widthPresets,
-                    accent = palette.accent,
-                    modalTrack = modalTrack,
-                    modalTextPrimary = modalTextPrimary,
-                    onChange = { draft = draft.copy(widthDp = it) }
-                )
-
+                    "弹窗宽度 (dp)", draft.widthDp, effectiveWidth,
+                    bounds.minWidthDp, bounds.maxWidthDp, bounds.defaultWidthDp,
+                    bounds.widthPresets, palette.accent, modalTrack, modalTextPrimary
+                ) { draft = draft.copy(widthDp = it) }
                 PodSizeEditorBlock(
-                    title = "弹窗高度 (dp)",
-                    currentCustom = draft.heightDp,
-                    effectiveValue = effectiveHeight,
-                    minVal = bounds.minHeightDp,
-                    maxVal = bounds.maxHeightDp,
-                    defaultVal = bounds.defaultHeightDp,
-                    presets = bounds.heightPresets,
-                    accent = palette.accent,
-                    modalTrack = modalTrack,
-                    modalTextPrimary = modalTextPrimary,
-                    onChange = { draft = draft.copy(heightDp = it) }
-                )
-
+                    "弹窗高度 (dp)", draft.heightDp, effectiveHeight,
+                    bounds.minHeightDp, bounds.maxHeightDp, bounds.defaultHeightDp,
+                    bounds.heightPresets, palette.accent, modalTrack, modalTextPrimary
+                ) { draft = draft.copy(heightDp = it) }
                 PodColorPresetAndHexBlock(
-                    title = "弹窗背景颜色",
-                    presets = POD_BG_PRESETS,
-                    selectedColor = draft.bgColorHex,
-                    hexInput = bgHexInput,
-                    placeholder = "#1E222B",
-                    accent = palette.accent,
-                    modalTrack = modalTrack,
-                    modalTextPrimary = modalTextPrimary,
-                    modalTextSecondary = modalTextSecondary,
+                    title = "弹窗背景颜色", presets = POD_BG_PRESETS, selectedColor = draft.bgColorHex,
+                    hexInput = bgHexInput, placeholder = "#1E222B", accent = palette.accent,
+                    modalTrack = modalTrack, modalTextPrimary = modalTextPrimary, modalTextSecondary = modalTextSecondary,
                     onSelectPreset = { hex ->
                         draft = draft.copy(bgColorHex = hex)
                         bgHexInput = hex?.let(::formatRgbHexColor).orEmpty()
                     },
                     onHexTextChange = { text ->
                         bgHexInput = text.take(7)
-                        if (text.isBlank()) {
-                            draft = draft.copy(bgColorHex = null)
-                        } else {
-                            parseRgbHexColor(text)?.let { draft = draft.copy(bgColorHex = it) }
-                        }
+                        draft = if (text.isBlank()) draft.copy(bgColorHex = null)
+                        else parseRgbHexColor(text)?.let { draft.copy(bgColorHex = it) } ?: draft
                     }
                 )
-
-                Column {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        val alphaLabel = if (draft.bgAlphaPercent in 10..100) "${draft.bgAlphaPercent}%" else "默认 (96%)"
-                        Text("弹窗不透明度: $alphaLabel", color = modalTextPrimary, fontSize = 12.sp)
-                        if (draft.bgAlphaPercent in 10..100) {
-                            Text(
-                                text = "恢复默认",
-                                color = palette.accent,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier.clickable { draft = draft.copy(bgAlphaPercent = -1) }
-                            )
-                        }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        listOf("默认" to -1, "75%" to 75, "88%" to 88, "100%" to 100).forEach { (label, valPct) ->
-                            val selected = draft.bgAlphaPercent == valPct
-                            PodQuickChip(
-                                label = label,
-                                selected = selected,
-                                accent = palette.accent,
-                                track = modalTrack,
-                                textPrimary = modalTextPrimary,
-                                modifier = Modifier.weight(1f),
-                                onClick = { draft = draft.copy(bgAlphaPercent = valPct) }
-                            )
-                        }
-                    }
-                    Slider(
-                        value = effectiveAlpha.toFloat(),
-                        onValueChange = { draft = draft.copy(bgAlphaPercent = it.roundToInt().coerceIn(10, 100)) },
-                        valueRange = 10f..100f,
-                        colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent)
-                    )
-                }
-
-                Column {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        val cornerLabel = if (draft.cornerRadiusDp >= 0) "${draft.cornerRadiusDp}dp" else "默认 (${defaultCornerDp}dp)"
-                        Text("弹窗圆角: $cornerLabel", color = modalTextPrimary, fontSize = 12.sp)
-                        if (draft.cornerRadiusDp >= 0) {
-                            Text(
-                                text = "恢复默认",
-                                color = palette.accent,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier.clickable { draft = draft.copy(cornerRadiusDp = -1) }
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(4.dp))
-                    NumberStepper(
-                        label = "圆角半径 (dp)",
-                        value = effectiveCorner,
-                        onValueChange = { draft = draft.copy(cornerRadiusDp = it.coerceIn(0, FloatingPodStyleSpec.MAX_POD_CORNER_DP)) },
-                        minimum = 0,
-                        maximum = FloatingPodStyleSpec.MAX_POD_CORNER_DP
-                    )
-                    Slider(
-                        value = effectiveCorner.toFloat(),
-                        onValueChange = {
-                            draft = draft.copy(cornerRadiusDp = it.roundToInt().coerceIn(0, FloatingPodStyleSpec.MAX_POD_CORNER_DP))
-                        },
-                        valueRange = 0f..FloatingPodStyleSpec.MAX_POD_CORNER_DP.toFloat(),
-                        colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent)
-                    )
-                }
-
+                PodAlphaAndCornerBlock(
+                    draft, effectiveAlpha, effectiveCorner, defaultCornerDp,
+                    palette.accent, modalTrack, modalTextPrimary
+                ) { draft = it }
                 PodColorPresetAndHexBlock(
-                    title = "弹窗文字与图标色",
-                    presets = POD_TEXT_PRESETS,
-                    columns = 3,
-                    selectedColor = draft.textColorHex,
-                    hexInput = textHexInput,
-                    placeholder = "#FFFFFF",
-                    accent = palette.accent,
-                    modalTrack = modalTrack,
-                    modalTextPrimary = modalTextPrimary,
-                    modalTextSecondary = modalTextSecondary,
+                    title = "弹窗文字与图标色", presets = POD_TEXT_PRESETS, columns = 3, selectedColor = draft.textColorHex,
+                    hexInput = textHexInput, placeholder = "#FFFFFF", accent = palette.accent,
+                    modalTrack = modalTrack, modalTextPrimary = modalTextPrimary, modalTextSecondary = modalTextSecondary,
                     onSelectPreset = { hex ->
                         draft = draft.copy(textColorHex = hex)
                         textHexInput = hex?.let(::formatRgbHexColor).orEmpty()
                     },
                     onHexTextChange = { text ->
                         textHexInput = text.take(7)
-                        if (text.isBlank()) {
-                            draft = draft.copy(textColorHex = null)
-                        } else {
-                            parseRgbHexColor(text)?.let { draft = draft.copy(textColorHex = it) }
-                        }
+                        draft = if (text.isBlank()) draft.copy(textColorHex = null)
+                        else parseRgbHexColor(text)?.let { draft.copy(textColorHex = it) } ?: draft
                     }
                 )
             }
-        },
-        confirmButton = {
-            TextButton(onClick = { onSave(draft) }) {
-                Text("保存", fontWeight = FontWeight.Bold)
-            }
-        },
-        dismissButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(
-                    onClick = {
-                        draft = FloatingPodStyleSpec()
-                        bgHexInput = ""
-                        textHexInput = ""
-                    }
-                ) { Text("恢复默认") }
-                TextButton(onClick = onDismiss) { Text("取消") }
+            PodStyleFooterRow(palette.accent, tokens, onReset = {
+                draft = FloatingPodStyleSpec(); bgHexInput = ""; textHexInput = ""
+            }, onDismiss = onDismiss, onSave = { onSave(draft) })
+        }
+    }
+}
+
+@Composable
+private fun PodStylePreviewHeader(
+    item: ComponentItem,
+    w: Int,
+    h: Int,
+    alpha: Int,
+    corner: Int,
+    accent: Color,
+    visuals: ResolvedPodVisuals
+) {
+    Surface(
+        shape = RoundedCornerShape(corner.dp),
+        color = visuals.surfaceColor,
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                "${item.title.ifBlank { item.type.label }} · 弹窗实时预览",
+                color = visuals.cardColors.textPrimary,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                "${w}×${h}dp · 不透明 $alpha% · 圆角 ${corner}dp",
+                color = visuals.cardColors.textSecondary,
+                fontSize = 11.sp
+            )
+        }
+    }
+}
+
+@Suppress("LongParameterList")
+@Composable
+private fun PodAlphaAndCornerBlock(
+    draft: FloatingPodStyleSpec,
+    effectiveAlpha: Int,
+    effectiveCorner: Int,
+    defaultCornerDp: Int,
+    accent: Color,
+    modalTrack: Color,
+    modalTextPrimary: Color,
+    onUpdate: (FloatingPodStyleSpec) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            val alphaLabel = if (draft.bgAlphaPercent in 10..100) "${draft.bgAlphaPercent}%" else "默认 (96%)"
+            Text("弹窗不透明度: $alphaLabel", color = modalTextPrimary, fontSize = 12.sp)
+            if (draft.bgAlphaPercent in 10..100) {
+                Text(
+                    "恢复默认", color = accent, fontSize = 11.sp, fontWeight = FontWeight.Medium,
+                    modifier = Modifier.clickable { onUpdate(draft.copy(bgAlphaPercent = -1)) }
+                )
             }
         }
-    )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("默认" to -1, "75%" to 75, "88%" to 88, "100%" to 100).forEach { (label, valPct) ->
+                PodQuickChip(label, draft.bgAlphaPercent == valPct, accent, modalTrack, modalTextPrimary, Modifier.weight(1f)) {
+                    onUpdate(draft.copy(bgAlphaPercent = valPct))
+                }
+            }
+        }
+        Slider(
+            value = effectiveAlpha.toFloat(),
+            onValueChange = { onUpdate(draft.copy(bgAlphaPercent = it.roundToInt().coerceIn(10, 100))) },
+            valueRange = 10f..100f,
+            colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent)
+        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            val cornerLabel = if (draft.cornerRadiusDp >= 0) "${draft.cornerRadiusDp}dp" else "默认 (${defaultCornerDp}dp)"
+            Text("弹窗圆角: $cornerLabel", color = modalTextPrimary, fontSize = 12.sp)
+            if (draft.cornerRadiusDp >= 0) {
+                Text(
+                    "恢复默认", color = accent, fontSize = 11.sp, fontWeight = FontWeight.Medium,
+                    modifier = Modifier.clickable { onUpdate(draft.copy(cornerRadiusDp = -1)) }
+                )
+            }
+        }
+        NumberStepper(
+            "圆角半径 (dp)", effectiveCorner,
+            { onUpdate(draft.copy(cornerRadiusDp = it.coerceIn(0, FloatingPodStyleSpec.MAX_POD_CORNER_DP))) },
+            minimum = 0, maximum = FloatingPodStyleSpec.MAX_POD_CORNER_DP
+        )
+        Slider(
+            value = effectiveCorner.toFloat(),
+            onValueChange = { onUpdate(draft.copy(cornerRadiusDp = it.roundToInt().coerceIn(0, FloatingPodStyleSpec.MAX_POD_CORNER_DP))) },
+            valueRange = 0f..FloatingPodStyleSpec.MAX_POD_CORNER_DP.toFloat(),
+            colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent)
+        )
+    }
+}
+
+@Composable
+private fun PodStyleFooterRow(
+    accent: Color,
+    tokens: PanelOverlayTokens,
+    onReset: () -> Unit,
+    onDismiss: () -> Unit,
+    onSave: () -> Unit
+) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        TextButton(onClick = onReset) { Text("恢复默认", color = tokens.textSecondary) }
+        Spacer(Modifier.weight(1f))
+        OutlinedButton(onClick = onDismiss, shape = RoundedCornerShape(10.dp)) { Text("取消") }
+        FilledTonalButton(
+            onClick = onSave,
+            shape = RoundedCornerShape(10.dp),
+            colors = ButtonDefaults.filledTonalButtonColors(containerColor = accent, contentColor = Color.White)
+        ) { Text("保存样式", fontWeight = FontWeight.SemiBold) }
+    }
 }
 
 @Composable

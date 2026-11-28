@@ -131,23 +131,6 @@ internal object UserIconCache {
 }
 
 @Composable
-internal fun rememberUserIcon(context: Context, uri: String): Bitmap? {
-    val trimmedUri = uri.trim()
-    if (trimmedUri.isEmpty()) return null
-    val revisions by remember(context) { MinusOneRepository.getInstance(context).imageAccessRevisions }.collectAsState()
-    val cacheGen by AppAndIntentLauncher.cacheGeneration.collectAsState()
-    val revision = revisions[trimmedUri] ?: 0L
-    val cachedIcon = remember(trimmedUri, revision, cacheGen) { UserIconCache.peek(trimmedUri, revision) }
-    var loadedIcon by remember(trimmedUri, revision) { mutableStateOf(cachedIcon) }
-    LaunchedEffect(context, trimmedUri, revision) {
-        if (cachedIcon == null && loadedIcon == null && !UserIconCache.isKnownMissing(trimmedUri, revision)) {
-            loadedIcon = UserIconCache.load(context.applicationContext ?: context, trimmedUri, revision, notify = false)
-        }
-    }
-    return cachedIcon ?: loadedIcon
-}
-
-@Composable
 internal fun rememberUserIconBitmap(context: Context, uri: String): ImageBitmap? {
     val trimmedUri = uri.trim()
     if (trimmedUri.isEmpty()) return null

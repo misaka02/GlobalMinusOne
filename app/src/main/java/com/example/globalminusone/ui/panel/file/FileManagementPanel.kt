@@ -392,14 +392,6 @@ internal fun FileManagementPanel(
                                     ?: "存储分析与清理 ▾"
                             } else "最近与收藏 ▾"
                             TextButton(onClick = { navigationMenu = true }, enabled = !busy) { Text(headerLabel, fontWeight = FontWeight.SemiBold) }
-                            DropdownMenu(navigationMenu, { navigationMenu = false }) {
-                                com.example.globalminusone.ui.Android12WindowKeyGuard()
-
-                                listOf("分析查找", "最近收藏").forEach { destination ->
-                                    DropdownMenuItem(text = { Text(if (destination == "分析查找") "存储分析与清理" else "最近与收藏") },
-                                        onClick = { navigationMenu = false; changeTab(destination) })
-                                }
-                            }
                         }
                         TextButton(onClick = { tasks.cancel(); onClose(stack) }) { Text("返回目录") }
                     }
@@ -550,6 +542,14 @@ internal fun FileManagementPanel(
         if (actionsMenuOpen) FileWorkspaceActionSheet(
             if (selecting) "所选 ${chosen.size} 项" else "目录工具", toolActions.filter { it.enabled },
             onDismiss = { actionsMenuOpen = false })
+        FileManagementExtraSheets(
+            navigationMenu = navigationMenu, categoryMenu = analyzerUi.categoryMenu,
+            selectedCategory = analyzerUi.analyzer.category.value,
+            onDismissNavigation = { navigationMenu = false },
+            onSelectDestination = { navigationMenu = false; changeTab(it) },
+            onDismissCategory = { analyzerUi.categoryMenu = false },
+            onSelectCategory = { analyzerUi.analyzer.updateCategory(it); analyzerUi.categoryMenu = false }
+        )
 
         if (current != null) {
             FileManagementAnalyzerInspectorOverlay(

@@ -161,3 +161,42 @@ fun computeFrecencyRankOrder(
         }
     ).take(safeMax)
 }
+
+/**
+ * Direction configuration for the multi-row candidate grid so THUMB_FIRST anchors item #0
+ * next to the active side edge and nearest edge of the keyboard (above or below).
+ */
+data class CandidateGridDirection(
+    val reverseVertical: Boolean,
+    val rtlHorizontal: Boolean,
+    val headerOnTop: Boolean
+)
+
+fun resolveCandidateGridDirection(
+    orderMode: KeyboardCandidateOrderMode,
+    placedAbove: Boolean,
+    activeSide: TriggerSide
+): CandidateGridDirection = when (orderMode) {
+    KeyboardCandidateOrderMode.READING_ORDER -> CandidateGridDirection(
+        reverseVertical = false,
+        rtlHorizontal = false,
+        headerOnTop = true
+    )
+    KeyboardCandidateOrderMode.THUMB_FIRST -> CandidateGridDirection(
+        reverseVertical = placedAbove,
+        rtlHorizontal = activeSide == TriggerSide.RIGHT,
+        headerOnTop = placedAbove
+    )
+}
+
+/**
+ * Composes a query- and mode-scoped item key so Compose resets the candidate grid/strip viewport
+ * to item #0 whenever typing or mode changes re-rank items instead of tracking an old anchor.
+ */
+fun buildCandidateItemKey(
+    query: String,
+    layout: KeyboardCardLayout,
+    showAllCandidates: Boolean,
+    packageName: String,
+    orderMode: KeyboardCandidateOrderMode = KeyboardCandidateOrderMode.THUMB_FIRST
+): String = "$query|${layout.name}|${orderMode.name}|${if (showAllCandidates) 1 else 0}|$packageName"

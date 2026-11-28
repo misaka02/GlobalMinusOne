@@ -6,9 +6,6 @@ import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.material3.HorizontalDivider
-import com.example.globalminusone.data.ContainerLayoutType
-import com.example.globalminusone.data.policy.containerRowGapDp
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,10 +13,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import com.example.globalminusone.ui.AppIcons as Icons
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -34,6 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -41,9 +40,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.ComponentType
+import com.example.globalminusone.data.ContainerLayoutType
 import com.example.globalminusone.data.GlobalMinusOneState
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.QuickActionItem
+import com.example.globalminusone.data.operations.findComponent
+import com.example.globalminusone.data.policy.containerRowGapDp
 import com.example.globalminusone.system.AppAndIntentLauncher
 import com.example.globalminusone.system.SystemController
 import com.example.globalminusone.ui.panel.AlipayPayAvatarIcon
@@ -63,33 +65,18 @@ import com.example.globalminusone.ui.panel.cards.LocalCardColors
 import com.example.globalminusone.ui.panel.cards.LocalIsEditMode
 import com.example.globalminusone.ui.panel.cards.LocalLayoutLocked
 import com.example.globalminusone.ui.panel.LocalPanelActions
-import com.example.globalminusone.ui.panel.LocalPanelMenuPalette
 import com.example.globalminusone.ui.panel.LocalPanelPalette
-import com.example.globalminusone.ui.panel.PanelDropdownMenu
-import com.example.globalminusone.ui.panel.PanelMenuItem
 import com.example.globalminusone.ui.panel.PlayPauseShortcutIcon
 import com.example.globalminusone.ui.panel.QqAvatarIcon
 import com.example.globalminusone.ui.panel.VoiceShortcutIcon
 import com.example.globalminusone.ui.panel.WebLinkAvatarIcon
 import com.example.globalminusone.ui.panel.WechatAvatarIcon
 import com.example.globalminusone.ui.panel.WechatPayAvatarIcon
-import com.example.globalminusone.ui.panel.cards.cardLayoutSnapshot
 import com.example.globalminusone.ui.panel.cards.getQuickActionIcon
-import com.example.globalminusone.ui.panel.cards.legacyContainerSystemActions
-import com.example.globalminusone.ui.panel.editor.rememberCardDestinationPicker
-import com.example.globalminusone.ui.panel.cards.rememberCardLayoutActions
-import com.example.globalminusone.ui.panel.editor.rememberCardPropertyEditors
-import com.example.globalminusone.ui.panel.cards.rememberLegacyContainerActions
-
-@Composable
-internal fun ContainerQuickLayoutPill(
-    item: ComponentItem,
-    pageIndex: Int,
-    repository: MinusOneRepository?,
-    onAddChild: (() -> Unit)? = null
-) {
-    ContainerQuickLayoutContent(item, pageIndex, repository?.let { rememberCardLayoutActions(it) }, onAddChild)
-}
+import com.example.globalminusone.ui.panel.panelOverlayTokens
+import com.example.globalminusone.ui.panel.shell.InspectorSheetConfig
+import com.example.globalminusone.ui.panel.shell.InspectorSheetContainer
+import com.example.globalminusone.ui.panel.shell.InspectorSheetPortalHost
 
 @Composable
 internal fun ContainerQuickLayoutContent(
@@ -135,94 +122,97 @@ internal fun ContainerQuickLayoutContent(
                 maxLines = 1
             )
         }
-        PanelDropdownMenu(
-            expanded = expanded && !locked,
-            onDismissRequest = { expanded = false }
+    }
+    InspectorSheetPortalHost(visible = expanded && !locked, onDismiss = { expanded = false }) {
+        val latestItem = layoutActions.current.pages.getOrNull(pageIndex)?.components?.findComponent(item.id) ?: item
+        val tokens = panelOverlayTokens(panelPalette)
+        InspectorSheetContainer(
+            config = InspectorSheetConfig(
+                title = "容器内部排版",
+                subtitle = latestItem.title.ifBlank { "容器" },
+                showExpandToggle = false,
+                showPeekToggle = false,
+                allowAutoPeek = false
+            ),
+            accent = panelPalette.accent,
+            tokens = tokens,
+            onDismiss = { expanded = false }
         ) {
-            com.example.globalminusone.ui.Android12WindowKeyGuard()
-            val menuPalette = checkNotNull(LocalPanelMenuPalette.current)
-            Text(
-                text = "容器内部排版",
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                color = menuPalette.secondary
+            ContainerQuickLayoutSheetBody(
+                item = latestItem, pageIndex = pageIndex, layoutActions = layoutActions,
+                accent = panelPalette.accent, tokens = tokens, onAddChild = onAddChild,
+                onRequestInput = { kind -> expanded = false; requestedInput = kind },
+                onClose = { expanded = false }
             )
-            Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                listOf(
-                    ContainerLayoutType.GRID to "网格布局",
-                    ContainerLayoutType.FREE to "自由布局"
-                ).forEach { (mode, label) ->
-                    val selected = item.containerLayout == mode
-                    Surface(
-                        onClick = {
-                            layoutActions.updateComponent(pageIndex, item.id) { it.copy(containerLayout = mode) }
-                        },
-                        shape = RoundedCornerShape(8.dp),
-                        color = if (selected) menuPalette.selectedChip else menuPalette.chip
-                    ) {
-                        Text(
-                            text = label,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                            fontSize = 12.sp,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (selected) menuPalette.accent else menuPalette.text
-                        )
-                    }
-                }
-            }
-            if (isGrid) {
-                GridDimensionControls(
-                    columnCount = cols,
-                    iconSizeDp = item.containerIconSizeDp,
-                    gapDp = item.containerItemGapDp,
-                    onColumns = { value -> layoutActions.updateComponent(pageIndex, item.id) { it.copy(containerColumns = value) } },
-                    onIconSize = { value -> layoutActions.updateComponent(pageIndex, item.id) { it.copy(containerIconSizeDp = value) } },
-                    onGap = { value -> layoutActions.updateComponent(pageIndex, item.id) { it.copy(containerItemGapDp = value) } },
-                    modifier = Modifier.width(264.dp).padding(horizontal = 12.dp, vertical = 4.dp),
-                    maxColumns = 8,
-                    allowAutoColumns = false,
-                    rowGapDp = containerRowGapDp(item),
-                    onRowGap = { value -> layoutActions.updateComponent(pageIndex, item.id) { it.copy(containerRowGapDp = value) } },
-                    onRequestInput = { kind ->
-                        expanded = false
-                        requestedInput = kind
-                    }
-                )
-            }
-            if (onAddChild != null) {
-                HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
-                PanelMenuItem(
-                    text = { Text("＋ 添加子卡片", fontSize = 13.sp, fontWeight = FontWeight.Medium) },
-                    onClick = {
-                        expanded = false
-                        onAddChild()
-                    }
-                )
+        }
+    }
+}
+
+@Suppress("LongParameterList")
+@Composable
+private fun ContainerQuickLayoutSheetBody(
+    item: ComponentItem,
+    pageIndex: Int,
+    layoutActions: CardLayoutActions,
+    accent: Color,
+    tokens: com.example.globalminusone.ui.panel.PanelOverlayTokens,
+    onAddChild: (() -> Unit)?,
+    onRequestInput: (Int) -> Unit,
+    onClose: () -> Unit
+) {
+    val isGrid = item.containerLayout == ContainerLayoutType.GRID
+    val cols = item.containerColumns.coerceIn(1, 8)
+    Column(Modifier.fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        ContainerLayoutModeRow(item, pageIndex, layoutActions, accent, tokens)
+        if (isGrid) {
+            GridDimensionControls(
+                columnCount = cols, iconSizeDp = item.containerIconSizeDp, gapDp = item.containerItemGapDp,
+                onColumns = { v -> layoutActions.updateComponent(pageIndex, item.id) { it.copy(containerColumns = v) } },
+                onIconSize = { v -> layoutActions.updateComponent(pageIndex, item.id) { it.copy(containerIconSizeDp = v) } },
+                onGap = { v -> layoutActions.updateComponent(pageIndex, item.id) { it.copy(containerItemGapDp = v) } },
+                modifier = Modifier.fillMaxWidth(), maxColumns = 8, allowAutoColumns = false,
+                rowGapDp = containerRowGapDp(item),
+                onRowGap = { v -> layoutActions.updateComponent(pageIndex, item.id) { it.copy(containerRowGapDp = v) } },
+                onRequestInput = onRequestInput
+            )
+        }
+        if (onAddChild != null) {
+            HorizontalDivider(color = tokens.divider, thickness = 0.6.dp)
+            FilledTonalButton(onClick = { onClose(); onAddChild() }, modifier = Modifier.fillMaxWidth()) {
+                Text("＋ 添加子卡片")
             }
         }
     }
 }
+
 @Composable
-fun ContainerBoxComponent(
+private fun ContainerLayoutModeRow(
     item: ComponentItem,
-    pageIndex: Int = 0,
-    state: GlobalMinusOneState = GlobalMinusOneState(),
-    repository: MinusOneRepository? = null,
-    systemController: SystemController? = null,
-    isEditMode: Boolean = LocalIsEditMode.current,
-    onRequestClose: () -> Unit = {},
-    onOpenMainApp: () -> Unit = {},
-    nestedContent: (@Composable () -> Unit)? = null
+    pageIndex: Int,
+    layoutActions: CardLayoutActions,
+    accent: Color,
+    tokens: com.example.globalminusone.ui.panel.PanelOverlayTokens
 ) {
-    ContainerBoxContent(item, pageIndex, state.cardLayoutSnapshot(), repository?.let { rememberCardLayoutActions(it) },
-        repository?.let { rememberCardPropertyEditors(it, systemController) }, repository?.let { rememberCardDestinationPicker(it) },
-        rememberLegacyContainerActions(repository, systemController), state.advancedConfig.eyeProtectionEnabled,
-        isEditMode, onRequestClose, onOpenMainApp, nestedContent)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+        listOf(ContainerLayoutType.GRID to "网格布局", ContainerLayoutType.FREE to "自由布局").forEach { (mode, label) ->
+            val selected = item.containerLayout == mode
+            Surface(
+                onClick = { layoutActions.updateComponent(pageIndex, item.id) { it.copy(containerLayout = mode) } },
+                shape = RoundedCornerShape(10.dp),
+                color = if (selected) accent.copy(alpha = 0.18f) else tokens.chipBg,
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(
+                    text = label,
+                    modifier = Modifier.padding(vertical = 8.dp).fillMaxWidth(),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    fontSize = 12.5.sp,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    color = if (selected) accent else tokens.textPrimary
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -382,20 +372,6 @@ fun RenderContainerActionIcon(
             }
         }
     }
-}
-
-fun handleContainerActionClick(
-    action: QuickActionItem,
-    context: Context,
-    repository: MinusOneRepository?,
-    systemController: SystemController?,
-    scope: kotlinx.coroutines.CoroutineScope,
-    onRequestClose: () -> Unit,
-    onOpenMainApp: () -> Unit
-) {
-    executeLegacyContainerAction(action, context,
-        repository?.let { repo -> { repo.updateAdvancedConfig { it.copy(eyeProtectionEnabled = !it.eyeProtectionEnabled) }; Unit } },
-        systemController?.let { legacyContainerSystemActions(it) }, scope, onRequestClose, onOpenMainApp)
 }
 
 internal fun executeLegacyContainerAction(

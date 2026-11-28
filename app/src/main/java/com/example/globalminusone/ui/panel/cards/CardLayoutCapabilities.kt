@@ -16,11 +16,12 @@ import com.example.globalminusone.data.resolvedContainerPopupMs
 internal data class CardLayoutSnapshot(
     val pages: List<PageConfig>, val editMode: Boolean, val layoutLocked: Boolean,
     val selectedComponentId: String?, val gridColumns: Int, val heightUnitDp: Int,
-    val animationDurationMs: Int
+    val animationDurationMs: Int, val widgetSafeMode: Boolean = false
 )
 internal fun GlobalMinusOneState.cardLayoutSnapshot() = CardLayoutSnapshot(
     pages, editMode, advancedConfig.layoutLocked, selectedComponentId,
-    advancedConfig.gridColumns, advancedConfig.heightUnitDp, themeConfig.resolvedContainerPopupMs()
+    advancedConfig.gridColumns, advancedConfig.heightUnitDp, themeConfig.resolvedContainerPopupMs(),
+    advancedConfig.widgetSafeMode
 )
 
 internal interface CardLayoutActions {

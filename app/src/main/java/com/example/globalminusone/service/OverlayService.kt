@@ -26,6 +26,7 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.Toast
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.core.app.NotificationCompat
@@ -39,6 +40,8 @@ import com.example.globalminusone.WidgetPickerActivity
 import com.example.globalminusone.data.GestureAction
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.OverlayLayerStatus
+import com.example.globalminusone.data.policy.resolvePanelOpenTarget
+import com.example.globalminusone.data.policy.resolveScenarioTriggerProtection
 import com.example.globalminusone.data.resolvedPanelOpenCloseMs
 import com.example.globalminusone.data.ShowSideMode
 import com.example.globalminusone.data.SuspensionBallConfig
@@ -158,6 +161,7 @@ class OverlayService : Service() {
 
     private val serviceScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private val openProgressState = mutableFloatStateOf(0f)
+    private val openSessionTokenState = mutableIntStateOf(0)
     private val activeSideState = mutableStateOf(TriggerSide.LEFT)
 
     private val panelMotionController = PanelMotionController { openProgressState.floatValue = it }
@@ -220,11 +224,11 @@ class OverlayService : Service() {
         if (!::widgetHostManager.isInitialized) widgetHostManager = WidgetHostManager.getInstance(this)
         if (powerGuard == null) {
             powerGuard = OverlayPowerGuard(this, serviceScope, widgetHostManager,
-                hasWidgets = { repository.retainedWidgetIdsForHost().isNotEmpty() },
+                hasWidgets = { !repository.state.value.advancedConfig.widgetSafeMode &&
+                    repository.retainedWidgetIdsForHost().isNotEmpty() },
                 onScreenInteractiveChanged = { suspensionBallView?.setScreenInteractive(it) }
             ).also { it.register() }
         }
-
         if (!::applicationWindows.isInitialized) applicationWindows = EmbeddedApplicationWindowHost(this, repository, serviceScope) { pending ->
             setExternalAuthorizationPending(windowCoordination.requestAuthorization(
                 OverlayWindowCoordination.AuthorizationSource.APPLICATION_WINDOWS, pending
@@ -487,7 +491,6 @@ class OverlayService : Service() {
     }
 
     // --- 状态与前台包名监听 ---
-
     private fun observeRepository() {
         serviceScope.launch {
             var previous: com.example.globalminusone.data.GlobalMinusOneState? = null
@@ -508,11 +511,8 @@ class OverlayService : Service() {
                     updateTriggerViews()
                     updateSuspensionBallView()
                 }
-                if (changes.triggers && !overlayLayerChanged) {
-                    updateTriggerViews(); checkTempDisabled()
-                } else if (changes.triggers) {
-                    checkTempDisabled()
-                }
+                if (changes.triggers && !overlayLayerChanged) { updateTriggerViews(); checkTempDisabled() }
+                else if (changes.triggers) checkTempDisabled()
                 if (changes.ball && !overlayLayerChanged) {
                     updateSuspensionBallView()
                 }
@@ -546,9 +546,12 @@ class OverlayService : Service() {
             }
         }
         serviceScope.launch {
+            var lastNarrowEdge = false
             repository.currentForegroundPackage.collect { pkg ->
                 systemController.onForegroundPackageChanged(pkg)
-                updateTriggerViewsVisibility()
+                val narrowNow = resolveScenarioTriggerProtection(repository.state.value, pkg).narrowEdgeWidth
+                if (narrowNow != lastNarrowEdge) { lastNarrowEdge = narrowNow; updateTriggerViews() }
+                else updateTriggerViewsVisibility()
             }
         }
     }
@@ -658,6 +661,7 @@ class OverlayService : Service() {
                 widgetHostManager = widgetHostManager,
                 openProgressProvider = { openProgressState.floatValue },
                 activeSide = activeSideState.value,
+                openSessionToken = openSessionTokenState.intValue,
                 onOpenEmbeddedApplication = { target -> applicationWindows.open(target); animateClosePanel() },
                 onBrowserHostInputAllowed = { allowed -> setBrowserInputOwner(!allowed) },
                 onFloatingWorkspaceInputMode = { active -> setFloatingWorkspaceInputMode(active) },
@@ -889,6 +893,10 @@ class OverlayService : Service() {
     }
 
     private fun preparePanelForDragging() {
+        openSessionTokenState.intValue += 1
+        val st = repository.state.value
+        resolvePanelOpenTarget(st, repository.currentForegroundPackage.value)?.let { t ->
+            if (t.pageIndex != st.currentPageIndex) repository.setCurrentPageIndex(t.pageIndex) }
         panelMotionController.cancel(resetVelocity = false)
         windowCoordination.beginOpening()
         if (!panelRegistered || !panelWindowBinding.hasView || !panelComposeView.isAttachedToWindow) {
@@ -1328,8 +1336,9 @@ class OverlayService : Service() {
                     .getInsets(android.view.WindowInsets.Type.ime()).bottom
             }.getOrDefault(0)
         } else 0
+        val narrow = resolveScenarioTriggerProtection(repository.state.value, repository.currentForegroundPackage.value).narrowEdgeWidth
         val layout = calculateEdgeTriggerWindowLayout(
-            position, screenWidth, screenHeight, density, config, systemGestureInsets, imeBottomPx
+            position, screenWidth, screenHeight, density, config, systemGestureInsets, imeBottomPx, narrow
         )
         return WindowManager.LayoutParams(
             layout.width, layout.height,
@@ -1506,10 +1515,11 @@ class OverlayService : Service() {
     }
 
     private val edgeTriggerHost = object : EdgeTriggerHost {
-        override val triggerConfig: TriggerConfig
-            get() = repository.state.value.triggerConfig
-        override val panelWidthPercent: Int
-            get() = repository.state.value.themeConfig.panelWidthPercent
+        override val triggerConfig: TriggerConfig get() = repository.state.value.triggerConfig
+        override val panelWidthPercent: Int get() = repository.state.value.themeConfig.panelWidthPercent
+        override val forceSecondSlide: Boolean
+            get() = resolveScenarioTriggerProtection(repository.state.value, repository.currentForegroundPackage.value).forceSecondSlide
+        override val foregroundPackage: String get() = repository.currentForegroundPackage.value
         override var activeSide: TriggerSide
             get() = activeSideState.value
             set(value) { activeSideState.value = value }
@@ -1520,17 +1530,12 @@ class OverlayService : Service() {
         override fun preparePanelForDragging() = this@OverlayService.preparePanelForDragging()
         override fun animateOpenPanel(side: TriggerSide, initialVelocity: Float) =
             this@OverlayService.animateOpenPanel(side, initialVelocity)
-        override fun animateClosePanel(initialVelocity: Float) =
-            this@OverlayService.animateClosePanel(initialVelocity)
+        override fun animateClosePanel(initialVelocity: Float) = this@OverlayService.animateClosePanel(initialVelocity)
         override fun performTickHaptic(useSystemVibrate: Boolean) = systemController.performTickHaptic(useSystemVibrate)
         override fun executeGestureAction(action: GestureAction, onOpenPanelSide: (TriggerSide) -> Unit): Boolean =
             systemController.executeGestureAction(action, onOpenPanelSide)
         override fun getTriggerLayoutParams(
-            position: TriggerPosition,
-            screenWidth: Int,
-            screenHeight: Int,
-            config: TriggerConfig,
-            callbackInsets: WindowInsetsCompat?
+            position: TriggerPosition, screenWidth: Int, screenHeight: Int, config: TriggerConfig, callbackInsets: WindowInsetsCompat?
         ): WindowManager.LayoutParams =
             this@OverlayService.getTriggerLayoutParams(position, screenWidth, screenHeight, config, callbackInsets)
         override fun updateTriggerLayout(view: View, params: WindowManager.LayoutParams) {

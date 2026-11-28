@@ -200,83 +200,88 @@ private fun PanelsImportDialog(archive: PanelsImportArchive, state: GlobalMinusO
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) { preview = failure.message ?: "无法转换所选布局" }
     }
-    AlertDialog(onDismissRequest = { if (!busy) onDismiss() },
-        title = {
-            com.example.globalminusone.ui.Android12WindowKeyGuard()
-            Text("导入 Panels 布局")
-        },
-        text = {
-            Column(Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                bannerHint?.let {
-                    Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
-                }
-                Text("${archive.pages.size} 页 · ${archive.folders.size} 个文件夹 · ${archive.itemCount} 个原始条目")
-                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    FilterChip(selected = !folderMode, onClick = { if (!busy) folderMode = false }, label = { Text("整页（可多选）", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) })
-                    FilterChip(selected = folderMode, onClick = { if (!busy) folderMode = true }, label = { Text("单个文件夹", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) })
-                }
-                if (!folderMode) {
-                    Text("整页导入方式", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        PanelsPageImportMode.entries.forEach { mode ->
-                            FilterChip(
-                                selected = pageImportMode == mode,
-                                onClick = { if (!busy) pageImportMode = mode },
-                                label = { Text(mode.label, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
-                            )
-                        }
-                    }
-                    TextButton(onClick = { pages = if (pages.size == archive.pages.size) emptySet() else archive.pages.map { it.id }.toSet() }, enabled = !busy) { Text("全选 / 清除") }
-                    archive.pages.forEach { page ->
-                        Row(Modifier.fillMaxWidth().clickable(enabled = !busy) { pages = if (page.id in pages) pages - page.id else pages + page.id }, verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(page.id in pages, onCheckedChange = null)
-                            Text("组${page.setId} · ${page.title} #${page.id}\n${page.columns}列 · ${page.itemCount}项${if (page.isAppDrawer) " · 应用抽屉" else ""}", style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                } else {
-                    archive.folders.forEach { folder ->
-                        Row(Modifier.fillMaxWidth().clickable(enabled = !busy) { folderId = folder.id }, verticalAlignment = Alignment.CenterVertically) {
-                            RadioButton(folder.id == folderId, onClick = null)
-                            Text("${folder.title} #${folder.id} · ${folder.itemCount}项\n来源页${folder.panelId} · ${folder.columns}列", style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                }
-                if (needsTarget) {
-                    HorizontalDivider()
-                    Text("添加到：${target?.name ?: "目标页面已失效"} / ${container?.title ?: "页顶层"}")
-                    TextButton(onClick = { chooseTarget = !chooseTarget }, enabled = !busy) { Text(if (chooseTarget) "收起目标位置" else "选择目标位置") }
-                    if (chooseTarget) {
-                        state.pages.forEach { page -> TextButton(onClick = { targetPageId = page.id; targetContainerId = null }, enabled = !busy) { Text("${if (page.id == targetPageId) "✓ " else ""}${page.name}") } }
-                        target?.let { page ->
-                            val topLabel = when {
-                                folderMode || pageImportMode == PanelsPageImportMode.GRID_FOLDER -> "添加为页面顶层文件夹"
-                                else -> "添加为页面顶层网格容器"
-                            }
-                            TextButton(onClick = { targetContainerId = null }, enabled = !busy) { Text(topLabel) }
-                            page.components.flattenComponents().filter { it.type.isContainerType() }.forEach { parent ->
-                                TextButton(onClick = { targetContainerId = parent.id }, enabled = !busy) { Text("${if (parent.id == targetContainerId) "✓ " else ""}容器：${parent.title} · ${parent.id.takeLast(5)}") }
-                            }
-                        }
-                    }
-                }
-                HorizontalDivider()
-                Text(preview, style = MaterialTheme.typography.bodySmall)
-                errorMessage?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-                if (archive.warnings.isNotEmpty()) {
-                    TextButton(onClick = { warningsExpanded = !warningsExpanded }) { Text("兼容说明 · ${archive.warnings.size} 项") }
-                    if (warningsExpanded) archive.warnings.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
-                }
-                Text("缺失应用保留条目；系统小部件需在本应用重新绑定。源应用的触发器、权限和手势不会被执行或覆盖。", style = MaterialTheme.typography.bodySmall)
-                if (state.advancedConfig.layoutLocked) Text("当前布局已锁定，请先解锁再导入", color = MaterialTheme.colorScheme.error)
-                if (state.editMode) Text("请先保存或取消当前编辑，再导入", color = MaterialTheme.colorScheme.error)
+    WorkspaceDialogFrame(
+        title = "导入 Panels 布局",
+        subtitle = "${archive.pages.size} 页 · ${archive.folders.size} 个文件夹 · ${archive.itemCount} 个条目",
+        onDismiss = { if (!busy) onDismiss() },
+        dismissOnClickOutside = !busy,
+        confirmButton = {
+            val ready = !busy && previewValid && !state.advancedConfig.layoutLocked && !state.editMode &&
+                (!folderMode || folderId != null) && (!needsTarget || (target != null && (targetContainerId == null || container != null)))
+            TextButton(
+                onClick = {
+                    val targetId = if (folderMode) folderId else null
+                    onConfirm(PanelsSelection(pages, targetId, targetPageId, targetContainerId, pageImportMode))
+                },
+                enabled = ready
+            ) {
+                Text(if (busy) "正在导入…" else "确认追加")
             }
         },
-        confirmButton = { TextButton(onClick = {
-            onConfirm(PanelsSelection(pages, if (folderMode) folderId else null, targetPageId, targetContainerId, pageImportMode))
-        },
-            enabled = !busy && previewValid && !state.advancedConfig.layoutLocked && !state.editMode &&
-                (!folderMode || folderId != null) && (!needsTarget || (target != null && (targetContainerId == null || container != null)))) {
-            Text(if (busy) "正在导入…" else "确认追加")
-        } },
-        dismissButton = { TextButton(onClick = onDismiss, enabled = !busy) { Text("取消") } })
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !busy) { Text("取消") } }
+    ) {
+        Column(Modifier.fillMaxWidth().heightIn(max = 380.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            bannerHint?.let {
+                Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+            }
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                FilterChip(selected = !folderMode, onClick = { if (!busy) folderMode = false }, label = { Text("整页（可多选）", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) })
+                FilterChip(selected = folderMode, onClick = { if (!busy) folderMode = true }, label = { Text("单个文件夹", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) })
+            }
+            if (!folderMode) {
+                Text("整页导入方式", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    PanelsPageImportMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = pageImportMode == mode,
+                            onClick = { if (!busy) pageImportMode = mode },
+                            label = { Text(mode.label, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
+                        )
+                    }
+                }
+                TextButton(onClick = { pages = if (pages.size == archive.pages.size) emptySet() else archive.pages.map { it.id }.toSet() }, enabled = !busy) { Text("全选 / 清除") }
+                archive.pages.forEach { page ->
+                    Row(Modifier.fillMaxWidth().clickable(enabled = !busy) { pages = if (page.id in pages) pages - page.id else pages + page.id }, verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(page.id in pages, onCheckedChange = null)
+                        Text("组${page.setId} · ${page.title} #${page.id}\n${page.columns}列 · ${page.itemCount}项${if (page.isAppDrawer) " · 应用抽屉" else ""}", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            } else {
+                archive.folders.forEach { folder ->
+                    Row(Modifier.fillMaxWidth().clickable(enabled = !busy) { folderId = folder.id }, verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(folder.id == folderId, onClick = null)
+                        Text("${folder.title} #${folder.id} · ${folder.itemCount}项\n来源页${folder.panelId} · ${folder.columns}列", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+            if (needsTarget) {
+                HorizontalDivider()
+                Text("添加到：${target?.name ?: "目标页面已失效"} / ${container?.title ?: "页顶层"}")
+                TextButton(onClick = { chooseTarget = !chooseTarget }, enabled = !busy) { Text(if (chooseTarget) "收起目标位置" else "选择目标位置") }
+                if (chooseTarget) {
+                    state.pages.forEach { page -> TextButton(onClick = { targetPageId = page.id; targetContainerId = null }, enabled = !busy) { Text("${if (page.id == targetPageId) "✓ " else ""}${page.name}") } }
+                    target?.let { page ->
+                        val topLabel = when {
+                            folderMode || pageImportMode == PanelsPageImportMode.GRID_FOLDER -> "添加为页面顶层文件夹"
+                            else -> "添加为页面顶层网格容器"
+                        }
+                        TextButton(onClick = { targetContainerId = null }, enabled = !busy) { Text(topLabel) }
+                        page.components.flattenComponents().filter { it.type.isContainerType() }.forEach { parent ->
+                            TextButton(onClick = { targetContainerId = parent.id }, enabled = !busy) { Text("${if (parent.id == targetContainerId) "✓ " else ""}容器：${parent.title} · ${parent.id.takeLast(5)}") }
+                        }
+                    }
+                }
+            }
+            HorizontalDivider()
+            Text(preview, style = MaterialTheme.typography.bodySmall)
+            errorMessage?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            if (archive.warnings.isNotEmpty()) {
+                TextButton(onClick = { warningsExpanded = !warningsExpanded }) { Text("兼容说明 · ${archive.warnings.size} 项") }
+                if (warningsExpanded) archive.warnings.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
+            }
+            Text("缺失应用保留条目；系统小部件需在本应用重新绑定。源应用的触发器、权限和手势不会被执行或覆盖。", style = MaterialTheme.typography.bodySmall)
+            if (state.advancedConfig.layoutLocked) Text("当前布局已锁定，请先解锁再导入", color = MaterialTheme.colorScheme.error)
+            if (state.editMode) Text("请先保存或取消当前编辑，再导入", color = MaterialTheme.colorScheme.error)
+        }
+    }
 }

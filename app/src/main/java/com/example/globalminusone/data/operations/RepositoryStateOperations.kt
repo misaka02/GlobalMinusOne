@@ -11,6 +11,9 @@ import com.example.globalminusone.data.PageConfig
 import com.example.globalminusone.data.PageLayoutType
 import com.example.globalminusone.data.ThemeConfig
 import com.example.globalminusone.data.isContainerType
+import com.example.globalminusone.data.policy.AppKeyboardLauncherSpec
+import com.example.globalminusone.data.policy.KeyboardCardLayout
+import com.example.globalminusone.data.policy.mergeFloatingPodStyleParams
 
 /** Pure state transformations extracted from [MinusOneRepository]; callers own locking, validation and persistence. */
 internal object RepositoryStateOperations {
@@ -19,36 +22,83 @@ internal object RepositoryStateOperations {
         darkMode: Boolean,
         cardAlpha: Int,
         panelAlpha: Int
-    ): ThemeConfig = if (!darkMode) {
-        current.copy(
-            isDarkMode = false,
-            followSystemDark = false,
-            maskColorHex = 0xFF000000L,
-            maskAlphaPercent = 20,
-            panelBgColorHex = 0xFFF7F8FAL,
-            panelBgAlphaPercent = panelAlpha,
-            defaultCardBgColorHex = 0xFFFFFFFFL,
-            cardBgAlphaPercent = cardAlpha,
-            defaultTextColorHex = 0xFF1F2329L,
-            textAlphaPercent = 100,
-            titleColorHex = null,
-            titleAlphaPercent = 100
+    ): ThemeConfig {
+        val nextDockAlpha = if (cardAlpha == 0 && panelAlpha == 0) {
+            0
+        } else if (current.dockBgAlphaPercent == 0) {
+            94
+        } else {
+            current.dockBgAlphaPercent
+        }
+        return if (!darkMode) {
+            current.copy(
+                isDarkMode = false,
+                followSystemDark = false,
+                maskColorHex = 0xFF000000L,
+                maskAlphaPercent = 20,
+                panelBgColorHex = 0xFFF7F8FAL,
+                panelBgAlphaPercent = panelAlpha,
+                dockBgColorHex = null,
+                dockBgAlphaPercent = nextDockAlpha,
+                defaultCardBgColorHex = 0xFFFFFFFFL,
+                cardBgAlphaPercent = cardAlpha,
+                defaultTextColorHex = 0xFF1F2329L,
+                textAlphaPercent = 100,
+                titleColorHex = null,
+                titleAlphaPercent = 100
+            )
+        } else {
+            current.copy(
+                isDarkMode = true,
+                followSystemDark = false,
+                maskColorHex = 0xFF000000L,
+                maskAlphaPercent = 45,
+                panelBgColorHex = 0xFF14171FL,
+                panelBgAlphaPercent = panelAlpha,
+                dockBgColorHex = null,
+                dockBgAlphaPercent = nextDockAlpha,
+                defaultCardBgColorHex = 0xFF222630L,
+                cardBgAlphaPercent = cardAlpha,
+                defaultTextColorHex = 0xFFF5F7FAL,
+                textAlphaPercent = 100,
+                titleColorHex = null,
+                titleAlphaPercent = 100
+            )
+        }
+    }
+
+    fun updateKeyboardLauncherLayoutState(
+        current: GlobalMinusOneState,
+        componentId: String,
+        layout: KeyboardCardLayout
+    ): GlobalMinusOneState? = updateKeyboardLauncherSpecState(current, componentId) { it.copy(layout = layout) }
+
+    fun updateKeyboardLauncherOrderModeState(
+        current: GlobalMinusOneState,
+        componentId: String,
+        orderMode: com.example.globalminusone.data.policy.KeyboardCandidateOrderMode
+    ): GlobalMinusOneState? = updateKeyboardLauncherSpecState(current, componentId) { it.copy(candidateOrderMode = orderMode) }
+
+    private fun updateKeyboardLauncherSpecState(
+        current: GlobalMinusOneState,
+        componentId: String,
+        transform: (AppKeyboardLauncherSpec) -> AppKeyboardLauncherSpec
+    ): GlobalMinusOneState? {
+        val pageIndex = current.pages.indexOfFirst { it.components.findComponent(componentId) != null }
+        if (pageIndex < 0) return null
+        val page = current.pages[pageIndex]
+        val found = page.components.findComponent(componentId) ?: return null
+        if (found.type != ComponentType.APP_KEYBOARD_LAUNCHER) return null
+        val nextUri = mergeFloatingPodStyleParams(
+            transform(AppKeyboardLauncherSpec.fromComponent(found)).encodeToIntentUri(),
+            found.intentUri
         )
-    } else {
-        current.copy(
-            isDarkMode = true,
-            followSystemDark = false,
-            maskColorHex = 0xFF000000L,
-            maskAlphaPercent = 45,
-            panelBgColorHex = 0xFF14171FL,
-            panelBgAlphaPercent = panelAlpha,
-            defaultCardBgColorHex = 0xFF222630L,
-            cardBgAlphaPercent = cardAlpha,
-            defaultTextColorHex = 0xFFF5F7FAL,
-            textAlphaPercent = 100,
-            titleColorHex = null,
-            titleAlphaPercent = 100
+        if (nextUri == found.intentUri) return null
+        val updatedPages = current.pages.toMutableList()
+        updatedPages[pageIndex] = page.copy(
+            components = page.components.transformComponent(componentId) { it.copy(intentUri = nextUri) }
         )
+        return current.copy(pages = updatedPages)
     }
 
     fun appendImportedFolderState(

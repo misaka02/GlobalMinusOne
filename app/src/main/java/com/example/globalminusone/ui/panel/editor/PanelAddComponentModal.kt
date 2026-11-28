@@ -4,14 +4,9 @@ import com.example.globalminusone.ActionPickerKind
 import com.example.globalminusone.ActionPickerRequest
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
-import androidx.compose.foundation.BorderStroke
 import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -30,17 +25,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import com.example.globalminusone.ui.AppIcons as Icons
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.ui.semantics.contentDescription
@@ -58,21 +49,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.globalminusone.data.policy.AppQuickSearchMatcher
 import com.example.globalminusone.data.ComponentItem
-import com.example.globalminusone.data.ComponentOrientation
 import com.example.globalminusone.data.ComponentType
-import com.example.globalminusone.data.ContainerLayoutType
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.system.AppAndIntentLauncher
 import com.example.globalminusone.system.DeviceShortcutDiscovery
 import com.example.globalminusone.system.DeviceShortcutsSnapshot
 import com.example.globalminusone.system.InstalledAppInfo
 import com.example.globalminusone.system.file.PanelFileBrowser
-import com.example.globalminusone.ui.PlatformPinyinProvider
 import com.example.globalminusone.ui.motion.overlayScrim
 import com.example.globalminusone.ui.motion.overlaySheetMotion
 import kotlinx.coroutines.Dispatchers
@@ -155,6 +141,10 @@ fun AddComponentModal(
             // 内容与高级工具
             AddCategoryItem(14, "随手便签", Icons.Rounded.EditNote, "随时记录与编辑文本笔记", "内容与高级工具"),
             AddCategoryItem(29, "剪贴板卡片", Icons.Rounded.ContentPaste, "最近剪贴历史快速查看与复制", "内容与高级工具"),
+            AddCategoryItem(34, "轻量计算器", Icons.Rounded.Calculate, "侧滑即算，支持括号运算与结果一键复制", "内容与高级工具"),
+            AddCategoryItem(35, "悬浮倒计时", Icons.Rounded.AccessTime, "常用预设倒计时，收起面板继续计时", "内容与高级工具"),
+            AddCategoryItem(36, "剪贴板转二维码", Icons.Rounded.QrCodeScanner, "剪贴板链接或文本瞬间生成离线二维码", "内容与高级工具"),
+            AddCategoryItem(37, "临时中转站", Icons.Rounded.SwapHoriz, "跨应用暂存图文与分享内容，支持阅后即焚", "内容与高级工具"),
             AddCategoryItem(8, "单张图片", Icons.Rounded.Image, "展示自定义相册图片", "内容与高级工具"),
             AddCategoryItem(15, "图片魔方", Icons.Rounded.ViewAgenda, "多图自动轮播或点击翻页", "内容与高级工具"),
             AddCategoryItem(12, "文字标签", Icons.Rounded.TextFields, "自定义标题或分组说明文字", "内容与高级工具"),
@@ -199,12 +189,13 @@ fun AddComponentModal(
     val primaryText = tokens.textPrimary
     val secondaryText = tokens.textSecondary
     val bodyText = tokens.textPrimary
+    PropertyModalBack { if (activeSubPage != null) activeSubPage = null else onDismiss() }
 
     com.example.globalminusone.theme.SettingsTheme(darkTheme = palette.isDark) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .overlayScrim(Color.Black, 0.55f)
+            .overlayScrim(Color.Black, 0.36f)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
@@ -214,23 +205,32 @@ fun AddComponentModal(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.80f)
+                .fillMaxHeight(0.82f)
                 .overlaySheetMotion()
-                .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
+                .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null
                 ) {},
             color = sheetBg,
             contentColor = primaryText,
-            shadowElevation = 8.dp,
-            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+            border = androidx.compose.foundation.BorderStroke(1.dp, itemBorderColor),
+            shadowElevation = 10.dp,
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(16.dp)
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
             ) {
+                Box(
+                    Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .padding(bottom = 8.dp)
+                        .size(width = 36.dp, height = 4.dp)
+                        .clip(androidx.compose.foundation.shape.CircleShape)
+                        .background(tokens.handle)
+                )
                 // 顶部标题与返回/关闭
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -239,13 +239,22 @@ fun AddComponentModal(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (activeSubPage != null) {
-                            IconButton(
+                            Surface(
                                 onClick = { activeSubPage = null },
-                                modifier = Modifier.size(40.dp)
+                                shape = androidx.compose.foundation.shape.CircleShape,
+                                color = tokens.chipBg,
+                                modifier = Modifier.size(34.dp)
                             ) {
-                                Icon(Icons.Rounded.ArrowBack, contentDescription = "返回", tint = bodyText, modifier = Modifier.size(18.dp))
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Rounded.ArrowBack,
+                                        contentDescription = "返回",
+                                        tint = bodyText,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
                             }
-                            Spacer(modifier = Modifier.width(4.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
                         }
                         Text(
                             text = when (activeSubPage) {
@@ -312,22 +321,68 @@ fun AddComponentModal(
                             onAdd = ::addAndDismiss
                         )
                         "FILE" -> {
-                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Text("文件在当前负一屏面板内浏览和预览。", color = bodyText, fontSize = 13.sp)
-                                OutlinedButton(onClick = {
-                                    addAndDismiss(ComponentItem(type = ComponentType.FILE_BROWSER, title = "文件浏览", iconName = "folder", w = 32, h = 8), "已添加文件浏览入口")
-                                }, modifier = Modifier.fillMaxWidth()) { Text("文件浏览器 · 浏览已授权目录") }
-                                FilledTonalButton(onClick = {
-                                    val latest = repository.state.value
-                                    if (latest.advancedConfig.layoutLocked) {
-                                        Toast.makeText(context, "布局已锁定，请先解锁", Toast.LENGTH_SHORT).show()
-                                    } else latest.pages.firstOrNull { it.id == targetPageId }?.let { page ->
-                                        folderReturn?.clear()
-                                        onDismiss()
-                                        PanelFileBrowser.requestFile(context, page.id, targetContainerId = targetContainerId, beforeId = beforeComponentId, targetGridCell = targetGridCell)
+                                Surface(
+                                    onClick = {
+                                        addAndDismiss(ComponentItem(type = ComponentType.FILE_BROWSER, title = "文件浏览", iconName = "folder", w = 32, h = 8), "已添加文件浏览入口")
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = itemBg,
+                                    border = BorderStroke(0.8.dp, itemBorderColor),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Folder, null, tint = palette.accent, modifier = Modifier.size(20.dp))
+                                        Column {
+                                            Text("文件浏览器 · 浏览已授权目录", color = primaryText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                            Text("在负一屏内嵌可拖拽小窗浏览目录与文件", color = secondaryText, fontSize = 11.sp)
+                                        }
                                     }
-                                }, modifier = Modifier.fillMaxWidth()) { Text("选择具体文件 · 创建文件快捷卡") }
-                                Text("系统选择器仅用于选取文件，取消不会创建卡片。", color = secondaryText, fontSize = 12.sp)
+                                }
+                                Surface(
+                                    onClick = {
+                                        val latest = repository.state.value
+                                        if (latest.advancedConfig.layoutLocked) {
+                                            Toast.makeText(context, "布局已锁定，请先解锁", Toast.LENGTH_SHORT).show()
+                                        } else latest.pages.firstOrNull { it.id == targetPageId }?.let { page ->
+                                            folderReturn?.clear()
+                                            onDismiss()
+                                            PanelFileBrowser.requestFile(
+                                                context,
+                                                page.id,
+                                                targetContainerId = targetContainerId,
+                                                beforeId = beforeComponentId,
+                                                targetGridCell = targetGridCell
+                                            )
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = palette.accent.copy(alpha = 0.12f),
+                                    border = BorderStroke(0.8.dp, palette.accent.copy(alpha = 0.28f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Add, null, tint = palette.accent, modifier = Modifier.size(20.dp))
+                                        Column {
+                                            Text(
+                                                "选择具体文件 · 创建文件快捷卡",
+                                                color = primaryText,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            Text("系统选择器仅用于选取文件，取消不会创建卡片", color = secondaryText, fontSize = 11.sp)
+                                        }
+                                    }
+                                }
                             }
                         }
                         "APP" -> AddComponentAppSubPage(
@@ -526,310 +581,34 @@ fun AddComponentModal(
                             }
                         }
                         else -> {
-                            val trimmedQuery = categoryQuery.trim()
-                            val groupOptions = remember(categories) { listOf("全部") + categories.map { it.group }.distinct() }
-                            val categoryKeys = remember(categories) {
-                                categories.associate { item ->
-                                    item.id to PlatformPinyinProvider.instance.buildTextSearchKeys(
-                                        "${item.name} ${item.desc} ${item.group}"
-                                    )
-                                }
-                            }
-                            val filteredCategories = remember(trimmedQuery, selectedGroup, categories, categoryKeys) {
-                                when {
-                                    trimmedQuery.isNotEmpty() -> {
-                                        val clean = AppQuickSearchMatcher.cleanQuery(trimmedQuery)
-                                        val allNumeric = clean.isNotEmpty() && clean.all { it in '0'..'9' }
-                                        categories.mapNotNull { cat ->
-                                            val literalMatch = cat.name.contains(trimmedQuery, ignoreCase = true) ||
-                                                cat.desc.contains(trimmedQuery, ignoreCase = true) ||
-                                                cat.group.contains(trimmedQuery, ignoreCase = true)
-                                            val pinyinScore = categoryKeys[cat.id]?.let { keys ->
-                                                AppQuickSearchMatcher.scoreTextMatch(keys, trimmedQuery, t9Mode = allNumeric)
-                                            } ?: 0
-                                            val score = maxOf(if (literalMatch) 900 else 0, pinyinScore)
-                                            if (score > 0) cat to score else null
-                                        }.sortedByDescending { it.second }.map { it.first }
-                                    }
-                                    selectedGroup != "全部" -> categories.filter { it.group == selectedGroup }
-                                    else -> categories
-                                }
-                            }
-                            val groupedCategories = remember(filteredCategories, trimmedQuery) {
-                                if (trimmedQuery.isNotEmpty()) listOf("" to filteredCategories)
-                                else filteredCategories.groupBy { it.group }.toList()
-                            }
-                            Column(modifier = Modifier.fillMaxSize()) {
-                                OutlinedTextField(
-                                    value = categoryQuery,
-                                    onValueChange = { categoryQuery = it.take(40) },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    singleLine = true,
-                                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                                    placeholder = { Text("搜索组件、文件夹、开关或统计…", fontSize = 12.sp) },
-                                    trailingIcon = if (categoryQuery.isNotEmpty()) {
-                                        {
-                                            IconButton(onClick = { categoryQuery = "" }, modifier = Modifier.size(28.dp)) {
-                                                Icon(Icons.Rounded.Close, "清空搜索", modifier = Modifier.size(16.dp))
-                                            }
-                                        }
-                                    } else null
-                                )
-                                if (trimmedQuery.isEmpty() && groupOptions.size > 2) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .horizontalScroll(rememberScrollState())
-                                            .padding(top = 6.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        groupOptions.forEach { groupName ->
-                                            FilterChip(
-                                                selected = selectedGroup == groupName,
-                                                onClick = { selectedGroup = groupName },
-                                                label = { Text(groupName, fontSize = 11.sp, maxLines = 1) }
-                                            )
-                                        }
-                                    }
-                                }
-                                Spacer(modifier = Modifier.height(8.dp))
-                                if (filteredCategories.isEmpty()) {
-                                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                        Text("未找到匹配的组件类型", color = secondaryText, fontSize = 13.sp)
-                                    }
-                                } else {
-                                    LazyVerticalGrid(
-                                        columns = GridCells.Fixed(2),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                                        modifier = Modifier.weight(1f).fillMaxWidth()
-                                    ) {
-                                        groupedCategories.forEach { (groupTitle, groupItems) ->
-                                            if (groupTitle.isNotEmpty()) {
-                                                item(key = "header_$groupTitle", span = { GridItemSpan(2) }) {
-                                                    Text(
-                                                        text = groupTitle,
-                                                        color = palette.accent,
-                                                        fontSize = 12.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
-                                                    )
-                                                }
-                                            }
-                                            items(groupItems, key = { it.id }) { cat ->
-                                                Surface(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .clip(RoundedCornerShape(10.dp))
-                                                        .clickable {
-                                                            when (cat.id) {
-                                                                1 -> activeSubPage = "APP"
-                                                                2 -> selectAction(ActionPickerKind.ACTIVITY)
-                                                                3 -> activeSubPage = "SHORTCUT"
-                                                                4 -> activeSubPage = "WEBSITE"
-                                                                5 -> selectAction(ActionPickerKind.CONTACT)
-                                                                6 -> activeSubPage = "FILE"
-                                                                7 -> activeSubPage = "SHELL"
-                                                                8 -> {
-                                                                    val latest = repository.state.value
-                                                                    if (latest.advancedConfig.layoutLocked) Toast.makeText(context, "布局已锁定，请先解锁", Toast.LENGTH_SHORT).show()
-                                                                    else latest.pages.firstOrNull { it.id == targetPageId }?.let { page ->
-                                                                        folderReturn?.clear()
-                                                                        onDismiss()
-                                                                        PanelFileBrowser.requestImage(context, page.id, targetContainerId = targetContainerId, beforeId = beforeComponentId, targetGridCell = targetGridCell)
-                                                                    }
-                                                                }
-                                                                9 -> {
-                                                                    folderReturn?.clear()
-                                                                    targetPageId?.let(onRequestBindWidget)
-                                                                    onDismiss()
-                                                                }
-                                                                24 -> addAndDismiss(
-                                                                    ComponentItem(
-                                                                        type = ComponentType.CONTAINER_BOX,
-                                                                        title = "网格容器",
-                                                                        containerColumns = 4,
-                                                                        containerLayout = ContainerLayoutType.GRID,
-                                                                        showTitle = true,
-                                                                        w = 32,
-                                                                        h = 12,
-                                                                        autoHeight = true
-                                                                    ),
-                                                                    "已添加网格容器（默认4列）"
-                                                                )
-                                                                10 -> addAndDismiss(
-                                                                    ComponentItem(
-                                                                        type = ComponentType.CONTAINER_BOX,
-                                                                        title = "自由容器",
-                                                                        containerColumns = 4,
-                                                                        containerLayout = ContainerLayoutType.FREE,
-                                                                        showTitle = true,
-                                                                        w = 32,
-                                                                        h = 12,
-                                                                        autoHeight = true
-                                                                    ),
-                                                                    "已添加自由容器"
-                                                                )
-                                                                11 -> addAndDismiss(
-                                                                    ComponentItem(type = ComponentType.OPERATION_BAR, title = "操作栏", showTitle = false, w = 32, h = 4),
-                                                                    "已添加操作栏"
-                                                                )
-                                                                23 -> addAndDismiss(
-                                                                    ComponentItem(type = ComponentType.FOLDER, title = "文件夹", containerColumns = 4,
-                                                                        containerLayout = ContainerLayoutType.GRID, showTitle = false, w = 8, h = 8, autoHeight = true),
-                                                                    "已添加文件夹"
-                                                                )
-                                                                12 -> addAndDismiss(
-                                                                    ComponentItem(type = ComponentType.TEXT_LABEL, title = "文字", textContent = "自定义文字", showTitle = true, w = 32, h = 5, autoHeight = true),
-                                                                    "已添加文字卡"
-                                                                )
-                                                                13 -> addAndDismiss(
-                                                                    ComponentItem(type = ComponentType.HITOKOTO_CARD, title = "一言", showTitle = true, w = 32, h = 7),
-                                                                    "已添加一言卡片"
-                                                                )
-                                                                14 -> addAndDismiss(
-                                                                    ComponentItem(type = ComponentType.NOTE_CARD, title = "便签", textContent = "随手记便签", showTitle = true, w = 32, h = 12),
-                                                                    "已添加便签卡片"
-                                                                )
-                                                                15 -> {
-                                                                    val latest = repository.state.value
-                                                                    if (latest.advancedConfig.layoutLocked) Toast.makeText(context, "布局已锁定，请先解锁", Toast.LENGTH_SHORT).show()
-                                                                    else latest.pages.firstOrNull { it.id == targetPageId }?.let { page ->
-                                                                        folderReturn?.clear()
-                                                                        onDismiss()
-                                                                        com.example.globalminusone.PhotoCubePickerActivity.start(context, page.id,
-                                                                            containerId = targetContainerId, beforeId = beforeComponentId, targetGridCell = targetGridCell)
-                                                                    }
-                                                                }
-                                                                16 -> addAndDismiss(
-                                                                    ComponentItem(
-                                                                        type = ComponentType.APP_DRAWER_CARD,
-                                                                        title = "应用抽屉",
-                                                                        showTitle = false,
-                                                                        w = 8,
-                                                                        h = 8,
-                                                                        gridSpanX = 1,
-                                                                        gridSpanY = 1,
-                                                                        intentUri = com.example.globalminusone.data.policy.AppDrawerCardSpec(
-                                                                            com.example.globalminusone.data.policy.LauncherCardPresentationMode.POPUP_ICON
-                                                                        ).encodeToIntentUri()
-                                                                    ),
-                                                                    "已添加应用抽屉图标"
-                                                                )
-                                                                30 -> addAndDismiss(
-                                                                    ComponentItem(
-                                                                        type = ComponentType.APP_KEYBOARD_LAUNCHER,
-                                                                        title = "键盘快启",
-                                                                        showTitle = false,
-                                                                        w = 8,
-                                                                        h = 8,
-                                                                        gridSpanX = 1,
-                                                                        gridSpanY = 1,
-                                                                        intentUri = com.example.globalminusone.data.policy.AppKeyboardLauncherSpec(
-                                                                            presentationMode = com.example.globalminusone.data.policy.LauncherCardPresentationMode.POPUP_ICON
-                                                                        ).encodeToIntentUri()
-                                                                    ),
-                                                                    "已添加键盘快启图标"
-                                                                )
-                                                                17 -> addAndDismiss(
-                                                                    ComponentItem(type = ComponentType.STAT_BATTERY_BAR, title = "剩余电量", showTitle = true, w = 10, h = 6),
-                                                                    "已添加电量条"
-                                                                )
-                                                                18 -> activeSubPage = "VOLUME_STYLE"
-                                                                19 -> activeSubPage = "BRIGHTNESS_STYLE"
-                                                                20 -> addAndDismiss(
-                                                                    ComponentItem(type = ComponentType.RECENT_APPS_CARD, title = "最近运行", showTitle = true, w = 32, h = 8),
-                                                                    "已添加最近运行卡片"
-                                                                )
-                                                                21 -> activeSubPage = "SWITCH"
-                                                                22 -> activeSubPage = "STAT"
-                                                                25 -> addAndDismiss(
-                                                                    ComponentItem(type = ComponentType.STAT_BATTERY_DETAIL,
-                                                                        title = ComponentType.STAT_BATTERY_DETAIL.label,
-                                                                        w = ComponentType.STAT_BATTERY_DETAIL.defaultW,
-                                                                        h = ComponentType.STAT_BATTERY_DETAIL.defaultH),
-                                                                    "已添加电量详情"
-                                                                )
-                                                                28 -> activeSubPage = "SYSTEM_ACTION"
-                                                                29 -> addAndDismiss(
-                                                                    ComponentItem(
-                                                                        type = ComponentType.CLIPBOARD_CARD,
-                                                                        title = "剪贴板",
-                                                                        showTitle = true,
-                                                                        w = ComponentType.CLIPBOARD_CARD.defaultW,
-                                                                        h = ComponentType.CLIPBOARD_CARD.defaultH
-                                                                    ),
-                                                                    "已添加剪贴板卡片"
-                                                                )
-                                                                33 -> {
-                                                                    val cur = repository.state.value
-                                                                    if (cur.subPanels.isNotEmpty() || cur.subPanelLibrary.isNotEmpty()) {
-                                                                        activeSubPage = "SUB_PANEL_ENTRY"
-                                                                    } else {
-                                                                        val createdSubPanel = repository.createSubPanel("子面板")
-                                                                        if (createdSubPanel != null) {
-                                                                            val item = ComponentItem(
-                                                                                type = ComponentType.SUB_PANEL_ENTRY,
-                                                                                title = createdSubPanel.name,
-                                                                                subPanelId = createdSubPanel.id,
-                                                                                w = ComponentType.SUB_PANEL_ENTRY.defaultW,
-                                                                                h = ComponentType.SUB_PANEL_ENTRY.defaultH
-                                                                            )
-                                                                            if (!addAndDismiss(item, "已添加子面板「${createdSubPanel.name}」")) {
-                                                                                repository.deleteSubPanel(createdSubPanel.id)
-                                                                            }
-                                                                        } else {
-                                                                            Toast.makeText(context, "编辑未解锁或已达子面板上限", Toast.LENGTH_SHORT).show()
-                                                                        }
-                                                                    }
-                                                                }
-                                                            }
-                                                        },
-                                                    shape = RoundedCornerShape(
-                                                        com.example.globalminusone.ui.panel.PanelOverlayRadii.Control
-                                                    ),
-                                                    color = itemBg,
-                                                    border = androidx.compose.foundation.BorderStroke(0.8.dp, itemBorderColor)
-                                                ) {
-                                                    Row(
-                                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 10.dp),
-                                                        verticalAlignment = Alignment.CenterVertically
-                                                    ) {
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .size(36.dp)
-                                                                .clip(RoundedCornerShape(10.dp))
-                                                                .background(palette.accent.copy(alpha = 0.12f)),
-                                                            contentAlignment = Alignment.Center
-                                                        ) {
-                                                            Icon(cat.icon, cat.name, tint = palette.accent, modifier = Modifier.size(19.dp))
-                                                        }
-                                                        Spacer(modifier = Modifier.width(8.dp))
-                                                        Column(modifier = Modifier.weight(1f)) {
-                                                            Text(
-                                                                cat.name,
-                                                                color = primaryText,
-                                                                fontSize = 12.5.sp,
-                                                                fontWeight = FontWeight.SemiBold,
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis
-                                                            )
-                                                            Text(
-                                                                cat.desc,
-                                                                color = secondaryText,
-                                                                fontSize = 10.5.sp,
-                                                                lineHeight = 13.sp,
-                                                                maxLines = 2,
-                                                                overflow = TextOverflow.Ellipsis
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                            AddComponentCatalogView(
+                                categories = categories,
+                                query = categoryQuery,
+                                selectedGroup = selectedGroup,
+                                colors = AddCatalogPalette(
+                                    accent = palette.accent,
+                                    inputBg = inputBg,
+                                    itemBg = itemBg,
+                                    itemBorderColor = itemBorderColor,
+                                    primaryText = primaryText,
+                                    secondaryText = secondaryText
+                                ),
+                                host = AddCatalogHost(
+                                    repository = repository,
+                                    targetPageId = targetPageId,
+                                    targetContainerId = targetContainerId,
+                                    beforeComponentId = beforeComponentId,
+                                    targetGridCell = targetGridCell,
+                                    folderReturn = folderReturn,
+                                    onOpenSubPage = { activeSubPage = it },
+                                    onSelectAction = { selectAction(it) },
+                                    onAddAndDismiss = ::addAndDismiss,
+                                    onRequestBindWidget = onRequestBindWidget,
+                                    onDismiss = onDismiss
+                                ),
+                                onQueryChange = { categoryQuery = it },
+                                onSelectGroup = { selectedGroup = it }
+                            )
                         }
                     }
                 }

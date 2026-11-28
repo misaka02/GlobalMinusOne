@@ -43,6 +43,11 @@ import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.PageConfig
 import com.example.globalminusone.data.policy.componentDisplayHeightDp
 import com.example.globalminusone.data.policy.resolveLinearDragOrder
+import com.example.globalminusone.ui.AppIcons as Icons
+import com.example.globalminusone.ui.panel.cards.AppContextActionSheetHost
+import com.example.globalminusone.ui.panel.cards.AppContextSheetAction
+import com.example.globalminusone.ui.panel.cards.AppContextSheetModel
+import com.example.globalminusone.ui.panel.cards.LocalPanelOpen
 import com.example.globalminusone.data.resolvedCardReorderMs
 import com.example.globalminusone.ui.panel.editor.CardDestructiveAction
 import com.example.globalminusone.ui.panel.editor.CardDestructiveConfirmation
@@ -51,11 +56,8 @@ import com.example.globalminusone.ui.panel.editor.CardResizeGripMark
 import com.example.globalminusone.ui.panel.editor.ContainerDragHint
 import com.example.globalminusone.ui.panel.editor.ExactNumberInput
 import com.example.globalminusone.ui.panel.gesture.LocalPanelGestureOwnership
-import com.example.globalminusone.ui.panel.LocalPanelMenuPalette
 import com.example.globalminusone.ui.panel.LocalPanelPalette
 import com.example.globalminusone.ui.panel.gesture.LocalPanelScrollTarget
-import com.example.globalminusone.ui.panel.PanelDropdownMenu
-import com.example.globalminusone.ui.panel.PanelMenuItem
 import com.example.globalminusone.ui.panel.editor.cardEditDragTarget
 import com.example.globalminusone.ui.panel.gesture.commitCardGeometry
 import com.example.globalminusone.ui.panel.container.compactCurtainFractions
@@ -158,21 +160,42 @@ internal fun EditableLinearPage(page: PageConfig, pageIndex: Int, state: GlobalM
             ) {
                 Text("↓", fontSize = 12.sp, maxLines = 1)
             }
-            Box {
-                TextButton(onClick = { menu = true }, enabled = selected != null, modifier = Modifier.heightIn(min = 36.dp), contentPadding = PaddingValues(horizontal = 5.dp)) {
-                    Text("操作 ▾", fontSize = 11.sp, maxLines = 1)
-                }
-                PanelDropdownMenu(menu, { menu = false }) {
-                    com.example.globalminusone.ui.Android12WindowKeyGuard()
-                    val menuPalette = checkNotNull(LocalPanelMenuPalette.current)
-                    selected?.let { item ->
-                        PanelMenuItem({ Text("卡片属性") }) { menu = false; onProperties(item) }
-                        PanelMenuItem({ Text("上移") }) { menu = false; repository.moveComponentOrderInLinearPage(pageIndex, item.id, true) }
-                        PanelMenuItem({ Text("下移") }) { menu = false; repository.moveComponentOrderInLinearPage(pageIndex, item.id, false) }
-                        PanelMenuItem({ Text("删除…", color = menuPalette.danger) }) { menu = false; deleting = item }
-                    }
-                }
+            val panelOpen = LocalPanelOpen.current
+            LaunchedEffect(panelOpen, selected == null) { if (!panelOpen || selected == null) menu = false }
+            TextButton(onClick = { menu = true }, enabled = selected != null, modifier = Modifier.heightIn(min = 36.dp), contentPadding = PaddingValues(horizontal = 5.dp)) {
+                Text("操作 ▾", fontSize = 11.sp, maxLines = 1)
             }
+            val menuTarget = selected
+            AppContextActionSheetHost(
+                visible = menu && menuTarget != null,
+                model = AppContextSheetModel(
+                    title = menuTarget?.title?.ifBlank { menuTarget.type.label } ?: "卡片操作",
+                    subtitle = "线性布局快捷调整",
+                    primaryTiles = listOf(
+                        AppContextSheetAction("上移", Icons.Rounded.KeyboardArrowUp) {
+                            menu = false
+                            menuTarget?.let { repository.moveComponentOrderInLinearPage(pageIndex, it.id, true) }
+                        },
+                        AppContextSheetAction("下移", Icons.Rounded.KeyboardArrowDown) {
+                            menu = false
+                            menuTarget?.let { repository.moveComponentOrderInLinearPage(pageIndex, it.id, false) }
+                        }
+                    ),
+                    secondaryActions = listOf(
+                        AppContextSheetAction("卡片属性", Icons.Rounded.Tune) {
+                            menu = false
+                            menuTarget?.let(onProperties)
+                        }
+                    ),
+                    destructiveActions = listOf(
+                        AppContextSheetAction("删除卡片…", Icons.Rounded.Delete, destructive = true) {
+                            menu = false
+                            deleting = menuTarget
+                        }
+                    )
+                ),
+                onDismiss = { menu = false }
+            )
             TextButton(
                 onClick = { repository.selectComponent(null) },
                 modifier = Modifier.heightIn(min = 36.dp),

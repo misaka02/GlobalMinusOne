@@ -19,7 +19,6 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -60,6 +59,9 @@ import com.example.globalminusone.ui.panel.editor.CardDestinationPicker
 import com.example.globalminusone.ui.panel.editor.CardDestructiveAction
 import com.example.globalminusone.ui.panel.editor.CardDestructiveConfirmationContent
 import com.example.globalminusone.ui.panel.editor.CardDestructiveRequest
+import com.example.globalminusone.ui.panel.cards.AppContextActionSheetHost
+import com.example.globalminusone.ui.panel.cards.AppContextSheetAction
+import com.example.globalminusone.ui.panel.cards.AppContextSheetModel
 import com.example.globalminusone.ui.panel.cards.CardLayoutActions
 import com.example.globalminusone.ui.panel.cards.CardLayoutSnapshot
 import com.example.globalminusone.ui.panel.layout.FreeLayoutComponentSlot
@@ -67,12 +69,9 @@ import com.example.globalminusone.ui.panel.cards.LocalCardColors
 import com.example.globalminusone.ui.panel.cards.LocalContainerGridIconCell
 import com.example.globalminusone.ui.panel.editor.LocalEditDragViewport
 import com.example.globalminusone.ui.panel.gesture.LocalPanelGestureOwnership
-import com.example.globalminusone.ui.panel.LocalPanelMenuPalette
 import com.example.globalminusone.ui.panel.LocalPanelPalette
 import com.example.globalminusone.ui.panel.gesture.LocalPanelScrollTarget
-import com.example.globalminusone.ui.panel.PanelDropdownMenu
 import com.example.globalminusone.ui.panel.gesture.PanelGestureAxis
-import com.example.globalminusone.ui.panel.PanelMenuItem
 import com.example.globalminusone.ui.panel.gesture.canCommitLayout
 import com.example.globalminusone.ui.panel.cards.cardLayoutSnapshot
 import com.example.globalminusone.ui.panel.editor.cardLongPressToEdit
@@ -525,70 +524,6 @@ internal fun NestedContainerContent(
                                     .background(LocalCardColors.current.iconBackground.copy(alpha = 1f), CircleShape).padding(2.dp),
                                     tint = LocalCardColors.current.textSecondary)
                             }
-                            if (quickMenuChildId == child.id && !state.layoutLocked) {
-                                PanelDropdownMenu(expanded = true, onDismissRequest = { quickMenuChildId = null }) {
-                                    com.example.globalminusone.ui.Android12WindowKeyGuard()
-                                    if (child.type == ComponentType.FOLDER && folderReturn != null && !editing) {
-                                        PanelMenuItem(text = { Text("打开文件夹") }) {
-                                            quickMenuChildId = null
-                                            folderReturn.openNow(child.id)
-                                        }
-                                    }
-                                    PanelMenuItem(text = { Text("编辑卡片属性") }) {
-                                        quickMenuChildId = null
-                                        openProperties(child)
-                                    }
-                                    PanelMenuItem(text = {
-                                        Text(
-                                            when {
-                                                insideFolder && editing -> "完成整理"
-                                                insideFolder -> "整理文件夹"
-                                                editing -> "退出编辑"
-                                                else -> "进入编辑模式"
-                                            }
-                                        )
-                                    }) {
-                                        quickMenuChildId = null
-                                        if (folderEditAction != null) folderEditAction() else layoutActions.setEditMode(!editing)
-                                        layoutActions.selectComponent(child.id)
-                                    }
-                                    PanelMenuItem(text = { Text("复制到…") }) {
-                                        quickMenuChildId = null
-                                        transferChildRequest = child.id to false
-                                    }
-                                    PanelMenuItem(text = { Text("移动到…") }) {
-                                        quickMenuChildId = null
-                                        transferChildRequest = child.id to true
-                                    }
-                                    HorizontalDivider()
-                                    if (child.type.isContainerType() &&
-                                        (child.containerComponents.isNotEmpty() || child.containerActions.isNotEmpty())
-                                    ) {
-                                        PanelMenuItem(text = {
-                                            Text("清空容器内卡片…", color = LocalPanelMenuPalette.current?.danger ?: Color.Red)
-                                        }) {
-                                            quickMenuChildId = null
-                                            destructiveRequest = CardDestructiveRequest(
-                                                pageId = currentPageId,
-                                                componentId = child.id,
-                                                title = child.title.ifBlank { "卡片" },
-                                                action = CardDestructiveAction.CLEAR_CHILDREN
-                                            )
-                                        }
-                                    }
-                                    PanelMenuItem(text = {
-                                        Text("删除卡片…", color = LocalPanelMenuPalette.current?.danger ?: Color.Red)
-                                    }) {
-                                        quickMenuChildId = null
-                                        destructiveRequest = CardDestructiveRequest(
-                                            pageId = currentPageId,
-                                            componentId = child.id,
-                                            title = child.title.ifBlank { "卡片" },
-                                            action = CardDestructiveAction.DELETE
-                                        )
-                                    }
-                                }
-                            }
                         }
                     }
                     }
@@ -597,7 +532,75 @@ internal fun NestedContainerContent(
             }
             }
         }
+        val menuChild = container.containerComponents.firstOrNull { it.id == quickMenuChildId }
+        AppContextActionSheetHost(
+            visible = menuChild != null && !state.layoutLocked,
+            model = buildNestedChildSheetModel(
+                child = menuChild ?: container,
+                insideFolder = folderEditAction != null,
+                editing = editing,
+                canOpenFolder = menuChild?.type == ComponentType.FOLDER && folderReturn != null && !editing,
+                onDismiss = { quickMenuChildId = null },
+                onAction = { key ->
+                    val target = menuChild ?: return@buildNestedChildSheetModel
+                    when (key) {
+                        "open" -> folderReturn?.openNow(target.id)
+                        "props" -> openProperties(target)
+                        "edit" -> {
+                            if (folderEditAction != null) folderEditAction() else layoutActions.setEditMode(!editing)
+                            layoutActions.selectComponent(target.id)
+                        }
+                        "copy" -> transferChildRequest = target.id to false
+                        "move" -> transferChildRequest = target.id to true
+                        "clear" -> destructiveRequest = CardDestructiveRequest(
+                            currentPageId, target.id, target.title.ifBlank { "卡片" }, CardDestructiveAction.CLEAR_CHILDREN
+                        )
+                        "delete" -> destructiveRequest = CardDestructiveRequest(
+                            currentPageId, target.id, target.title.ifBlank { "卡片" }, CardDestructiveAction.DELETE
+                        )
+                    }
+                }
+            ),
+            onDismiss = { quickMenuChildId = null }
+        )
     }
+}
+
+private fun buildNestedChildSheetModel(
+    child: ComponentItem,
+    insideFolder: Boolean,
+    editing: Boolean,
+    canOpenFolder: Boolean,
+    onDismiss: () -> Unit,
+    onAction: (String) -> Unit
+): AppContextSheetModel {
+    val editLabel = when {
+        insideFolder && editing -> "完成整理"
+        insideFolder -> "整理文件夹"
+        editing -> "退出编辑"
+        else -> "进入编辑模式"
+    }
+    val secondary = buildList {
+        if (canOpenFolder) add(AppContextSheetAction("打开文件夹", Icons.Rounded.Folder) { onDismiss(); onAction("open") })
+        add(AppContextSheetAction("编辑卡片属性", Icons.Rounded.Tune) { onDismiss(); onAction("props") })
+        add(AppContextSheetAction(editLabel, Icons.Rounded.Edit) { onDismiss(); onAction("edit") })
+        add(AppContextSheetAction("复制到…", Icons.Rounded.ContentCopy) { onDismiss(); onAction("copy") })
+        add(AppContextSheetAction("移动到…", Icons.Rounded.SwapHoriz) { onDismiss(); onAction("move") })
+    }
+    val hasChildren = child.type.isContainerType() && (child.containerComponents.isNotEmpty() || child.containerActions.isNotEmpty())
+    val destructive = buildList {
+        if (hasChildren) {
+            add(AppContextSheetAction("清空容器内卡片", Icons.Rounded.DeleteOutline, destructive = true) { onDismiss(); onAction("clear") })
+        }
+        add(AppContextSheetAction("删除卡片", Icons.Rounded.DeleteOutline, destructive = true) { onDismiss(); onAction("delete") })
+    }
+    return AppContextSheetModel(
+        title = child.title.ifBlank { child.type.label },
+        subtitle = child.type.label,
+        primaryTiles = emptyList(),
+        secondaryActions = secondary,
+        destructiveActions = destructive
+    )
 }
 
 private fun snapContainerGridRow(

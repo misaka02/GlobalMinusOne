@@ -56,29 +56,28 @@ private fun NotificationApplicationPicker(initial: Set<String>, onDismiss: () ->
         loading = false
     }
     val visible = remember(apps, query) { apps.filter { it.label.contains(query, true) || it.packageName.contains(query, true) } }
-    AlertDialog(onDismissRequest = onDismiss, title = {
-        com.example.globalminusone.ui.Android12WindowKeyGuard()
-         Text("选择通知应用") }, text = {
+    WorkspaceDialogFrame(
+        title = "选择通知应用",
+        subtitle = "已选 ${selected.size} 个；保存后生效",
+        onDismiss = onDismiss,
+        confirmButton = { TextButton(onClick = { onSave(selected) }, enabled = !loading) { Text("保存已选应用") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+    ) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("已选 ${selected.size} 个；保存后生效。未列出的既有选择会保留，可在高级输入中移除。")
             OutlinedTextField(query, { query = it }, label = { Text("搜索应用名称或包名") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             if (loading) CircularProgressIndicator()
             else if (visible.isEmpty()) Text("没有匹配的应用")
-            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 items(visible, key = { it.packageName }) { app ->
-                    Row(Modifier.fillMaxWidth().heightIn(min = 72.dp).toggleable(
-                        value = app.packageName in selected, role = Role.Checkbox,
-                        onValueChange = { checked -> selected = if (checked) selected + app.packageName else selected - app.packageName }
-                    ).padding(vertical = 12.dp)) {
-                        Checkbox(checked = app.packageName in selected, onCheckedChange = null)
-                        Column(Modifier.weight(1f).padding(start = 8.dp)) {
-                            Text(app.label, style = MaterialTheme.typography.bodyLarge)
-                            Text(app.packageName, style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
+                    WorkspaceDialogChoiceRow(
+                        label = app.label,
+                        subtitle = app.packageName,
+                        selected = app.packageName in selected,
+                        onClick = { selected = if (app.packageName in selected) selected - app.packageName else selected + app.packageName }
+                    )
                 }
             }
             TextButton(onClick = { selected = emptySet() }) { Text("清空选择") }
         }
-    }, confirmButton = { TextButton(onClick = { onSave(selected) }, enabled = !loading) { Text("保存已选应用") } }, dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } })
+    }
 }

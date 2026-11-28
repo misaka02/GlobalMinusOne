@@ -685,46 +685,27 @@ internal fun ScreenAssistantSettingsScreen(
     }
 
     if (showLsposedWarningDialog) {
-        AlertDialog(
-            onDismissRequest = { showLsposedWarningDialog = false },
-            title = {
-                com.example.globalminusone.ui.Android12WindowKeyGuard()
-                Text(text = "实验性功能与系统框架风险提示", fontWeight = FontWeight.Bold)
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "• 未经真机充分测试：此方案为实验性实现，不同机型/ROM（如 Android 16 / ColorOS 16）可能拦截系统 ViewDebug 抓取或返回空白图。",
-                        fontSize = 13.sp
-                    )
-                    Text(
-                        text = "• 使用要求：需在 LSPosed 中启用本模块并「仅勾选系统框架 (android)」，然后重启手机。本模块绝不注入任何第三方应用。",
-                        fontSize = 13.sp
-                    )
-                    Text(
-                        text = "• 风险与已知限制：会在 system_server 注册受 UID 校验的私有 Binder 事务；抓图时可能造成目标应用短暂掉帧；分辨率以屏幕控件尺寸为上限，且不支持 WebView / Flutter / Compose 自绘图片。",
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            },
+        WorkspaceDialogFrame(
+            title = "实验性功能与系统框架风险提示",
+            onDismiss = { showLsposedWarningDialog = false },
             confirmButton = {
-                Button(
-                    onClick = {
-                        updateSaConfig { it.copy(lsposedViewCaptureEnabled = true) }
-                        breenoProbeTrigger++
-                        showLsposedWarningDialog = false
-                    }
-                ) {
-                    Text("确认开启")
-                }
+                Button(onClick = {
+                    updateSaConfig { it.copy(lsposedViewCaptureEnabled = true) }
+                    breenoProbeTrigger++
+                    showLsposedWarningDialog = false
+                }) { Text("确认开启") }
             },
-            dismissButton = {
-                TextButton(onClick = { showLsposedWarningDialog = false }) {
-                    Text("取消")
-                }
-            }
-        )
+            dismissButton = { TextButton(onClick = { showLsposedWarningDialog = false }) { Text("取消") } }
+        ) {
+            Text("• 未经真机充分测试：此方案为实验性实现，不同机型/ROM（如 Android 16 / ColorOS 16）可能拦截系统 ViewDebug 抓取或返回空白图。", fontSize = 13.sp)
+            Text("• 使用要求：需在 LSPosed 中启用本模块并「仅勾选系统框架 (android)」，然后重启手机。本模块绝不注入任何第三方应用。", fontSize = 13.sp)
+            Text(
+                "• 风险与已知限制：会在 system_server 注册受 UID 校验的私有 Binder 事务；" +
+                    "抓图时可能造成目标应用短暂掉帧；分辨率以屏幕控件尺寸为上限，且不支持 WebView / Flutter / Compose 自绘图片。",
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 }
 
@@ -754,84 +735,53 @@ private fun EndpointAndSecretDialog(
     var model by remember { mutableStateOf(initialModel.orEmpty()) }
     var apiKey by remember { mutableStateOf(initialKey.orEmpty()) }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            com.example.globalminusone.ui.Android12WindowKeyGuard()
-            Text(text = title, fontWeight = FontWeight.Bold)
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (presets.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        presets.forEach { (label, presetUrl, presetModel) ->
-                            OutlinedButton(
-                                onClick = {
-                                    url = presetUrl
-                                    if (initialModel != null) model = presetModel
-                                    if (initialKey != null &&
-                                        presetUrl.contains("index-translate.bilibili.com", ignoreCase = true) &&
-                                        apiKey.isBlank()
-                                    ) {
-                                        apiKey = "index"
-                                    }
-                                },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text(label, fontSize = 11.sp, maxLines = 1)
+    WorkspaceDialogFrame(
+        title = title,
+        onDismiss = onDismiss,
+        confirmButton = { Button(onClick = { onConfirm(url.trim(), model.trim(), apiKey.trim()) }) { Text("保存") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+    ) {
+        if (presets.isNotEmpty()) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                presets.forEach { (label, presetUrl, presetModel) ->
+                    OutlinedButton(
+                        onClick = {
+                            url = presetUrl
+                            if (initialModel != null) model = presetModel
+                            val isBili = presetUrl.contains("index-translate.bilibili.com", ignoreCase = true)
+                            if (initialKey != null && isBili && apiKey.isBlank()) {
+                                apiKey = "index"
                             }
-                        }
-                    }
-                }
-                OutlinedTextField(
-                    value = url,
-                    onValueChange = { url = it },
-                    label = { Text(urlLabel) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                if (initialModel != null) {
-                    OutlinedTextField(
-                        value = model,
-                        onValueChange = { model = it },
-                        label = { Text(modelLabel) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-                if (initialKey != null) {
-                    OutlinedTextField(
-                        value = apiKey,
-                        onValueChange = { apiKey = it },
-                        label = { Text("API Key（仅存本机，不随配置分享）") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-                if (!helperNote.isNullOrBlank()) {
-                    Text(
-                        text = helperNote,
-                        fontSize = 11.sp,
-                        lineHeight = 15.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.weight(1f)
+                    ) { Text(label, fontSize = 11.sp, maxLines = 1) }
                 }
             }
-        },
-        confirmButton = {
-            Button(onClick = { onConfirm(url.trim(), model.trim(), apiKey.trim()) }) {
-                Text("保存")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
         }
-    )
+        OutlinedTextField(
+            value = url,
+            onValueChange = { url = it },
+            label = { Text(urlLabel) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        if (initialModel != null) {
+            OutlinedTextField(
+                value = model, onValueChange = { model = it }, label = { Text(modelLabel) },
+                singleLine = true, modifier = Modifier.fillMaxWidth()
+            )
+        }
+        if (initialKey != null) {
+            OutlinedTextField(
+                value = apiKey, onValueChange = { apiKey = it }, label = { Text("API Key（仅存本机，不随配置分享）") },
+                visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth()
+            )
+        }
+        if (!helperNote.isNullOrBlank()) {
+            Text(text = helperNote, fontSize = 11.sp, lineHeight = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
 }
 
 @Composable
@@ -844,58 +794,30 @@ private fun DownloadLexiconDialog(
     var sha256 by remember { mutableStateOf("") }
     var downloading by remember { mutableStateOf(false) }
 
-    AlertDialog(
-        onDismissRequest = { if (!downloading) onDismiss() },
-        title = {
-            com.example.globalminusone.ui.Android12WindowKeyGuard()
-            Text(text = "下载离线词库附件", fontWeight = FontWeight.Bold)
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "支持 TSV / 纯文本 (source<TAB>target 或 ||| 分隔) / JSON / .gz 压缩格式。",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("词库名称") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = url,
-                    onValueChange = { url = it },
-                    label = { Text("下载地址 (https://...)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = sha256,
-                    onValueChange = { sha256 = it },
-                    label = { Text("可选 SHA-256 校验值") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-            }
-        },
+    WorkspaceDialogFrame(
+        title = "下载离线词库附件",
+        subtitle = "支持 TSV / 纯文本 (source<TAB>target 或 |||) / JSON / .gz",
+        onDismiss = { if (!downloading) onDismiss() },
+        dismissOnClickOutside = !downloading,
         confirmButton = {
-            Button(
-                enabled = !downloading && url.trim().isNotEmpty(),
-                onClick = {
-                    downloading = true
-                    onDownload(url.trim(), name.trim().ifBlank { "离线词库" }, sha256.trim()) {
-                        downloading = false
-                    }
-                }
-            ) {
-                Text(if (downloading) "下载中…" else "开始下载")
-            }
+            Button(enabled = !downloading && url.trim().isNotEmpty(), onClick = {
+                downloading = true
+                onDownload(url.trim(), name.trim().ifBlank { "离线词库" }, sha256.trim()) { downloading = false }
+            }) { Text(if (downloading) "下载中…" else "开始下载") }
         },
-        dismissButton = {
-            TextButton(enabled = !downloading, onClick = onDismiss) { Text("取消") }
-        }
-    )
+        dismissButton = { TextButton(enabled = !downloading, onClick = onDismiss) { Text("取消") } }
+    ) {
+        OutlinedTextField(
+            value = name, onValueChange = { name = it }, label = { Text("词库名称") },
+            singleLine = true, modifier = Modifier.fillMaxWidth()
+        )
+        OutlinedTextField(
+            value = url, onValueChange = { url = it }, label = { Text("下载地址 (https://...)") },
+            singleLine = true, modifier = Modifier.fillMaxWidth()
+        )
+        OutlinedTextField(
+            value = sha256, onValueChange = { sha256 = it }, label = { Text("可选 SHA-256 校验值") },
+            singleLine = true, modifier = Modifier.fillMaxWidth()
+        )
+    }
 }

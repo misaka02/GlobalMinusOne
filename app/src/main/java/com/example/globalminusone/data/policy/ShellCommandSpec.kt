@@ -144,5 +144,44 @@ val SHELL_COMMAND_TEMPLATES: List<ShellCommandTemplate> = listOf(
         command = "ls -lh /sdcard/Download | head -n 25",
         mode = ShellExecutionMode.NORMAL,
         requireConfirm = false
+    ),
+    ShellCommandTemplate(
+        title = "分辨率与密度",
+        description = "通过 Shizuku 查看当前屏幕物理与覆盖分辨率",
+        command = "wm size && wm density",
+        mode = ShellExecutionMode.SHIZUKU
+    ),
+    ShellCommandTemplate(
+        title = "Wi-Fi 连接详情",
+        description = "查看当前关联热点、速率与信号状态",
+        command = "dumpsys wifi | grep -E 'mWifiInfo|SSID|Link speed' | head -n 6",
+        mode = ShellExecutionMode.SHIZUKU
+    ),
+    ShellCommandTemplate(
+        title = "切换深色模式",
+        description = "通过 Shizuku 切换系统夜间模式",
+        command = "cmd uimode night $(cmd uimode night | grep -q yes && echo no || echo yes)",
+        mode = ShellExecutionMode.SHIZUKU,
+        preferCompactTile = true
+    ),
+    ShellCommandTemplate(
+        title = "快捷截屏存相册",
+        description = "保存全屏 PNG 至 /sdcard/Pictures",
+        command = "mkdir -p /sdcard/Pictures && " +
+            "screencap -p \"/sdcard/Pictures/GMO_$(date +%Y%m%d_%H%M%S).png\" && echo \"已保存截屏至 Pictures\"",
+        mode = ShellExecutionMode.SHIZUKU,
+        preferCompactTile = true
+    ),
+    ShellCommandTemplate(
+        title = "已装第三方应用",
+        description = "列出设备已安装的第三方包名（前 30 项）",
+        command = "pm list packages -3 | head -n 30",
+        mode = ShellExecutionMode.SHIZUKU
+    ),
+    ShellCommandTemplate(
+        title = "运行中前台服务",
+        description = "排查常驻活跃服务组件",
+        command = "dumpsys activity services | grep 'ServiceRecord{' | head -n 20",
+        mode = ShellExecutionMode.SHIZUKU
     )
 )

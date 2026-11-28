@@ -1,14 +1,20 @@
 package com.example.globalminusone.ui.panel
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
@@ -119,30 +125,41 @@ private fun PanelDialogContent(dark: Boolean, onDismissRequest: () -> Unit, titl
     text: @Composable () -> Unit, confirmButton: @Composable () -> Unit,
     dismissButton: (@Composable () -> Unit)?) {
     val configuration = LocalConfiguration.current
-    val dialogWidth = (configuration.screenWidthDp.dp * .92f).coerceAtMost(560.dp)
-    val dialogHeight = configuration.screenHeightDp.dp * .88f
+    val tokens = panelOverlayTokens(LocalPanelPalette.current)
+    val dialogWidth = (configuration.screenWidthDp.dp * .92f).coerceAtMost(480.dp)
+    val dialogHeight = configuration.screenHeightDp.dp * .86f
     SettingsTheme(darkTheme = dark) {
-            Box(Modifier.fillMaxSize().imePadding().overlayScrim(Color.Black, 0.4f)
-                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null,
-                    onClick = onDismissRequest), contentAlignment = Alignment.Center) {
-                Surface(modifier = Modifier.width(dialogWidth)
-                    .heightIn(min = 120.dp, max = dialogHeight)
+        Box(
+            Modifier.fillMaxSize().imePadding().overlayScrim(Color.Black, 0.36f)
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismissRequest),
+            contentAlignment = Alignment.Center
+        ) {
+            Surface(
+                modifier = Modifier.width(dialogWidth).heightIn(min = 120.dp, max = dialogHeight)
                     .overlayDialogMotion()
                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
-                    shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    contentColor = MaterialTheme.colorScheme.onSurface, shadowElevation = 8.dp) {
-                    Column(Modifier.padding(20.dp)) {
-                        title()
-                        Spacer(Modifier.height(16.dp))
-                        Box(Modifier.fillMaxWidth().heightIn(max = (dialogHeight - 160.dp).coerceAtLeast(60.dp))) { text() }
-                        Spacer(Modifier.height(16.dp))
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End,
-                            verticalAlignment = Alignment.CenterVertically) {
-                            dismissButton?.invoke()
-                            confirmButton()
-                        }
+                shape = RoundedCornerShape(PanelOverlayRadii.Sheet),
+                color = tokens.elevatedSurface,
+                contentColor = tokens.textPrimary,
+                border = BorderStroke(1.dp, tokens.border),
+                shadowElevation = 12.dp
+            ) {
+                Column(Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
+                    Box(Modifier.align(Alignment.CenterHorizontally).padding(bottom = 10.dp)
+                        .size(width = 32.dp, height = 3.5.dp).clip(CircleShape).background(tokens.handle))
+                    ProvideTextStyle(MaterialTheme.typography.titleMedium.copy(color = tokens.textPrimary)) { title() }
+                    Spacer(Modifier.height(12.dp))
+                    Box(Modifier.fillMaxWidth().heightIn(max = (dialogHeight - 168.dp).coerceAtLeast(60.dp))) { text() }
+                    Spacer(Modifier.height(14.dp))
+                    HorizontalDivider(color = tokens.divider, thickness = 0.6.dp)
+                    Spacer(Modifier.height(10.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        dismissButton?.invoke()
+                        confirmButton()
                     }
                 }
             }
+        }
     }
 }

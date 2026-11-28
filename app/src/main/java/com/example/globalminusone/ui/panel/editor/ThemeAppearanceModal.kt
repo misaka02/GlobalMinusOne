@@ -24,10 +24,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.*
 import com.example.globalminusone.ui.AppIcons as Icons
-import com.example.globalminusone.ui.panel.PanelOverlayRadii
-import com.example.globalminusone.ui.panel.panelOverlayTokens
-import com.example.globalminusone.ui.motion.overlayScrim
-import com.example.globalminusone.ui.motion.overlaySheetMotion
 import com.example.globalminusone.data.GlobalMinusOneState
 import com.example.globalminusone.data.LayoutMutationResult
 import com.example.globalminusone.data.MAX_CARD_SPACING_DP
@@ -40,6 +36,9 @@ import com.example.globalminusone.data.ThemeConfig
 import com.example.globalminusone.data.policy.derivePageGridMetrics
 import com.example.globalminusone.ui.panel.LocalPanelPalette
 import com.example.globalminusone.ui.panel.PanelPalette
+import com.example.globalminusone.ui.panel.panelOverlayTokens
+import com.example.globalminusone.ui.panel.shell.InspectorSheetConfig
+import com.example.globalminusone.ui.panel.shell.InspectorSheetContainer
 
 @Composable
 fun ThemeAppearanceModal(
@@ -65,7 +64,6 @@ fun ThemeAppearanceModal(
     val palette = LocalPanelPalette.current
     val defaultSection = remember(initialSection) { normalizeThemeAppearanceTab(initialSection) }
     var section by remember(initialSection) { mutableStateOf(defaultSection) }
-    var peekCanvas by remember { mutableStateOf(false) }
     PropertyModalBack {
         onDismiss()
     }
@@ -73,106 +71,21 @@ fun ThemeAppearanceModal(
     val theme = state.themeConfig
     val currentPage = state.pages.getOrNull(resolvedPageIndex)
     val tokens = panelOverlayTokens(palette)
-    val modalBg = tokens.elevatedSurface
     val modalTextPrimary = tokens.textPrimary
     val modalTextSecondary = tokens.textSecondary
     val modalTrack = tokens.chipBg
-    val modalBorder = tokens.border
-    val scrimAlpha = if (peekCanvas) 0f else 0.20f
 
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .imePadding()
-            .navigationBarsPadding()
-            .overlayScrim(Color.Black, scrimAlpha)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) { if (peekCanvas) peekCanvas = false else onDismiss() },
-        contentAlignment = Alignment.BottomCenter
+    InspectorSheetContainer(
+        config = InspectorSheetConfig(
+            title = "全局外观与面板",
+            subtitle = "拖动滑条自动透视画布",
+            peekLabel = "正在预览面板外观 · 点击恢复编辑"
+        ),
+        accent = palette.accent,
+        tokens = tokens,
+        onDismiss = onDismiss
     ) {
-        if (peekCanvas) {
-            com.example.globalminusone.ui.panel.PeekCanvasOverlayBar(
-                label = "正在预览面板外观 · 点击恢复编辑",
-                accent = palette.accent,
-                tokens = tokens,
-                onRestore = { peekCanvas = false }
-            )
-        } else {
-        Surface(
-            modifier = Modifier
-                .widthIn(max = 500.dp)
-                .fillMaxWidth(0.95f)
-                .heightIn(max = (maxHeight - 24.dp).coerceAtLeast(1.dp).coerceAtMost(540.dp))
-                .padding(bottom = 10.dp)
-                .overlaySheetMotion()
-                .clip(RoundedCornerShape(PanelOverlayRadii.Sheet))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) {},
-            color = modalBg.copy(alpha = 0.98f),
-            shape = RoundedCornerShape(PanelOverlayRadii.Sheet),
-            border = BorderStroke(1.dp, modalBorder),
-            tonalElevation = 0.dp,
-            shadowElevation = 10.dp
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(14.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        modifier = Modifier.weight(1f),
-                        text = "全局外观与面板",
-                        color = modalTextPrimary,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Surface(
-                        onClick = { peekCanvas = !peekCanvas },
-                        shape = RoundedCornerShape(9.dp),
-                        color = if (peekCanvas) palette.accent else palette.accent.copy(alpha = 0.12f)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                if (peekCanvas) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
-                                contentDescription = null,
-                                tint = if (peekCanvas) Color.White else palette.accent,
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Text(
-                                text = if (peekCanvas) "恢复弹窗" else "透视画布",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (peekCanvas) Color.White else palette.accent
-                            )
-                        }
-                    }
-                    Surface(
-                        onClick = onDismiss,
-                        shape = CircleShape,
-                        color = modalTrack,
-                        modifier = Modifier.size(34.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(Icons.Rounded.Close, "关闭", tint = modalTextSecondary, modifier = Modifier.size(17.dp))
-                        }
-                    }
-                }
-
+        Column(modifier = Modifier.weight(1f, fill = false)) {
                 val globalTabs = listOf("面板", "背景", "卡片", "动效")
                 Surface(
                     modifier = Modifier
@@ -242,7 +155,11 @@ fun ThemeAppearanceModal(
                                 )
                             }
                         }
-                        "背景" -> ThemeBackgroundSection(theme, repository, palette, modalTrack, modalTextPrimary)
+                        "背景" -> {
+                            ThemeBackgroundSection(theme, repository, palette, modalTrack, modalTextPrimary)
+                            HorizontalDivider(color = tokens.divider, thickness = 0.6.dp)
+                            ThemeDockAppearanceSection(theme, repository, palette, modalTrack, modalTextPrimary)
+                        }
                         "卡片" -> {
                             ThemeCardAppearanceSection(theme, repository, palette, modalTrack, modalTextPrimary)
                             HorizontalDivider(color = tokens.divider, thickness = 0.6.dp)
@@ -274,8 +191,6 @@ fun ThemeAppearanceModal(
                 ) {
                     Text(text = if (state.editMode) "返回编辑" else "完成", fontWeight = FontWeight.SemiBold)
                 }
-            }
-        }
         }
     }
 }
@@ -642,6 +557,81 @@ private fun ThemeBackgroundSection(
             valueRange = 0f..100f,
             colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent)
         )
+    }
+}
+
+@Composable
+private fun ThemeDockAppearanceSection(
+    theme: ThemeConfig,
+    repository: MinusOneRepository,
+    palette: PanelPalette,
+    modalTrack: Color,
+    modalTextPrimary: Color
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(text = "底部工具栏底框", color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        ThemeDockModeButtonsRow(theme, repository, palette, modalTrack, modalTextPrimary)
+        Column {
+            Text(text = "工具栏不透明度: ${theme.dockBgAlphaPercent}%", color = modalTextPrimary, fontSize = 12.sp)
+            Slider(
+                value = theme.dockBgAlphaPercent.toFloat(),
+                onValueChange = { v -> repository.updateThemeConfig { it.copy(dockBgAlphaPercent = v.toInt()) } },
+                valueRange = 0f..100f,
+                colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent)
+            )
+        }
+        Column {
+            Text(text = "工具栏圆角: ${theme.dockCornerRadiusDp}dp", color = modalTextPrimary, fontSize = 12.sp)
+            Slider(
+                value = theme.dockCornerRadiusDp.toFloat(),
+                onValueChange = { v -> repository.updateThemeConfig { it.copy(dockCornerRadiusDp = v.toInt()) } },
+                valueRange = 0f..28f,
+                colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent)
+            )
+        }
+    }
+}
+
+@Composable
+private fun ThemeDockModeButtonsRow(
+    theme: ThemeConfig,
+    repository: MinusOneRepository,
+    palette: PanelPalette,
+    modalTrack: Color,
+    modalTextPrimary: Color
+) {
+    val dockIdx = when {
+        theme.dockBgAlphaPercent == 0 -> 1
+        theme.dockBgColorHex == null -> 0
+        (theme.dockBgColorHex and 0x00FFFFFFL) >= 0x808080L -> 2
+        else -> 3
+    }
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        listOf("跟随主题", "透明无底", "亮色", "暗色").forEachIndexed { idx, label ->
+            val selected = dockIdx == idx
+            FilledTonalButton(
+                onClick = { applyModalDockMode(repository, idx) },
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = if (selected) palette.accent else modalTrack,
+                    contentColor = if (selected) Color.White else modalTextPrimary
+                ),
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.weight(1f).height(34.dp),
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+            ) { Text(text = label, fontSize = 11.sp, maxLines = 1) }
+        }
+    }
+}
+
+private fun applyModalDockMode(repository: MinusOneRepository, idx: Int) {
+    repository.updateThemeConfig { cur ->
+        val alpha = if (cur.dockBgAlphaPercent == 0) 94 else cur.dockBgAlphaPercent
+        when (idx) {
+            0 -> cur.copy(dockBgColorHex = null, dockBgAlphaPercent = alpha)
+            1 -> cur.copy(dockBgAlphaPercent = 0)
+            2 -> cur.copy(dockBgColorHex = 0xFFF6F7F5L, dockBgAlphaPercent = alpha)
+            else -> cur.copy(dockBgColorHex = 0xFF181E27L, dockBgAlphaPercent = alpha)
+        }
     }
 }
 

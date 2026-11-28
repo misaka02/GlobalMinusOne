@@ -13,7 +13,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -29,17 +29,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import com.example.globalminusone.ui.AppIcons as Icons
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.DisposableEffect
@@ -92,12 +88,16 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 import com.example.globalminusone.ui.panel.editor.AddComponentModal
-import com.example.globalminusone.ui.panel.editor.BottomNineKeyModal
 import com.example.globalminusone.ui.panel.editor.ComponentEditModal
 import com.example.globalminusone.ui.panel.container.ContainerPresentation
 import com.example.globalminusone.ui.panel.editor.DeletePageConfirmModal
-import com.example.globalminusone.ui.panel.editor.EditModeTopBanner
 import com.example.globalminusone.ui.panel.file.FloatingFileBrowser
+import com.example.globalminusone.ui.panel.shell.EditStudioActions
+import com.example.globalminusone.ui.panel.shell.EditStudioState
+import com.example.globalminusone.ui.panel.shell.PanelCommandSheet
+import com.example.globalminusone.ui.panel.shell.PanelCommandSheetActions
+import com.example.globalminusone.ui.panel.shell.PanelEditStudioDock
+import com.example.globalminusone.ui.panel.shell.PanelThumbDock
 import com.example.globalminusone.ui.panel.container.FolderReturnState
 import com.example.globalminusone.ui.panel.layout.FreeLayoutPage
 import com.example.globalminusone.ui.panel.layout.GridLayoutPage
@@ -124,7 +124,6 @@ import com.example.globalminusone.ui.panel.layout.rememberResidentLoopPagerState
 import com.example.globalminusone.ui.panel.editor.NewPageTypeModal
 import com.example.globalminusone.ui.panel.layout.PageViewportStore
 import com.example.globalminusone.ui.panel.gesture.PanelEditorBackHandler
-import com.example.globalminusone.ui.panel.editor.PanelFooterPagePill
 import com.example.globalminusone.ui.panel.editor.PanelGeometryControls
 import com.example.globalminusone.ui.panel.editor.PanelGeometryOverlay
 import com.example.globalminusone.ui.panel.gesture.PanelGestureAxis
@@ -139,7 +138,6 @@ import com.example.globalminusone.ui.panel.gesture.observePanelReleaseVelocity
 import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
 import com.example.globalminusone.ui.panel.gesture.rememberPanelFlingCalibration
 import com.example.globalminusone.ui.panel.layout.resolveTransitionCompositingStrategy
-import com.example.globalminusone.ui.panel.gesture.shouldEnableChildHorizontalScroll
 import com.example.globalminusone.ui.panel.gesture.strictPanelBackgroundTap
 
 // -----------------------------------------------------------------------------------------
@@ -176,7 +174,8 @@ internal fun MinusOneOverlayContainer(
     onRequestBindWidget: (pageId: String, containerId: String?, beforeId: String?, targetGridCell: Pair<Int, Int>?) -> Unit,
     onOpenEmbeddedApplication: (EmbeddedApplicationTarget) -> Unit,
     onBrowserHostInputAllowed: (Boolean) -> Unit = {},
-    onFloatingWorkspaceInputMode: (Boolean) -> Unit = {}
+    onFloatingWorkspaceInputMode: (Boolean) -> Unit = {},
+    openSessionToken: Int = 0
 ) {
     val context = LocalContext.current
     val state by repository.state.collectAsState()
@@ -219,6 +218,8 @@ internal fun MinusOneOverlayContainer(
     var panelGeometryExpanded by remember(isEditMode) { mutableStateOf(false) }
     var triggerZoneExpanded by remember(isEditMode) { mutableStateOf(false) }
     var panelNumbersOpen by remember(isEditMode) { mutableStateOf(false) }
+    var showQuickToolsPopup by remember { mutableStateOf(false) }
+    var isDraggingPanelGeometry by remember(isEditMode) { mutableStateOf(false) }
     val modalHost = remember { PanelModalHostState() }
     val folderReturnState = remember { FolderReturnState() }
     val subPanelPortalProgress = rememberSubPanelPortalProgress(subPanelNav, themeConfig.resolvedSubPanelMs())
@@ -243,9 +244,11 @@ internal fun MinusOneOverlayContainer(
                 else "原配置损坏且原文备份未完成；原文仍保留，导出和恢复将停止以防覆盖", Toast.LENGTH_LONG).show()
         }
     }
-    LaunchedEffect(isPanelOpen) {
-        if (isPanelOpen) {
+    LaunchedEffect(isPanelOpen, openSessionToken) {
+        if (isPanelOpen || openSessionToken > 0) {
             subPanelNav.applyOpenPagePolicyIfLocked()
+        }
+        if (isPanelOpen) {
             systemController.refreshBrightness()
         }
     }
@@ -255,6 +258,7 @@ internal fun MinusOneOverlayContainer(
             modalHost.dismiss()
             keyboardCandidateHost.dismiss()
             folderReturnState.clear()
+            showQuickToolsPopup = false
             subPanelNav.onPanelClosed()
         }
     }
@@ -335,6 +339,7 @@ internal fun MinusOneOverlayContainer(
             }
             showThemeAppearance -> { showThemeAppearance = false; themeInitialSection = ""; true }
             showNineKeyMenu -> { showNineKeyMenu = false; true }
+            showQuickToolsPopup -> { showQuickToolsPopup = false; true }
             panelNumbersOpen -> { panelNumbersOpen = false; true }
             triggerZoneExpanded -> { triggerZoneExpanded = false; true }
             panelGeometryExpanded -> { panelGeometryExpanded = false; previewPanelTheme = null; true }
@@ -387,8 +392,10 @@ internal fun MinusOneOverlayContainer(
         }
     }
     LaunchedEffect(isEditMode, !isPanelOpen) {
+        if (isEditMode) showQuickToolsPopup = false
         if (!isEditMode || !isPanelOpen) {
-            previewPanelTheme = null; panelGeometryExpanded = false; triggerZoneExpanded = false; panelNumbersOpen = false
+            previewPanelTheme = null; panelGeometryExpanded = false; triggerZoneExpanded = false
+            panelNumbersOpen = false; isDraggingPanelGeometry = false
         }
     }
     LaunchedEffect(layoutLocked) {
@@ -535,9 +542,10 @@ internal fun MinusOneOverlayContainer(
             }
         }
     }
-    val onOpenBottomNineKeyBar = remember { { showNineKeyMenu = true } }
+    val onOpenBottomNineKeyBar = remember { { showQuickToolsPopup = false; showNineKeyMenu = true } }
     val onOpenAddComponent = remember(repository) {
         {
+            showQuickToolsPopup = false
             if (latestAllowLayoutEdit()) {
                 addTargetContainerId = null
                 addTargetGridCell = null
@@ -608,6 +616,8 @@ internal fun MinusOneOverlayContainer(
                             subPanelNav.editingSubPanelId = null
                         } else if (showNineKeyMenu) {
                             showNineKeyMenu = false
+                        } else if (showQuickToolsPopup) {
+                            showQuickToolsPopup = false
                         } else if (showAddComponent && !layoutLocked) {
                             showAddComponent = false; addTargetContainerId = null; addBeforeComponentId = null; addTargetGridCell = null
                             folderReturnState.triggerPendingReopen()
@@ -688,162 +698,53 @@ internal fun MinusOneOverlayContainer(
                             .then(if (themeConfig.coverStatusBar) Modifier else Modifier.statusBarsPadding())
                             .navigationBarsPadding()
                     ) {
-                            // 编辑模式下仅保留顶部轻量让位区，释放底部空间避免遮挡页面
                             val chromeAlpha by animateFloatAsState(
                                 targetValue = if (isEditMode) 0f else 1f,
                                 animationSpec = MotionTokens.chromeFadeSpec(animMs),
                                 label = "panel-chrome-alpha"
                             )
-                            val headerTokens = panelOverlayTokens(palette)
-                            val pillSurface = headerTokens.elevatedSurface.copy(alpha = 0.90f)
-                            val pillBorder = BorderStroke(0.75.dp, headerTokens.border)
-                            val pillDivider = headerTokens.divider
-                            BoxWithConstraints(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 10.dp)) {
-                                val iconOnly = maxWidth < 268.dp * LocalDensity.current.fontScale
-                                val headerScroll = rememberScrollState()
-                                val headerScrollEnabled = shouldEnableChildHorizontalScroll(!isEditMode, headerScroll.maxValue)
+                            val headerSubPanel = activeSubPanel
+                            if (headerSubPanel != null && !isEditMode) {
+                                val headerTokens = panelOverlayTokens(palette)
                                 Row(
-                                    Modifier.fillMaxWidth().height(48.dp).graphicsLayer { alpha = chromeAlpha }
-                                        .then(if (iconOnly && maxWidth < 236.dp) Modifier
-                                            .ownPanelScrollGestures(headerScrollEnabled, lockFromDown = true, axis = PanelGestureAxis.Horizontal)
-                                            .horizontalScroll(headerScroll, enabled = headerScrollEnabled) else Modifier),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(44.dp)
+                                        .padding(horizontal = 10.dp)
+                                        .graphicsLayer { alpha = chromeAlpha },
+                                    horizontalArrangement = if (isRightSide) Arrangement.Start else Arrangement.End,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    // 左侧工具胶囊：在子面板中显示返回与设置；主面板显示 浏览器 | 文件
                                     Surface(
                                         shape = RoundedCornerShape(14.dp),
-                                        color = pillSurface,
-                                        border = pillBorder
+                                        color = headerTokens.elevatedSurface.copy(alpha = 0.92f),
+                                        border = BorderStroke(0.75.dp, headerTokens.border)
                                     ) {
-                                        val headerSubPanel = activeSubPanel
-                                        if (headerSubPanel != null) {
-                                            SubPanelHeaderPill(
-                                                subPanel = headerSubPanel,
-                                                isEditMode = isEditMode,
-                                                pillDivider = pillDivider,
-                                                palette = palette,
-                                                onExitSubPanel = { subPanelNav.pop(activeScopeId) },
-                                                onOpenSettings = {
-                                                    if (allowLayoutEdit()) subPanelNav.editingSubPanelId = headerSubPanel.id
-                                                }
-                                            )
-                                        } else {
-                                            Row(
-                                                Modifier.height(36.dp).padding(horizontal = 4.dp),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Row(
-                                                    Modifier
-                                                        .clip(RoundedCornerShape(10.dp))
-                                                        .clickable(enabled = !isEditMode) {
-                                                            showFileBrowser = false
-                                                            previewFileShortcut = null
-                                                            showBrowser = true
-                                                        }
-                                                        .height(32.dp)
-                                                        .padding(horizontal = if (iconOnly) 10.dp else 10.dp)
-                                                        .semantics { contentDescription = "浏览器" },
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                                ) {
-                                                    Icon(Icons.Language, null, Modifier.size(16.dp), tint = palette.accent)
-                                                    if (!iconOnly) {
-                                                        Text(
-                                                            "浏览器",
-                                                            color = palette.textPrimary,
-                                                            fontSize = 12.sp,
-                                                            fontWeight = FontWeight.Medium,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
-                                                    }
-                                                }
-                                                Box(Modifier.width(0.8.dp).height(16.dp).background(pillDivider))
-                                                Row(
-                                                    Modifier
-                                                        .clip(RoundedCornerShape(10.dp))
-                                                        .clickable(enabled = !isEditMode) {
-                                                            previewFileShortcut = null
-                                                            showBrowser = false
-                                                            showFileBrowser = true
-                                                        }
-                                                        .height(32.dp)
-                                                        .padding(horizontal = if (iconOnly) 10.dp else 10.dp)
-                                                        .semantics { contentDescription = "文件浏览" },
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                                ) {
-                                                    Icon(Icons.Rounded.Folder, null, Modifier.size(16.dp), tint = palette.accent)
-                                                    if (!iconOnly) {
-                                                        Text(
-                                                            "文件",
-                                                            color = palette.textPrimary,
-                                                            fontSize = 12.sp,
-                                                            fontWeight = FontWeight.Medium,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
-                                                    }
-                                                }
+                                        SubPanelHeaderPill(
+                                            subPanel = headerSubPanel,
+                                            isEditMode = false,
+                                            pillDivider = headerTokens.divider,
+                                            palette = palette,
+                                            onExitSubPanel = { subPanelNav.pop(activeScopeId) },
+                                            onOpenSettings = {
+                                                if (allowLayoutEdit()) subPanelNav.editingSubPanelId = headerSubPanel.id
                                             }
-                                        }
-                                    }
-
-                                    // 右侧快捷胶囊：仅保留添加与编辑（页面与菜单统一由底栏胶囊承担）
-                                    Surface(
-                                        shape = RoundedCornerShape(14.dp),
-                                        color = pillSurface,
-                                        border = pillBorder
-                                    ) {
-                                        Row(
-                                            Modifier.height(36.dp).padding(horizontal = 4.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            IconButton(
-                                                onClick = onOpenAddComponent,
-                                                enabled = !isEditMode,
-                                                modifier = Modifier.size(34.dp)
-                                            ) {
-                                                Icon(
-                                                    Icons.Rounded.Add,
-                                                    contentDescription = "添加组件",
-                                                    modifier = Modifier.size(18.dp),
-                                                    tint = if (layoutLocked) palette.textSecondary.copy(alpha = 0.45f) else palette.textPrimary
-                                                )
-                                            }
-                                            Box(Modifier.width(0.8.dp).height(16.dp).background(pillDivider))
-                                            IconButton(
-                                                onClick = {
-                                                    if (allowLayoutEdit()) {
-                                                        repository.setEditMode(true)
-                                                        Toast.makeText(context, "已进入编辑模式，长按卡片拖动", Toast.LENGTH_SHORT).show()
-                                                    }
-                                                },
-                                                enabled = !isEditMode,
-                                                modifier = Modifier.size(34.dp)
-                                            ) {
-                                                Icon(
-                                                    Icons.Rounded.Edit,
-                                                    contentDescription = "编辑布局",
-                                                    modifier = Modifier.size(16.dp),
-                                                    tint = if (layoutLocked) palette.textSecondary.copy(alpha = 0.45f) else palette.textPrimary
-                                                )
-                                            }
-                                        }
+                                        )
                                     }
                                 }
+                            } else {
+                                Spacer(Modifier.height(6.dp))
                             }
                             // 多页常驻循环滑动容器与 12 种转场动画（编辑模式下禁用左右滑动，防止抢占卡片拖拽手势）
+                            Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
                             ResidentLoopPager(
                                 state = pagerState,
                                 pageKey = { visiblePageIds.getOrElse(it) { "empty" } },
                                 transition = themeConfig.pageTransition,
                                 pageSwitchMs = themeConfig.resolvedPageSwitchMs(),
-                                userScrollEnabled = pageCount > 1 && !isEditMode && modalHost.entry == null && !overlayPortal.hasEntries && !gestureOwnership.exclusiveHorizontalActive,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1f)
+                                userScrollEnabled = pageCount > 1 && !isEditMode && !showQuickToolsPopup &&
+                                    modalHost.entry == null && !overlayPortal.hasEntries && !gestureOwnership.exclusiveHorizontalActive,
+                                modifier = Modifier.fillMaxSize()
                             ) { localPageIndex ->
                                 val pageIndex = visibleTrueIndices.getOrNull(localPageIndex) ?: return@ResidentLoopPager
                                 val targetPage = pageRenderState.pages.getOrNull(pageIndex) ?: return@ResidentLoopPager
@@ -910,15 +811,49 @@ internal fun MinusOneOverlayContainer(
                                     }
                                 }
                             }
+                            if (showQuickToolsPopup && !isEditMode) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null
+                                        ) { showQuickToolsPopup = false }
+                                )
+                            }
+                            }
 
                             if (!isEditMode) {
-                                PanelFooterPagePill(
+                                PanelThumbDock(
                                     currentPageProvider = { pagerState.currentRealPage },
                                     pages = visiblePages,
+                                    activeSide = activeSide,
                                     layoutLocked = layoutLocked,
+                                    quickToolsExpanded = showQuickToolsPopup,
+                                    onQuickToolsToggle = { showQuickToolsPopup = it },
                                     palette = palette,
                                     chromeAlpha = chromeAlpha,
-                                    onOpenMenu = onOpenBottomNineKeyBar
+                                    onOpenCommandSheet = onOpenBottomNineKeyBar,
+                                    onOpenBrowser = {
+                                        showQuickToolsPopup = false
+                                        showFileBrowser = false
+                                        previewFileShortcut = null
+                                        showBrowser = true
+                                    },
+                                    onOpenFiles = {
+                                        showQuickToolsPopup = false
+                                        previewFileShortcut = null
+                                        showBrowser = false
+                                        showFileBrowser = true
+                                    },
+                                    onOpenAddComponent = onOpenAddComponent,
+                                    onEnterEditMode = {
+                                        showQuickToolsPopup = false
+                                        if (allowLayoutEdit()) {
+                                            repository.setEditMode(true)
+                                            Toast.makeText(context, "已进入编辑模式，长按卡片拖动", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
                                 )
                             } else {
                                 Spacer(Modifier.height(4.dp))
@@ -995,7 +930,8 @@ internal fun MinusOneOverlayContainer(
                         onPreview = { edited ->
                             val latest = repository.state.value
                             if (latest.editMode && !latest.advancedConfig.layoutLocked) previewPanelTheme = edited
-                        }, onCommit = { commitPanelGeometry(it) }, onCancel = { previewPanelTheme = null })
+                        }, onCommit = { commitPanelGeometry(it) }, onCancel = { previewPanelTheme = null },
+                        onDragActiveChange = { isDraggingPanelGeometry = it })
                     if (triggerZoneExpanded) TriggerZoneDragOverlay(
                         triggerConfig = state.triggerConfig,
                         suspensionBallConfig = state.suspensionBallConfig,
@@ -1015,63 +951,59 @@ internal fun MinusOneOverlayContainer(
                 val editTruePage = visibleTrueIndices.getOrNull(editLocalPage) ?: 0
                 val curPage = pageRenderState.pages.getOrNull(editTruePage)
                 val selectedCard = state.selectedComponentId?.let { selectedId -> curPage?.components?.findComponent(selectedId) }
-                EditModeTopBanner(
-                    currentPage = editLocalPage,
-                    totalPages = visiblePages.size.coerceAtLeast(1),
-                    isLinearPage = curPage?.layoutType == PageLayoutType.LINEAR,
-                    layoutType = curPage?.layoutType ?: PageLayoutType.FREE,
-                    onPrevPage = {
-                        if (pageCount > 1) navigatePage(Math.floorMod(editLocalPage - 1, pageCount), direction = -1)
-                    },
-                    onNextPage = {
-                        if (pageCount > 1) navigatePage((editLocalPage + 1) % pageCount, direction = 1)
-                    },
-                    onToggleLayoutType = {
-                        if (allowLayoutEdit()) {
-                            val pageId = curPage?.id.orEmpty()
-                            val result = repository.tryTogglePageLayoutType(pageId)
-                            val switched = repository.state.value.pages.firstOrNull { it.id == pageId }?.layoutType?.label ?: "页面布局"
-                            reportLayoutMutation(context, result, "已切换为$switched")
-                        }
-                    },
-                    onSelectLayoutType = { chosen ->
-                        if (allowLayoutEdit()) {
-                            val pageId = curPage?.id.orEmpty()
-                            reportLayoutMutation(context, repository.trySetPageLayoutType(pageId, chosen), "已切换为${chosen.label}")
-                        }
-                    },
-                    onAdd = onOpenAddComponent,
-                    onDone = {
-                        if (triggerZoneExpanded) triggerZoneExpanded = false
-                        else requestFinishEditing()
-                    },
-                    onGlobalProperties = { themeInitialSection = ""; showThemeAppearance = true },
-                    onPanelGeometry = {
-                        panelGeometryExpanded = !panelGeometryExpanded
-                        if (panelGeometryExpanded) triggerZoneExpanded = false
-                        if (!panelGeometryExpanded) previewPanelTheme = null
-                    },
-                    onTriggerZone = {
-                        triggerZoneExpanded = !triggerZoneExpanded
-                        if (triggerZoneExpanded) {
-                            panelGeometryExpanded = false
-                            previewPanelTheme = null
-                        }
-                    },
-                    panelGeometryActive = panelGeometryExpanded,
-                    triggerZoneActive = triggerZoneExpanded,
-                    onPanelNumbers = { panelNumbersOpen = true },
-                    onNewPage = { if (allowLayoutEdit()) showNewPageTypeDialog = true },
-                    onCompactGrid = if (curPage?.layoutType == PageLayoutType.GRID) ({
-                        repository.compactPageGridPlacements(editTruePage)
-                    }) else null,
-                    pageName = curPage?.name.orEmpty(),
-                    onCardProperties = selectedCard?.let { selected -> ({ editingComponent = selected }) },
-                    selectedCardTitle = selectedCard?.title?.takeIf { it.isNotBlank() } ?: selectedCard?.type?.label,
-                    onClearSelection = { repository.selectComponent(null) },
-                    subPanelTitle = activeSubPanel?.name,
-                    onExitSubPanel = activeSubPanel?.let { ({ subPanelNav.pop(activeScopeId) }) },
-                    onSubPanelSettings = activeSubPanel?.let { sp -> ({ subPanelNav.editingSubPanelId = sp.id }) }
+                PanelEditStudioDock(
+                    studioState = EditStudioState(
+                        currentPage = editLocalPage,
+                        totalPages = visiblePages.size.coerceAtLeast(1),
+                        pageName = curPage?.name.orEmpty(),
+                        layoutType = curPage?.layoutType ?: PageLayoutType.FREE,
+                        selectedCardTitle = selectedCard?.title?.takeIf { it.isNotBlank() } ?: selectedCard?.type?.label,
+                        subPanelTitle = activeSubPanel?.name,
+                        panelGeometryActive = panelGeometryExpanded,
+                        triggerZoneActive = triggerZoneExpanded,
+                        isDraggingGeometry = isDraggingPanelGeometry
+                    ),
+                    actions = EditStudioActions(
+                        onPrevPage = {
+                            if (pageCount > 1) navigatePage(Math.floorMod(editLocalPage - 1, pageCount), direction = -1)
+                        },
+                        onNextPage = {
+                            if (pageCount > 1) navigatePage((editLocalPage + 1) % pageCount, direction = 1)
+                        },
+                        onAdd = onOpenAddComponent,
+                        onDone = {
+                            if (triggerZoneExpanded) triggerZoneExpanded = false
+                            else requestFinishEditing()
+                        },
+                        onSelectLayoutType = { chosen ->
+                            if (allowLayoutEdit()) {
+                                val pageId = curPage?.id.orEmpty()
+                                reportLayoutMutation(context, repository.trySetPageLayoutType(pageId, chosen), "已切换为${chosen.label}")
+                            }
+                        },
+                        onNewPage = { if (allowLayoutEdit()) showNewPageTypeDialog = true },
+                        onCompactGrid = if (curPage?.layoutType == PageLayoutType.GRID) ({
+                            repository.compactPageGridPlacements(editTruePage)
+                        }) else null,
+                        onPanelGeometry = {
+                            panelGeometryExpanded = !panelGeometryExpanded
+                            if (panelGeometryExpanded) triggerZoneExpanded = false
+                            if (!panelGeometryExpanded) previewPanelTheme = null
+                        },
+                        onPanelNumbers = { panelNumbersOpen = true },
+                        onTriggerZone = {
+                            triggerZoneExpanded = !triggerZoneExpanded
+                            if (triggerZoneExpanded) {
+                                panelGeometryExpanded = false
+                                previewPanelTheme = null
+                            }
+                        },
+                        onGlobalProperties = { themeInitialSection = ""; showThemeAppearance = true },
+                        onCardProperties = selectedCard?.let { selected -> ({ editingComponent = selected }) },
+                        onClearSelection = { repository.selectComponent(null) },
+                        onExitSubPanel = activeSubPanel?.let { ({ subPanelNav.pop(activeScopeId) }) },
+                        onSubPanelSettings = activeSubPanel?.let { sp -> ({ subPanelNav.editingSubPanelId = sp.id }) }
+                    )
                 )
             }
 
@@ -1095,119 +1027,112 @@ internal fun MinusOneOverlayContainer(
                         AnimatedOverlayPresence(visible = showNineKeyMenu, animMs = overlayAnimMs) {
                             val modalLocalPage = pagerState.currentRealPage
                             val modalRealPage = visibleTrueIndices.getOrNull(modalLocalPage) ?: 0
-                            BottomNineKeyModal(
+                            PanelCommandSheet(
                                 state = state.copy(pages = visiblePages, currentPageIndex = modalLocalPage),
                                 currentPageIndex = modalLocalPage,
-                                onDismiss = { showNineKeyMenu = false },
-                                onToggleEditMode = {
-                                    if (allowLayoutEdit()) {
-                                        val newMode = !isEditMode
-                                        if (newMode) repository.setEditMode(true) else requestFinishEditing()
-                                        if (newMode) Toast.makeText(
-                                            context,
-                                            "已进入编辑模式，长按卡片拖动",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
+                                actions = PanelCommandSheetActions(
+                                    onDismiss = { showNineKeyMenu = false },
+                                    onNavigatePage = { target ->
+                                        navigatePage(Math.floorMod(target, pageCount), direction = if (target > modalLocalPage) 1 else -1)
+                                    },
+                                    onSelectLayoutType = { chosen ->
+                                        if (allowLayoutEdit()) {
+                                            val pageId = state.pages.getOrNull(modalRealPage)?.id.orEmpty()
+                                            reportLayoutMutation(context, repository.trySetPageLayoutType(pageId, chosen), "已切换为${chosen.label}")
+                                        }
+                                    },
+                                    onToggleLockOpenPage = {
+                                        val targetId = state.pages.getOrNull(modalRealPage)?.id.orEmpty()
+                                        val adv = repository.state.value.advancedConfig
+                                        val isCurrentlyLockedHere =
+                                            adv.panelOpenPageMode == com.example.globalminusone.data.policy.PanelOpenPageMode.LOCKED_PAGE &&
+                                                adv.lockedOpenPageId == targetId
+                                        val saved = repository.updateAdvancedConfig {
+                                            if (isCurrentlyLockedHere) {
+                                                it.copy(
+                                                    panelOpenPageMode =
+                                                        com.example.globalminusone.data.policy.PanelOpenPageMode.LAST_VISITED
+                                                )
+                                            } else {
+                                                it.copy(
+                                                    panelOpenPageMode =
+                                                        com.example.globalminusone.data.policy.PanelOpenPageMode.LOCKED_PAGE,
+                                                    lockedOpenPageId = targetId
+                                                )
+                                            }
+                                        }
+                                        val msg = when {
+                                            !saved -> "保存唤出页面设置失败，请重试"
+                                            isCurrentlyLockedHere -> "已恢复打开上次离开的面板"
+                                            else -> "已设为唤出时默认打开此页"
+                                        }
+                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                    },
+                                    onSwapPageLeft = { if (allowLayoutEdit()) repository.swapPageLeft(modalRealPage) },
+                                    onSwapPageRight = { if (allowLayoutEdit()) repository.swapPageRight(modalRealPage) },
+                                    onNewPage = {
                                         showNineKeyMenu = false
-                                    }
-                                },
-                                onOpenAddComponent = {
-                                    showNineKeyMenu = false
-                                    onOpenAddComponent()
-                                },
-                                onTempDisable = {
-                                    showNineKeyMenu = false
-                                    repository.tempDisableTrigger(60_000L)
-                                    Toast.makeText(context, "已临时关闭手势条 60 秒", Toast.LENGTH_SHORT).show()
-                                    onRequestClose()
-                                },
-                                onDeleteCurrentPage = {
-                                    showNineKeyMenu = false
-                                    if (allowLayoutEdit()) showDeletePageConfirm = true
-                                },
-                                onOpenThemeAppearance = {
-                                    showNineKeyMenu = false
-                                    themeInitialSection = ""
-                                    showThemeAppearance = true
-                                },
-                                onOpenSettings = {
-                                    showNineKeyMenu = false
-                                    onOpenMainApp()
-                                },
-                                onSwapPageLeft = {
-                                    if (allowLayoutEdit()) repository.swapPageLeft(modalRealPage)
-                                },
-                                onNewPage = {
-                                    showNineKeyMenu = false
-                                    if (allowLayoutEdit()) showNewPageTypeDialog = true
-                                },
-                                onSwapPageRight = {
-                                    if (allowLayoutEdit()) repository.swapPageRight(modalRealPage)
-                                },
-                                onOpenFileBrowser = {
-                                    showNineKeyMenu = false
-                                    previewFileShortcut = null
-                                    showBrowser = false; showFileBrowser = true
-                                },
-                                onToggleLayoutLock = {
-                                    val locked = !repository.state.value.advancedConfig.layoutLocked
-                                    val applyLock = {
-                                        if (repository.setLayoutLocked(locked)) {
-                                            Toast.makeText(context, if (locked) "布局已锁定" else "布局已解锁", Toast.LENGTH_SHORT).show()
+                                        if (allowLayoutEdit()) showNewPageTypeDialog = true
+                                    },
+                                    onDeleteCurrentPage = {
+                                        showNineKeyMenu = false
+                                        if (allowLayoutEdit()) showDeletePageConfirm = true
+                                    },
+                                    onToggleEditMode = {
+                                        if (allowLayoutEdit()) {
+                                            val newMode = !isEditMode
+                                            if (newMode) repository.setEditMode(true) else requestFinishEditing()
+                                            if (newMode) Toast.makeText(context, "已进入编辑模式，长按卡片拖动", Toast.LENGTH_SHORT).show()
+                                            showNineKeyMenu = false
                                         }
-                                    }
-                                    if (locked && repository.state.value.editMode) {
-                                        afterEditExit = applyLock
-                                        requestFinishEditing()
-                                    } else applyLock()
-                                },
-                                onToggleLayoutType = {
-                                    if (allowLayoutEdit()) {
-                                        val pageId = state.pages.getOrNull(modalRealPage)?.id.orEmpty()
-                                        val result = repository.tryTogglePageLayoutType(pageId)
-                                        val switched = repository.state.value.pages.firstOrNull { it.id == pageId }?.layoutType?.label ?: "页面布局"
-                                        reportLayoutMutation(context, result, "已切换为$switched")
-                                    }
-                                },
-                                onSelectLayoutType = { chosen ->
-                                    if (allowLayoutEdit()) {
-                                        val pageId = state.pages.getOrNull(modalRealPage)?.id.orEmpty()
-                                        reportLayoutMutation(context, repository.trySetPageLayoutType(pageId, chosen), "已切换为${chosen.label}")
-                                    }
-                                },
-                                onNavigatePage = { target ->
-                                    navigatePage(Math.floorMod(target, pageCount), direction = if (target > modalLocalPage) 1 else -1)
-                                },
-                                onOpenPanelSize = {
-                                    showNineKeyMenu = false
-                                    themeInitialSection = "面板尺寸与布局"
-                                    showThemeAppearance = true
-                                },
-                                onToggleLockOpenPage = {
-                                    val targetId = state.pages.getOrNull(modalRealPage)?.id.orEmpty()
-                                    val adv = repository.state.value.advancedConfig
-                                    val isCurrentlyLockedHere =
-                                        adv.panelOpenPageMode == com.example.globalminusone.data.policy.PanelOpenPageMode.LOCKED_PAGE &&
-                                            adv.lockedOpenPageId == targetId
-                                    val saved = repository.updateAdvancedConfig {
-                                        if (isCurrentlyLockedHere) {
-                                            it.copy(
-                                                panelOpenPageMode = com.example.globalminusone.data.policy.PanelOpenPageMode.LAST_VISITED
-                                            )
-                                        } else {
-                                            it.copy(
-                                                panelOpenPageMode = com.example.globalminusone.data.policy.PanelOpenPageMode.LOCKED_PAGE,
-                                                lockedOpenPageId = targetId
-                                            )
+                                    },
+                                    onOpenAddComponent = {
+                                        showNineKeyMenu = false
+                                        onOpenAddComponent()
+                                    },
+                                    onOpenThemeAppearance = {
+                                        showNineKeyMenu = false
+                                        themeInitialSection = ""
+                                        showThemeAppearance = true
+                                    },
+                                    onOpenPanelSize = {
+                                        showNineKeyMenu = false
+                                        themeInitialSection = "面板尺寸与布局"
+                                        showThemeAppearance = true
+                                    },
+                                    onToggleLayoutLock = {
+                                        val locked = !repository.state.value.advancedConfig.layoutLocked
+                                        val applyLock = {
+                                            if (repository.setLayoutLocked(locked)) {
+                                                Toast.makeText(context, if (locked) "布局已锁定" else "布局已解锁", Toast.LENGTH_SHORT).show()
+                                            }
                                         }
+                                        if (locked && repository.state.value.editMode) {
+                                            afterEditExit = applyLock
+                                            requestFinishEditing()
+                                        } else applyLock()
+                                    },
+                                    onTempDisable = {
+                                        showNineKeyMenu = false
+                                        repository.tempDisableTrigger(60_000L)
+                                        Toast.makeText(context, "已临时关闭手势条 60 秒", Toast.LENGTH_SHORT).show()
+                                        onRequestClose()
+                                    },
+                                    onOpenFileBrowser = {
+                                        showNineKeyMenu = false
+                                        previewFileShortcut = null
+                                        showBrowser = false; showFileBrowser = true
+                                    },
+                                    onOpenBrowser = {
+                                        showNineKeyMenu = false
+                                        previewFileShortcut = null
+                                        showFileBrowser = false; showBrowser = true
+                                    },
+                                    onOpenSettings = {
+                                        showNineKeyMenu = false
+                                        onOpenMainApp()
                                     }
-                                    val msg = when {
-                                        !saved -> "保存唤出页面设置失败，请重试"
-                                        isCurrentlyLockedHere -> "已恢复打开上次离开的面板"
-                                        else -> "已设为唤出时默认打开此页"
-                                    }
-                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                                }
+                                )
                             )
                         }
 

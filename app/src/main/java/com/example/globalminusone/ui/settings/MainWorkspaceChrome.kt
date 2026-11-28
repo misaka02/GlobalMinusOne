@@ -1,0 +1,249 @@
+package com.example.globalminusone.ui.settings
+
+import android.app.AppOpsManager
+import android.app.NotificationManager
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Environment
+import android.os.PowerManager
+import android.os.Process
+import android.provider.Settings
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.globalminusone.data.MinusOneRepository
+import com.example.globalminusone.service.GlobalAccessibilityService
+import com.example.globalminusone.ui.AppIcons as Icons
+import com.example.globalminusone.ui.PlatformPinyinProvider
+
+@Composable
+internal fun EditDraftBlockingScreen(repository: MinusOneRepository, onReturnToPanel: () -> Unit) {
+    BackHandler(onBack = onReturnToPanel)
+    Box(
+        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding().padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("先结束面板编辑", style = MaterialTheme.typography.titleLarge)
+            Text("设置会立即保存。请先保存或放弃当前面板草稿，再修改设置。")
+            Button(onClick = { repository.finishPanelEdit(save = true) }) { Text("保存草稿并进入设置") }
+            OutlinedButton(onClick = { repository.finishPanelEdit(save = false) }) { Text("放弃草稿并进入设置") }
+            TextButton(onClick = onReturnToPanel) { Text("返回面板继续编辑") }
+        }
+    }
+}
+
+@Composable
+internal fun WorkspaceTopHeader(activeTab: MainWorkspaceTab, onOpenSearch: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, top = 12.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column {
+            Text("全局负一屏", fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary)
+            Text(activeTab.label, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+        }
+        Surface(
+            onClick = onOpenSearch,
+            shape = RoundedCornerShape(999.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Row(
+                Modifier.heightIn(min = 38.dp).padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(Icons.Search, "搜索设置", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                Text("搜索设置", fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun WorkspaceBottomNavBar(activeTab: MainWorkspaceTab, onSelectTab: (MainWorkspaceTab) -> Unit) {
+    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow)) {
+        HorizontalDivider(thickness = 0.6.dp, color = MaterialTheme.colorScheme.outlineVariant)
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly
+        ) {
+            MainWorkspaceTab.entries.forEach { tab ->
+                WorkspaceBottomNavTabItem(
+                    tab = tab,
+                    selected = tab == activeTab,
+                    onClick = { onSelectTab(tab) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WorkspaceBottomNavTabItem(
+    tab: MainWorkspaceTab,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val icon = when (tab) {
+        MainWorkspaceTab.OVERVIEW -> Icons.Dashboard
+        MainWorkspaceTab.TRIGGER -> Icons.TouchApp
+        MainWorkspaceTab.APPEARANCE -> Icons.Palette
+        MainWorkspaceTab.TOOLS -> Icons.Tune
+    }
+    val contentColor = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+    val bg = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f) else Color.Transparent
+    val weight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+    Box(
+        modifier = modifier
+            .heightIn(min = 50.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(bg)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Icon(icon, tab.label, tint = contentColor, modifier = Modifier.size(20.dp))
+            Text(tab.label, fontSize = 11.sp, fontWeight = weight, color = contentColor)
+        }
+    }
+}
+
+@Composable
+internal fun WorkspaceSearchOverlay(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onClose: () -> Unit,
+    onSelectEntry: (SettingsSearchEntry) -> Unit
+) {
+    val results = remember(query) { SettingsSearchIndex.search(query, PlatformPinyinProvider.instance) }
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding()) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            IconButton(onClick = onClose) { Icon(Icons.ArrowBack, "返回") }
+            OutlinedTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                modifier = Modifier.weight(1f),
+                singleLine = true,
+                placeholder = { Text("输入关键词或拼音缩写（如 xfq、护眼、备份）", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                trailingIcon = if (query.isNotEmpty()) {
+                    { IconButton(onClick = { onQueryChange("") }) { Icon(Icons.Close, "清空") } }
+                } else null,
+                shape = RoundedCornerShape(14.dp)
+            )
+        }
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 24.dp)) {
+            items(results, key = { it.id }) { entry ->
+                PreferenceItem(
+                    title = "${entry.title}  ·  ${entry.category}",
+                    summary = entry.subtitle,
+                    onClick = { onSelectEntry(entry) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun rememberOverviewPermissions(): OverviewPermissionStatus {
+    val context = LocalContext.current
+    val a11yConnected by GlobalAccessibilityService.connectedState.collectAsState()
+    var snapshot by remember { mutableStateOf(readPermissionsSnapshot(context)) }
+    LaunchedEffect(a11yConnected) {
+        snapshot = readPermissionsSnapshot(context).copy(
+            isAccessibilityEnabled = a11yConnected || GlobalAccessibilityService.instance != null
+        )
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) snapshot = readPermissionsSnapshot(context)
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    return snapshot
+}
+
+private fun readPermissionsSnapshot(context: Context): OverviewPermissionStatus {
+    val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+    val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+    val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager
+    val usageMode = if (appOps != null) {
+        @Suppress("DEPRECATION")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            appOps.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), context.packageName)
+        } else {
+            appOps.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), context.packageName)
+        }
+    } else AppOpsManager.MODE_ERRORED
+    val storageOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        Environment.isExternalStorageManager()
+    } else {
+        context.checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+    }
+    return OverviewPermissionStatus(
+        canDrawOverlays = Settings.canDrawOverlays(context),
+        isAccessibilityEnabled = GlobalAccessibilityService.instance != null,
+        isAccessibilityEnabledInSettings = GlobalAccessibilityService.isEnabledInSystemSettings(context),
+        isStorageGranted = storageOk,
+        canWriteSettings = Settings.System.canWrite(context),
+        isNotificationPolicyGranted = nm?.isNotificationPolicyAccessGranted == true,
+        isUsageAccessGranted = usageMode == AppOpsManager.MODE_ALLOWED,
+        isBatteryOptIgnored = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+    )
+}

@@ -36,8 +36,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -343,8 +341,7 @@ internal fun FileBrowserPane(
     SideEffect { onStackChanged(stack); onEditingChanged(editingText || managerEditing || transferBusy || rootActionBusy || pendingDeletion != null) }
     LaunchedEffect(paneActive, paneVisible, panelExpanded) {
         if (!paneActive || !paneVisible || !panelExpanded) {
-            actionSheet = null
-            pendingDeletion = null
+            actionSheet = null; previewActionsOpen = false; searchOptionsMenu = false; pendingDeletion = null
             if (pathInputOpen) closePathInput()
         }
     }
@@ -424,6 +421,8 @@ internal fun FileBrowserPane(
             editorBack != null -> editorBack?.invoke()
             managerBack != null -> managerBack?.invoke()
             pathInputOpen -> closePathInput()
+            previewActionsOpen -> previewActionsOpen = false
+            searchOptionsMenu -> searchOptionsMenu = false
             actionSheet != null -> actionSheet = null
             pendingDeletion != null -> pendingDeletion = null
             selectingFiles -> { selectingFiles = false; selection = FileWorkspaceSelection() }
@@ -444,7 +443,7 @@ internal fun FileBrowserPane(
         }
     }
     val latestBack by rememberUpdatedState<() -> Unit> {
-        if (actionSheet != null) goBack()
+        if (actionSheet != null || previewActionsOpen || searchOptionsMenu) goBack()
         else if (searchFocused) {
             keyboard?.hide()
             focusManager.clearFocus()
@@ -856,21 +855,9 @@ internal fun FileBrowserPane(
                         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                             IconButton(onClick = goBack) { Icon(Icons.ArrowBack, "返回文件列表", Modifier.size(20.dp)) }
                             Text(selected?.name ?: managerPage.orEmpty(), Modifier.weight(1f), fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            selected?.takeUnless { editingText || managerPage != null }?.let { file ->
-                                Box {
-                                    IconButton(onClick = { previewActionsOpen = true }, modifier = Modifier.size(48.dp)) {
-                                        Icon(Icons.MoreVert, "预览更多操作", Modifier.size(20.dp))
-                                    }
-                                    DropdownMenu(expanded = previewActionsOpen, onDismissRequest = { previewActionsOpen = false }) {
-                                        com.example.globalminusone.ui.Android12WindowKeyGuard()
-
-                                        if (supportsTextEditing(file)) DropdownMenuItem(
-                                            text = { Text("编辑文本") }, onClick = { previewActionsOpen = false; editingText = true })
-                                        DropdownMenuItem(text = { Text("其他应用") }, enabled = !externalBusy,
-                                            onClick = { previewActionsOpen = false; openSelectedExternally(file, false) })
-                                        DropdownMenuItem(text = { Text("分享") }, enabled = !externalBusy,
-                                            onClick = { previewActionsOpen = false; openSelectedExternally(file, true) })
-                                    }
+                            selected?.takeUnless { editingText || managerPage != null }?.let { _ ->
+                                IconButton(onClick = { previewActionsOpen = true }, modifier = Modifier.size(48.dp)) {
+                                    Icon(Icons.MoreVert, "预览更多操作", Modifier.size(20.dp))
                                 }
                             }
                             if (showCloseControl) IconButton(onClick = { requestWindowClose(onDismiss, {}) }) { Icon(Icons.Close, "关闭文件浏览") }
@@ -1088,16 +1075,11 @@ internal fun FileBrowserPane(
                         textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = if (compact) 12.sp else 16.sp),
                         placeholder = { Text("搜索名称", maxLines = 1, fontSize = if (compact) 12.sp else 16.sp) },
                         leadingIcon = { IconButton(onClick = { submitFileSearch() }, enabled = !finding) { Icon(Icons.Search, "开始文件查找") } },
-                        trailingIcon = { Box {
-                            TextButton(onClick = { searchOptionsMenu = true }) { Text("选项", fontSize = if (compact) 12.sp else 14.sp) }
-                            DropdownMenu(searchOptionsMenu, { searchOptionsMenu = false }) {
-                                com.example.globalminusone.ui.Android12WindowKeyGuard()
-
-                                DropdownMenuItem(text = { Text("${if (searchSubdirectories) "✓ " else ""}包含子目录") }, onClick = { searchSubdirectories = !searchSubdirectories })
-                                DropdownMenuItem(text = { Text("${if (searchRegex) "✓ " else ""}正则模式 RE2") }, onClick = { searchRegex = !searchRegex })
-                                DropdownMenuItem(text = { Text("清空关键词") }, onClick = { updateSearch(""); searchOptionsMenu = false })
+                        trailingIcon = {
+                            TextButton(onClick = { searchOptionsMenu = true }) {
+                                Text("选项", fontSize = if (compact) 12.sp else 14.sp)
                             }
-                        } }
+                        }
                     )
                     }
                     }
@@ -1315,6 +1297,19 @@ internal fun FileBrowserPane(
             }
         }
         if (actionSheet != null && paneActive) FileWorkspaceActionSheet(sheetTitle, sheetActions) { actionSheet = null }
+        val previewMenuFile = selected?.takeIf { previewActionsOpen && !editingText && managerPage == null }
+        if (previewMenuFile != null && paneActive) FileWorkspaceActionSheet("文件操作", buildFilePreviewSheetActions(
+            supportsTextEditing(previewMenuFile), !externalBusy,
+            { previewActionsOpen = false; editingText = true },
+            { previewActionsOpen = false; openSelectedExternally(previewMenuFile, false) },
+            { previewActionsOpen = false; openSelectedExternally(previewMenuFile, true) }
+        )) { previewActionsOpen = false }
+        if (searchOptionsMenu && paneActive) FileWorkspaceActionSheet("查找选项", buildFileSearchSheetActions(
+            searchSubdirectories, searchRegex,
+            { searchSubdirectories = !searchSubdirectories; searchOptionsMenu = false },
+            { searchRegex = !searchRegex; searchOptionsMenu = false },
+            { updateSearch(""); searchOptionsMenu = false }
+        )) { searchOptionsMenu = false }
         }
         }
     }

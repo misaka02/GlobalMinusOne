@@ -143,8 +143,10 @@ internal fun SingleHandFloatingKeyboardPod(
                     activeSide = overlay.activeSide,
                     enabled = true,
                     modifier = Modifier.fillMaxWidth().height(stripHeightDp.dp),
-                    onLaunchApp = overlay.onLaunchApp
+                    onLaunchApp = overlay.onLaunchApp,
+                    orderMode = overlay.candidateOrderMode
                 )
+                if (overlay.extraResults.isNotEmpty()) UnifiedSearchResultsStrip(overlay = overlay)
             }
             if (fixedHeightDp != null) {
                 Spacer(modifier = Modifier.weight(1f))

@@ -294,18 +294,9 @@ internal fun OcrEngineSettingsCard(
     }
 
     if (showMirrorDialog) {
-        AlertDialog(
-            onDismissRequest = { showMirrorDialog = false },
-            title = { Text("GitHub 加速镜像前缀") },
-            text = {
-                OutlinedTextField(
-                    value = mirrorInput,
-                    onValueChange = { mirrorInput = it },
-                    singleLine = true,
-                    label = { Text("https://... 前缀（留空直连）") },
-                    modifier = Modifier.fillMaxWidth()
-                )
-            },
+        WorkspaceDialogFrame(
+            title = "GitHub 加速镜像前缀",
+            onDismiss = { showMirrorDialog = false },
             confirmButton = {
                 TextButton(onClick = {
                     runCatching { OcrMirrorStore.saveMirrorPrefix(app, mirrorInput) }
@@ -317,33 +308,21 @@ internal fun OcrEngineSettingsCard(
                 }) { Text("保存") }
             },
             dismissButton = { TextButton(onClick = { showMirrorDialog = false }) { Text("取消") } }
-        )
+        ) {
+            OutlinedTextField(
+                value = mirrorInput,
+                onValueChange = { mirrorInput = it },
+                singleLine = true,
+                label = { Text("https://... 前缀（留空直连）") },
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
     }
 
     if (showImportOnnxDialog) {
-        AlertDialog(
-            onDismissRequest = { showImportOnnxDialog = false },
-            title = { Text("导入本地 ONNX 模型") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = importTitle,
-                        onValueChange = { importTitle = it },
-                        singleLine = true,
-                        label = { Text("模型名称（可选）") },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedButton(onClick = { pickRec.launch(arrayOf("*/*")) }, modifier = Modifier.fillMaxWidth()) {
-                        Text(if (importRecUri == null) "1. 选择识别模型 (*rec*.onnx)" else "已选识别模型 ✓")
-                    }
-                    OutlinedButton(onClick = { pickDet.launch(arrayOf("*/*")) }, modifier = Modifier.fillMaxWidth()) {
-                        Text(if (importDetUri == null) "2. 选择检测模型 (可选)" else "已选检测模型 ✓")
-                    }
-                    OutlinedButton(onClick = { pickDict.launch(arrayOf("*/*")) }, modifier = Modifier.fillMaxWidth()) {
-                        Text(if (importDictUri == null) "3. 选择字典 dict.txt (可选)" else "已选字典 ✓")
-                    }
-                }
-            },
+        WorkspaceDialogFrame(
+            title = "导入本地 ONNX 模型",
+            onDismiss = { showImportOnnxDialog = false },
             confirmButton = {
                 TextButton(enabled = importRecUri != null && !busy, onClick = {
                     val rec = importRecUri ?: return@TextButton
@@ -358,7 +337,26 @@ internal fun OcrEngineSettingsCard(
                 }) { Text("导入") }
             },
             dismissButton = { TextButton(onClick = { showImportOnnxDialog = false }) { Text("取消") } }
-        )
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = importTitle,
+                    onValueChange = { importTitle = it },
+                    singleLine = true,
+                    label = { Text("模型名称（可选）") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedButton(onClick = { pickRec.launch(arrayOf("*/*")) }, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (importRecUri == null) "1. 选择识别模型 (*rec*.onnx)" else "已选识别模型 ✓")
+                }
+                OutlinedButton(onClick = { pickDet.launch(arrayOf("*/*")) }, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (importDetUri == null) "2. 选择检测模型 (可选)" else "已选检测模型 ✓")
+                }
+                OutlinedButton(onClick = { pickDict.launch(arrayOf("*/*")) }, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (importDictUri == null) "3. 选择字典 dict.txt (可选)" else "已选字典 ✓")
+                }
+            }
+        }
     }
 }
 

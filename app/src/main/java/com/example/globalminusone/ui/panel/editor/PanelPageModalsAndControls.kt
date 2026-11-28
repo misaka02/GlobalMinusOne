@@ -3,7 +3,6 @@ package com.example.globalminusone.ui.panel.editor
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -17,7 +16,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
@@ -28,18 +26,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -47,106 +41,15 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.globalminusone.data.PageConfig
 import com.example.globalminusone.data.PageLayoutType
 import com.example.globalminusone.data.policy.PagePresetOption
 import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.panel.LocalPanelPalette
 import com.example.globalminusone.ui.panel.PanelAlertDialog
 import com.example.globalminusone.ui.panel.PanelPalette
-import com.example.globalminusone.ui.panel.panelOverlayTokens
-
-@Composable
-internal fun PanelFooterPagePill(
-    currentPageProvider: () -> Int,
-    pages: List<PageConfig>,
-    layoutLocked: Boolean,
-    palette: PanelPalette,
-    chromeAlpha: Float,
-    onOpenMenu: () -> Unit
-) {
-    val realPage by remember(currentPageProvider, pages.size) {
-        derivedStateOf { currentPageProvider().coerceIn(0, (pages.size - 1).coerceAtLeast(0)) }
-    }
-    val activeLayoutShort = when (pages.getOrNull(realPage)?.layoutType) {
-        PageLayoutType.FREE -> "自由"
-        PageLayoutType.GRID -> "网格"
-        else -> "线性"
-    }
-    val tokens = panelOverlayTokens(palette)
-    val latestMenu by rememberUpdatedState(onOpenMenu)
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(38.dp)
-            .padding(bottom = 2.dp)
-            .graphicsLayer { alpha = chromeAlpha }
-            .clickable(onClickLabel = "打开页面与菜单") { latestMenu() }
-            .pointerInput(Unit) {
-                var distance = 0f
-                detectVerticalDragGestures(
-                    onDragStart = { distance = 0f },
-                    onDragCancel = { distance = 0f },
-                    onDragEnd = { if (distance <= -22.dp.toPx()) latestMenu(); distance = 0f }
-                ) { change, dragAmount ->
-                    change.consume()
-                    distance += dragAmount
-                }
-            }
-            .semantics { contentDescription = "页面与菜单，当前第${realPage + 1}页，共${pages.size}页" },
-        contentAlignment = Alignment.Center
-    ) {
-        Surface(
-            color = tokens.elevatedSurface.copy(alpha = 0.94f),
-            shape = RoundedCornerShape(999.dp),
-            border = BorderStroke(0.75.dp, tokens.border)
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 11.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (pages.size in 2..6) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
-                        pages.indices.forEach { dotIndex ->
-                            val activeDot = dotIndex == realPage
-                            Box(
-                                modifier = Modifier
-                                    .size(width = if (activeDot) 10.dp else 4.dp, height = 4.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (activeDot) palette.accent
-                                        else tokens.textSecondary.copy(alpha = 0.42f)
-                                    )
-                            )
-                        }
-                    }
-                }
-                Text(
-                    text = (if (layoutLocked) "已锁定 · " else "") + "${realPage + 1}/${pages.size} · $activeLayoutShort",
-                    color = tokens.textPrimary,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    textAlign = TextAlign.Center,
-                    maxLines = 1
-                )
-                Icon(
-                    imageVector = Icons.Rounded.KeyboardArrowUp,
-                    contentDescription = null,
-                    tint = tokens.textSecondary,
-                    modifier = Modifier.size(14.dp)
-                )
-            }
-        }
-    }
-}
 
 // -----------------------------------------------------------------------------------------
 // 32 等分点阵「自由布局」引擎 (FreeLayoutPage)
-// -----------------------------------------------------------------------------------------
-
-// -----------------------------------------------------------------------------------------
-// 底部 9 键操作栏浮层 (BottomNineKeyModal)
 // -----------------------------------------------------------------------------------------
 
 @Composable

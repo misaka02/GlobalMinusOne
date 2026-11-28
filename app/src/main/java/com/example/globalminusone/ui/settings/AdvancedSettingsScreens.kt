@@ -1,464 +1,59 @@
 package com.example.globalminusone.ui.settings
 
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.scrollable
-import android.app.AppOpsManager
-import android.app.NotificationManager
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
-import android.content.Intent
-import android.content.pm.PackageManager
-import android.net.Uri
-import android.os.Build
-import android.os.Environment
-import android.os.PowerManager
-import android.os.Process
-import android.provider.Settings
-import android.widget.Toast
-import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import com.example.globalminusone.ui.AppIcons as Icons
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.example.globalminusone.data.ConfigProfile
-import com.example.globalminusone.data.GestureAction
-import com.example.globalminusone.data.IconClickBehavior
 import com.example.globalminusone.data.MinusOneRepository
-import com.example.globalminusone.data.PageTransition
 import com.example.globalminusone.data.ScenarioModeItem
-import com.example.globalminusone.data.ShowSideMode
-import com.example.globalminusone.data.TriggerPosition
-import com.example.globalminusone.data.TriggerWay
-import com.example.globalminusone.service.GlobalAccessibilityService
-import com.example.globalminusone.service.OverlayService
-import kotlinx.coroutines.launch
-
-@Composable
-internal fun AdvanceSettingsScreen(
-    repository: MinusOneRepository,
-    initialExpandedGroup: String = "",
-    jumpNonce: Long = 0L,
-    onBack: () -> Unit
-) {
-    val context = LocalContext.current
-    val state by repository.state.collectAsState()
-    val advancedConfig = state.advancedConfig
-    val authorizationScope = androidx.compose.runtime.rememberCoroutineScope()
-
-    var showIconBehaviorDialog by remember { mutableStateOf(false) }
-    var showBlacklistDialog by remember { mutableStateOf(false) }
-
-    var expandedGroups by rememberExpandedGroups(initialExpandedGroup)
-    val listState = rememberLazyListState()
-    LaunchedEffect(initialExpandedGroup, jumpNonce) {
-        if (initialExpandedGroup.isNotBlank()) {
-            expandedGroups = setOf(initialExpandedGroup)
-            val idx = when (initialExpandedGroup) {
-                "负一屏" -> 1
-                "启动与自动收起" -> 2
-                "显示层级与网格" -> 3
-                "Root" -> 4
-                else -> null
-            }
-            if (idx != null) listState.animateScrollToItem(idx)
-        }
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-    ) {
-        SubPageTopBar(title = "高级设置", onBack = onBack)
-
-        LazyColumn(
-            state = listState,
-            modifier = Modifier
-                .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background),
-            contentPadding = PaddingValues(bottom = 36.dp)
-        ) {
-            item { SettingsHint("可同时展开多个分类，点击标题即可展开或收起。") }
-
-            settingsGroup(
-                title = "布局保护", summary = if (advancedConfig.layoutLocked) "布局已锁定 · 查看编辑保护" else "布局未锁定 · 查看编辑保护",
-                expanded = "负一屏" in expandedGroups,
-                onToggle = { expandedGroups = toggleExpandedGroup(expandedGroups, "负一屏") }
-            ) {
-
-                item {
-                    PreferenceSwitchItem(
-                        title = "锁定布局",
-                        summary = "锁定后禁止增删、拖动与修改组件样式；便签输入、翻页等日常操作仍可使用。导入、切换方案或恢复默认前需先解锁。",
-                        checked = advancedConfig.layoutLocked,
-                        onCheckedChange = repository::setLayoutLocked
-                    )
-                }
-
-
-
-            }
-
-            settingsGroup(
-                title = "启动与自动收起", summary = "唤出页面、图标行为、横屏与黑名单",
-                expanded = "启动与自动收起" in expandedGroups,
-                onToggle = { expandedGroups = toggleExpandedGroup(expandedGroups, "启动与自动收起") }
-            ) {
-                item { PanelOpenPagePreferenceRow(state = state, repository = repository) }
-
-                item {
-                    PreferenceSwitchItem(
-                        title = "自动跳转辅助服务",
-                        summary = "需要辅助服务而尚未开启时，自动打开系统无障碍设置；关闭后仅提示",
-                        checked = advancedConfig.autoJumpAccessibility,
-                        onCheckedChange = { enabled ->
-                            repository.updateAdvancedConfig { it.copy(autoJumpAccessibility = enabled) }
-                        }
-                    )
-                }
-
-                item {
-                    PreferenceItem(
-                        title = "点击应用图标行为",
-                        summary = "${advancedConfig.iconClickBehavior.label}\n需点击返回键退出应用后生效",
-                        onClick = { showIconBehaviorDialog = true }
-                    )
-                }
-
-                item {
-                    PreferenceSwitchItem(
-                        title = "横屏自动关闭",
-                        checked = advancedConfig.autoCloseInLandscape,
-                        onCheckedChange = { checked ->
-                            repository.updateAdvancedConfig { it.copy(autoCloseInLandscape = checked) }
-                        }
-                    )
-                }
-
-                item {
-                    PreferenceItem(
-                        title = "黑名单",
-                        summary = "在进入黑名单中的应用时自动关闭负一屏 (已添加 ${advancedConfig.blacklistPackages.size} 项)",
-                        onClick = { showBlacklistDialog = true }
-                    )
-                }
-
-                item {
-                    PreferenceSwitchItem(
-                        title = "点击小部件自动收起",
-                        summary = "开启后每次点击小部件都会抢占下层焦点(视频、游戏等暂停)",
-                        checked = advancedConfig.autoCloseOnWidgetClick,
-                        onCheckedChange = { checked ->
-                            repository.updateAdvancedConfig { it.copy(autoCloseOnWidgetClick = checked) }
-                        }
-                    )
-                }
-
-
-            }
-
-            settingsGroup(
-                title = "显示层级与网格", summary = "悬浮窗覆盖层级与布局等分",
-                expanded = "显示层级与网格" in expandedGroups,
-                onToggle = { expandedGroups = toggleExpandedGroup(expandedGroups, "显示层级与网格") }
-            ) {
-
-                item {
-                    OverlayLayerSettingsItem(
-                        repository = repository,
-                        highestOverlayLevel = advancedConfig.highestOverlayLevel
-                    )
-                }
-
-                item {
-                    PreferenceSliderItem(
-                        title = "自由布局宽度等分",
-                        value = advancedConfig.gridColumns.toFloat(),
-                        valueRange = 8f..64f,
-                        valueText = "${advancedConfig.gridColumns}",
-                        onValueChange = { cols ->
-                            repository.updateAdvancedConfig { it.copy(gridColumns = cols.toInt()) }
-                        }
-                    )
-                }
-            }
-
-            settingsGroup(
-                title = "Root", summary = "已获取 Root 的设备可按需开启",
-                expanded = "Root" in expandedGroups,
-                onToggle = { expandedGroups = toggleExpandedGroup(expandedGroups, "Root") }
-            ) {
-
-                item {
-                    PreferenceSwitchItem(
-                        title = "Root模式",
-                        summary = "开启时请求并预热 Root 授权；仅在授权成功后保存偏好。具体 Root 文件和操作仍需各自确认，关闭不会撤销既有会话",
-                        checked = advancedConfig.rootModeEnabled,
-                        onCheckedChange = { enabled ->
-                            if (!enabled) {
-                                repository.updateAdvancedConfig { it.copy(rootModeEnabled = false) }
-                            } else {
-                                authorizationScope.launch {
-                                    val granted = try {
-                                        com.example.globalminusone.system.privilege.UserRootSession.requestAuthorization().succeeded
-                                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                                        throw cancelled
-                                    } catch (_: Exception) {
-                                        false
-                                    }
-                                    if (granted) repository.updateAdvancedConfig { it.copy(rootModeEnabled = true) }
-                                    Toast.makeText(context,
-                                        if (granted) "Root授权已就绪" else "Root授权未成功，设置未开启",
-                                        Toast.LENGTH_SHORT).show()
-                                }
-                            }
-                        }
-                    )
-                }
-
-            }
-
-
-        }
-    }
-
-    if (showIconBehaviorDialog) {
-        val options = IconClickBehavior.values()
-        SingleChoiceDialog(
-            title = "点击应用图标行为",
-            options = options.map { it.label },
-            selectedIndex = options.indexOf(advancedConfig.iconClickBehavior),
-            onSelect = { idx ->
-                repository.updateAdvancedConfig { it.copy(iconClickBehavior = options[idx]) }
-                showIconBehaviorDialog = false
-            },
-            onDismiss = { showIconBehaviorDialog = false }
-        )
-    }
-
-    if (showBlacklistDialog) {
-        AppPickerDialog(
-            title = "选择黑名单应用",
-            initialSelected = advancedConfig.blacklistPackages,
-            onConfirm = { selected ->
-                repository.updateAdvancedConfig { it.copy(blacklistPackages = selected) }
-                showBlacklistDialog = false
-            },
-            onDismiss = { showBlacklistDialog = false }
-        )
-    }
-}
-
-@Composable
-internal fun ExtendSettingsScreen(
-    repository: MinusOneRepository,
-    initialExpandedGroup: String = "",
-    jumpNonce: Long = 0L,
-    onBack: () -> Unit
-) {
-    val state by repository.state.collectAsState()
-    val advancedConfig = state.advancedConfig
-
-    var showScenarioDialog by remember { mutableStateOf(false) }
-    var showEyeColorDialog by remember { mutableStateOf(false) }
-
-    var expandedGroups by rememberExpandedGroups(initialExpandedGroup)
-    val listState = rememberLazyListState()
-    LaunchedEffect(initialExpandedGroup, jumpNonce) {
-        if (initialExpandedGroup.isNotBlank()) {
-            expandedGroups = setOf(initialExpandedGroup)
-            val idx = when (initialExpandedGroup) {
-                "通知" -> 1
-                "其它" -> 2
-                "护眼与滤色" -> 3
-                else -> null
-            }
-            if (idx != null) listState.animateScrollToItem(idx)
-        }
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-    ) {
-        SubPageTopBar(title = "扩展功能", onBack = onBack)
-
-        LazyColumn(
-            state = listState,
-            modifier = Modifier
-                .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background),
-            contentPadding = PaddingValues(bottom = 36.dp)
-        ) {
-            item { SettingsHint("可同时展开多个分类，点击标题即可展开或收起。") }
-
-            settingsGroup(
-                title = "通知提醒", summary = "轻提示、震动、白名单与通知跳转",
-                expanded = "通知" in expandedGroups,
-                onToggle = { expandedGroups = toggleExpandedGroup(expandedGroups, "通知") }
-            ) {
-                item { NotificationPreferences(repository) }
-            }
-
-            settingsGroup(
-                title = "验证码与情景规则", summary = "短信验证码复制与按应用调节亮度、音量",
-                expanded = "其它" in expandedGroups,
-                onToggle = { expandedGroups = toggleExpandedGroup(expandedGroups, "其它") }
-            ) {
-
-                item {
-                    PreferenceSwitchItem(
-                        title = "验证码自动复制",
-                        summary = "接收到短信验证码时自动复制到剪贴板",
-                        checked = advancedConfig.autoCopyVerificationCode,
-                        onCheckedChange = { checked ->
-                            repository.updateAdvancedConfig { it.copy(autoCopyVerificationCode = checked) }
-                        }
-                    )
-                }
-
-                item {
-                    PreferenceItem(
-                        title = "应用情景模式(实验性)",
-                        summary = "新增、查看或删除应用规则（${advancedConfig.scenarioModes.size} 项），设置进入应用时的亮度与媒体音量",
-                        onClick = { showScenarioDialog = true }
-                    )
-                }
-
-
-            }
-
-            settingsGroup(
-                title = "护眼与滤色", summary = "全局护眼开关与暖色滤镜",
-                expanded = "护眼与滤色" in expandedGroups,
-                onToggle = { expandedGroups = toggleExpandedGroup(expandedGroups, "护眼与滤色") }
-            ) {
-
-                item {
-                    PreferenceSwitchItem(
-                        title = "全局护眼",
-                        summary = "开启屏幕暖色护眼遮罩滤镜",
-                        checked = advancedConfig.eyeProtectionEnabled,
-                        onCheckedChange = { checked ->
-                            repository.updateAdvancedConfig { it.copy(eyeProtectionEnabled = checked) }
-                        }
-                    )
-                }
-
-                item {
-                    PreferenceItem(
-                        title = "护眼色",
-                        summary = "点击调整暖黄/琥珀护眼滤色",
-                        onClick = { showEyeColorDialog = true }
-                    )
-                }
-            }
-
-
-        }
-    }
-
-    if (showScenarioDialog) {
-        ScenarioModeManageDialog(
-            repository = repository,
-            onDismiss = { showScenarioDialog = false }
-        )
-    }
-
-    if (showEyeColorDialog) {
-        EyeProtectionColorDialog(
-            currentColor = advancedConfig.eyeProtectionColorHex,
-            onSelect = { color ->
-                repository.updateAdvancedConfig { it.copy(eyeProtectionColorHex = color, eyeProtectionEnabled = true) }
-                showEyeColorDialog = false
-            },
-            onDismiss = { showEyeColorDialog = false }
-        )
-    }
-}
+import com.example.globalminusone.data.policy.PanelOpenPageChoice
+import com.example.globalminusone.data.policy.ScenarioTriggerProtection
+import com.example.globalminusone.data.policy.buildPanelOpenPageChoices
+import com.example.globalminusone.system.AppAndIntentLauncher
+import com.example.globalminusone.system.InstalledAppInfo
+import com.example.globalminusone.ui.AppIcons as Icons
 
 @Composable
 internal fun AppPickerDialog(
@@ -482,89 +77,115 @@ internal fun AppPickerDialog(
         loadingApps = false
     }
 
-    val filtered = remember(searchQuery, appList) {
-        if (searchQuery.isBlank()) appList
-        else appList.filter {
-            it.label.contains(searchQuery, ignoreCase = true) ||
-                    it.packageName.contains(searchQuery, ignoreCase = true)
+    var selectedOnly by remember { mutableStateOf(false) }
+
+    val filtered = remember(searchQuery, selectedOnly, selectedSet, appList) {
+        appList.filter { app ->
+            val matchText = searchQuery.isBlank() ||
+                app.label.contains(searchQuery, ignoreCase = true) ||
+                app.packageName.contains(searchQuery, ignoreCase = true)
+            matchText && (!selectedOnly || app.packageName in selectedSet)
         }
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            com.example.globalminusone.ui.Android12WindowKeyGuard()
-            Text(text = title, fontWeight = FontWeight.Bold) },
-        text = {
-            Column(modifier = Modifier.height(360.dp)) {
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    placeholder = { Text("搜索应用名称或包名...") },
-                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                    trailingIcon = if (searchQuery.isNotEmpty()) {
-                        {
-                            IconButton(onClick = { searchQuery = "" }, modifier = Modifier.size(28.dp)) {
-                                Icon(Icons.Rounded.Close, contentDescription = "清空搜索", modifier = Modifier.size(16.dp))
-                            }
-                        }
-                    } else null,
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                if (loadingApps) {
-                    Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        Text("正在加载应用列表…", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                } else if (filtered.isEmpty()) {
-                    Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        Text("未找到匹配应用", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                } else {
-                LazyColumn(modifier = Modifier.weight(1f)) {
-                    items(filtered, key = { it.packageName }) { item ->
-                        val isChecked = item.packageName in selectedSet
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    selectedSet = if (isChecked) selectedSet - item.packageName
-                                    else selectedSet + item.packageName
-                                }
-                                .padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Checkbox(
-                                checked = isChecked,
-                                onCheckedChange = { chk ->
-                                    selectedSet = if (chk) selectedSet + item.packageName
-                                    else selectedSet - item.packageName
-                                }
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Column {
-                                Text(text = item.label, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
-                                Text(text = item.packageName, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                    }
-                }
-                }
-            }
-        },
+    WorkspaceDialogFrame(
+        title = title,
+        subtitle = "已选 ${selectedSet.size} 个应用",
+        onDismiss = onDismiss,
         confirmButton = {
-            TextButton(onClick = { onConfirm(selectedSet) }) {
-                Text("保存 (${selectedSet.size})", color = MaterialTheme.colorScheme.primary)
+            FilledTonalButton(onClick = { onConfirm(selectedSet) }) {
+                Text("保存 (${selectedSet.size})")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("取消", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            TextButton(onClick = onDismiss) { Text("取消") }
+        }
+    ) {
+        Column(modifier = Modifier.height(370.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text("搜索应用名称或包名...") },
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                trailingIcon = if (searchQuery.isNotEmpty()) {
+                    {
+                        IconButton(onClick = { searchQuery = "" }, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Rounded.Close, contentDescription = "清空搜索", modifier = Modifier.size(16.dp))
+                        }
+                    }
+                } else null,
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = !selectedOnly,
+                    onClick = { selectedOnly = false },
+                    label = { Text("全部 (${appList.size})", fontSize = 11.5.sp) }
+                )
+                FilterChip(
+                    selected = selectedOnly,
+                    onClick = { selectedOnly = true },
+                    label = { Text("仅看已选 (${selectedSet.size})", fontSize = 11.5.sp) }
+                )
+            }
+            if (loadingApps) {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Text("正在加载应用列表…", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            } else if (filtered.isEmpty()) {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Text("未找到匹配应用", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            } else {
+                LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    items(filtered, key = { it.packageName }) { item ->
+                        AppPickerSelectableRow(item, item.packageName in selectedSet) {
+                            selectedSet = if (item.packageName in selectedSet) {
+                                selectedSet - item.packageName
+                            } else {
+                                selectedSet + item.packageName
+                            }
+                        }
+                    }
+                }
             }
         }
-    )
+    }
 }
+
+@Composable
+private fun AppPickerSelectableRow(item: AppItemInfo, checked: Boolean, onToggle: () -> Unit) {
+    val bg = if (checked) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f) else MaterialTheme.colorScheme.surfaceContainerLow
+    val border = if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+    Surface(
+        onClick = onToggle,
+        shape = RoundedCornerShape(12.dp),
+        color = bg,
+        border = BorderStroke(0.6.dp, border)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Checkbox(checked = checked, onCheckedChange = { onToggle() })
+            Spacer(modifier = Modifier.width(4.dp))
+            Column {
+                Text(text = item.label, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
+                Text(text = item.packageName, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+private data class ScenarioRuleDraft(
+    val selectedApp: InstalledAppInfo? = null,
+    val volume: Float = 50f,
+    val brightness: Float = 60f,
+    val query: String = "",
+    val targetPageId: String = "",
+    val triggerProtection: ScenarioTriggerProtection = ScenarioTriggerProtection.NORMAL
+)
 
 @Composable
 internal fun ScenarioModeManageDialog(
@@ -573,172 +194,199 @@ internal fun ScenarioModeManageDialog(
 ) {
     val context = LocalContext.current
     val state by repository.state.collectAsState()
-    val list = state.advancedConfig.scenarioModes
+    val pageChoices = remember(state.pages, state.subPanels) { buildPanelOpenPageChoices(state) }
+    val pageLabels = remember(pageChoices) { pageChoices.associate { it.pageId to it.label } }
     var addingRule by remember { mutableStateOf(false) }
-    var apps by remember { mutableStateOf<List<com.example.globalminusone.system.InstalledAppInfo>>(emptyList()) }
+    var apps by remember { mutableStateOf<List<InstalledAppInfo>>(emptyList()) }
     var loadingApps by remember { mutableStateOf(false) }
-    var appQuery by remember { mutableStateOf("") }
-    var selectedApp by remember { mutableStateOf<com.example.globalminusone.system.InstalledAppInfo?>(null) }
-    var targetVolume by remember { mutableFloatStateOf(50f) }
-    var targetBrightness by remember { mutableFloatStateOf(60f) }
+    var draft by remember { mutableStateOf(ScenarioRuleDraft()) }
 
     LaunchedEffect(addingRule) {
         if (addingRule && apps.isEmpty()) {
             loadingApps = true
-            apps = com.example.globalminusone.system.AppAndIntentLauncher.getInstalledApps(context)
+            apps = AppAndIntentLauncher.getInstalledApps(context)
             loadingApps = false
         }
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            com.example.globalminusone.ui.Android12WindowKeyGuard()
-            Text(if (addingRule) "新增情景规则" else "应用情景模式", fontWeight = FontWeight.Bold) },
-        text = {
-            if (addingRule) {
-                val filteredApps = remember(appQuery, apps) {
-                    val q = appQuery.trim()
-                    if (q.isEmpty()) apps
-                    else apps.filter { it.label.contains(q, ignoreCase = true) || it.packageName.contains(q, ignoreCase = true) }
-                }
-                Column(modifier = Modifier.height(360.dp)) {
-                    Text(
-                        text = if (selectedApp != null) "已选应用：${selectedApp!!.label}" else "请先点选下方应用：",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text("媒体音量: ${targetVolume.toInt()}%", fontSize = 12.sp)
-                    Slider(value = targetVolume, onValueChange = { targetVolume = it }, valueRange = 0f..100f)
-                    Text("屏幕亮度: ${targetBrightness.toInt()}%", fontSize = 12.sp)
-                    Slider(value = targetBrightness, onValueChange = { targetBrightness = it }, valueRange = 0f..100f)
-                    OutlinedTextField(
-                        value = appQuery,
-                        onValueChange = { appQuery = it },
-                        placeholder = { Text("搜索应用名称或包名…") },
-                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                        trailingIcon = if (appQuery.isNotEmpty()) {
-                            {
-                                IconButton(onClick = { appQuery = "" }, modifier = Modifier.size(28.dp)) {
-                                    Icon(Icons.Rounded.Close, contentDescription = "清空搜索", modifier = Modifier.size(16.dp))
-                                }
-                            }
-                        } else null,
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    if (loadingApps) {
-                        Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                            Text("正在加载应用列表…", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    } else {
-                    LazyColumn(modifier = Modifier.weight(1f)) {
-                        items(filteredApps, key = { it.packageName }) { app ->
-                            val isSelected = selectedApp?.packageName == app.packageName
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { selectedApp = app }
-                                    .padding(vertical = 6.dp, horizontal = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                RadioButton(selected = isSelected, onClick = { selectedApp = app })
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Column {
-                                    Text(app.label, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                                    Text(app.packageName, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            }
-                        }
-                    }
-                    }
-                }
-            } else {
-                Column(modifier = Modifier.height(260.dp)) {
-                    Text(
-                        text = "进入指定应用时，自动将系统亮度与媒体音量调节至预设值。\n退出应用后自动恢复。",
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    if (list.isEmpty()) {
-                        Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                            Text("暂未配置任何情景应用，点击下方“新增规则”添加", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
-                        }
-                    } else {
-                        LazyColumn(modifier = Modifier.weight(1f)) {
-                            items(list) { item ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 6.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column {
-                                        Text(item.appLabel, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                                        Text("音量:${item.volumePercent}% 亮度:${item.brightnessPercent}%", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                    IconButton(
-                                        onClick = {
-                                            repository.updateAdvancedConfig { cfg ->
-                                                cfg.copy(scenarioModes = cfg.scenarioModes.filterNot { it.packageName == item.packageName })
-                                            }
-                                        }
-                                    ) {
-                                        Icon(Icons.DeleteOutline, contentDescription = "删除", tint = MaterialTheme.colorScheme.error)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        },
+    WorkspaceDialogFrame(
+        title = if (addingRule) "新增情景规则" else "应用情景模式",
+        subtitle = if (addingRule) "设置应用专属音量、亮度及呼出目标页" else "进入指定应用自动调节亮度、音量与默认页",
+        onDismiss = onDismiss,
         dismissButton = {
-            if (addingRule) {
-                TextButton(onClick = { addingRule = false }) {
-                    Text("返回列表", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            } else {
-                TextButton(onClick = { addingRule = true }) {
-                    Text("新增规则", color = MaterialTheme.colorScheme.primary)
-                }
-            }
+            if (addingRule) TextButton(onClick = { addingRule = false }) { Text("返回列表") }
+            else FilledTonalButton(onClick = { addingRule = true }) { Text("＋ 新增规则") }
         },
         confirmButton = {
             if (addingRule) {
-                TextButton(
-                    enabled = selectedApp != null,
-                    onClick = {
-                        val app = selectedApp ?: return@TextButton
-                        val newRule = com.example.globalminusone.data.ScenarioModeItem(
-                            packageName = app.packageName,
-                            appLabel = app.label,
-                            volumePercent = targetVolume.toInt().coerceIn(0, 100),
-                            brightnessPercent = targetBrightness.toInt().coerceIn(0, 100),
-                            enabled = true
-                        )
-                        repository.updateAdvancedConfig { cfg ->
-                            val filtered = cfg.scenarioModes.filterNot { it.packageName == app.packageName }
-                            cfg.copy(scenarioModes = filtered + newRule)
-                        }
-                        addingRule = false
-                        selectedApp = null
+                FilledTonalButton(enabled = draft.selectedApp != null, onClick = {
+                    val app = draft.selectedApp ?: return@FilledTonalButton
+                    val newRule = ScenarioModeItem(
+                        packageName = app.packageName, appLabel = app.label,
+                        volumePercent = draft.volume.toInt().coerceIn(0, 100),
+                        brightnessPercent = draft.brightness.toInt().coerceIn(0, 100),
+                        enabled = true, targetPageId = draft.targetPageId,
+                        triggerProtection = draft.triggerProtection
+                    )
+                    repository.updateAdvancedConfig { cfg ->
+                        cfg.copy(scenarioModes = cfg.scenarioModes.filterNot { it.packageName == app.packageName } + newRule)
                     }
-                ) {
-                    Text("保存规则", color = MaterialTheme.colorScheme.primary)
-                }
+                    addingRule = false
+                    draft = ScenarioRuleDraft()
+                }) { Text("保存规则") }
             } else {
-                TextButton(onClick = onDismiss) {
-                    Text("完成", color = MaterialTheme.colorScheme.primary)
+                TextButton(onClick = onDismiss) { Text("完成") }
+            }
+        }
+    ) {
+        if (addingRule) {
+            ScenarioRuleAddContent(apps, loadingApps, pageChoices, draft) { draft = it }
+        } else {
+            ScenarioRuleListContent(state.advancedConfig.scenarioModes, pageLabels) { pkg ->
+                repository.updateAdvancedConfig { cfg ->
+                    cfg.copy(scenarioModes = cfg.scenarioModes.filterNot { it.packageName == pkg })
                 }
             }
         }
-    )
+    }
+}
+
+@Composable
+private fun ScenarioRuleAddContent(
+    apps: List<InstalledAppInfo>,
+    loadingApps: Boolean,
+    pageChoices: List<PanelOpenPageChoice>,
+    draft: ScenarioRuleDraft,
+    onDraftChange: (ScenarioRuleDraft) -> Unit
+) {
+    val filteredApps = remember(draft.query, apps) {
+        val q = draft.query.trim()
+        if (q.isEmpty()) apps
+        else apps.filter { it.label.contains(q, ignoreCase = true) || it.packageName.contains(q, ignoreCase = true) }
+    }
+    Column(modifier = Modifier.height(380.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = draft.selectedApp?.let { "已选应用：${it.label}" } ?: "请先点选下方应用：",
+            fontSize = 13.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary
+        )
+        Text("音量 ${draft.volume.toInt()}% · 亮度 ${draft.brightness.toInt()}%", fontSize = 12.sp)
+        Slider(value = draft.volume, onValueChange = { onDraftChange(draft.copy(volume = it)) }, valueRange = 0f..100f)
+        Slider(value = draft.brightness, onValueChange = { onDraftChange(draft.copy(brightness = it)) }, valueRange = 0f..100f)
+        ScenarioPageTargetRow(pageChoices, draft.targetPageId) { onDraftChange(draft.copy(targetPageId = it)) }
+        ScenarioProtectionRow(draft.triggerProtection) { onDraftChange(draft.copy(triggerProtection = it)) }
+        OutlinedTextField(
+            value = draft.query, onValueChange = { onDraftChange(draft.copy(query = it)) },
+            placeholder = { Text("搜索应用名称或包名…") },
+            leadingIcon = { Icon(Icons.Rounded.Search, null, Modifier.size(18.dp)) },
+            trailingIcon = if (draft.query.isNotEmpty()) {
+                {
+                    IconButton({ onDraftChange(draft.copy(query = "")) }, Modifier.size(28.dp)) {
+                        Icon(Icons.Rounded.Close, "清空搜索", Modifier.size(16.dp))
+                    }
+                }
+            } else null,
+            modifier = Modifier.fillMaxWidth(), singleLine = true
+        )
+        if (loadingApps) {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Text("正在加载应用列表…", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        } else {
+            LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                items(filteredApps, key = { it.packageName }) { app ->
+                    WorkspaceDialogChoiceRow(
+                        label = app.label, subtitle = app.packageName,
+                        selected = draft.selectedApp?.packageName == app.packageName,
+                        onClick = { onDraftChange(draft.copy(selectedApp = app)) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScenarioPageTargetRow(
+    pageChoices: List<PanelOpenPageChoice>,
+    selectedPageId: String,
+    onSelect: (String) -> Unit
+) {
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        item {
+            FilterChip(
+                selected = selectedPageId.isEmpty(),
+                onClick = { onSelect("") },
+                label = { Text("不切换页面", fontSize = 11.sp) }
+            )
+        }
+        items(pageChoices, key = { it.pageId }) { choice ->
+            FilterChip(
+                selected = selectedPageId == choice.pageId,
+                onClick = { onSelect(choice.pageId) },
+                label = { Text(choice.label, fontSize = 11.sp) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun ScenarioProtectionRow(
+    selected: ScenarioTriggerProtection,
+    onSelect: (ScenarioTriggerProtection) -> Unit
+) {
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        items(ScenarioTriggerProtection.entries, key = { it.name }) { mode ->
+            FilterChip(
+                selected = selected == mode,
+                onClick = { onSelect(mode) },
+                label = { Text(mode.label, fontSize = 11.sp) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun ScenarioRuleListContent(
+    list: List<ScenarioModeItem>,
+    pageLabels: Map<String, String>,
+    onDelete: (String) -> Unit
+) {
+    Column(modifier = Modifier.height(240.dp)) {
+        if (list.isEmpty()) {
+            Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Text("暂未配置任何情景应用，点击下方“新增规则”添加", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+            }
+        } else {
+            LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(list, key = { it.packageName }) { item ->
+                    val pageNote = item.targetPageId.takeIf { it.isNotBlank() }?.let { id -> pageLabels[id] ?: "指定页" }
+                    val protNote = item.triggerProtection.takeIf { it != ScenarioTriggerProtection.NORMAL }?.shortLabel
+                    val summary = "音量:${item.volumePercent}% · 亮度:${item.brightnessPercent}%" +
+                        (pageNote?.let { " · 呼出:$it" } ?: "") +
+                        (protNote?.let { " · 防误触:$it" } ?: "")
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(item.appLabel, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
+                                Text(summary, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            IconButton(onClick = { onDelete(item.packageName) }) {
+                                Icon(Icons.DeleteOutline, contentDescription = "删除", tint = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -754,46 +402,66 @@ internal fun EyeProtectionColorDialog(
         Pair("护眼淡绿", 0x2680FF80L),
         Pair("深色浓黄", 0x33FFB100L)
     )
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            com.example.globalminusone.ui.Android12WindowKeyGuard()
-            Text("选择全局护眼色", fontWeight = FontWeight.Bold) },
-        text = {
-            LazyColumn {
-                items(presetColors) { (name, hex) ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onSelect(hex) }
-                            .padding(vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(24.dp)
-                                .clip(CircleShape)
-                                .background(Color(hex or 0xFF000000L))
-                                .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
-                        )
-                        Spacer(modifier = Modifier.width(14.dp))
-                        Text(
-                            text = name,
-                            fontSize = 15.sp,
-                            modifier = Modifier.weight(1f)
-                        )
-                        if (currentColor == hex) {
-                            Icon(Icons.Check, contentDescription = "已选", tint = MaterialTheme.colorScheme.primary)
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("取消", color = MaterialTheme.colorScheme.onSurfaceVariant)
+    WorkspaceDialogFrame(
+        title = "选择全局护眼色",
+        subtitle = "点选预设立即启用并实时叠加护眼遮罩",
+        onDismiss = onDismiss,
+        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } }
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxWidth().height(42.dp),
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Box(Modifier.fillMaxWidth().background(Color(currentColor)), contentAlignment = Alignment.Center) {
+                Text("当前护眼滤镜效果示例 · 阅读文本", fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
             }
         }
-    )
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(presetColors) { (name, hex) ->
+                EyeProtectionColorOptionRow(name = name, hex = hex, selected = currentColor == hex) {
+                    onSelect(hex)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EyeProtectionColorOptionRow(
+    name: String,
+    hex: Long,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val bg = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow
+    val border = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(13.dp),
+        color = bg,
+        border = BorderStroke(if (selected) 1.dp else 0.6.dp, border)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(Color(hex or 0xFF000000L))
+                    .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Text(
+                text = name,
+                fontSize = 14.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                modifier = Modifier.weight(1f)
+            )
+            if (selected) Icon(Icons.Check, contentDescription = "已选", tint = MaterialTheme.colorScheme.primary)
+        }
+    }
 }

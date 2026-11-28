@@ -1,6 +1,7 @@
 package com.example.globalminusone.service.overlay
 
 import com.example.globalminusone.data.GlobalMinusOneState
+import com.example.globalminusone.data.policy.resolveScenarioTriggerProtection
 
 /** Shared visibility rules for both edge triggers and newly created floating balls. */
 internal object OverlayVisibilityPolicy {
@@ -15,6 +16,7 @@ internal object OverlayVisibilityPolicy {
         now: Long = System.currentTimeMillis()
     ): Boolean = state.triggerConfig.run {
         serviceEnabled && !isBlacklisted(state, foregroundPackage) &&
+            !resolveScenarioTriggerProtection(state, foregroundPackage).hideTrigger &&
             !(isLandscape && hideInLandscape) && !panelVisible && !isTempDisabled(now)
     }
 
@@ -91,7 +93,8 @@ internal data class OverlayUpdates(val triggers: Boolean, val ball: Boolean, val
 /** Card text, selection and file preferences must not rebuild unrelated WindowManager views. */
 internal fun overlayUpdates(old: GlobalMinusOneState?, next: GlobalMinusOneState): OverlayUpdates {
     val trigger = old == null || old.triggerConfig != next.triggerConfig ||
-        old.advancedConfig.highestOverlayLevel != next.advancedConfig.highestOverlayLevel
+        old.advancedConfig.highestOverlayLevel != next.advancedConfig.highestOverlayLevel ||
+        old.advancedConfig.scenarioModes != next.advancedConfig.scenarioModes
     return OverlayUpdates(trigger,
         trigger || old?.suspensionBallConfig != next.suspensionBallConfig,
         old == null || old.advancedConfig.eyeProtectionEnabled != next.advancedConfig.eyeProtectionEnabled ||

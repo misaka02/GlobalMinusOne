@@ -20,12 +20,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,11 +49,15 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.TriggerSide
+import com.example.globalminusone.data.policy.CandidateGridDirection
 import com.example.globalminusone.data.policy.FloatingPodHorizontalAnchor
+import com.example.globalminusone.data.policy.KeyboardCandidateOrderMode
+import com.example.globalminusone.data.policy.buildCandidateItemKey
 import com.example.globalminusone.data.policy.computeCandidateGridColumns
 import com.example.globalminusone.data.policy.computeDetachedCandidatePlacement
 import com.example.globalminusone.data.policy.computeFloatingPodPlacement
 import com.example.globalminusone.data.policy.findDirectQueryHighlightRange
+import com.example.globalminusone.data.policy.resolveCandidateGridDirection
 import com.example.globalminusone.data.policy.resolveSideFlushPodCorners
 import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.panel.gesture.PanelGestureAxis
@@ -73,15 +79,12 @@ internal fun KeyboardCandidateGridPanel(
     placedAbove: Boolean = true
 ) {
     val columns = computeCandidateGridColumns(panelWidthDp, overlay.showAppLabels)
-    val safeMaxHeightDp = maxHeightDp.coerceAtLeast(0f)
+    val direction = resolveCandidateGridDirection(overlay.candidateOrderMode, placedAbove, overlay.activeSide)
     val flushCorners = resolveSideFlushPodCorners(overlay.activeSide, overlay.cornerRadiusDp)
     val flushShape = RoundedCornerShape(
         topStart = flushCorners.leftDp.dp, bottomStart = flushCorners.leftDp.dp,
         topEnd = flushCorners.rightDp.dp, bottomEnd = flushCorners.rightDp.dp
     )
-    val startPad = if (overlay.activeSide == TriggerSide.LEFT) 6.dp else 8.dp
-    val endPad = if (overlay.activeSide == TriggerSide.RIGHT) 6.dp else 8.dp
-
     Surface(
         shape = flushShape,
         color = overlay.surfaceColor,
@@ -89,34 +92,42 @@ internal fun KeyboardCandidateGridPanel(
         shadowElevation = 12.dp,
         modifier = modifier
             .width(panelWidthDp.dp)
-            .heightIn(max = safeMaxHeightDp.dp)
+            .heightIn(max = maxHeightDp.coerceAtLeast(0f).dp)
             // Hit-test barrier blocks scrim taps behind blank card space without stealing pointer UP.
             .pointerInput(Unit) {
-                awaitPointerEventScope {
-                    while (true) { awaitPointerEvent(PointerEventPass.Final) }
-                }
+                awaitPointerEventScope { while (true) { awaitPointerEvent(PointerEventPass.Final) } }
             }
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = startPad, end = endPad, top = 8.dp, bottom = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            if (placedAbove) CandidateGridHeaderRow(overlay = overlay, showCloseButton = showCloseButton)
-            if (overlay.candidates.isEmpty()) {
-                CandidateGridEmptyBanner(overlay = overlay)
-            } else {
-                CandidateGridLazyContent(
-                    context = context,
-                    overlay = overlay,
-                    columns = columns,
-                    reverseVertical = placedAbove,
-                    maxGridHeightDp = (safeMaxHeightDp - 50f).coerceAtLeast(1f)
-                )
-            }
-            if (!placedAbove) CandidateGridHeaderRow(overlay = overlay, showCloseButton = showCloseButton)
+        CandidateGridBodyColumn(context, overlay, columns, direction, showCloseButton)
+    }
+}
+
+@Composable
+private fun CandidateGridBodyColumn(
+    context: Context,
+    overlay: KeyboardCandidateOverlayState,
+    columns: Int,
+    direction: CandidateGridDirection,
+    showCloseButton: Boolean
+) {
+    val startPad = if (overlay.activeSide == TriggerSide.LEFT) 6.dp else 8.dp
+    val endPad = if (overlay.activeSide == TriggerSide.RIGHT) 6.dp else 8.dp
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(start = startPad, end = endPad, top = 8.dp, bottom = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        if (direction.headerOnTop) CandidateGridHeaderRow(overlay = overlay, showCloseButton = showCloseButton)
+        if (direction.headerOnTop && overlay.extraResults.isNotEmpty()) UnifiedSearchResultsStrip(overlay = overlay)
+        if (overlay.candidates.isEmpty() && overlay.extraResults.isEmpty()) {
+            CandidateGridEmptyBanner(overlay = overlay)
+        } else if (overlay.candidates.isNotEmpty()) {
+            CandidateGridLazyContent(
+                context = context, overlay = overlay, columns = columns, direction = direction,
+                modifier = Modifier.fillMaxWidth().weight(1f, fill = false)
+            )
         }
+        if (!direction.headerOnTop && overlay.extraResults.isNotEmpty()) UnifiedSearchResultsStrip(overlay = overlay)
+        if (!direction.headerOnTop) CandidateGridHeaderRow(overlay = overlay, showCloseButton = showCloseButton)
     }
 }
 
@@ -125,17 +136,21 @@ private fun CandidateGridLazyContent(
     context: Context,
     overlay: KeyboardCandidateOverlayState,
     columns: Int,
-    reverseVertical: Boolean,
-    maxGridHeightDp: Float
+    direction: CandidateGridDirection,
+    modifier: Modifier = Modifier
 ) {
-    val gridLayoutDir = if (overlay.activeSide == TriggerSide.RIGHT) LayoutDirection.Rtl else LayoutDirection.Ltr
+    val gridState = rememberLazyGridState()
+    val topPackage = overlay.candidates.firstOrNull()?.packageName
+    LaunchedEffect(overlay.query, overlay.activeLayout, overlay.showAllCandidates, overlay.candidateOrderMode, topPackage) {
+        gridState.scrollToItem(0)
+    }
+    val gridLayoutDir = if (direction.rtlHorizontal) LayoutDirection.Rtl else LayoutDirection.Ltr
     CompositionLocalProvider(LocalLayoutDirection provides gridLayoutDir) {
         LazyVerticalGrid(
+            state = gridState,
             columns = GridCells.Fixed(columns),
-            reverseLayout = reverseVertical,
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = maxGridHeightDp.dp)
+            reverseLayout = direction.reverseVertical,
+            modifier = modifier
                 .ownPanelScrollGestures(enabled = true, axis = PanelGestureAxis.Vertical),
             flingBehavior = rememberPanelFlingBehavior(),
             contentPadding = PaddingValues(2.dp),
@@ -144,7 +159,15 @@ private fun CandidateGridLazyContent(
         ) {
             itemsIndexed(
                 items = overlay.candidates,
-                key = { _, entry -> entry.packageName }
+                key = { _, entry ->
+                    buildCandidateItemKey(
+                        query = overlay.query,
+                        layout = overlay.activeLayout,
+                        showAllCandidates = overlay.showAllCandidates,
+                        packageName = entry.packageName,
+                        orderMode = overlay.candidateOrderMode
+                    )
+                }
             ) { index, candidate ->
                 KeyboardCandidateGridTile(
                     context = context,
@@ -160,8 +183,9 @@ private fun CandidateGridLazyContent(
 
 @Composable
 private fun CandidateMatchCountText(overlay: KeyboardCandidateOverlayState) {
+    val matchedTotal = overlay.candidates.size + overlay.extraResults.size
     val label = if (overlay.query.isNotEmpty()) {
-        "${overlay.candidates.size} 个匹配"
+        "$matchedTotal 个匹配"
     } else if (overlay.showAllCandidates || overlay.candidates.size >= overlay.totalMatchCount) {
         "共 ${overlay.candidates.size} 个"
     } else {
@@ -225,34 +249,37 @@ private fun CandidateHeaderActionControls(
     showCloseButton: Boolean
 ) {
     val canToggleAll = !hasQuery && (overlay.totalMatchCount > overlay.candidates.size || overlay.showAllCandidates)
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp)
-    ) {
-        if (canToggleAll) {
-            ShowAllCandidatesChip(overlay)
-        }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        if (canToggleAll) ShowAllCandidatesChip(overlay)
+        CandidateOrderToggleChip(overlay)
         if (hasQuery) {
-            HeaderPillChip(
-                text = "清空",
-                bg = Color(overlay.kbdColors.actionKeyBg),
-                border = Color(overlay.kbdColors.actionKeyBorder),
-                textColor = Color(overlay.kbdColors.keyText),
-                onClick = overlay.onClearQuery
-            )
+            HeaderPillChip("清空", Color(overlay.kbdColors.actionKeyBg), Color(overlay.kbdColors.actionKeyBorder),
+                Color(overlay.kbdColors.keyText), overlay.onClearQuery)
         }
-        if (showCloseButton) {
-            Box(
-                modifier = Modifier
-                    .size(22.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(Color(overlay.kbdColors.actionKeyBg))
-                    .clickable { if (hasQuery) overlay.onClearQuery() else overlay.onDismissOverlay() },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Close, "收起候选", tint = Color(overlay.kbdColors.subText), modifier = Modifier.size(13.dp))
-            }
-        }
+        if (showCloseButton) CandidateHeaderCloseButton(overlay, hasQuery)
+    }
+}
+
+@Composable
+private fun CandidateOrderToggleChip(overlay: KeyboardCandidateOverlayState) {
+    val thumbOrder = overlay.candidateOrderMode == KeyboardCandidateOrderMode.THUMB_FIRST
+    val bg = if (thumbOrder) overlay.accentColor.copy(alpha = 0.16f) else Color(overlay.kbdColors.actionKeyBg)
+    val border = if (thumbOrder) overlay.accentColor.copy(alpha = 0.42f) else Color(overlay.kbdColors.actionKeyBorder)
+    val fg = if (thumbOrder) overlay.accentColor else Color(overlay.kbdColors.keyText)
+    HeaderPillChip(if (thumbOrder) "贴键盘" else "从上排", bg, border, fg, overlay.onToggleCandidateOrderMode)
+}
+
+@Composable
+private fun CandidateHeaderCloseButton(overlay: KeyboardCandidateOverlayState, hasQuery: Boolean) {
+    Box(
+        modifier = Modifier
+            .size(22.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(Color(overlay.kbdColors.actionKeyBg))
+            .clickable { if (hasQuery) overlay.onClearQuery() else overlay.onDismissOverlay() },
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(Icons.Close, "收起候选", tint = Color(overlay.kbdColors.subText), modifier = Modifier.size(13.dp))
     }
 }
 
@@ -403,34 +430,21 @@ internal fun PlacedKeyboardWithCandidatesLayout(
         val loose = constraints.copy(minWidth = 0, minHeight = 0)
         val kbdPlaceable = measurables[0].measure(loose)
         val kbdPos = computeFloatingPodPlacement(
-            hostWidthPx = hostW, hostHeightPx = hostH,
-            podWidthPx = kbdPlaceable.width, podHeightPx = kbdPlaceable.height,
-            anchorLeftPx = anchor.left, anchorTopPx = anchor.top,
-            anchorRightPx = anchor.right, anchorBottomPx = anchor.bottom,
-            activeSide = activeSide, horizontalAnchor = FloatingPodHorizontalAnchor.DOCK_ACTIVE_SIDE,
-            edgeMarginPx = 0, safeTopPx = safeTopPx, safeBottomPx = safeBottomPx,
-            gapPx = gapPx, inlineStripMode = false
+            hostW, hostH, kbdPlaceable.width, kbdPlaceable.height,
+            anchor.left, anchor.top, anchor.right, anchor.bottom,
+            activeSide, FloatingPodHorizontalAnchor.DOCK_ACTIVE_SIDE, 0, safeTopPx, safeBottomPx, gapPx, false
         )
+        val kbdBottom = kbdPos.y + kbdPlaceable.height
         val preCand = computeDetachedCandidatePlacement(
-            hostWidthPx = hostW, hostHeightPx = hostH,
-            anchorTopPx = kbdPos.y, anchorBottomPx = kbdPos.y + kbdPlaceable.height,
-            safeTopPx = safeTopPx, safeBottomPx = safeBottomPx,
-            horizontalMarginPx = 0, gapPx = gapPx,
-            maxPanelHeightPx = maxCandHeightPx, minPreferredHeightPx = minPrefCandHeightPx,
-            activeSide = activeSide, maxPanelWidthPx = maxCandWidthPx
+            hostW, hostH, kbdPos.y, kbdBottom, safeTopPx, safeBottomPx,
+            0, gapPx, maxCandHeightPx, minPrefCandHeightPx, -1, activeSide, maxCandWidthPx
         )
         val candPlaceable = measurables[1].measure(
             loose.copy(maxWidth = preCand.widthPx, maxHeight = preCand.maxHeightPx.coerceAtLeast(0))
         )
         val candPos = computeDetachedCandidatePlacement(
-            hostWidthPx = hostW, hostHeightPx = hostH,
-            anchorTopPx = kbdPos.y, anchorBottomPx = kbdPos.y + kbdPlaceable.height,
-            safeTopPx = safeTopPx, safeBottomPx = safeBottomPx,
-            horizontalMarginPx = 0, gapPx = gapPx,
-            maxPanelHeightPx = maxCandHeightPx, minPreferredHeightPx = minPrefCandHeightPx,
-            measuredPanelHeightPx = candPlaceable.height,
-            activeSide = activeSide, maxPanelWidthPx = maxCandWidthPx,
-            measuredPanelWidthPx = candPlaceable.width
+            hostW, hostH, kbdPos.y, kbdBottom, safeTopPx, safeBottomPx, 0, gapPx,
+            maxCandHeightPx, minPrefCandHeightPx, candPlaceable.height, activeSide, maxCandWidthPx, candPlaceable.width
         )
         layout(constraints.maxWidth, constraints.maxHeight) {
             candPlaceable.placeRelative(candPos.x, candPos.y)
@@ -457,30 +471,18 @@ internal fun PlacedDetachedCandidateLayout(
     Layout(modifier = Modifier.fillMaxSize(), content = content) { measurables, constraints ->
         val loose = constraints.copy(minWidth = 0, minHeight = 0)
         val pre = computeDetachedCandidatePlacement(
-            hostWidthPx = hostW, hostHeightPx = hostH,
-            anchorTopPx = anchorTopPx, anchorBottomPx = anchorBottomPx,
-            safeTopPx = safeTopPx, safeBottomPx = safeBottomPx,
-            horizontalMarginPx = 0, gapPx = gapPx,
-            maxPanelHeightPx = maxPanelHeightPx, minPreferredHeightPx = minPreferredHeightPx,
-            activeSide = activeSide, maxPanelWidthPx = maxPanelWidthPx
+            hostW, hostH, anchorTopPx, anchorBottomPx, safeTopPx, safeBottomPx,
+            0, gapPx, maxPanelHeightPx, minPreferredHeightPx, -1, activeSide, maxPanelWidthPx
         )
         val candPlaceable = measurables.single().measure(
             loose.copy(maxWidth = pre.widthPx, maxHeight = pre.maxHeightPx.coerceAtLeast(0))
         )
         val pos = computeDetachedCandidatePlacement(
-            hostWidthPx = hostW, hostHeightPx = hostH,
-            anchorTopPx = anchorTopPx, anchorBottomPx = anchorBottomPx,
-            safeTopPx = safeTopPx, safeBottomPx = safeBottomPx,
-            horizontalMarginPx = 0, gapPx = gapPx,
-            maxPanelHeightPx = maxPanelHeightPx, minPreferredHeightPx = minPreferredHeightPx,
-            measuredPanelHeightPx = candPlaceable.height,
-            activeSide = activeSide, maxPanelWidthPx = maxPanelWidthPx,
-            measuredPanelWidthPx = candPlaceable.width
+            hostW, hostH, anchorTopPx, anchorBottomPx, safeTopPx, safeBottomPx, 0, gapPx,
+            maxPanelHeightPx, minPreferredHeightPx, candPlaceable.height, activeSide, maxPanelWidthPx, candPlaceable.width
         )
         layout(constraints.maxWidth, constraints.maxHeight) {
-            if (pos.maxHeightPx > 0) {
-                candPlaceable.placeRelative(pos.x, pos.y)
-            }
+            if (pos.maxHeightPx > 0) candPlaceable.placeRelative(pos.x, pos.y)
         }
     }
 }
