@@ -6,8 +6,6 @@ import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.scrollable
 import android.app.AppOpsManager
 import android.app.NotificationManager
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -95,6 +93,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import com.example.globalminusone.system.copyTextWithToast
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -496,10 +495,17 @@ internal fun ProfileDetailActionDialog(
                     Toast.makeText(context, "配置方案无效，无法导出", Toast.LENGTH_SHORT).show()
                     return@TextButton
                 }
-                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("Config Code", code))
-                Toast.makeText(context, "已复制配置码到剪贴板！", Toast.LENGTH_SHORT).show()
-                onDismiss()
+                if (copyTextWithToast(
+                        context = context,
+                        label = "Config Code",
+                        text = code,
+                        successMessage = "已复制配置码到剪贴板！",
+                        failureMessage = "复制失败：配置码过长或剪贴板受限，请改用文件导出",
+                        truncateOnOverflow = false
+                    )
+                ) {
+                    onDismiss()
+                }
             }) { Text("导出配置码") }
         },
         confirmButton = {

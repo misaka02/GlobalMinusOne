@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.globalminusone.FileAccessActivity
 import com.example.globalminusone.data.policy.formatMarkdownTemplateEntry
+import com.example.globalminusone.system.startActivitySafely
 import com.example.globalminusone.data.policy.resolveBoundMarkdownLabel
 import com.example.globalminusone.data.policy.resolveMarkdownDailyFileName
 import com.example.globalminusone.data.policy.shouldPrefixLeadingNewline
@@ -227,7 +228,7 @@ internal fun launchNoteMarkdownPicker(
         putExtra(FileAccessActivity.EXTRA_COMPONENT_ID, componentId)
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
-    context.startActivity(intent)
+    startActivitySafely(context, intent, failureMessage = "无法打开文件选择器")
 }
 
 @Composable

@@ -51,7 +51,7 @@
 
 ### GitHub Actions（构建与静态检查）
 每次向 `main` 分支推送代码或提交 Pull Request 时，GitHub Actions（[`.github/workflows/android-ci.yml`](.github/workflows/android-ci.yml)）会自动在云端执行：
-- JVM 全量单元测试（`:app:testDebugUnitTest`，`1,140+` 项）
+- JVM 全量单元测试（`:app:testDebugUnitTest`，`1,200+` 项）
 - AndroidTest Kotlin 编译检查（`:app:compileDebugAndroidTestKotlin`）
 - Detekt 与 Android Lint 静态检查（`:app:lintDebug`）
 - Debug 与 R8 Release APK 构建（`:app:assembleDebug`、`:app:assembleRelease`）与 Workflow Artifacts 归档。
@@ -64,7 +64,7 @@
 - **Gradle**: Wrapper 9.1.0 / AGP 9.0.1 / Kotlin 2.3.20
 
 ```bash
-# 运行 JVM 单元测试（1,140+ 项）
+# 运行 JVM 单元测试（1,200+ 项）
 ./gradlew testDebugUnitTest
 
 # 检查 AndroidTest 源码编译

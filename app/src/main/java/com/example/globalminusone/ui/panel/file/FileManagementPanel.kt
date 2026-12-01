@@ -635,10 +635,8 @@ private fun ColumnScope.FileManagementFormAndPropertiesPane(
     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         properties?.let { p ->
             val context = LocalContext.current
-            val clipManager = remember(context) { context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager }
             fun copyHash(label: String, value: String) {
-                clipManager?.setPrimaryClip(android.content.ClipData.newPlainText(label, value))
-                onSetNotice("已复制 $label")
+                onSetNotice(if (copyTextSafely(context, label, value)) "已复制 $label" else "复制失败")
             }
             Text(p.title, fontWeight = FontWeight.Bold)
             Text("类型：${p.type}\n大小：${fileBytes(p.size)}${if (p.type == "vnd.android.document/directory" || p.type == "目录") "（目录大小请使用分析）" else ""}\n修改时间：${p.modified?.let { DateFormat.getDateTimeInstance().format(Date(it)) } ?: "未知"}\n权限：${if (p.writable) "已授写入（具体操作由提供方决定）" else "只读"}\n位置：${p.location}", fontSize = 12.sp)
@@ -671,7 +669,7 @@ private fun ColumnScope.FileManagementFormAndPropertiesPane(
                         label = { Text("粘贴哈希值进行比对", fontSize = 11.sp) },
                         trailingIcon = {
                             TextButton(onClick = {
-                                val clipText = clipManager?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
+                                val clipText = readPrimaryClipTextSafely(context).trim()
                                 if (clipText.isNotEmpty()) onHashCompareChange(clipText)
                             }) { Text("粘贴", fontSize = 11.sp) }
                         }

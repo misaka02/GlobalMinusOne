@@ -389,9 +389,8 @@ internal class ApplicationContentViewportStore(private val prefs: SharedPreferen
         internal fun decode(raw: String?): EmbeddedContentViewport {
             val parts = raw?.split(',') ?: return EmbeddedContentViewport()
             if (parts.size != 3) return EmbeddedContentViewport()
-            val values = parts.map { it.toFloatOrNull() }
-            if (values.any { it == null || !it.isFinite() }) return EmbeddedContentViewport()
-            return EmbeddedContentViewport(values[0]!!, values[1]!!, values[2]!!).sanitized()
+            val values = parts.map { it.toFloatOrNull()?.takeIf(Float::isFinite) ?: return EmbeddedContentViewport() }
+            return EmbeddedContentViewport(values[0], values[1], values[2]).sanitized()
         }
     }
 }

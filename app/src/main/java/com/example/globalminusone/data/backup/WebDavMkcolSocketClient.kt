@@ -15,12 +15,22 @@ import javax.net.ssl.SSLSocketFactory
 
 private const val MAX_PROXY_HEADER_LINE_BYTES = 8192
 private const val MAX_PROXY_HEADER_LINES = 64
+private const val MAX_MKCOL_REDIRECTS = 3
+private val MKCOL_REDIRECT_STATUSES = setOf(301, 302, 307, 308)
 
 /**
  * Minimal zero-dependency HTTP/1.1 `MKCOL` sender for WebDAV parent collection creation.
  * Required because Android's `HttpURLConnection` (`com.android.okhttp`) rejects `"MKCOL"` with `ProtocolException`.
  */
 internal object WebDavMkcolSocketClient {
+
+    internal sealed interface SelectedProxy {
+        data object Direct : SelectedProxy
+        data class Http(val address: InetSocketAddress) : SelectedProxy
+        data class Socks(val proxy: Proxy) : SelectedProxy
+    }
+
+    private data class MkcolResponse(val code: Int, val location: String?)
 
     fun mkcol(
         dirUrl: URL,
@@ -29,15 +39,39 @@ internal object WebDavMkcolSocketClient {
         readTimeoutMs: Int,
         proxySelector: ProxySelector? = ProxySelector.getDefault()
     ): Int {
+        var currentUrl = dirUrl
+        repeat(MAX_MKCOL_REDIRECTS + 1) { hop ->
+            val response = executeSingleMkcol(currentUrl, basicAuthHeader, connectTimeoutMs, readTimeoutMs, proxySelector)
+            val location = response.location
+            if (response.code !in MKCOL_REDIRECT_STATUSES || location.isNullOrBlank()) {
+                return response.code
+            }
+            if (hop == MAX_MKCOL_REDIRECTS) {
+                throw IOException("WebDAV MKCOL 重定向次数过多")
+            }
+            currentUrl = resolveSameOriginMkcolRedirect(currentUrl, location)
+        }
+        throw IOException("WebDAV MKCOL 重定向次数过多")
+    }
+
+    private fun executeSingleMkcol(
+        dirUrl: URL,
+        basicAuthHeader: String?,
+        connectTimeoutMs: Int,
+        readTimeoutMs: Int,
+        proxySelector: ProxySelector?
+    ): MkcolResponse {
         val scheme = dirUrl.protocol.lowercase()
         val host = dirUrl.host.trimStart('[').trimEnd(']')
         val port = dirUrl.port.takeIf { it > 0 } ?: if (scheme == "https") 443 else 80
-        val rawPath = (dirUrl.toURI().rawPath ?: dirUrl.path).ifBlank { "/" }
+        val uri = dirUrl.toURI()
+        val pathPart = (uri.rawPath ?: dirUrl.path).ifBlank { "/" }
+        val rawPath = uri.rawQuery?.let { "$pathPart?$it" } ?: pathPart
         val hostHeader = formatHostHeader(dirUrl.host, dirUrl.port, scheme)
-        val httpProxy = selectHttpProxy(dirUrl, proxySelector)
+        val selectedProxy = selectProxy(dirUrl, proxySelector)
 
-        val socket = openConnectedSocket(scheme, host, port, connectTimeoutMs, readTimeoutMs, httpProxy)
-        val useAbsoluteProxyUri = httpProxy != null && scheme == "http"
+        val socket = openConnectedSocket(scheme, host, port, connectTimeoutMs, readTimeoutMs, selectedProxy)
+        val useAbsoluteProxyUri = selectedProxy is SelectedProxy.Http && scheme == "http"
         val requestTarget = if (useAbsoluteProxyUri) buildAbsoluteHttpUri(dirUrl, rawPath) else rawPath
         return socket.use { sock ->
             val request = buildString {
@@ -54,10 +88,35 @@ internal object WebDavMkcolSocketClient {
                 write(request.toByteArray(Charsets.US_ASCII))
                 flush()
             }
-            val statusLine = readAsciiLine(sock.getInputStream(), MAX_PROXY_HEADER_LINE_BYTES)
-                ?: throw IOException("WebDAV MKCOL 无响应状态行")
-            parseHttpStatusCode(statusLine)
+            readMkcolResponse(sock.getInputStream())
         }
+    }
+
+    private fun readMkcolResponse(input: InputStream): MkcolResponse {
+        val statusLine = readAsciiLine(input, MAX_PROXY_HEADER_LINE_BYTES)
+            ?: throw IOException("WebDAV MKCOL 无响应状态行")
+        val code = parseHttpStatusCode(statusLine)
+        var location: String? = null
+        var headerCount = 0
+        var line = readAsciiLine(input, MAX_PROXY_HEADER_LINE_BYTES)
+        while (headerCount < MAX_PROXY_HEADER_LINES && !line.isNullOrEmpty()) {
+            if (location == null) {
+                val colon = line.indexOf(':')
+                if (colon > 0 && line.substring(0, colon).trim().equals("Location", ignoreCase = true)) {
+                    location = line.substring(colon + 1).trim().takeIf { it.isNotEmpty() }
+                }
+            }
+            headerCount++
+            line = readAsciiLine(input, MAX_PROXY_HEADER_LINE_BYTES)
+        }
+        return MkcolResponse(code, location)
+    }
+
+    private fun resolveSameOriginMkcolRedirect(origin: URL, rawLocation: String): URL {
+        val next = runCatching { origin.toURI().resolve(rawLocation.trim()).toURL() }.getOrElse {
+            throw IOException("WebDAV MKCOL 重定向地址无效: $rawLocation", it)
+        }
+        return WebDavEncryptedArchiveCodec.verifySameOriginRedirect(origin, next).getOrThrow()
     }
 
     internal fun establishProxyConnectTunnel(raw: Socket, authorityHostPort: String) {
@@ -89,13 +148,22 @@ internal object WebDavMkcolSocketClient {
         throw IOException("WebDAV 代理 CONNECT 响应头过多")
     }
 
-    private fun selectHttpProxy(dirUrl: URL, proxySelector: ProxySelector?): InetSocketAddress? {
-        val proxies = runCatching { proxySelector?.select(dirUrl.toURI()) }.getOrNull() ?: return null
-        return proxies
-            .asSequence()
-            .filter { it.type() == Proxy.Type.HTTP }
-            .mapNotNull { it.address() as? InetSocketAddress }
-            .firstOrNull { it.hostString.isNotBlank() && it.port > 0 }
+    internal fun selectProxy(dirUrl: URL, proxySelector: ProxySelector?): SelectedProxy {
+        val proxies = runCatching { proxySelector?.select(dirUrl.toURI()) }.getOrNull() ?: return SelectedProxy.Direct
+        for (proxy in proxies) {
+            when (proxy.type()) {
+                Proxy.Type.DIRECT -> return SelectedProxy.Direct
+                Proxy.Type.HTTP -> {
+                    val addr = (proxy.address() as? InetSocketAddress)?.takeIf { it.hostString.isNotBlank() && it.port > 0 }
+                    if (addr != null) return SelectedProxy.Http(addr)
+                }
+                Proxy.Type.SOCKS -> {
+                    val addr = (proxy.address() as? InetSocketAddress)?.takeIf { it.hostString.isNotBlank() && it.port > 0 }
+                    if (addr != null) return SelectedProxy.Socks(proxy)
+                }
+            }
+        }
+        return SelectedProxy.Direct
     }
 
     private fun buildAbsoluteHttpUri(dirUrl: URL, rawPath: String): String {
@@ -110,24 +178,32 @@ internal object WebDavMkcolSocketClient {
         port: Int,
         connectTimeoutMs: Int,
         readTimeoutMs: Int,
-        httpProxy: InetSocketAddress?
+        selectedProxy: SelectedProxy
     ): Socket {
-        val raw = Socket()
+        val raw = if (selectedProxy is SelectedProxy.Socks) Socket(selectedProxy.proxy) else Socket()
         return try {
-            if (httpProxy != null) {
-                raw.connect(InetSocketAddress(httpProxy.hostString, httpProxy.port), connectTimeoutMs)
-                raw.soTimeout = readTimeoutMs
-                if (scheme == "https") {
-                    val bracketHost = if (':' in host) "[$host]" else host
-                    establishProxyConnectTunnel(raw, "$bracketHost:$port")
-                    upgradeToVerifiedTlsSocket(raw, host, port, readTimeoutMs)
-                } else {
-                    raw
+            when (selectedProxy) {
+                is SelectedProxy.Http -> {
+                    raw.connect(InetSocketAddress(selectedProxy.address.hostString, selectedProxy.address.port), connectTimeoutMs)
+                    raw.soTimeout = readTimeoutMs
+                    if (scheme == "https") {
+                        val bracketHost = if (':' in host) "[$host]" else host
+                        establishProxyConnectTunnel(raw, "$bracketHost:$port")
+                        upgradeToVerifiedTlsSocket(raw, host, port, readTimeoutMs)
+                    } else {
+                        raw
+                    }
                 }
-            } else {
-                raw.connect(InetSocketAddress(host, port), connectTimeoutMs)
-                raw.soTimeout = readTimeoutMs
-                if (scheme == "https") upgradeToVerifiedTlsSocket(raw, host, port, readTimeoutMs) else raw
+                SelectedProxy.Direct -> {
+                    raw.connect(InetSocketAddress(host, port), connectTimeoutMs)
+                    raw.soTimeout = readTimeoutMs
+                    if (scheme == "https") upgradeToVerifiedTlsSocket(raw, host, port, readTimeoutMs) else raw
+                }
+                is SelectedProxy.Socks -> {
+                    raw.connect(InetSocketAddress.createUnresolved(host, port), connectTimeoutMs)
+                    raw.soTimeout = readTimeoutMs
+                    if (scheme == "https") upgradeToVerifiedTlsSocket(raw, host, port, readTimeoutMs) else raw
+                }
             }
         } catch (e: IOException) {
             runCatching { raw.close() }

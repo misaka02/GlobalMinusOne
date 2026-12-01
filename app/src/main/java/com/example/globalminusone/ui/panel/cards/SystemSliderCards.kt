@@ -338,7 +338,7 @@ internal fun VolumeBarContent(
                 androidx.core.content.ContextCompat.registerReceiver(
                     context, receiver,
                     android.content.IntentFilter("android.media.VOLUME_CHANGED_ACTION"),
-                    androidx.core.content.ContextCompat.RECEIVER_EXPORTED
+                    androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
                 )
             }
             onDispose {

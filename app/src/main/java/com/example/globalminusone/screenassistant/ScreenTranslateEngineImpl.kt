@@ -43,6 +43,8 @@ internal object ScreenTranslateEngineImpl {
     @Volatile
     private var googleUnreachableUntilMs: Long = 0L
 
+    private val edgeTokenLock = Any()
+
     suspend fun translateBlocks(
         context: Context,
         blocks: List<ScreenTextBlock>,
@@ -350,10 +352,15 @@ internal object ScreenTranslateEngineImpl {
     private fun fetchEdgeTranslatorJwt(): String {
         val now = System.currentTimeMillis()
         cachedEdgeToken.takeIf { it.isNotBlank() && now - cachedEdgeTokenAtMs < 8 * 60_000L }?.let { return it }
-        val (_, body) = httpRequest("https://edge.microsoft.com/translate/auth", "GET", mapOf("User-Agent" to EDGE_UA), connectMs = 6000, readMs = 7000)
-        val jwt = body.trim().also { require(it.isNotBlank()) { "Edge auth empty token" } }
-        cachedEdgeToken = jwt; cachedEdgeTokenAtMs = now
-        return jwt
+        synchronized(edgeTokenLock) {
+            val freshNow = System.currentTimeMillis()
+            cachedEdgeToken.takeIf { it.isNotBlank() && freshNow - cachedEdgeTokenAtMs < 8 * 60_000L }?.let { return it }
+            val (_, body) = httpRequest("https://edge.microsoft.com/translate/auth", "GET", mapOf("User-Agent" to EDGE_UA), connectMs = 6000, readMs = 7000)
+            val jwt = body.trim().also { require(it.isNotBlank()) { "Edge auth empty token" } }
+            cachedEdgeToken = jwt
+            cachedEdgeTokenAtMs = System.currentTimeMillis()
+            return jwt
+        }
     }
 
     private fun callMicrosoftEdgeBatch(texts: List<String>, bingTo: String, fromLang: String = ""): List<String> {

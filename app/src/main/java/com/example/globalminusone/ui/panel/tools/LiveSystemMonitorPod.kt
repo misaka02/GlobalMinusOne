@@ -1,12 +1,10 @@
 package com.example.globalminusone.ui.panel.tools
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
-import android.widget.Toast
+import com.example.globalminusone.system.copyTextWithToast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -337,9 +335,7 @@ private fun MetricProgressRow(label: String, fraction: Float, accent: Color, tex
 }
 
 private fun copyMonitorText(context: Context, text: String) {
-    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-    cm.setPrimaryClip(ClipData.newPlainText("ActiveWindow", text))
-    Toast.makeText(context, "已复制：$text", Toast.LENGTH_SHORT).show()
+    copyTextWithToast(context, "ActiveWindow", text, "已复制：$text")
 }
 
 private fun openAppDetailsSettings(context: Context, pkg: String) {

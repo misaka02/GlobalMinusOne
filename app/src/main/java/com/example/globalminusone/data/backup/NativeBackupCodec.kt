@@ -231,8 +231,9 @@ object NativeBackupCodec {
                 require(array.size <= 100) { "浏览器记录过多" }
                 array.forEach { item ->
                     val obj = item as? JsonObject ?: error("浏览器记录无效")
-                    require(obj["url"] is JsonPrimitive && obj["url"]!!.jsonPrimitive.isString &&
-                        obj["title"] is JsonPrimitive && obj["title"]!!.jsonPrimitive.isString) { "浏览器记录字段无效" }
+                    val url = obj["url"] as? JsonPrimitive
+                    val title = obj["title"] as? JsonPrimitive
+                    require(url != null && url.isString && title != null && title.isString) { "浏览器记录字段无效" }
                 }
             }
             if (!library) {

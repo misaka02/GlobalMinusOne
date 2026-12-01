@@ -22,6 +22,7 @@ import java.util.ArrayDeque
 import java.util.Locale
 import com.example.globalminusone.system.privilege.RootWritePolicy
 import com.example.globalminusone.system.privilege.UserRootSession
+import com.example.globalminusone.system.startActivitySafely
 
 fun BrowserLocation.bookmark(directory: Boolean = true, mime: String = "application/octet-stream") =
     FileBrowserBookmark(title, rootUri, documentId, path, singleDocumentUri, directory, mime, rootAccess)
@@ -709,15 +710,13 @@ class FileManagerIo(context: Context, private val browser: FileBrowserIo) {
         checkedRecovery(entry, record)
         val content = androidx.core.content.FileProvider.getUriForFile(app, app.packageName + ".files", textRecovery.original(record))
         val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(android.content.Intent.EXTRA_STREAM, content)
+            type = "text/plain"; putExtra(android.content.Intent.EXTRA_STREAM, content)
             clipData = android.content.ClipData.newRawUri("原文备份", content)
             addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        withContext(Dispatchers.Main) {
-            app.startActivity(android.content.Intent.createChooser(send, "分享原文备份")
-                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION))
-        }
+        val chooser = android.content.Intent.createChooser(send, "分享原文备份")
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        withContext(Dispatchers.Main) { check(startActivitySafely(app, chooser, failureMessage = null)) { "无法打开系统分享界面" } }
     }
     private suspend fun copyOne(entry: BrowserEntry, destination: BrowserLocation, depth: Int, onProgress: suspend (String) -> Unit): BrowserLocation {
         currentCoroutineContext().ensureActive(); check(depth < 64) { "目录嵌套过深" }

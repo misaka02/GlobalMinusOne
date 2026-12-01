@@ -141,6 +141,8 @@ private fun VerticalStatusBarCard(
     }
 }
 
+private val TABULAR_NUMERIC_STYLE = TextStyle(fontFeatureSettings = "tnum")
+
 @Composable
 fun StatBatteryBarComponent(orientation: ComponentOrientation = ComponentOrientation.AUTO) {
     val cardColors = LocalCardColors.current
@@ -165,19 +167,10 @@ fun StatBatteryBarComponent(orientation: ComponentOrientation = ComponentOrienta
             )
             return@BoxWithConstraints
         }
-        val iconSize = 16.dp
         val widthPx = with(density) { maxWidth.toPx() }
         val heightPx = with(density) { maxHeight.toPx() }
         val fit = remember(percentage, caption, widthPx, heightPx, density.density, density.fontScale) {
-            val fonts = (16 downTo 10).map { main -> main to (main * 11f / 16f).coerceAtLeast(9f) }
-            fonts.firstOrNull { (main, secondary) ->
-                val mainSize = measurer.measure(percentage, TextStyle(fontSize = main.sp, lineHeight = (main * 1.2f).sp, fontWeight = FontWeight.Bold),
-                    softWrap = false, maxLines = 1).size
-                val captionSize = measurer.measure(caption, TextStyle(fontSize = secondary.sp, lineHeight = (secondary * 1.25f).sp), softWrap = false, maxLines = 1).size
-                maxOf(mainSize.width + with(density) { 19.dp.toPx() }, captionSize.width.toFloat()) <= widthPx &&
-                    maxOf(mainSize.height.toFloat(), with(density) { iconSize.toPx() }) +
-                        with(density) { 2.dp.toPx() } + captionSize.height <= heightPx
-            } ?: fonts.last()
+            fitBatteryBarFonts(measurer, density, percentage, caption, widthPx, heightPx)
         }
         val batteryScroll = rememberScrollState()
         val canScrollBattery = !LocalIsEditMode.current && (batteryScroll.canScrollForward || batteryScroll.canScrollBackward)
@@ -192,15 +185,38 @@ fun StatBatteryBarComponent(orientation: ComponentOrientation = ComponentOrienta
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
                 Icon(if (status.isCharging) Icons.Rounded.BatteryChargingFull else Icons.Rounded.BatteryStd,
                     null, tint = if (status.batteryLevel <= 20 && !status.isCharging) Color(0xFFEF4444) else cardColors.accent,
-                    modifier = Modifier.size(iconSize))
+                    modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(3.dp))
                 Text(percentage, color = cardColors.textPrimary, fontSize = fit.first.sp,
-                    fontWeight = FontWeight.Bold, lineHeight = (fit.first * 1.2f).sp, maxLines = 1, softWrap = false)
+                    fontWeight = FontWeight.Bold, lineHeight = (fit.first * 1.2f).sp, maxLines = 1, softWrap = false,
+                    style = TABULAR_NUMERIC_STYLE)
             }
             Spacer(Modifier.height(2.dp))
             Text(caption, color = cardColors.textSecondary, fontSize = fit.second.sp, lineHeight = (fit.second * 1.25f).sp, maxLines = 1)
         }
     }
+}
+
+private fun fitBatteryBarFonts(
+    measurer: androidx.compose.ui.text.TextMeasurer,
+    density: androidx.compose.ui.unit.Density,
+    percentage: String,
+    caption: String,
+    widthPx: Float,
+    heightPx: Float
+): Pair<Int, Float> {
+    val fonts = (16 downTo 10).map { main -> main to (main * 11f / 16f).coerceAtLeast(9f) }
+    return fonts.firstOrNull { (main, secondary) ->
+        val mainStyle = TABULAR_NUMERIC_STYLE.copy(fontSize = main.sp, lineHeight = (main * 1.2f).sp, fontWeight = FontWeight.Bold)
+        val mainSize = measurer.measure(percentage, mainStyle, softWrap = false, maxLines = 1).size
+        val capStyle = TextStyle(fontSize = secondary.sp, lineHeight = (secondary * 1.25f).sp)
+        val captionSize = measurer.measure(caption, capStyle, softWrap = false, maxLines = 1).size
+        val iconAndPadPx = with(density) { 19.dp.toPx() }
+        val iconHeightPx = with(density) { 16.dp.toPx() }
+        val gapPx = with(density) { 2.dp.toPx() }
+        maxOf(mainSize.width + iconAndPadPx, captionSize.width.toFloat()) <= widthPx &&
+            maxOf(mainSize.height.toFloat(), iconHeightPx) + gapPx + captionSize.height <= heightPx
+    } ?: fonts.last()
 }
 
 @Composable
@@ -233,14 +249,19 @@ fun StatBatteryDetailComponent() {
                             val availableWidth = with(density) { maxWidth.toPx() }
                             val font = remember(value, availableWidth, density.density, density.fontScale) {
                                 (18 downTo 10).firstOrNull { size ->
-                                    measurer.measure(value, TextStyle(fontSize = size.sp, fontWeight = FontWeight.Bold),
-                                        softWrap = false, maxLines = 1).size.width <= availableWidth
+                                    val measureStyle = TABULAR_NUMERIC_STYLE.copy(
+                                        fontSize = size.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    measurer.measure(value, measureStyle, softWrap = false, maxLines = 1)
+                                        .size.width <= availableWidth
                                 } ?: 10
                             }
                             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text(value, color = cardColors.textPrimary, fontSize = font.sp,
                                     lineHeight = (font * 1.25f).sp, fontWeight = FontWeight.Bold,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    style = TABULAR_NUMERIC_STYLE)
                                 Text(label, color = cardColors.textSecondary, fontSize = 10.sp,
                                     lineHeight = 13.sp, maxLines = 2, textAlign = TextAlign.Center)
                             }
@@ -453,7 +474,8 @@ fun StatCountComponent(countText: String, labelText: String, icon: ImageVector) 
                 text = countText,
                 color = cardColors.textPrimary,
                 fontSize = 15.sp,
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.Bold,
+                style = TABULAR_NUMERIC_STYLE
             )
         }
         Spacer(modifier = Modifier.height(2.dp))

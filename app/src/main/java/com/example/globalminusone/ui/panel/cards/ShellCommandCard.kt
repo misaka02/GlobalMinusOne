@@ -1,9 +1,8 @@
 package com.example.globalminusone.ui.panel.cards
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
+import com.example.globalminusone.system.copyTextWithToast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -203,9 +202,7 @@ internal fun ShellCommandCard(item: ComponentItem, enabled: Boolean) {
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
                             .clickable {
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                cm?.setPrimaryClip(ClipData.newPlainText(item.title, lastOutput))
-                                Toast.makeText(context, "已复制命令输出", Toast.LENGTH_SHORT).show()
+                                copyTextWithToast(context, item.title, lastOutput, "已复制命令输出")
                             }
                     ) {
                         Icon(
@@ -384,9 +381,7 @@ internal fun ShellCommandCard(item: ComponentItem, enabled: Boolean) {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (lastOutput.isNotBlank()) {
                         TextButton(onClick = {
-                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                            cm?.setPrimaryClip(ClipData.newPlainText(item.title, lastOutput))
-                            Toast.makeText(context, "已复制命令输出", Toast.LENGTH_SHORT).show()
+                            copyTextWithToast(context, item.title, lastOutput, "已复制命令输出")
                         }) {
                             Text("复制结果")
                         }

@@ -1,7 +1,5 @@
 package com.example.globalminusone.browser
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.os.Bundle
@@ -31,6 +29,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.example.globalminusone.system.copyTextWithToast
 import com.example.globalminusone.ui.AppIcons
 import java.io.ByteArrayInputStream
 import java.util.concurrent.atomic.AtomicBoolean
@@ -1005,9 +1004,7 @@ internal fun IndependentBrowser(
                             session.bottomAddressBar = !session.bottomAddressBar
                         },
                         BrowserTool("复制链接", AppIcons.ContentCopy, enabled = tab.url != "about:blank") {
-                            (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
-                                .setPrimaryClip(ClipData.newPlainText(tab.title, tab.url))
-                            Toast.makeText(context, "已复制当前网址", Toast.LENGTH_SHORT).show()
+                            copyTextWithToast(context, tab.title, tab.url, "已复制当前网址")
                         },
                         BrowserTool("外部打开", AppIcons.OpenInNew, enabled = tab.url != "about:blank") {
                             openInExternalBrowser(tab.url)

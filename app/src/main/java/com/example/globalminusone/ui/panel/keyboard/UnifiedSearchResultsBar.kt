@@ -1,10 +1,9 @@
 package com.example.globalminusone.ui.panel.keyboard
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.widget.Toast
+import com.example.globalminusone.system.copyTextWithToast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -87,14 +86,12 @@ internal fun dispatchUnifiedSearchResult(
         QuickSearchResultKind.NOTE,
         QuickSearchResultKind.CLIPBOARD,
         QuickSearchResultKind.TODO -> {
-            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-            cm?.setPrimaryClip(ClipData.newPlainText(item.kind.badge, item.payload))
             val feedback = if (item.kind == QuickSearchResultKind.CALC) {
                 "已复制计算结果: ${item.payload}"
             } else {
                 "已复制${item.kind.badge}内容"
             }
-            Toast.makeText(context, feedback, Toast.LENGTH_SHORT).show()
+            copyTextWithToast(context, item.kind.badge, item.payload, feedback)
         }
     }
 }

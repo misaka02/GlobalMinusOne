@@ -1,9 +1,6 @@
 package com.example.globalminusone.ui.panel.tools
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
-import android.widget.Toast
+import com.example.globalminusone.system.copyTextWithToast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -62,9 +59,7 @@ internal fun QuickCalculatorCardContent() {
             textPrimary = palette.textPrimary,
             textSecondary = palette.textSecondary,
             onCopy = { text ->
-                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                cm?.setPrimaryClip(ClipData.newPlainText("计算结果", text))
-                Toast.makeText(context, "已复制: $text", Toast.LENGTH_SHORT).show()
+                copyTextWithToast(context, "计算结果", text, "已复制: $text")
             }
         )
         CALC_ROWS.forEach { rowTokens ->

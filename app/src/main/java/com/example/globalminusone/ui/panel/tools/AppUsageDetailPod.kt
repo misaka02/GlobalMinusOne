@@ -81,12 +81,19 @@ internal fun AppUsageDetailPod(onRequestClose: () -> Unit) {
             FilterChip(selected = rangeTab == 0, onClick = { rangeTab = 0 }, label = { Text("今日精确排行", fontSize = 11.5.sp) })
             FilterChip(selected = rangeTab == 1, onClick = { rangeTab = 1 }, label = { Text("近 7 日", fontSize = 11.5.sp) })
             Spacer(Modifier.weight(1f))
-            Text(formatDurationLabel(totalMs), color = colors.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Text(
+                text = formatDurationLabel(totalMs),
+                color = colors.accent,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                style = TextStyle(fontFeatureSettings = "tnum")
+            )
         }
         Text(
             "本地计数：今日解锁 ${counts.unlocks} 次 · 已选通知 ${counts.notifications} 条",
             color = colors.textSecondary,
-            fontSize = 10.5.sp
+            fontSize = 10.5.sp,
+            style = TextStyle(fontFeatureSettings = "tnum")
         )
         when {
             !data.loaded -> Text("正在统计使用记录…", color = colors.textSecondary, fontSize = 12.sp)

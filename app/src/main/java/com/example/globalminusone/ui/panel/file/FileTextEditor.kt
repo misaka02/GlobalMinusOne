@@ -106,8 +106,9 @@ internal fun FileTextEditor(
         error = null
         if (entry != null) try {
             safRecovery = manager.pendingTextRecovery(entry)
-            original = manager.readText(entry)
-            text = original!!.text
+            val loaded = manager.readText(entry)
+            original = loaded
+            text = loaded.text
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { error = e.message ?: "无法读取文本" }
         finally { busy = false }
@@ -172,7 +173,8 @@ internal fun FileTextEditor(
                             scope.launch {
                                 try {
                                     RootFileIo.rollback(requireNotNull(rootReceipt), current.hash)
-                                    original = manager.readText(requireNotNull(entry)); text = original!!.text
+                                    val reloaded = manager.readText(requireNotNull(entry))
+                                    original = reloaded; text = reloaded.text
                                     rootReceipt = RootFileIo.recoveryRecords.value.lastOrNull { it.target == entry.location.path }
                                     rootUnlocked = false; error = null
                                 } catch (e: CancellationException) { throw e }
@@ -260,8 +262,10 @@ internal fun FileTextEditor(
                 busy = true; error = null
                 scope.launch {
                     try {
-                        rootSnapshot = RootFileIo.inspectForEditing(requireNotNull(entry).location)
-                        check(rootSnapshot!!.hash == original!!.fingerprint) { "文件已变化，请退出并重新打开" }
+                        val snapshot = RootFileIo.inspectForEditing(requireNotNull(entry).location)
+                        val baseline = requireNotNull(original)
+                        rootSnapshot = snapshot
+                        check(snapshot.hash == baseline.fingerprint) { "文件已变化，请退出并重新打开" }
                         unlockReview = true
                     } catch (e: CancellationException) { throw e }
                     catch (e: Exception) { error = e.message ?: "不能解锁此文件" }

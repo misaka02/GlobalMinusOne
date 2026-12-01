@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.GlobalMinusOneState
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.service.OverlayService
+import com.example.globalminusone.system.startActivitySafely
 import com.example.globalminusone.ui.AppIcons as Icons
 
 @Composable
@@ -115,8 +116,12 @@ private fun toggleMainOverlayService(
     when {
         enabled && !canDrawOverlays -> {
             Toast.makeText(context, "请先授予悬浮窗权限", Toast.LENGTH_SHORT).show()
-            val intent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
-            context.startActivity(intent)
+            val pkgUri = Uri.parse("package:${context.packageName}")
+            startActivitySafely(
+                context = context,
+                intent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, pkgUri),
+                fallbackIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri)
+            )
         }
         enabled -> {
             repository.updateTriggerConfig { it.copy(serviceEnabled = true) }
@@ -291,22 +296,22 @@ private fun OverviewPermissionsHealthCard(
 private fun OverviewQuickFixRow(permissions: OverviewPermissionStatus) {
     if (permissions.canDrawOverlays && permissions.isAccessibilityEnabled && permissions.isBatteryOptIgnored) return
     val context = LocalContext.current
+    val pkgUri = Uri.parse("package:${context.packageName}")
+    val appDetailsIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (!permissions.canDrawOverlays) {
             OverviewQuickFixChip("补齐悬浮窗") {
-                val intent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
-                context.startActivity(intent)
+                startActivitySafely(context, Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, pkgUri), appDetailsIntent)
             }
         }
         if (!permissions.isAccessibilityEnabled) {
             OverviewQuickFixChip("开启无障碍") {
-                context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                startActivitySafely(context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             }
         }
         if (!permissions.isBatteryOptIgnored) {
             OverviewQuickFixChip("关闭电池限制") {
-                val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${context.packageName}"))
-                context.startActivity(intent)
+                startActivitySafely(context, Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, pkgUri), appDetailsIntent)
             }
         }
     }

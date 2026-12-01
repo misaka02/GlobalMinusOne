@@ -38,6 +38,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.globalminusone.system.startActivitySafely
 import com.example.globalminusone.ui.AppIcons as Icons
 
 /** 权限入口展示系统可读状态；设备管理等无可靠检测项不伪报授权。 */
@@ -259,21 +260,14 @@ internal fun PermissionsChecklistContent(
                 icon = IconFloppy,
                 granted = isStorageGranted,
                 onClick = {
-                    try {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                            context.startActivity(
-                                Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${context.packageName}"))
-                            )
-                        } else {
-                            context.startActivity(
-                                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
-                            )
-                        }
-                    } catch (_: Exception) {
-                        context.startActivity(
-                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
-                        )
+                    val pkgUri = Uri.parse("package:${context.packageName}")
+                    val details = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri)
+                    val primary = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, pkgUri)
+                    } else {
+                        details
                     }
+                    startActivitySafely(context, primary, fallbackIntent = details)
                 }
             )
             PermissionCircleItem(

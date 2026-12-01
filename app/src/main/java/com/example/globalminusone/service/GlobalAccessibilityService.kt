@@ -1,8 +1,6 @@
 package com.example.globalminusone.service
 
 import android.accessibilityservice.AccessibilityService
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.Build
@@ -18,6 +16,7 @@ import com.example.globalminusone.data.MinusOneRepository
 import androidx.compose.runtime.Immutable
 import com.example.globalminusone.system.SystemAccessibilityActions
 import com.example.globalminusone.system.SystemController
+import com.example.globalminusone.system.copyTextSafely
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -282,14 +281,10 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
         val fullContent = texts.joinToString(" ")
         val code = extractNotificationVerificationCode(fullContent) ?: return
         if (!verificationGate.accept(listOf(pkg, code).hashCode(), android.os.SystemClock.elapsedRealtime())) return
-        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-        val clip = ClipData.newPlainText("VerificationCode", code)
-        if (Build.VERSION.SDK_INT >= 33) clip.description.extras = android.os.PersistableBundle().apply {
-            putBoolean("android.content.extra.IS_SENSITIVE", true)
-        }
-        clipboard.setPrimaryClip(clip)
         // OTPs must not enter persistent clipboard history or appear in a Toast preview.
-        Toast.makeText(applicationContext, "已自动复制验证码", Toast.LENGTH_SHORT).show()
+        if (copyTextSafely(applicationContext, "VerificationCode", code, sensitive = true)) {
+            Toast.makeText(applicationContext, "已自动复制验证码", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun restoreScenario() {

@@ -150,7 +150,7 @@ class SystemController(private val context: Context) {
             }
         }
         runCatching { ContextCompat.registerReceiver(context, ringerReceiver,
-            IntentFilter(AudioManager.RINGER_MODE_CHANGED_ACTION), ContextCompat.RECEIVER_EXPORTED) }
+            IntentFilter(AudioManager.RINGER_MODE_CHANGED_ACTION), ContextCompat.RECEIVER_NOT_EXPORTED) }
         try {
             cameraManager.registerTorchCallback(torchCallback, mainHandler)
         } catch (e: Exception) {

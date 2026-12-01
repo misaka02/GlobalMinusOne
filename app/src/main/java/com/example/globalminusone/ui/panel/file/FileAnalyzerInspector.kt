@@ -71,12 +71,9 @@ internal fun AnalyzerInspectorSheet(
 ) {
     val context = LocalContext.current
     val palette = opaqueFilePalette(LocalPanelPalette.current)
-    val clipManager = remember(context) {
-        context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-    }
     fun copyText(label: String, text: String) {
-        clipManager?.setPrimaryClip(android.content.ClipData.newPlainText(label, text))
-        onCopyNotice("已复制 $label")
+        val copied = copyTextSafely(context, label, text)
+        onCopyNotice(if (copied) "已复制 $label" else "复制失败，请检查剪贴板权限")
     }
     val fullLocation = properties?.location
         ?: entry.location.path
@@ -373,7 +370,7 @@ internal fun AnalyzerInspectorSheet(
                                         label = { Text("粘贴外部哈希值比对", fontSize = 10.5.sp) },
                                         trailingIcon = {
                                             TextButton(onClick = {
-                                                val clipText = clipManager?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
+                                                val clipText = readPrimaryClipTextSafely(context).trim()
                                                 if (clipText.isNotEmpty()) onHashCompareChange(clipText)
                                             }) { Text("粘贴", fontSize = 10.5.sp) }
                                         }
