@@ -24,9 +24,10 @@
   - 支持单图标弹出的功能/内容卡片：应用抽屉、键盘快启（Spotlight 实时算术、自定义搜索前缀与 `/` 本地动作）、最近运行、亮度条、音量条、媒体播控、剪贴板、便签（支持 SAF 本地 Markdown 文件与日记目录模板追加）、桌面小部件（`AppWidget`）、电池详情、单图卡片、魔方相册（`Photo Cube`）、一言、临时中转站（支持跨应用拖拽与缩略图预览/自动清理）；
   - 以及应用快捷方式、自定义 Intent、网站链接、文件快捷入口、Wi-Fi / 蓝牙 / 手电筒等状态磁贴与实时统计；
   - 面板内浮动文件浏览与文本/音视频/图片预览、内置轻量 WebView 浏览器（支持多标签与无痕 Profile 隔离清理），以及可选本地识屏工具。
+- **独立子面板与工具生态**：支持独立文件管理器与独立内置浏览器子面板；提供实时活跃应用/功耗网速监控舱（支持 μA/mA 电流单位自适应与手动切换）、应用精确使用排行与本地解锁统计、以及带跨应用拖拽与缩略图缓存淘汰回收的临时中转站。
 - **桌面小部件安全托管**：集成防崩溃 `AppWidgetHostView`、子列表/外层滚动方向仲裁与长按透传编辑。
-- **边缘手势与悬浮球**：支持左/右/双侧/顶部/底部边缘滑动（支持下滑顺手内滑接力与上滑回退进度）、二次防误触滑动、悬浮球 7 向手势绑定与快速设置磁贴。
-- **备份与端到端同步**：原生配置快照（`state_json_v5` / ZIP 备份导入导出）、Panels 备份结构兼容导入，以及基于本地口令 PBKDF2 + AES-256-GCM 的可选端到端加密 WebDAV 同步（支持远端冲突提示）。
+- **边缘手势与悬浮球**：支持左/右/双侧/顶部/底部/悬浮球/小黑条等完全独立的参数配置档案（支持下滑顺手内滑接力与上滑回退进度）、二次防误触滑动、悬浮球呼吸/按压微缩/拖拽蓝光/触发波纹/7向手势橡皮筋与 Android 13+ 触感震动反馈，以及快速设置磁贴。
+- **备份与端到端同步**：原生配置快照（`state_json_v5` / ZIP 备份导入导出）、Panels 备份结构兼容导入，以及基于本地口令 PBKDF2 + AES-256-GCM 的可选端到端加密 WebDAV 同步（支持远端冲突提示、全方法同源重定向与 HTTP/HTTPS `MKCOL` 系统代理隧道）。
 
 ---
 
@@ -50,10 +51,10 @@
 
 ### GitHub Actions（构建与静态检查）
 每次向 `main` 分支推送代码或提交 Pull Request 时，GitHub Actions（[`.github/workflows/android-ci.yml`](.github/workflows/android-ci.yml)）会自动在云端执行：
-- JVM 全量单元测试（`:app:testDebugUnitTest`，`1,100+` 项）
+- JVM 全量单元测试（`:app:testDebugUnitTest`，`1,140+` 项）
 - AndroidTest Kotlin 编译检查（`:app:compileDebugAndroidTestKotlin`）
-- Android Lint 静态检查（`:app:lintDebug`）
-- Debug 与 Release APK 构建（`:app:assembleDebug`、`:app:assembleRelease`）与 Workflow Artifacts 归档。
+- Detekt 与 Android Lint 静态检查（`:app:lintDebug`）
+- Debug 与 R8 Release APK 构建（`:app:assembleDebug`、`:app:assembleRelease`）与 Workflow Artifacts 归档。
 
 > GitHub Releases 中的安装包含兼容历史证书重签校验，由本地签发脚本经人工核验后上传；云端 CI 仅做构建与测试验证，不覆盖已签发的 Release 附件。
 
@@ -63,7 +64,7 @@
 - **Gradle**: Wrapper 9.1.0 / AGP 9.0.1 / Kotlin 2.3.20
 
 ```bash
-# 运行 JVM 单元测试（1,100+ 项）
+# 运行 JVM 单元测试（1,140+ 项）
 ./gradlew testDebugUnitTest
 
 # 检查 AndroidTest 源码编译

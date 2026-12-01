@@ -5,7 +5,6 @@ import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
-import android.net.TrafficStats
 import android.os.Build
 import android.os.Process
 import android.os.SystemClock
@@ -14,12 +13,14 @@ import android.widget.Toast
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -27,10 +28,12 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.system.AppAndIntentLauncher
+import com.example.globalminusone.system.HardwareStatus
 import com.example.globalminusone.system.InstalledAppInfo
 import com.example.globalminusone.system.SystemMonitor
 import com.example.globalminusone.ui.AppIcons as Icons
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -231,15 +234,36 @@ internal fun RealRecentApps(isEditMode: Boolean, onRequestClose: () -> Unit) {
 @Composable
 internal fun RealScreenTime(isEditMode: Boolean = LocalIsEditMode.current) {
     val data = rememberUsageData()
-    Column(Modifier.fillMaxSize().padding(4.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-        if (data.loaded && !data.allowed) {
-            UsagePermissionPrompt(isEditMode, label = "授权使用情况")
-        } else {
-            Text(when { !data.loaded -> "读取中…"; data.failed -> "记录暂不可用"
-                else -> "${data.todayMillis / 3600000}小时${data.todayMillis % 3600000 / 60000}分" },
-                color = LocalCardColors.current.textPrimary, fontSize = 13.sp)
+    Box(Modifier.fillMaxSize()) {
+        Column(
+            Modifier.fillMaxSize().padding(4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            if (data.loaded && !data.allowed) {
+                UsagePermissionPrompt(isEditMode, label = "授权使用情况")
+            } else {
+                Text(
+                    when {
+                        !data.loaded -> "读取中…"
+                        data.failed -> "记录暂不可用"
+                        else -> "${data.todayMillis / 3600000}小时${data.todayMillis % 3600000 / 60000}分"
+                    },
+                    color = LocalCardColors.current.textPrimary,
+                    fontSize = 13.sp,
+                    style = TextStyle(fontFeatureSettings = "tnum")
+                )
+            }
+            Text("今日应用前台合计", color = LocalCardColors.current.textSecondary, fontSize = 10.sp)
         }
-        Text("今日应用前台合计", color = LocalCardColors.current.textSecondary, fontSize = 10.sp)
+        if (!isEditMode && data.allowed) {
+            Icon(
+                imageVector = Icons.Rounded.OpenInNew,
+                contentDescription = "点击展开详情浮窗",
+                tint = LocalCardColors.current.textSecondary.copy(alpha = 0.48f),
+                modifier = Modifier.align(Alignment.TopEnd).padding(2.dp).size(11.dp)
+            )
+        }
     }
 }
 
@@ -251,27 +275,39 @@ internal fun RealAppCount() {
     StatCountComponent(count?.toString() ?: "读取中", "可启动应用", Icons.Rounded.Apps)
 }
 
+private val idleTrafficMonitorFlow = MutableStateFlow(HardwareStatus.Empty)
+
 @Composable
 internal fun RealTrafficCount() {
     val context = LocalContext.current
+    val isEditMode = LocalIsEditMode.current
     val expanded by remember(context) { MinusOneRepository.getInstance(context).isPanelExpanded }.collectAsState()
-    val hw by remember(context) { SystemMonitor.observe(context) }.collectAsState()
-    var total by remember { mutableStateOf<Long?>(null) }
-    LaunchedEffect(expanded, hw.rxBytesPerSec, hw.txBytesPerSec) {
-        if (!expanded && total != null) return@LaunchedEffect
-        total = withContext(Dispatchers.IO) {
-            val rx = TrafficStats.getTotalRxBytes()
-            val tx = TrafficStats.getTotalTxBytes()
-            if (rx == TrafficStats.UNSUPPORTED.toLong() || tx == TrafficStats.UNSUPPORTED.toLong()) null else rx + tx
-        }
+    val hwFlow = remember(context, expanded) {
+        if (expanded) SystemMonitor.observe(context) else idleTrafficMonitorFlow
     }
-    val headline = if (hw.rxBytesPerSec > 0L || hw.txBytesPerSec > 0L) {
+    val hw by hwFlow.collectAsState()
+    var lastTotal by remember { mutableStateOf<Long?>(null) }
+    val currentTotal = if (hw.totalRxBytes >= 0L && hw.totalTxBytes >= 0L) hw.totalRxBytes + hw.totalTxBytes else null
+    if (currentTotal != null) lastTotal = currentTotal
+    val total = currentTotal ?: lastTotal
+
+    val headline = if (expanded && (hw.rxBytesPerSec > 0L || hw.txBytesPerSec > 0L)) {
         "↓${formatCompactRate(hw.rxBytesPerSec)} ↑${formatCompactRate(hw.txBytesPerSec)}"
     } else {
         formatTotalTraffic(total)
     }
     val subtitle = if (total != null) "网速 · 累计 ${formatTotalTraffic(total)}" else "实时网速与流量"
-    StatCountComponent(headline, subtitle, Icons.Rounded.SwapHoriz)
+    Box(Modifier.fillMaxSize()) {
+        StatCountComponent(headline, subtitle, Icons.Rounded.SwapHoriz)
+        if (!isEditMode) {
+            Icon(
+                imageVector = Icons.Rounded.OpenInNew,
+                contentDescription = "点击展开详情浮窗",
+                tint = LocalCardColors.current.textSecondary.copy(alpha = 0.48f),
+                modifier = Modifier.align(Alignment.TopEnd).padding(2.dp).size(11.dp)
+            )
+        }
+    }
 }
 
 internal fun formatCompactRate(bytesPerSec: Long): String = when {

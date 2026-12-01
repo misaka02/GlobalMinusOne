@@ -458,7 +458,7 @@ internal fun EyeProtectionColorDialog(
             }
         }
         LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(presetColors) { (name, hex) ->
+            items(presetColors, key = { it.second }) { (name, hex) ->
                 EyeProtectionColorOptionRow(name = name, hex = hex, selected = currentColor == hex) {
                     onSelect(hex)
                 }

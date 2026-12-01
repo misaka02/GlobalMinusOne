@@ -545,11 +545,11 @@ fun AppKeyboardLauncherCard(
                 Text(
                     text = if (query.isEmpty()) {
                         if (podDims.shouldUsePopOutPod && overlayHost != null) {
-                            "点按键打开单手快启"
+                            "点按键快启 · 12*8 /动作"
                         } else if (isT9) {
-                            "点数字键搜应用"
+                            "9键搜应用 · 12*8算术"
                         } else {
-                            "首字母/全拼搜应用"
+                            "搜应用 · 12*8 · /动作 · b 搜B站"
                         }
                     } else {
                         query.uppercase()

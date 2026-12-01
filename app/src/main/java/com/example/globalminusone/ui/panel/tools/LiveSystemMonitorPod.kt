@@ -4,11 +4,11 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.net.TrafficStats
 import android.net.Uri
 import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -29,30 +30,30 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.globalminusone.data.BatteryCurrentUnitMode
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.service.GlobalAccessibilityService
 import com.example.globalminusone.system.AppAndIntentLauncher
 import com.example.globalminusone.system.HardwareStatus
 import com.example.globalminusone.system.SystemMonitor
+import com.example.globalminusone.system.computeBatteryPowerWatts
+import com.example.globalminusone.system.normalizeBatteryCurrentMa
 import com.example.globalminusone.ui.panel.cards.LocalCardColors
 import com.example.globalminusone.ui.panel.cards.formatCompactRate
 import com.example.globalminusone.ui.panel.cards.formatTotalTraffic
 import com.example.globalminusone.ui.panel.gesture.PanelGestureAxis
 import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import java.util.Locale
 
 @Composable
@@ -62,6 +63,9 @@ internal fun LiveSystemMonitorPod(
 ) {
     val context = LocalContext.current
     val colors = LocalCardColors.current
+    val repoState by repository.state.collectAsState()
+    val unitMode = repoState.advancedConfig.batteryCurrentUnitMode
+    LaunchedEffect(unitMode) { SystemMonitor.setBatteryCurrentUnitMode(unitMode) }
     val hw by remember(context) { SystemMonitor.observe(context) }.collectAsState()
     val a11yConnected by GlobalAccessibilityService.connectedState.collectAsState()
     val activeWin by GlobalAccessibilityService.activeWindow.collectAsState()
@@ -69,14 +73,7 @@ internal fun LiveSystemMonitorPod(
     val pkg = if (a11yConnected) activeWin.packageName.ifBlank { fallbackPkg } else ""
     val className = if (a11yConnected) activeWin.className else ""
     val appInfo = remember(pkg) { if (pkg.isNotBlank()) AppAndIntentLauncher.peekAppInfoCached(pkg) else null }
-    var bootTraffic by remember { mutableStateOf<Long?>(null) }
-    LaunchedEffect(hw.rxBytesPerSec, hw.txBytesPerSec) {
-        bootTraffic = withContext(Dispatchers.IO) {
-            val rx = TrafficStats.getTotalRxBytes()
-            val tx = TrafficStats.getTotalTxBytes()
-            if (rx < 0L || tx < 0L) null else rx + tx
-        }
-    }
+    val bootTraffic = if (hw.totalRxBytes >= 0L && hw.totalTxBytes >= 0L) hw.totalRxBytes + hw.totalTxBytes else null
 
     val scroll = rememberScrollState()
     val canScroll = scroll.canScrollForward || scroll.canScrollBackward
@@ -100,7 +97,19 @@ internal fun LiveSystemMonitorPod(
             onOpenDetails = { if (pkg.isNotBlank()) { openAppDetailsSettings(context, pkg); onRequestClose() } },
             onOpenAccessibility = { openAccessibilitySettings(context); onRequestClose() }
         )
-        PowerAndBatterySection(hw, colors.accent, colors.textPrimary, colors.textSecondary)
+        PowerAndBatterySection(
+            hw = hw,
+            unitMode = unitMode,
+            accent = colors.accent,
+            textPrimary = colors.textPrimary,
+            textSecondary = colors.textSecondary,
+            onCycleUnitMode = {
+                val modes = BatteryCurrentUnitMode.entries
+                val next = modes[(modes.indexOf(unitMode) + 1) % modes.size]
+                SystemMonitor.setBatteryCurrentUnitMode(next)
+                repository.updateAdvancedConfig { it.copy(batteryCurrentUnitMode = next) }
+            }
+        )
         NetworkSpeedSection(hw, bootTraffic, colors.textPrimary, colors.textSecondary)
         MemoryAndStorageSection(hw, colors.accent, colors.textPrimary)
     }
@@ -174,12 +183,21 @@ private fun ActiveActivityDetails(
 }
 
 @Composable
-private fun PowerAndBatterySection(hw: HardwareStatus, accent: Color, textPrimary: Color, textSecondary: Color) {
-    MonitorSectionCard(title = "实时功耗与电池", accent = accent, textPrimary = textPrimary) {
-        val currentText = if (hw.batteryCurrentMa == 0) "读取中/不支持"
-        else "${if (hw.batteryCurrentMa > 0) "+" else ""}${hw.batteryCurrentMa} mA"
-        val powerText = if (hw.batteryPowerWatts <= 0f) "-- W"
-        else String.format(Locale.ROOT, "%.2f W", hw.batteryPowerWatts)
+private fun PowerAndBatterySection(
+    hw: HardwareStatus,
+    unitMode: BatteryCurrentUnitMode,
+    accent: Color,
+    textPrimary: Color,
+    textSecondary: Color,
+    onCycleUnitMode: () -> Unit
+) {
+    val (currentText, powerText) = remember(hw, unitMode) { formatDisplayedPowerAndCurrent(hw, unitMode) }
+    MonitorSectionCard(
+        title = "实时功耗与电池",
+        accent = accent,
+        textPrimary = textPrimary,
+        headerAction = { BatteryUnitModeChip(unitMode, accent, onCycleUnitMode) }
+    ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             MetricTile("功率", powerText, textPrimary, textSecondary)
             MetricTile("电流", currentText, textPrimary, textSecondary)
@@ -192,6 +210,43 @@ private fun PowerAndBatterySection(hw: HardwareStatus, accent: Color, textPrimar
             MetricTile("状态", if (hw.isCharging) "外接供电" else "电池放电", textPrimary, textSecondary)
         }
     }
+}
+
+@Composable
+private fun BatteryUnitModeChip(unitMode: BatteryCurrentUnitMode, accent: Color, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier.heightIn(min = 40.dp).clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = "单位:${unitMode.label}",
+            color = accent,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .background(accent.copy(alpha = 0.14f))
+                .padding(horizontal = 6.dp, vertical = 2.dp)
+        )
+    }
+}
+
+private fun formatDisplayedPowerAndCurrent(hw: HardwareStatus, unitMode: BatteryCurrentUnitMode): Pair<String, String> {
+    val currentMa = if (hw.rawBatteryCurrent != 0) {
+        normalizeBatteryCurrentMa(
+            rawCurrent = hw.rawBatteryCurrent,
+            isCharging = hw.isCharging,
+            voltageMv = hw.batteryVoltageMv,
+            mode = unitMode,
+            observedPeakAbsRaw = SystemMonitor.observedPeakRawCurrent()
+        )
+    } else hw.batteryCurrentMa
+    val powerWatts = if (hw.rawBatteryCurrent != 0) {
+        computeBatteryPowerWatts(currentMa, hw.batteryVoltageMv)
+    } else hw.batteryPowerWatts
+    val currentText = if (currentMa == 0) "读取中/不支持" else "${if (currentMa > 0) "+" else ""}$currentMa mA"
+    val powerText = if (powerWatts <= 0f) "-- W" else String.format(Locale.ROOT, "%.2f W", powerWatts)
+    return currentText to powerText
 }
 
 @Composable
@@ -229,6 +284,7 @@ private fun MonitorSectionCard(
     title: String,
     accent: Color,
     textPrimary: Color,
+    headerAction: (@Composable () -> Unit)? = null,
     content: @Composable () -> Unit
 ) {
     Surface(
@@ -237,7 +293,14 @@ private fun MonitorSectionCard(
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(title, color = accent, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(title, color = accent, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                headerAction?.invoke()
+            }
             content()
         }
     }
@@ -246,7 +309,14 @@ private fun MonitorSectionCard(
 @Composable
 private fun MetricTile(label: String, value: String, textPrimary: Color, textSecondary: Color) {
     Column(horizontalAlignment = Alignment.Start) {
-        Text(value, color = textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        Text(
+            text = value,
+            color = textPrimary,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            style = TextStyle(fontFeatureSettings = "tnum")
+        )
         Text(label, color = textSecondary, fontSize = 10.sp, maxLines = 1)
     }
 }
@@ -254,7 +324,7 @@ private fun MetricTile(label: String, value: String, textPrimary: Color, textSec
 @Composable
 private fun MetricProgressRow(label: String, fraction: Float, accent: Color, textPrimary: Color) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Text(label, color = textPrimary, fontSize = 11.sp)
+        Text(label, color = textPrimary, fontSize = 11.sp, style = TextStyle(fontFeatureSettings = "tnum"))
         Box(Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(4.dp)).background(textPrimary.copy(alpha = 0.08f))) {
             LinearProgressIndicator(
                 progress = { fraction.coerceIn(0f, 1f) },

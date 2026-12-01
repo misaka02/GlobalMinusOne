@@ -139,6 +139,27 @@ internal object WebDavEncryptedArchiveCodec {
         )
     }
 
+    fun verifySameOriginRedirect(
+        origin: URL,
+        next: URL,
+        resolver: (String) -> Array<InetAddress> = { InetAddress.getAllByName(it) }
+    ): Result<URL> {
+        val portA = origin.port.takeIf { it > 0 } ?: origin.defaultPort
+        val portB = next.port.takeIf { it > 0 } ?: next.defaultPort
+        val hostA = origin.host.orEmpty().trim().trimStart('[').trimEnd(']')
+        val hostB = next.host.orEmpty().trim().trimStart('[').trimEnd(']')
+        if (!origin.protocol.equals(next.protocol, ignoreCase = true) ||
+            !hostA.equals(hostB, ignoreCase = true) ||
+            portA != portB
+        ) {
+            return Result.failure(IllegalStateException("已拦截 WebDAV 跨源重定向（不允许向第三方发送凭据）"))
+        }
+        if (!next.userInfo.isNullOrBlank()) {
+            return Result.failure(IllegalStateException("已拦截含凭据的 WebDAV 重定向地址"))
+        }
+        return EndpointUrlPolicy.verifyForConnect(next, PUBLIC_WEBDAV_HTTPS_MSG, resolver)
+    }
+
     private fun deriveAesKey(passphrase: String, salt: ByteArray, iterations: Int): SecretKeySpec {
         val chars = passphrase.toCharArray()
         val spec = PBEKeySpec(chars, salt, iterations, AES_KEY_BITS)

@@ -97,7 +97,7 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
                 android.content.IntentFilter().apply {
                     addAction(Intent.ACTION_SCREEN_OFF)
                     addAction(Intent.ACTION_USER_PRESENT)
-                }, androidx.core.content.ContextCompat.RECEIVER_EXPORTED)
+                }, androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
             screenReceiverRegistered = true
         }
         Log.d(TAG, "GlobalAccessibilityService connected")

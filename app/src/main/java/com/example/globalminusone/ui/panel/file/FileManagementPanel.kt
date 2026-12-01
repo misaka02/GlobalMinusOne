@@ -7,6 +7,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -422,15 +423,10 @@ internal fun FileManagementPanel(
                     onInputChange = { input = it },
                     current = current,
                     busy = busy,
-                    palette = palette,
-                    manager = manager,
-                    repository = repository,
-                    onFinishInput = ::finishInput,
-                    onClearForm = { form = null },
+                    palette = palette, manager = manager, repository = repository,
+                    onFinishInput = ::finishInput, onClearForm = { form = null },
                     onClearProperties = { properties = null; checksums = null },
-                    onSetChecksums = { checksums = it },
-                    onSetNotice = { notice = it },
-                    onRunTask = ::runTask
+                    onSetChecksums = { checksums = it }, onSetNotice = { notice = it }, onRunTask = ::runTask
                 )
             } else if (tab == "最近收藏") {
                 LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(8.dp)) {
@@ -454,7 +450,10 @@ internal fun FileManagementPanel(
                 }
             } else if (current == null) {
                 LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(8.dp)) {
-                    items(volumes) { volume -> Text("${volume.title}${if (volume.removable) "（SD/USB可移除存储）" else ""}\n${storageCapacityText(volume)}", Modifier.padding(6.dp), fontSize = 12.sp) }
+                    itemsIndexed(volumes, key = { idx, v -> "$idx:${v.title}:${v.removable}" }) { _, v ->
+                        val suffix = if (v.removable) "（SD/USB可移除存储）" else ""
+                        Text("${v.title}$suffix\n${storageCapacityText(v)}", Modifier.padding(6.dp), fontSize = 12.sp)
+                    }
                     item {
                         FileToolButton(onClick = {
                             if (browser.hasAllFilesAccess()) stack = listOf(browser.sharedLocation())

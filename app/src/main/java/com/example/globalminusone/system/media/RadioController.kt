@@ -60,31 +60,48 @@ class RadioController(context: Context) {
     private val observationScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var bluetoothRefreshJob: Job? = null
     private var bluetoothRefreshPending = false
-    private val receiver = object : BroadcastReceiver() {
+    private val wifiReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) { refreshWifi() }
+    }
+    private val btReceiver = object : BroadcastReceiver() {
+        // Bluetooth APEX (UID 1002) runs out-of-process from system_server; ignore extras and re-query adapter state.
         override fun onReceive(context: Context?, intent: Intent?) {
-            // Never trust broadcast extras as hardware state.
-            refreshWifi()
             if (intent?.action == BluetoothAdapter.ACTION_STATE_CHANGED) refreshBluetoothPublic()
         }
     }
     private fun supported(kind: RadioKind) = app.packageManager.hasSystemFeature(
         if (kind == RadioKind.WIFI) PackageManager.FEATURE_WIFI else PackageManager.FEATURE_BLUETOOTH)
     fun startObserving() {
-        if (observers++ == 0) runCatching { ContextCompat.registerReceiver(app, receiver,
-            IntentFilter(WifiManager.WIFI_STATE_CHANGED_ACTION).apply { addAction(BluetoothAdapter.ACTION_STATE_CHANGED) },
-            ContextCompat.RECEIVER_EXPORTED) }
+        if (observers++ == 0) {
+            runCatching {
+                ContextCompat.registerReceiver(
+                    app, wifiReceiver, IntentFilter(WifiManager.WIFI_STATE_CHANGED_ACTION),
+                    ContextCompat.RECEIVER_NOT_EXPORTED
+                )
+            }
+            runCatching {
+                ContextCompat.registerReceiver(
+                    app, btReceiver, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED),
+                    ContextCompat.RECEIVER_EXPORTED
+                )
+            }
+        }
         refreshWifi(); refreshBluetoothPublic()
     }
     fun stopObserving() {
         if (observers > 0 && --observers == 0) {
             cancelBluetoothObservationRefresh()
-            runCatching { app.unregisterReceiver(receiver) }
+            runCatching { app.unregisterReceiver(wifiReceiver) }
+            runCatching { app.unregisterReceiver(btReceiver) }
         }
     }
     fun release() {
         cancelBluetoothObservationRefresh()
         observationScope.cancel()
-        if (observers > 0) runCatching { app.unregisterReceiver(receiver) }
+        if (observers > 0) {
+            runCatching { app.unregisterReceiver(wifiReceiver) }
+            runCatching { app.unregisterReceiver(btReceiver) }
+        }
         observers = 0; shizuku.close()
     }
     private fun refreshWifi(): RadioState {

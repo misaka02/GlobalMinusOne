@@ -25,8 +25,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -272,23 +275,55 @@ private fun StashHeaderActions(
 
 @Composable
 private fun StashChip(label: String, bg: Color, fg: Color, onClick: () -> Unit) {
-    Text(
-        text = label,
-        color = fg,
-        fontSize = 10.sp,
-        fontWeight = FontWeight.Medium,
+    Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(bg)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 7.dp, vertical = 3.dp)
-    )
+            .heightIn(min = 40.dp)
+            .widthIn(min = 40.dp)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = fg,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .background(bg)
+                .padding(horizontal = 7.dp, vertical = 3.dp)
+        )
+    }
 }
 
 private val stashThumbCache = android.util.LruCache<String, Bitmap>(24)
 
+private val stashDropListenerRegistered: Boolean by lazy {
+    com.example.globalminusone.data.storage.TransferStashStore.registerDropListener { ids ->
+        evictTransferStashThumbnails(ids)
+    }
+    true
+}
+
+internal fun trimTransferStashThumbCache(clearAll: Boolean) {
+    if (clearAll) {
+        stashThumbCache.evictAll()
+    } else {
+        stashThumbCache.trimToSize(stashThumbCache.size() / 2)
+    }
+}
+
+internal fun evictTransferStashThumbnails(droppedIds: Set<String>) {
+    if (droppedIds.isEmpty()) return
+    val keys = stashThumbCache.snapshot().keys
+    keys.forEach { key ->
+        val id = key.substringBefore(':')
+        if (id in droppedIds) stashThumbCache.remove(key)
+    }
+}
+
 @Composable
 private fun rememberStashThumbnail(entry: TransferStashItem): Bitmap? {
+    stashDropListenerRegistered
     val context = LocalContext.current
     val isImage = entry.kind == TransferStashKind.URI && (
         entry.mimeType.startsWith("image/", ignoreCase = true) ||
@@ -382,17 +417,40 @@ private fun TransferStashRow(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
-        Text(
-            text = if (entry.pinned) "已钉" else "钉住",
-            color = if (entry.pinned) accent else textSecondary,
-            fontSize = 10.sp,
-            modifier = Modifier.clickable(onClick = onPin).padding(horizontal = 3.dp, vertical = 2.dp)
-        )
-        Icon(
-            imageVector = Icons.Rounded.Close,
-            contentDescription = "移除",
-            tint = textSecondary,
-            modifier = Modifier.size(15.dp).clickable(onClick = onDelete)
-        )
+        TransferStashRowActions(entry.pinned, accent, textSecondary, onPin, onDelete)
+    }
+}
+
+@Composable
+private fun TransferStashRowActions(
+    pinned: Boolean,
+    accent: Color,
+    textSecondary: Color,
+    onPin: () -> Unit,
+    onDelete: () -> Unit
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            modifier = Modifier.sizeIn(minWidth = 36.dp, minHeight = 40.dp).clickable(onClick = onPin),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = if (pinned) "已钉" else "钉住",
+                color = if (pinned) accent else textSecondary,
+                fontSize = 10.sp,
+                modifier = Modifier.padding(horizontal = 3.dp, vertical = 2.dp)
+            )
+        }
+        Box(
+            modifier = Modifier.sizeIn(minWidth = 36.dp, minHeight = 40.dp).clickable(onClick = onDelete),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = "移除",
+                tint = textSecondary,
+                modifier = Modifier.size(15.dp)
+            )
+        }
     }
 }

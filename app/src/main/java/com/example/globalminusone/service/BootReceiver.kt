@@ -14,15 +14,12 @@ import com.example.globalminusone.data.MinusOneRepository
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         val action = intent?.action ?: return
-        if (action == Intent.ACTION_BOOT_COMPLETED ||
-            action == "android.intent.action.QUICKBOOT_POWERON" ||
-            action == Intent.ACTION_MY_PACKAGE_REPLACED
-        ) {
+        if (action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_MY_PACKAGE_REPLACED) {
             val repo = MinusOneRepository.getInstance(context)
             val triggerCfg = repo.state.value.triggerConfig
             if (triggerCfg.serviceEnabled && triggerCfg.autoStartOnBoot && Settings.canDrawOverlays(context)) {
                 Log.d("BootReceiver", "Auto-starting OverlayService on $action")
-                OverlayService.start(context)
+                OverlayService.start(context, silentOnReject = true)
             }
         }
     }

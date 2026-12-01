@@ -310,19 +310,26 @@ internal fun openValidatedHttpConnection(
             instanceFollowRedirects = false
             setRequestProperty("User-Agent", "GlobalMinusOne/2.10 ScreenAssistant")
         }
-        val code = conn.responseCode
-        if (code !in setOf(301, 302, 303, 307, 308)) return conn
-        val location = conn.getHeaderField("Location")?.trim().orEmpty()
-        conn.disconnect()
-        require(hop < maxHops) { "下载重定向次数超过上限" }
-        require(location.isNotEmpty()) { "下载重定向缺少目标地址（HTTP $code）" }
-        val next = java.net.URL(current, location)
-        com.example.globalminusone.data.policy.EndpointUrlPolicy.verifyRedirectTarget(
-            originUrl = startUrl,
-            targetUrl = next,
-            publicHttpsMessage = "远程下载地址必须使用 HTTPS（仅局域网或本机服务允许明文 HTTP）"
-        ).getOrThrow()
-        current = next
+        var disconnectOnExit = true
+        try {
+            val code = conn.responseCode
+            if (code !in setOf(301, 302, 303, 307, 308)) {
+                disconnectOnExit = false
+                return conn
+            }
+            val location = conn.getHeaderField("Location")?.trim().orEmpty()
+            require(hop < maxHops) { "下载重定向次数超过上限" }
+            require(location.isNotEmpty()) { "下载重定向缺少目标地址（HTTP $code）" }
+            val next = java.net.URL(current, location)
+            com.example.globalminusone.data.policy.EndpointUrlPolicy.verifyRedirectTarget(
+                originUrl = startUrl,
+                targetUrl = next,
+                publicHttpsMessage = "远程下载地址必须使用 HTTPS（仅局域网或本机服务允许明文 HTTP）"
+            ).getOrThrow()
+            current = next
+        } finally {
+            if (disconnectOnExit) runCatching { conn.disconnect() }
+        }
     }
     error("下载连接失败")
 }

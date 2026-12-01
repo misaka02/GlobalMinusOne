@@ -151,7 +151,7 @@ internal fun ConfigSettingsScreen(
                 horizontalArrangement = Arrangement.spacedBy(20.dp),
                 contentPadding = PaddingValues(horizontal = 24.dp)
             ) {
-                items(profiles) { profile ->
+                items(profiles, key = { it.id }) { profile ->
                     ConfigMockupCard(
                         profile = profile,
                         isActive = profile.id == activeProfileId,

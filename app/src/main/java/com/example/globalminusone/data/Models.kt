@@ -397,6 +397,10 @@ data class ScreenAssistantConfig(
     val fabYFraction: Float = 0.62f
 )
 
+/** 电池电流单位模式（自动识别 OEM μA/mA 或手动指定） */
+@Serializable
+enum class BatteryCurrentUnitMode(val label: String) { AUTO("自动"), MICRO_AMP("μA"), MILLI_AMP("mA") }
+
 /** 高级设置与扩展功能配置模型 */
 @Immutable
 @Serializable
@@ -423,7 +427,8 @@ data class AdvancedConfig(
     val panelOpenPageMode: PanelOpenPageMode = PanelOpenPageMode.LAST_VISITED,
     val lockedOpenPageId: String = "",
     val widgetSafeMode: Boolean = false,
-    val customSpotlightPrefixes: List<CustomSpotlightPrefix> = emptyList()
+    val customSpotlightPrefixes: List<CustomSpotlightPrefix> = emptyList(),
+    val batteryCurrentUnitMode: BatteryCurrentUnitMode = BatteryCurrentUnitMode.AUTO
 )
 
 /** 页面布局类型（0: 线性布局，1: 自由布局，2: 网格布局） */

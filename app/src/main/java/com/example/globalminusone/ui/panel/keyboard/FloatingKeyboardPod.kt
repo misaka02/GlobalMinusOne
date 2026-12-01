@@ -266,7 +266,7 @@ private fun PodKeyboardHeaderRow(
         }
         Text(
             text = if (overlay.query.isEmpty()) {
-                "单手快启 · ${overlay.candidates.size}个"
+                "单手快启 · ${overlay.candidates.size}个 · 12*8 /动作"
             } else {
                 "${overlay.query.uppercase()} (${overlay.candidates.size})"
             },

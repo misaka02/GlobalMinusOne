@@ -10,6 +10,7 @@ import android.os.Environment
 import android.os.StatFs
 import android.os.SystemClock
 import androidx.compose.runtime.Immutable
+import com.example.globalminusone.data.BatteryCurrentUnitMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -38,20 +39,43 @@ data class HardwareStatus(
     val batteryCurrentMa: Int = 0,
     val batteryPowerWatts: Float = 0f,
     val rxBytesPerSec: Long = 0L,
-    val txBytesPerSec: Long = 0L
+    val txBytesPerSec: Long = 0L,
+    val totalRxBytes: Long = -1L,
+    val totalTxBytes: Long = -1L,
+    val rawBatteryCurrent: Int = 0
 ) {
     companion object {
         val Empty = HardwareStatus(0f, 0f, 0, 0f, 0f, 0, 0, false, 0f, 0)
     }
 }
 
-/** Normalizes Android `BATTERY_PROPERTY_CURRENT_NOW` (which some OEMs report in μA vs mA, with inverted signs). */
-internal fun normalizeBatteryCurrentMa(rawCurrent: Int, isCharging: Boolean): Int {
+/** Normalizes Android `BATTERY_PROPERTY_CURRENT_NOW` (adaptive μA vs mA or explicit manual unit). */
+internal fun normalizeBatteryCurrentMa(
+    rawCurrent: Int,
+    isCharging: Boolean,
+    voltageMv: Int = 4_000,
+    mode: BatteryCurrentUnitMode = BatteryCurrentUnitMode.AUTO,
+    observedPeakAbsRaw: Long = abs(rawCurrent.toLong())
+): Int {
     if (rawCurrent == 0 || rawCurrent == Int.MIN_VALUE) return 0
     val absRaw = abs(rawCurrent.toLong())
-    val absMa = if (absRaw >= 10_000L) (absRaw / 1_000L).toInt() else absRaw.toInt()
+    val useMicroAmp = when (mode) {
+        BatteryCurrentUnitMode.MICRO_AMP -> true
+        BatteryCurrentUnitMode.MILLI_AMP -> false
+        BatteryCurrentUnitMode.AUTO -> shouldTreatRawCurrentAsMicroAmp(absRaw, voltageMv, observedPeakAbsRaw)
+    }
+    val absMa = if (useMicroAmp) (absRaw / 1_000L).toInt() else absRaw.toInt()
     if (absMa == 0) return 0
     return if (isCharging) absMa else -absMa
+}
+
+private fun shouldTreatRawCurrentAsMicroAmp(absRaw: Long, voltageMv: Int, observedPeakAbsRaw: Long): Boolean {
+    if (maxOf(absRaw, observedPeakAbsRaw) >= 25_000L) return true
+    if (voltageMv > 0) {
+        val impliedWattsIfMa = (absRaw.toDouble() * voltageMv.toDouble()) / 1_000_000.0
+        if (impliedWattsIfMa > 240.0) return true
+    }
+    return false
 }
 
 internal fun computeBatteryPowerWatts(currentMa: Int, voltageMv: Int): Float {
@@ -76,6 +100,14 @@ object SystemMonitor {
     @Volatile private var prevTrafficAtMs = -1L
     @Volatile private var prevRxBytes = -1L
     @Volatile private var prevTxBytes = -1L
+    @Volatile private var batteryUnitMode: BatteryCurrentUnitMode = BatteryCurrentUnitMode.AUTO
+    @Volatile private var observedPeakAbsRawCurrent: Long = 0L
+
+    fun setBatteryCurrentUnitMode(mode: BatteryCurrentUnitMode) {
+        batteryUnitMode = mode
+    }
+
+    internal fun observedPeakRawCurrent(): Long = observedPeakAbsRawCurrent
 
     /** One IO sampler for all visible cards; no system reads while there are no collectors. */
     fun observe(context: Context): StateFlow<HardwareStatus> {
@@ -102,9 +134,19 @@ object SystemMonitor {
         val bat = readBatterySticky(context)
         val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
         val rawCurrent = runCatching { bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) ?: 0 }.getOrDefault(0)
-        val currentMa = normalizeBatteryCurrentMa(rawCurrent, bat.charging)
+        if (rawCurrent != 0 && rawCurrent != Int.MIN_VALUE) {
+            val absRaw = abs(rawCurrent.toLong())
+            if (absRaw > observedPeakAbsRawCurrent) observedPeakAbsRawCurrent = absRaw
+        }
+        val currentMa = normalizeBatteryCurrentMa(
+            rawCurrent = rawCurrent,
+            isCharging = bat.charging,
+            voltageMv = bat.voltageMv,
+            mode = batteryUnitMode,
+            observedPeakAbsRaw = observedPeakAbsRawCurrent
+        )
         val powerWatts = computeBatteryPowerWatts(currentMa, bat.voltageMv)
-        val (rxRate, txRate) = sampleNetworkRates()
+        val net = sampleNetworkRates()
 
         return HardwareStatus(
             ramUsedGb = ramUsedGb,
@@ -119,8 +161,11 @@ object SystemMonitor {
             batteryVoltageMv = bat.voltageMv,
             batteryCurrentMa = currentMa,
             batteryPowerWatts = powerWatts,
-            rxBytesPerSec = rxRate,
-            txBytesPerSec = txRate
+            rxBytesPerSec = net.rxRate,
+            txBytesPerSec = net.txRate,
+            totalRxBytes = net.totalRx,
+            totalTxBytes = net.totalTx,
+            rawBatteryCurrent = rawCurrent
         )
     }
 
@@ -182,14 +227,16 @@ object SystemMonitor {
         return BatterySticky(levelPct, charging, tempC, voltageMv)
     }
 
+    private data class NetworkSample(val rxRate: Long, val txRate: Long, val totalRx: Long, val totalTx: Long)
+
     @Synchronized
-    private fun sampleNetworkRates(): Pair<Long, Long> {
+    private fun sampleNetworkRates(): NetworkSample {
         val nowMs = SystemClock.elapsedRealtime()
         val rx = TrafficStats.getTotalRxBytes()
         val tx = TrafficStats.getTotalTxBytes()
-        if (rx < 0L || tx < 0L) return 0L to 0L
+        if (rx < 0L || tx < 0L) return NetworkSample(0L, 0L, -1L, -1L)
         val elapsed = nowMs - prevTrafficAtMs
-        val rates = if (prevTrafficAtMs >= 0L && elapsed in 200L..60_000L && rx >= prevRxBytes && tx >= prevTxBytes) {
+        val (rxRate, txRate) = if (prevTrafficAtMs >= 0L && elapsed in 200L..60_000L && rx >= prevRxBytes && tx >= prevTxBytes) {
             computeSpeedBytesPerSec(rx - prevRxBytes, elapsed) to computeSpeedBytesPerSec(tx - prevTxBytes, elapsed)
         } else {
             0L to 0L
@@ -197,6 +244,6 @@ object SystemMonitor {
         prevTrafficAtMs = nowMs
         prevRxBytes = rx
         prevTxBytes = tx
-        return rates
+        return NetworkSample(rxRate, txRate, rx, tx)
     }
 }

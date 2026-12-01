@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
 
 internal object TransferStashStore {
     private const val PREF_NAME = "gmo_transfer_stash_v1"
@@ -23,6 +24,17 @@ internal object TransferStashStore {
     val items: StateFlow<List<TransferStashItem>> = _items.asStateFlow()
     val burnAfterRead: StateFlow<Boolean> = _burnAfterRead.asStateFlow()
     val autoExpireDays: StateFlow<Int> = _autoExpireDays.asStateFlow()
+
+    private val dropListeners = CopyOnWriteArrayList<(Set<String>) -> Unit>()
+
+    fun registerDropListener(listener: (Set<String>) -> Unit) {
+        dropListeners.addIfAbsent(listener)
+    }
+
+    internal fun notifyDropListeners(droppedIds: Set<String>) {
+        if (droppedIds.isEmpty()) return
+        dropListeners.forEach { listener -> runCatching { listener(droppedIds) } }
+    }
 
     @Synchronized
     fun ensureLoaded(context: Context) {
@@ -113,6 +125,9 @@ internal object TransferStashStore {
     }
 
     private fun cleanupDroppedArtifacts(appContext: Context, dropped: List<TransferStashItem>) {
+        if (dropped.isNotEmpty()) {
+            notifyDropListeners(dropped.mapTo(HashSet(dropped.size)) { it.id })
+        }
         val ownAuthority = "${appContext.packageName}.files"
         val rootDir = File(appContext.filesDir, "transfer_stash").canonicalFile
         dropped.forEach { entry ->

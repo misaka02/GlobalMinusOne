@@ -1046,7 +1046,7 @@ internal fun FileBrowserPane(
                                     "音视频" to "*.mp4,*.mkv,*.mp3,*.flac,*.wav",
                                     "文本/代码" to "*.txt,*.md,*.json,*.xml,*.log"
                                 )
-                                items(presets) { (label, expr) ->
+                                items(presets, key = { it.first }) { (label, expr) ->
                                     val activeChip = quickFilter.trim() == expr
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),

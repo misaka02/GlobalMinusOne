@@ -18,6 +18,7 @@ import com.example.globalminusone.system.PanelVisibilityRequests
 import com.example.globalminusone.system.PanelVisibilityRequestsOwner
 import com.example.globalminusone.system.trimCardImageCache
 import com.example.globalminusone.ui.panel.cards.UserIconCache
+import com.example.globalminusone.ui.panel.tools.trimTransferStashThumbCache
 import androidx.compose.foundation.ComposeFoundationFlags
 import androidx.compose.foundation.ExperimentalFoundationApi
 
@@ -132,5 +133,6 @@ class GlobalMinusOneApplication : Application(), PanelVisibilityRequestsOwner, S
         trimCardImageCache(clearAll = severe)
         UserIconCache.trimMemory(clearAll = severe)
         AppAndIntentLauncher.trimMemoryCaches(severe = severe)
+        trimTransferStashThumbCache(clearAll = severe)
     }
 }

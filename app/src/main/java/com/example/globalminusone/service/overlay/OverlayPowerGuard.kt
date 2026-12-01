@@ -59,7 +59,7 @@ internal class OverlayPowerGuard(
             addAction(Intent.ACTION_SCREEN_ON)
         }
         receiverRegistered = runCatching {
-            ContextCompat.registerReceiver(context, screenReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
+            ContextCompat.registerReceiver(context, screenReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
             true
         }.getOrDefault(false)
     }

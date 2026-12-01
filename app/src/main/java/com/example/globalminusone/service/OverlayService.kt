@@ -104,6 +104,7 @@ import com.example.globalminusone.service.capture.ScreenAssistantFrameSnapshot
 import com.example.globalminusone.service.capture.ScreenAssistantOverlay
 import com.example.globalminusone.service.overlay.SuspensionBallHost
 import com.example.globalminusone.service.overlay.SuspensionBallView
+import com.example.globalminusone.service.overlay.computeBallWindowGeometry
 import com.example.globalminusone.service.overlay.calculateEdgeTriggerWindowLayout
 import com.example.globalminusone.service.embedded.embeddedHostFocusFlags
 import com.example.globalminusone.service.overlay.ensureOverlayWindowRegistered
@@ -270,7 +271,7 @@ class OverlayService : Service() {
                 addDataScheme("package")
             }
             packageReceiverRegistered = runCatching {
-                ContextCompat.registerReceiver(this, packageChangeReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
+                ContextCompat.registerReceiver(this, packageChangeReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
                 true
             }.getOrDefault(false)
         }
@@ -1438,23 +1439,21 @@ class OverlayService : Service() {
         val sbConfig = repository.state.value.suspensionBallConfig
         if (!sbConfig.mouseMode) accessibilityMouse?.exit()
         val (screenWidth, screenHeight) = getScreenSize()
-        val density = resources.displayMetrics.density
-        val sizePx = (sbConfig.radiusDp * 2 * density).roundToInt()
-
-        val posX = ((screenWidth - sizePx) * sbConfig.posXPercent).roundToInt().coerceIn(0, (screenWidth - sizePx).coerceAtLeast(0))
-        val posY = ((screenHeight - sizePx) * sbConfig.posYPercent).roundToInt().coerceIn(0, (screenHeight - sizePx).coerceAtLeast(0))
+        val geom = computeBallWindowGeometry(
+            screenWidth, screenHeight, sbConfig.radiusDp, resources.displayMetrics.density, sbConfig.posXPercent, sbConfig.posYPercent
+        )
 
         val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
 
         val params = WindowManager.LayoutParams(
-            sizePx, sizePx,
+            geom.windowSizePx, geom.windowSizePx,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             flags, PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.START or Gravity.TOP
-            x = posX
-            y = posY
+            x = geom.windowX
+            y = geom.windowY
         }
 
         accessibilityMouse?.preserveClickFlags(params)
@@ -1633,7 +1632,7 @@ class OverlayService : Service() {
         const val ACTION_SCREEN_ASSISTANT = "com.example.globalminusone.action.SCREEN_ASSISTANT"
         const val ACTION_BREENO_TOUCH = "com.example.globalminusone.action.BREENO_TOUCH"
 
-        fun start(context: Context, action: String = ACTION_START): Boolean {
+        fun start(context: Context, action: String = ACTION_START, silentOnReject: Boolean = false): Boolean {
             if (action == ACTION_STOP) {
                 stop(context)
                 return true
@@ -1650,11 +1649,11 @@ class OverlayService : Service() {
                 ContextCompat.startForegroundService(context, intent)
                 true
             } catch (failure: SecurityException) {
-                reportStartRejected(context, failure)
+                reportStartRejected(context, failure, silentOnReject)
                 false
             } catch (failure: IllegalStateException) {
                 // Includes ForegroundServiceStartNotAllowedException on API31+.
-                reportStartRejected(context, failure)
+                reportStartRejected(context, failure, silentOnReject)
                 false
             }
         }
@@ -1672,12 +1671,14 @@ class OverlayService : Service() {
             }
         }
 
-        private fun reportStartRejected(context: Context, failure: RuntimeException) {
+        private fun reportStartRejected(context: Context, failure: RuntimeException, silentOnReject: Boolean = false) {
             Log.e(TAG, "System rejected overlay foreground start", failure)
             val appContext = context.applicationContext
             MinusOneRepository.getInstance(appContext).setOverlayServiceRunning(false)
-            ContextCompat.getMainExecutor(appContext).execute {
-                Toast.makeText(appContext, "系统未允许启动悬浮服务，请回到应用后重试", Toast.LENGTH_LONG).show()
+            if (!silentOnReject) {
+                ContextCompat.getMainExecutor(appContext).execute {
+                    Toast.makeText(appContext, "系统未允许启动悬浮服务，请回到应用后重试", Toast.LENGTH_LONG).show()
+                }
             }
         }
 

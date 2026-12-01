@@ -18,10 +18,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -59,6 +61,7 @@ private fun registerAudioStateListeners(
     audioManager: AudioManager,
     onSync: () -> Unit
 ): () -> Unit {
+    val appCtx = context.applicationContext
     val handler = Handler(Looper.getMainLooper())
     val devCb = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) = onSync()
@@ -70,15 +73,18 @@ private fun registerAudioStateListeners(
     val volReceiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context?, intent: Intent?) = onSync()
     }
-    audioManager.registerAudioDeviceCallback(devCb, handler)
-    audioManager.registerAudioPlaybackCallback(playCb, handler)
-    ContextCompat.registerReceiver(
-        context, volReceiver, IntentFilter("android.media.VOLUME_CHANGED_ACTION"), ContextCompat.RECEIVER_NOT_EXPORTED
-    )
+    val devOk = runCatching { audioManager.registerAudioDeviceCallback(devCb, handler); true }.getOrDefault(false)
+    val playOk = runCatching { audioManager.registerAudioPlaybackCallback(playCb, handler); true }.getOrDefault(false)
+    val volOk = runCatching {
+        ContextCompat.registerReceiver(
+            appCtx, volReceiver, IntentFilter("android.media.VOLUME_CHANGED_ACTION"), ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        true
+    }.getOrDefault(false)
     return {
-        runCatching { audioManager.unregisterAudioDeviceCallback(devCb) }
-        runCatching { audioManager.unregisterAudioPlaybackCallback(playCb) }
-        runCatching { context.unregisterReceiver(volReceiver) }
+        if (devOk) runCatching { audioManager.unregisterAudioDeviceCallback(devCb) }
+        if (playOk) runCatching { audioManager.unregisterAudioPlaybackCallback(playCb) }
+        if (volOk) runCatching { appCtx.unregisterReceiver(volReceiver) }
     }
 }
 
@@ -256,6 +262,7 @@ private fun MediaTransportTile(
 ) {
     Row(
         modifier = modifier
+            .heightIn(min = 40.dp)
             .clip(RoundedCornerShape(9.dp))
             .background(bg)
             .border(0.6.dp, fg.copy(alpha = 0.14f), RoundedCornerShape(9.dp))
@@ -270,17 +277,21 @@ private fun MediaTransportTile(
 
 @Composable
 private fun MediaActionChip(label: String, bg: Color, fg: Color, onClick: () -> Unit) {
-    Text(
-        text = label,
-        color = fg,
-        fontSize = 10.sp,
-        fontWeight = FontWeight.SemiBold,
-        modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(bg)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 3.dp)
-    )
+    Box(
+        modifier = Modifier.heightIn(min = 40.dp).clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = fg,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .background(bg)
+                .padding(horizontal = 6.dp, vertical = 3.dp)
+        )
+    }
 }
 
 private fun sendMediaKey(audioManager: AudioManager?, keyCode: Int) {

@@ -224,7 +224,7 @@ internal fun SingleChoiceDialog(
         }
     ) {
         LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(options.size) { idx ->
+            items(options.size, key = { idx -> "$idx:${options[idx]}" }) { idx ->
                 WorkspaceDialogChoiceRow(
                     label = options[idx],
                     selected = idx == selectedIndex,
@@ -254,7 +254,7 @@ internal fun GestureActionChoiceDialog(
         }
     ) {
         LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(actions) { action ->
+            items(actions, key = { it.name }) { action ->
                 WorkspaceDialogChoiceRow(
                     label = action.label,
                     selected = action == currentAction,

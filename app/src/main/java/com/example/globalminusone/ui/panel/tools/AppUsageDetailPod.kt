@@ -16,11 +16,13 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
@@ -39,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -132,15 +135,14 @@ private fun UsageRankListBody(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val scroll = rememberScrollState()
-    val canScroll = scroll.canScrollForward || scroll.canScrollBackward
-    Column(
-        modifier = modifier
-            .ownPanelScrollGestures(canScroll, axis = PanelGestureAxis.Vertical)
-            .verticalScroll(scroll),
+    val listState = rememberLazyListState()
+    val canScroll = listState.canScrollForward || listState.canScrollBackward
+    LazyColumn(
+        state = listState,
+        modifier = modifier.ownPanelScrollGestures(canScroll, axis = PanelGestureAxis.Vertical),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        list.forEachIndexed { idx, entry ->
+        itemsIndexed(list, key = { _, entry -> entry.info.packageName }) { idx, entry ->
             UsageAppRankRow(
                 rank = idx + 1,
                 entry = entry,
@@ -185,11 +187,17 @@ private fun UsageAppRankRow(
     Surface(
         shape = RoundedCornerShape(10.dp),
         color = textPrimary.copy(alpha = if (expanded) 0.08f else 0.04f),
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onToggle)
+        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable(onClick = onToggle)
     ) {
         Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("$rank", color = if (rank <= 3) accent else textSecondary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    text = "$rank",
+                    color = if (rank <= 3) accent else textSecondary,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    style = TextStyle(fontFeatureSettings = "tnum")
+                )
                 val bmp = iconBmp
                 if (bmp != null) {
                     Image(bmp, contentDescription = null, modifier = Modifier.size(22.dp).clip(RoundedCornerShape(6.dp)))
@@ -198,7 +206,12 @@ private fun UsageAppRankRow(
                 }
                 Text(entry.info.label, color = textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium,
                     modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("${formatDurationLabel(entry.foregroundMillis)} · $pct%", color = textSecondary, fontSize = 11.sp)
+                Text(
+                    text = "${formatDurationLabel(entry.foregroundMillis)} · $pct%",
+                    color = textSecondary,
+                    fontSize = 11.sp,
+                    style = TextStyle(fontFeatureSettings = "tnum")
+                )
             }
             LinearProgressIndicator(
                 progress = { (entry.foregroundMillis.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f) },

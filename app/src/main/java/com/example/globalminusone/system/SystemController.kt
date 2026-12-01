@@ -17,6 +17,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -780,17 +781,15 @@ class SystemController(private val context: Context) {
             } else {
                 VibrationEffect.createOneShot(if (useSystemVibrate) 28L else 18L, VibrationEffect.DEFAULT_AMPLITUDE)
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val vibratorManager = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
-                val fallbackVibrator = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-                val vibrator = vibratorManager?.defaultVibrator ?: fallbackVibrator
-                vibrator?.vibrate(effect)
+            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+                    ?: context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
             } else {
-                val vibrator = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-                vibrator?.vibrate(effect)
+                context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
             }
-        } catch (e: Exception) {
-            Log.w("SystemController", "Haptic vibration failed", e)
-        }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                vibrator?.vibrate(effect, VibrationAttributes.Builder().setUsage(VibrationAttributes.USAGE_TOUCH).build())
+            } else vibrator?.vibrate(effect)
+        } catch (e: Exception) { Log.w("SystemController", "Haptic vibration failed", e) }
     }
 }
