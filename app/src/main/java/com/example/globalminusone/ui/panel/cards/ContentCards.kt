@@ -443,7 +443,7 @@ internal fun NotificationCountContent(context: android.content.Context, expanded
     LaunchedEffect(statistics, statsVisible) {
         if (!statsVisible) return@LaunchedEffect
         while (true) {
-            statistics.refresh()
+            statistics.refreshIfStale()
             kotlinx.coroutines.delay(30_000L)
         }
     }
@@ -458,7 +458,7 @@ internal fun UnlockCountContent(context: android.content.Context, expandedState:
     LaunchedEffect(statistics, statsVisible) {
         if (!statsVisible) return@LaunchedEffect
         while (true) {
-            statistics.refresh()
+            statistics.refreshIfStale()
             kotlinx.coroutines.delay(30_000L)
         }
     }

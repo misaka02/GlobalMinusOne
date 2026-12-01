@@ -82,12 +82,7 @@ internal object ScreenAssistantAttachmentManager {
         val tmpFile = File(dir, "dl_${UUID.randomUUID()}.tmp")
         var conn: HttpURLConnection? = null
         try {
-            conn = (parsedUrl.openConnection() as HttpURLConnection).apply {
-                connectTimeout = 12_000
-                readTimeout = 25_000
-                instanceFollowRedirects = false
-                setRequestProperty("User-Agent", "GlobalMinusOne/2.9 ScreenAssistant")
-            }
+            conn = openValidatedConnectionWithRedirects(parsedUrl)
             val code = conn.responseCode
             if (code !in 200..299) {
                 return@withContext Result.failure(IllegalStateException("下载失败 HTTP $code"))
@@ -296,4 +291,38 @@ internal object ScreenAssistantAttachmentManager {
             if (c.moveToFirst()) c.getString(0) else null
         }
     }.getOrNull()
+}
+
+private fun openValidatedConnectionWithRedirects(
+    startUrl: java.net.URL,
+    maxHops: Int = 5
+): HttpURLConnection = openValidatedHttpConnection(startUrl, maxHops)
+
+internal fun openValidatedHttpConnection(
+    startUrl: java.net.URL,
+    maxHops: Int = 5
+): HttpURLConnection {
+    var current = startUrl
+    for (hop in 0..maxHops) {
+        val conn = (current.openConnection() as HttpURLConnection).apply {
+            connectTimeout = 12_000
+            readTimeout = 25_000
+            instanceFollowRedirects = false
+            setRequestProperty("User-Agent", "GlobalMinusOne/2.10 ScreenAssistant")
+        }
+        val code = conn.responseCode
+        if (code !in setOf(301, 302, 303, 307, 308)) return conn
+        val location = conn.getHeaderField("Location")?.trim().orEmpty()
+        conn.disconnect()
+        require(hop < maxHops) { "下载重定向次数超过上限" }
+        require(location.isNotEmpty()) { "下载重定向缺少目标地址（HTTP $code）" }
+        val next = java.net.URL(current, location)
+        com.example.globalminusone.data.policy.EndpointUrlPolicy.verifyRedirectTarget(
+            originUrl = startUrl,
+            targetUrl = next,
+            publicHttpsMessage = "远程下载地址必须使用 HTTPS（仅局域网或本机服务允许明文 HTTP）"
+        ).getOrThrow()
+        current = next
+    }
+    error("下载连接失败")
 }

@@ -255,7 +255,7 @@ private fun StashHeaderActions(
     ) {
         StashChip("收剪贴板", accent.copy(alpha = 0.16f), accent, onGrabClipboard)
         StashChip(
-            label = if (burnAfterRead) "阅后即焚:开" else "阅后即焚:关",
+            label = if (burnAfterRead) "文本即焚:开" else "文本即焚:关",
             bg = if (burnAfterRead) accent.copy(alpha = 0.22f) else textPrimary.copy(alpha = 0.08f),
             fg = if (burnAfterRead) accent else textPrimary,
             onClick = onToggleBurn
@@ -285,6 +285,8 @@ private fun StashChip(label: String, bg: Color, fg: Color, onClick: () -> Unit) 
     )
 }
 
+private val stashThumbCache = android.util.LruCache<String, Bitmap>(24)
+
 @Composable
 private fun rememberStashThumbnail(entry: TransferStashItem): Bitmap? {
     val context = LocalContext.current
@@ -293,8 +295,20 @@ private fun rememberStashThumbnail(entry: TransferStashItem): Bitmap? {
             entry.title.endsWith(".png", true) || entry.title.endsWith(".jpg", true) ||
             entry.title.endsWith(".jpeg", true) || entry.title.endsWith(".webp", true)
         )
-    val thumb by produceState<Bitmap?>(initialValue = null, entry.id, entry.localCachePath, entry.uriString) {
-        value = if (!isImage) null else withContext(Dispatchers.IO) { decodeSampledThumbnail(context, entry) }
+    val cacheKey = "${entry.id}:${entry.localCachePath}:${entry.uriString}:$STASH_THUMBNAIL_PX"
+    val thumb by produceState<Bitmap?>(initialValue = stashThumbCache.get(cacheKey), cacheKey) {
+        if (!isImage) {
+            value = null
+            return@produceState
+        }
+        val cached = stashThumbCache.get(cacheKey)
+        if (cached != null) {
+            value = cached
+            return@produceState
+        }
+        val decoded = withContext(Dispatchers.IO) { decodeSampledThumbnail(context, entry) }
+        if (decoded != null) stashThumbCache.put(cacheKey, decoded)
+        value = decoded
     }
     return thumb
 }

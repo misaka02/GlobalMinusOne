@@ -20,10 +20,21 @@ class ActivityStatisticsStore internal constructor(
     private val mutable = MutableStateFlow(readToday())
     val counts: StateFlow<DailyCounts> = mutable
 
+    @Volatile private var lastRefreshElapsedMs = -1L
+
     @Synchronized fun refresh(): DailyCounts {
+        lastRefreshElapsedMs = System.nanoTime() / 1_000_000L
         val date = today().toString()
         if (mutable.value.date != date) mutable.value = readToday(date)
         return mutable.value
+    }
+
+    @Synchronized fun refreshIfStale(minIntervalMs: Long = 30_000L): DailyCounts {
+        val now = System.nanoTime() / 1_000_000L
+        if (lastRefreshElapsedMs >= 0L && now - lastRefreshElapsedMs < minIntervalMs && mutable.value.date == today().toString()) {
+            return mutable.value
+        }
+        return refresh()
     }
 
     @Synchronized fun recordNotification() = update { it.copy(notifications = it.notifications + 1) }

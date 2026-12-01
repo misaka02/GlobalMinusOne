@@ -23,10 +23,11 @@ internal object EndpointUrlPolicy {
         rawUrl: String,
         invalidUrlMessage: String,
         publicHttpsMessage: String,
-        trimTrailingSlash: Boolean = false
+        trimTrailingSlash: Boolean = false,
+        rejectUserInfoAndQuery: Boolean = false
     ): Result<URL> {
         val candidate = rawUrl.trim().let { if (trimTrailingSlash) it.trimEnd('/') else it }
-        val parsed = parseHttpOrHttpsUrl(candidate, invalidUrlMessage).getOrElse {
+        val parsed = parseHttpOrHttpsUrl(candidate, invalidUrlMessage, rejectUserInfoAndQuery).getOrElse {
             return Result.failure(it)
         }
         val scheme = parsed.protocol.orEmpty().lowercase(Locale.ROOT)
@@ -42,10 +43,11 @@ internal object EndpointUrlPolicy {
         invalidUrlMessage: String,
         publicHttpsMessage: String,
         trimTrailingSlash: Boolean = false,
+        rejectUserInfoAndQuery: Boolean = false,
         resolver: (String) -> Array<InetAddress> = { InetAddress.getAllByName(it) }
     ): Result<URL> {
         val candidate = rawUrl.trim().let { if (trimTrailingSlash) it.trimEnd('/') else it }
-        val parsed = parseHttpOrHttpsUrl(candidate, invalidUrlMessage).getOrElse {
+        val parsed = parseHttpOrHttpsUrl(candidate, invalidUrlMessage, rejectUserInfoAndQuery).getOrElse {
             return Result.failure(it)
         }
         return verifyForConnect(parsed, publicHttpsMessage, resolver)
@@ -75,6 +77,34 @@ internal object EndpointUrlPolicy {
         return Result.success(parsed)
     }
 
+    /**
+     * Validates an HTTP redirect target so remote servers can never bounce downloads onto
+     * loopback, RFC-1918, link-local, or mDNS internal endpoints.
+     */
+    fun verifyRedirectTarget(
+        originUrl: URL,
+        targetUrl: URL,
+        publicHttpsMessage: String,
+        resolver: (String) -> Array<InetAddress> = { InetAddress.getAllByName(it) }
+    ): Result<URL> {
+        val baseCheck = verifyForConnect(targetUrl, publicHttpsMessage, resolver)
+        if (baseCheck.isFailure) return baseCheck
+        val originHost = stripBracketsAndZone(originUrl.host.orEmpty())
+        val targetHost = stripBracketsAndZone(targetUrl.host.orEmpty())
+        if (isSameHttpOrigin(originUrl, originHost, targetUrl, targetHost)) return Result.success(targetUrl)
+
+        val rejection: Throwable? = if (isLoopbackOrPrivateLiteral(targetHost) || isMdnsLocalHostname(targetHost)) {
+            IllegalArgumentException("安全限制：禁止重定向至本地或内网地址")
+        } else {
+            resolveCrossOriginRedirectRejection(targetHost, resolver) { addr ->
+                isPrivateOrLocalInetAddress(addr) || addr.isAnyLocalAddress ||
+                    addr.isLoopbackAddress || addr.isLinkLocalAddress ||
+                    addr.isSiteLocalAddress || addr.isMulticastAddress
+            }
+        }
+        return if (rejection != null) Result.failure(rejection) else Result.success(targetUrl)
+    }
+
     fun isLoopbackOrPrivateLiteral(rawHost: String): Boolean {
         val host = stripBracketsAndZone(rawHost)
         if (host.isEmpty()) return false
@@ -91,7 +121,11 @@ internal object EndpointUrlPolicy {
         else -> false
     }
 
-    private fun parseHttpOrHttpsUrl(candidate: String, invalidUrlMessage: String): Result<URL> {
+    private fun parseHttpOrHttpsUrl(
+        candidate: String,
+        invalidUrlMessage: String,
+        rejectUserInfoAndQuery: Boolean = false
+    ): Result<URL> {
         val parsed = try {
             URL(candidate)
         } catch (e: MalformedURLException) {
@@ -100,6 +134,9 @@ internal object EndpointUrlPolicy {
         val scheme = parsed.protocol.orEmpty().lowercase(Locale.ROOT)
         val host = parsed.host.orEmpty().trim()
         if (host.isBlank() || (scheme != HTTPS_SCHEME && scheme != HTTP_SCHEME)) {
+            return Result.failure(IllegalArgumentException(invalidUrlMessage))
+        }
+        if (rejectUserInfoAndQuery && (!parsed.userInfo.isNullOrBlank() || !parsed.query.isNullOrBlank() || !parsed.ref.isNullOrBlank())) {
             return Result.failure(IllegalArgumentException(invalidUrlMessage))
         }
         return Result.success(parsed)
@@ -184,4 +221,26 @@ internal object EndpointUrlPolicy {
         val lo = ((v4[2].toInt() and 0xFF) shl 8) or (v4[3].toInt() and 0xFF)
         return host.substring(0, lastColon + 1) + "%x:%x".format(Locale.ROOT, hi, lo)
     }
+}
+
+private fun isSameHttpOrigin(originUrl: URL, originHost: String, targetUrl: URL, targetHost: String): Boolean {
+    val portA = originUrl.port.takeIf { it > 0 } ?: originUrl.defaultPort
+    val portB = targetUrl.port.takeIf { it > 0 } ?: targetUrl.defaultPort
+    return originUrl.protocol.equals(targetUrl.protocol, ignoreCase = true) &&
+        originHost == targetHost &&
+        portA == portB
+}
+
+private fun resolveCrossOriginRedirectRejection(
+    targetHost: String,
+    resolver: (String) -> Array<InetAddress>,
+    isDisallowedAddr: (InetAddress) -> Boolean
+): Throwable? = try {
+    val resolved = resolver(targetHost)
+    val hitsPrivate = resolved.isEmpty() || resolved.any(isDisallowedAddr)
+    if (hitsPrivate) IllegalArgumentException("安全限制：禁止重定向至本地或内网地址") else null
+} catch (e: UnknownHostException) {
+    IllegalStateException("无法解析重定向目标地址：$targetHost", e)
+} catch (e: SecurityException) {
+    IllegalStateException("缺少校验重定向目标地址的权限", e)
 }

@@ -4,9 +4,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -22,6 +25,7 @@ import com.example.globalminusone.data.ShowSideMode
 import com.example.globalminusone.data.TriggerConfig
 import com.example.globalminusone.data.TriggerPosition
 import com.example.globalminusone.data.TriggerWay
+import com.example.globalminusone.data.policy.TriggerModeProfilePolicy
 
 @Composable
 internal fun WorkspaceGestureSection(
@@ -32,17 +36,12 @@ internal fun WorkspaceGestureSection(
 ) {
     val state by repository.state.collectAsState()
     val cfg = state.triggerConfig
-    var gestureTarget by remember { mutableStateOf<String?>(null) }
+    val ball = state.suspensionBallConfig
+    var edgeTarget by remember { mutableStateOf<String?>(null) }
+    var ballTarget by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
     LaunchedEffect(initialGroup, jumpNonce) {
-        val idx = when (initialGroup) {
-            "触发", "位置" -> 1
-            "区域" -> 2
-            "反馈与避让" -> 3
-            "手势条动作" -> 4
-            else -> null
-        }
-        if (idx != null) listState.animateScrollToItem(idx)
+        resolveGestureScrollIndex(initialGroup)?.let { listState.animateScrollToItem(it) }
     }
 
     LazyColumn(
@@ -51,126 +50,209 @@ internal fun WorkspaceGestureSection(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item { TriggerEdgeLivePreview(config = cfg) }
-        item { TriggerWayAndPlacementCard(cfg, repository) }
-        item { TriggerGeometryCard(cfg, repository) }
-        item { TriggerFeedbackCard(cfg, repository) }
-        if (cfg.triggerWay != TriggerWay.SIDE_PULLDOWN) {
-            item { TriggerGestureGridCard(cfg) { gestureTarget = it } }
+        triggerSectionListItems(
+            cfg = cfg,
+            ball = ball,
+            repository = repository,
+            onEditEdgeAction = { edgeTarget = it },
+            onEditBallAction = { ballTarget = it },
+            onNavigateToBall = onNavigateToBall
+        )
+    }
+
+    GestureDialogHosts(
+        cfg = cfg,
+        ball = ball,
+        edgeTarget = edgeTarget,
+        ballTarget = ballTarget,
+        repository = repository,
+        onClearEdge = { edgeTarget = null },
+        onClearBall = { ballTarget = null }
+    )
+}
+
+private fun resolveGestureScrollIndex(group: String): Int? = when (group) {
+    "触发", "位置" -> 1
+    "区域" -> 2
+    "反馈与避让" -> 3
+    "手势条动作" -> 4
+    else -> null
+}
+
+private fun androidx.compose.foundation.lazy.LazyListScope.triggerSectionListItems(
+    cfg: TriggerConfig,
+    ball: com.example.globalminusone.data.SuspensionBallConfig,
+    repository: MinusOneRepository,
+    onEditEdgeAction: (String) -> Unit,
+    onEditBallAction: (String) -> Unit,
+    onNavigateToBall: () -> Unit
+) {
+    item { TriggerWaySelectorCard(cfg, repository) }
+    when (cfg.triggerWay) {
+        TriggerWay.NONE -> item {
+            TriggerDisabledStatusCard {
+                repository.updateTriggerConfig { TriggerModeProfilePolicy.switchTriggerWay(it, TriggerWay.SIDE_PULLDOWN) }
+            }
         }
+        TriggerWay.SUSPENSION_BALL -> suspensionBallSettingsItems(ball = ball, repository = repository, onSelectAction = onEditBallAction)
+        TriggerWay.SIDE_PULLDOWN -> {
+            item { TriggerEdgeLivePreview(config = cfg) }
+            item { TriggerPlacementCard(cfg, sidePullOnly = true, repository = repository) }
+            item { TriggerGeometryCard(cfg, sidePullOnly = true, repository = repository) }
+            item { TriggerFeedbackCard(cfg, repository) }
+        }
+        TriggerWay.SLIDE, TriggerWay.SECOND_SLIDE -> {
+            item { TriggerEdgeLivePreview(config = cfg) }
+            item { TriggerPlacementCard(cfg, sidePullOnly = false, repository = repository) }
+            item { TriggerGeometryCard(cfg, sidePullOnly = false, repository = repository) }
+            item { TriggerFeedbackCard(cfg, repository) }
+            item { TriggerGestureGridCard(cfg, onEditEdgeAction) }
+        }
+    }
+    if (cfg.triggerWay != TriggerWay.SUSPENSION_BALL) {
         item {
             WorkspaceActionRow(
-                title = "悬浮球设置",
-                subtitle = "外观、呼吸、自动渐隐、鼠标模式与手势动作",
+                title = "悬浮球独立设置",
+                subtitle = "各唤出模式参数已独立保存；前往查看或一键启用悬浮球",
                 onClick = onNavigateToBall,
                 trailing = "前往"
             )
         }
     }
+}
 
-    gestureTarget?.let { target ->
+@Composable
+private fun GestureDialogHosts(
+    cfg: TriggerConfig,
+    ball: com.example.globalminusone.data.SuspensionBallConfig,
+    edgeTarget: String?,
+    ballTarget: String?,
+    repository: MinusOneRepository,
+    onClearEdge: () -> Unit,
+    onClearBall: () -> Unit
+) {
+    edgeTarget?.let { target ->
         GestureActionChoiceDialog(
             title = "手势条动作",
             currentAction = readTriggerGesture(cfg, target),
             onSelect = { action ->
-                repository.updateTriggerConfig { writeTriggerGesture(it, target, action) }
-                gestureTarget = null
+                repository.updateTriggerConfig { TriggerModeProfilePolicy.syncActiveProfile(writeTriggerGesture(it, target, action)) }
+                onClearEdge()
             },
-            onDismiss = { gestureTarget = null }
+            onDismiss = onClearEdge
+        )
+    }
+    ballTarget?.let { target ->
+        GestureActionChoiceDialog(
+            title = "悬浮球动作",
+            currentAction = readBallGesture(ball, target),
+            onSelect = { action ->
+                repository.updateSuspensionBallConfig { writeBallGesture(it, target, action) }
+                onClearBall()
+            },
+            onDismiss = onClearBall
+        )
+    }
+}
+
+private fun updateEdgeMode(repository: MinusOneRepository, block: (TriggerConfig) -> TriggerConfig) {
+    repository.updateTriggerConfig { cur -> TriggerModeProfilePolicy.syncActiveProfile(block(cur)) }
+}
+
+@Composable
+private fun TriggerWaySelectorCard(cfg: TriggerConfig, repository: MinusOneRepository) {
+    val ways = TriggerWay.entries
+    val summary = when (cfg.triggerWay) {
+        TriggerWay.SLIDE -> "直接从屏幕边缘单次划动触发，仅展示手势条专属参数（已独立存档）"
+        TriggerWay.SECOND_SLIDE -> "第一次滑入高亮确认，二次滑出正式呼出，适合重度防误触（已独立存档）"
+        TriggerWay.SIDE_PULLDOWN -> "沿侧边下滑跟手拉出，顺手内滑接力推进，仅展示侧边下滑专属参数（已独立存档）"
+        TriggerWay.SUSPENSION_BALL -> "使用可自由停靠/贴边的桌面悬浮球，下方仅显示悬浮球专属逻辑"
+        TriggerWay.NONE -> "所有屏幕边缘手势与悬浮球均已停用"
+    }
+    WorkspaceSectionCard(title = "主唤出方式（模式参数独立保存）") {
+        WorkspaceOptionStrip("当前方式", ways.map { it.label }, ways.indexOf(cfg.triggerWay).coerceAtLeast(0), { idx ->
+            repository.updateTriggerConfig { TriggerModeProfilePolicy.switchTriggerWay(it, ways[idx]) }
+        })
+        Text(summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun TriggerDisabledStatusCard(onEnableSidePull: () -> Unit) {
+    WorkspaceSectionCard(title = "当前未启用任何唤出方式") {
+        Text(
+            "你仍可通过桌面图标、通知栏或系统快捷方式进入设置，随时在上方切换启用边缘手势或悬浮球。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Button(onClick = onEnableSidePull, modifier = Modifier.fillMaxWidth()) {
+            Text("一键启用侧边下滑唤出")
+        }
+    }
+}
+
+@Composable
+private fun TriggerPlacementCard(cfg: TriggerConfig, sidePullOnly: Boolean, repository: MinusOneRepository) {
+    val positions = if (sidePullOnly) {
+        listOf(TriggerPosition.LEFT, TriggerPosition.RIGHT, TriggerPosition.BOTH)
+    } else TriggerPosition.entries
+    val sideModes = ShowSideMode.entries
+    WorkspaceSectionCard(title = if (sidePullOnly) "侧边下滑位置与灵敏度" else "手势条位置与灵敏度") {
+        WorkspaceOptionStrip("触发位置", positions.map { it.label }, positions.indexOf(cfg.triggerPosition).coerceAtLeast(0), { idx ->
+            updateEdgeMode(repository) { it.withPosition(positions[idx]) }
+        })
+        WorkspaceOptionStrip("面板默认呼出侧", sideModes.map { it.label }, sideModes.indexOf(cfg.defaultShowSide).coerceAtLeast(0), { idx ->
+            updateEdgeMode(repository) { it.copy(defaultShowSide = sideModes[idx]) }
+        })
+        if (cfg.triggerWay == TriggerWay.SECOND_SLIDE) {
+            WorkspaceSliderRow(
+                "二次滑出时间窗", cfg.secondSlideTimeoutMs.toFloat(), 400f..3000f, "${cfg.secondSlideTimeoutMs} ms",
+                { ms -> updateEdgeMode(repository) { it.copy(secondSlideTimeoutMs = ms.toInt().coerceIn(400, 3000)) } }
+            )
+        }
+        WorkspaceSliderRow(
+            "最小触发距离", cfg.minimumSwipeDistanceDp.toFloat(), 16f..160f, "${cfg.minimumSwipeDistanceDp} dp",
+            { d -> updateEdgeMode(repository) { it.copy(minimumSwipeDistanceDp = d.toInt()) } }
         )
     }
 }
 
 @Composable
-private fun TriggerWayAndPlacementCard(cfg: TriggerConfig, repository: MinusOneRepository) {
-    val ways = TriggerWay.entries
-    val positions = if (cfg.triggerWay == TriggerWay.SIDE_PULLDOWN) {
-        listOf(TriggerPosition.LEFT, TriggerPosition.RIGHT, TriggerPosition.BOTH)
-    } else TriggerPosition.entries
-    val sideModes = ShowSideMode.entries
-    WorkspaceSectionCard(title = "唤出方式与位置") {
-        WorkspaceOptionStrip("触发方式", ways.map { it.label }, ways.indexOf(cfg.triggerWay).coerceAtLeast(0), { idx ->
-            val way = ways[idx]
-            repository.updateTriggerConfig { cur ->
-                val needsEdge = way == TriggerWay.SIDE_PULLDOWN &&
-                    cur.triggerPosition !in setOf(TriggerPosition.LEFT, TriggerPosition.RIGHT, TriggerPosition.BOTH)
-                (if (needsEdge) cur.withPosition(TriggerPosition.LEFT) else cur).copy(triggerWay = way)
-            }
-        })
-        WorkspaceOptionStrip("手势条位置", positions.map { it.label }, positions.indexOf(cfg.triggerPosition).coerceAtLeast(0), { idx ->
-            repository.updateTriggerConfig { it.withPosition(positions[idx]) }
-        })
-        WorkspaceOptionStrip("面板默认呼出侧", sideModes.map { it.label }, sideModes.indexOf(cfg.defaultShowSide).coerceAtLeast(0), { idx ->
-            repository.updateTriggerConfig { it.copy(defaultShowSide = sideModes[idx]) }
-        })
-        if (cfg.triggerWay == TriggerWay.SECOND_SLIDE) {
-            WorkspaceSliderRow("二次滑出时间窗", cfg.secondSlideTimeoutMs.toFloat(), 400f..3000f,
-                "${cfg.secondSlideTimeoutMs} ms", { ms ->
-                    repository.updateTriggerConfig { it.copy(secondSlideTimeoutMs = ms.toInt().coerceIn(400, 3000)) }
-                })
-        }
-        WorkspaceSliderRow("最小触发距离", cfg.minimumSwipeDistanceDp.toFloat(), 16f..160f,
-            "${cfg.minimumSwipeDistanceDp} dp", { d ->
-                repository.updateTriggerConfig { it.copy(minimumSwipeDistanceDp = d.toInt()) }
-            })
-    }
-}
-
-@Composable
-private fun TriggerGeometryCard(cfg: TriggerConfig, repository: MinusOneRepository) {
-    val isHoriz = cfg.triggerWay != TriggerWay.SIDE_PULLDOWN &&
-        (cfg.triggerPosition == TriggerPosition.TOP || cfg.triggerPosition == TriggerPosition.BOTTOM)
+private fun TriggerGeometryCard(cfg: TriggerConfig, sidePullOnly: Boolean, repository: MinusOneRepository) {
+    val isHoriz = !sidePullOnly && (cfg.triggerPosition == TriggerPosition.TOP || cfg.triggerPosition == TriggerPosition.BOTTOM)
     WorkspaceSectionCard(title = "触发区外观与范围") {
-        WorkspaceSwitchRow("触发区域可见", cfg.touchVisible, { v ->
-            repository.updateTriggerConfig { it.copy(touchVisible = v) }
-        })
-        WorkspaceSliderRow("透明度", cfg.touchAlpha, 0.05f..1.0f, "${(cfg.touchAlpha * 100).toInt()}%", { a ->
-            repository.updateTriggerConfig { it.copy(touchAlpha = a) }
-        })
-        WorkspaceSliderRow("厚度", cfg.touchWidthPercent.toFloat(), 1f..20f, "${cfg.touchWidthPercent}%", { w ->
-            repository.updateTriggerConfig { it.copy(touchWidthPercent = w.toInt()) }
-        })
-        WorkspaceSliderRow("长度", cfg.touchHeightPercent.toFloat(), 5f..100f, "${cfg.touchHeightPercent}%", { h ->
-            repository.updateTriggerConfig { it.copy(touchHeightPercent = h.toInt()) }
-        })
+        WorkspaceSwitchRow("触发区域可见", cfg.touchVisible, { v -> updateEdgeMode(repository) { it.copy(touchVisible = v) } })
+        WorkspaceSliderRow("透明度", cfg.touchAlpha, 0.05f..1.0f, "${(cfg.touchAlpha * 100).toInt()}%",
+            { a -> updateEdgeMode(repository) { it.copy(touchAlpha = a) } })
+        WorkspaceSliderRow("厚度", cfg.touchWidthPercent.toFloat(), 1f..20f, "${cfg.touchWidthPercent}%",
+            { w -> updateEdgeMode(repository) { it.copy(touchWidthPercent = w.toInt()) } })
+        WorkspaceSliderRow("长度", cfg.touchHeightPercent.toFloat(), 5f..100f, "${cfg.touchHeightPercent}%",
+            { h -> updateEdgeMode(repository) { it.copy(touchHeightPercent = h.toInt()) } })
         WorkspaceSliderRow(if (isHoriz) "水平偏移位置" else "垂直位置", cfg.touchOffsetPercent.toFloat(), 0f..100f,
-            "${cfg.touchOffsetPercent}%", { off ->
-                repository.updateTriggerConfig { it.copy(touchOffsetPercent = off.toInt()) }
-            })
-        if (cfg.triggerWay == TriggerWay.SIDE_PULLDOWN) {
-            TriggerSidePullOffsetRow(cfg.sidePullHorizontalOffsetDp, repository)
-        }
+            "${cfg.touchOffsetPercent}%", { off -> updateEdgeMode(repository) { it.copy(touchOffsetPercent = off.toInt()) } })
+        if (sidePullOnly) SidePullEdgeOffsetRow(cfg.sidePullHorizontalOffsetDp, repository)
     }
 }
 
 @Composable
-private fun TriggerSidePullOffsetRow(dpVal: Int, repository: MinusOneRepository) {
+private fun SidePullEdgeOffsetRow(dpVal: Int, repository: MinusOneRepository) {
     WorkspaceSliderRow(
         title = "距侧边距离",
         value = if (dpVal >= 0) dpVal.coerceIn(0, 160).toFloat() else 32f,
         range = 0f..160f,
         valueText = if (dpVal < 0) "自动避让" else "${dpVal} dp",
-        onValueChange = { d ->
-            repository.updateTriggerConfig { it.copy(sidePullHorizontalOffsetDp = d.toInt().coerceIn(0, 160)) }
-        },
-        onReset = if (dpVal >= 0) ({
-            repository.updateTriggerConfig { it.copy(sidePullHorizontalOffsetDp = -1) }
-        }) else null
+        onValueChange = { d -> updateEdgeMode(repository) { it.copy(sidePullHorizontalOffsetDp = d.toInt().coerceIn(0, 160)) } },
+        onReset = if (dpVal >= 0) ({ updateEdgeMode(repository) { it.copy(sidePullHorizontalOffsetDp = -1) } }) else null
     )
 }
 
 @Composable
 private fun TriggerFeedbackCard(cfg: TriggerConfig, repository: MinusOneRepository) {
-    WorkspaceSectionCard(title = "反馈与避让") {
-        WorkspaceSwitchRow("触发震动", cfg.vibrate, { v ->
-            repository.updateTriggerConfig { it.copy(vibrate = v) }
-        })
-        WorkspaceSwitchRow("使用系统震动", cfg.useSystemVibrate, { v ->
-            repository.updateTriggerConfig { it.copy(useSystemVibrate = v) }
-        }, subtitle = "部分机型系统震动兼容性较差，按需开启")
-        WorkspaceSwitchRow("避让输入法", cfg.avoidInputMethod, { v ->
-            repository.updateTriggerConfig { it.copy(avoidInputMethod = v) }
-        })
+    WorkspaceSectionCard(title = "本模式反馈与避让") {
+        WorkspaceSwitchRow("触发震动", cfg.vibrate, { v -> updateEdgeMode(repository) { it.copy(vibrate = v, vibrateOnTrigger = v) } })
+        WorkspaceSwitchRow("使用系统震动", cfg.useSystemVibrate, { v -> updateEdgeMode(repository) { it.copy(useSystemVibrate = v) } },
+            subtitle = "部分机型系统震动兼容性较差，按需开启")
+        WorkspaceSwitchRow("避让输入法", cfg.avoidInputMethod, { v -> updateEdgeMode(repository) { it.copy(avoidInputMethod = v) } })
     }
 }
 

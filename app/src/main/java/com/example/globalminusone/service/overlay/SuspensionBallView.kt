@@ -14,9 +14,13 @@ import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.animation.AccelerateDecelerateInterpolator
 import com.example.globalminusone.data.GestureAction
+import com.example.globalminusone.data.ShowSideMode
 import com.example.globalminusone.data.SuspensionBallConfig
 import com.example.globalminusone.data.TriggerConfig
 import com.example.globalminusone.data.TriggerSide
+import com.example.globalminusone.data.policy.BallSwipeDirection
+import com.example.globalminusone.data.policy.SuspensionBallInteractionMode
+import com.example.globalminusone.data.policy.TriggerModeProfilePolicy
 import com.example.globalminusone.ui.motion.SpringPhysics1D
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -61,6 +65,7 @@ internal class SuspensionBallView(context: Context, private val host: Suspension
     private var isDragging = false
     private var hasMoved = false
     private var isTouched = false
+    private var longPressHandled = false
     private var breatheAnimator: ValueAnimator? = null
     private var idleFadeJob: Job? = null
     private var snapFrameCallback: Choreographer.FrameCallback? = null
@@ -74,28 +79,54 @@ internal class SuspensionBallView(context: Context, private val host: Suspension
 
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
 
+    private fun executeBallGesture(action: GestureAction) {
+        val sb = host.suspensionBallConfig
+        if ((action == GestureAction.LEFT_OPEN_NOS || action == GestureAction.RIGHT_OPEN_NOS) &&
+            (sb.interactionMode == SuspensionBallInteractionMode.SIMPLE_TAP || sb.defaultShowSide != ShowSideMode.FOLLOW_TRIGGER)
+        ) {
+            host.animateOpenPanel(TriggerModeProfilePolicy.resolveBallOpenSide(sb))
+            return
+        }
+        host.executeGestureAction(action) { side -> host.animateOpenPanel(side) }
+    }
+
+    private fun shouldIgnoreTapGesture(): Boolean =
+        host.mouseActive == true || suppressNormalUntilUp || isDragging || hasMoved || longPressHandled
+
     private val gestureDetector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-            if (host.mouseActive == true || suppressNormalUntilUp || isDragging || hasMoved) return false
-            val act = host.suspensionBallConfig.singleTapAction
+            if (shouldIgnoreTapGesture()) return false
+            val sb = host.suspensionBallConfig
+            val act = sb.singleTapAction
             if (act == GestureAction.NONE) return false
-            if (host.triggerConfig.vibrate) host.performTickHaptic(host.triggerConfig.useSystemVibrate)
-            host.executeGestureAction(act) { side -> host.animateOpenPanel(side) }
+            if (sb.vibrate) host.performTickHaptic(sb.useSystemVibrate)
+            executeBallGesture(act)
             return true
         }
         override fun onDoubleTap(e: MotionEvent): Boolean {
-            if (host.mouseActive == true || suppressNormalUntilUp || isDragging || hasMoved) return false
-            val act = host.suspensionBallConfig.doubleTapAction
+            val sb = host.suspensionBallConfig
+            if (shouldIgnoreTapGesture()) return false
+            if (sb.interactionMode != SuspensionBallInteractionMode.CUSTOM_GESTURES) return false
+            val act = sb.doubleTapAction
             if (act == GestureAction.NONE) return false
-            if (host.triggerConfig.vibrate) host.performTickHaptic(host.triggerConfig.useSystemVibrate)
-            host.executeGestureAction(act) { side -> host.animateOpenPanel(side) }
+            if (sb.vibrate) host.performTickHaptic(sb.useSystemVibrate)
+            executeBallGesture(act)
             return true
         }
         override fun onLongPress(e: MotionEvent) {
+            val sb = host.suspensionBallConfig
             if (host.mouseActive != true && !suppressNormalUntilUp && !hasMoved) {
-                if (host.triggerConfig.vibrate) host.performTickHaptic(host.triggerConfig.useSystemVibrate)
-                isDragging = true
-                invalidate()
+                val lockedAct = TriggerModeProfilePolicy.resolveBallLongPressOutcome(sb, dragged = false)
+                if (sb.positionLocked) {
+                    longPressHandled = true
+                    if (lockedAct != null) {
+                        if (sb.vibrate) host.performTickHaptic(sb.useSystemVibrate)
+                        executeBallGesture(lockedAct)
+                    }
+                } else {
+                    if (sb.vibrate) host.performTickHaptic(sb.useSystemVibrate)
+                    isDragging = true; invalidate()
+                }
             }
         }
     })
@@ -118,48 +149,25 @@ internal class SuspensionBallView(context: Context, private val host: Suspension
         raw.recycle()
     }
 
-    private fun startSpringSnap(
-        lp: WindowManager.LayoutParams,
-        startX: Int,
-        targetX: Int,
-        initialVelocityPxPerSec: Float
-    ) {
+    private fun startSpringSnap(lp: WindowManager.LayoutParams, startX: Int, targetX: Int, initialVelocityPxPerSec: Float) {
         cancelSnapAnimation()
         if (startX == targetX) return
-        val spring = SpringPhysics1D(
-            angularFrequency = 30f,
-            positionTolerance = 0.5f,
-            velocityTolerance = 10f
-        )
+        val spring = SpringPhysics1D(angularFrequency = 30f, positionTolerance = 0.5f, velocityTolerance = 10f)
         val clampedVelocity = initialVelocityPxPerSec.coerceIn(-3200f, 3200f)
         var startFrameNanos = -1L
         val callback = object : Choreographer.FrameCallback {
             override fun doFrame(frameTimeNanos: Long) {
                 if (snapFrameCallback !== this) return
-                if (!isAttachedToWindow || host.destroying) {
-                    snapFrameCallback = null
-                    return
-                }
-                if (startFrameNanos < 0L) {
-                    startFrameNanos = frameTimeNanos
-                }
+                if (!isAttachedToWindow || host.destroying) { snapFrameCallback = null; return }
+                if (startFrameNanos < 0L) startFrameNanos = frameTimeNanos
                 val elapsedSec = ((frameTimeNanos - startFrameNanos) / 1_000_000_000f).coerceAtLeast(0f)
-                val sample = spring.sample(
-                    startPosition = startX.toFloat(),
-                    targetPosition = targetX.toFloat(),
-                    initialVelocity = clampedVelocity,
-                    elapsedSeconds = elapsedSec
-                )
+                val sample = spring.sample(startX.toFloat(), targetX.toFloat(), clampedVelocity, elapsedSec)
                 val nextX = if (sample.settled) targetX else sample.position.roundToInt()
                 if (lp.x != nextX) {
                     lp.x = nextX
                     runCatching { host.updateBallLayout(this@SuspensionBallView, lp) }
                 }
-                if (sample.settled) {
-                    snapFrameCallback = null
-                } else {
-                    Choreographer.getInstance().postFrameCallback(this)
-                }
+                if (sample.settled) snapFrameCallback = null else Choreographer.getInstance().postFrameCallback(this)
             }
         }
         snapFrameCallback = callback
@@ -252,6 +260,7 @@ internal class SuspensionBallView(context: Context, private val host: Suspension
         cancelSnapAnimation()
         recycleVelocityTracker()
         if (!active && isTouched) suppressNormalUntilUp = true
+        longPressHandled = false
         isDragging = false
         hasMoved = true
         val cancel = MotionEvent.obtain(0L, 0L, MotionEvent.ACTION_CANCEL, 0f, 0f, 0)
@@ -366,6 +375,7 @@ internal class SuspensionBallView(context: Context, private val host: Suspension
         }
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             hasMoved = false
+            longPressHandled = false
             isDragging = false
             mouseEntryAttempted = false
             cancelSnapAnimation()
@@ -461,42 +471,34 @@ internal class SuspensionBallView(context: Context, private val host: Suspension
                             startSpringSnap(lp, lp.x, targetX, vxPxPerSec)
                         }
                         host.savePosition(newPosX, newPosY)
-                    } else {
-                        // 长按未发生明显拖动，执行长按绑定动作
-                        val act = sbConfig.longPressAction
-                        if (act != GestureAction.NONE) {
-                            host.executeGestureAction(act) { side -> host.animateOpenPanel(side) }
-                        }
                     }
-                } else if (TriggerGesturePolicy.reachesSwipeDistance(dist, host.triggerConfig.minimumSwipeDistanceDp, density)) {
-                    // 7 向滑动手势判断
+                } else if (!longPressHandled && TriggerGesturePolicy.reachesSwipeDistance(
+                        dist,
+                        host.triggerConfig.minimumSwipeDistanceDp,
+                        density
+                    )
+                ) {
                     val dir = when {
-                        dy < 0 && absDy > absDx * 1.2f -> TriggerSwipeDirection.UP
-                        dy > 0 && absDy > absDx * 1.2f -> TriggerSwipeDirection.DOWN
-                        dx < 0 && absDx >= absDy -> TriggerSwipeDirection.LEFT
-                        else -> TriggerSwipeDirection.RIGHT
+                        dy < 0 && absDy > absDx * 1.2f -> BallSwipeDirection.UP
+                        dy > 0 && absDy > absDx * 1.2f -> BallSwipeDirection.DOWN
+                        dx < 0 && absDx >= absDy -> BallSwipeDirection.LEFT
+                        else -> BallSwipeDirection.RIGHT
                     }
-                    val act = when (dir) {
-                        TriggerSwipeDirection.UP -> sbConfig.swipeUpAction
-                        TriggerSwipeDirection.DOWN -> sbConfig.swipeDownAction
-                        TriggerSwipeDirection.LEFT -> sbConfig.swipeLeftAction
-                        TriggerSwipeDirection.RIGHT -> sbConfig.swipeRightAction
-                    }
+                    val act = TriggerModeProfilePolicy.resolveBallSwipeAction(sbConfig, dir)
                     if (act != GestureAction.NONE) {
-                        if (host.triggerConfig.vibrate) {
-                            host.performTickHaptic(host.triggerConfig.useSystemVibrate)
-                        }
-                        host.executeGestureAction(act) { side -> host.animateOpenPanel(side) }
+                        if (sbConfig.vibrate) host.performTickHaptic(sbConfig.useSystemVibrate)
+                        executeBallGesture(act)
                     }
-                } else {
-                    // 单击判断
-                    if (sbConfig.doubleTapAction == GestureAction.NONE && sbConfig.singleTapAction != GestureAction.NONE && TriggerGesturePolicy.isTap(hasMoved, dist, touchSlop.toFloat())) {
-                        if (host.triggerConfig.vibrate) {
-                            host.performTickHaptic(host.triggerConfig.useSystemVibrate)
-                        }
-                        host.executeGestureAction(sbConfig.singleTapAction) { side -> host.animateOpenPanel(side) }
+                } else if (!longPressHandled) {
+                    val singleOnly = sbConfig.interactionMode == SuspensionBallInteractionMode.SIMPLE_TAP ||
+                        sbConfig.doubleTapAction == GestureAction.NONE
+                    if (singleOnly && sbConfig.singleTapAction != GestureAction.NONE &&
+                        TriggerGesturePolicy.isTap(hasMoved, dist, touchSlop.toFloat())) {
+                        if (sbConfig.vibrate) host.performTickHaptic(sbConfig.useSystemVibrate)
+                        executeBallGesture(sbConfig.singleTapAction)
                     }
                 }
+                longPressHandled = false
                 invalidate()
                 scheduleIdleFade()
                 return true
@@ -504,6 +506,7 @@ internal class SuspensionBallView(context: Context, private val host: Suspension
             MotionEvent.ACTION_CANCEL -> {
                 cancelMouseEntry()
                 recycleVelocityTracker()
+                longPressHandled = false
                 isDragging = false
                 isTouched = false
                 invalidate()

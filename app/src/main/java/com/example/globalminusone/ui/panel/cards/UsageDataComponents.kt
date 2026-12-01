@@ -25,9 +25,10 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.system.AppAndIntentLauncher
 import com.example.globalminusone.system.InstalledAppInfo
-import com.example.globalminusone.data.MinusOneRepository
+import com.example.globalminusone.system.SystemMonitor
 import com.example.globalminusone.ui.AppIcons as Icons
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -39,13 +40,30 @@ import com.example.globalminusone.ui.panel.gesture.PanelGestureAxis
 import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
 import com.example.globalminusone.ui.panel.gesture.shouldEnableChildHorizontalScroll
 
-private data class UsageData(val allowed: Boolean = false, val loaded: Boolean = false,
-    val failed: Boolean = false, val recent: List<InstalledAppInfo> = emptyList(), val todayMillis: Long = 0)
+internal data class ResolvedAppUsage(
+    val info: InstalledAppInfo,
+    val foregroundMillis: Long,
+    val launchCount: Int,
+    val lastUsedMs: Long,
+    val hourlyMillis: List<Long> = List(24) { 0L }
+)
+
+internal data class UsageData(
+    val allowed: Boolean = false,
+    val loaded: Boolean = false,
+    val failed: Boolean = false,
+    val recent: List<InstalledAppInfo> = emptyList(),
+    val todayMillis: Long = 0,
+    val todayApps: List<ResolvedAppUsage> = emptyList(),
+    val weekApps: List<ResolvedAppUsage> = emptyList()
+)
 
 private val usageDataMutex = Mutex()
 private var cachedUsageData: UsageData? = null
 private var cachedUsageAt = 0L
 private var cachedUsagePermission = false
+
+internal suspend fun loadUsageDataSnapshot(context: Context): UsageData = sharedUsageData(context)
 
 private suspend fun sharedUsageData(context: Context): UsageData = withContext(Dispatchers.IO) {
     usageDataMutex.withLock {
@@ -80,39 +98,77 @@ private fun readUsageData(context: Context, allowed: Boolean): UsageData {
             set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
         }.timeInMillis
         val manager = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
-        // Query today + 24h lookback to cover continuous sessions starting the previous day.
-        val query = manager.queryEvents(midnight - 24L * 3600_000L, now)
-        val event = UsageEvents.Event()
-        val transitions = mutableListOf<AppUsageTransition>()
-        while (query.hasNextEvent()) {
-            query.getNextEvent(event)
-            when (event.eventType) {
-                UsageEvents.Event.ACTIVITY_RESUMED ->
-                    transitions += AppUsageTransition(event.packageName, event.timeStamp, true, event.className)
-                UsageEvents.Event.ACTIVITY_PAUSED, UsageEvents.Event.ACTIVITY_STOPPED ->
-                    transitions += AppUsageTransition(event.packageName, event.timeStamp, false, event.className)
-                16 /* SCREEN_NON_INTERACTIVE */, 17 /* KEYGUARD_SHOWN */, 26 /* DEVICE_SHUTDOWN */ ->
-                    transitions += AppUsageTransition(null, event.timeStamp, false)
-            }
-        }
-        val summary = summarizeAppUsage(transitions, midnight, now)
+        val summary = summarizeAppUsage(queryUsageTransitions(manager, midnight, now), midnight, now)
         val apps = AppAndIntentLauncher.getInstalledAppsSync(context).associateBy { it.packageName }
-        val recentList = summary.recentPackages.mapNotNull { apps[it] }.take(8).toMutableList()
-        if (recentList.size < 8) {
-            val seen = recentList.mapTo(HashSet()) { it.packageName }
-            val fallbackStats = runCatching {
-                manager.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, now - 7L * 24 * 60 * 60 * 1000, now)
-            }.getOrNull().orEmpty().sortedByDescending { it.lastTimeUsed }
-            for (stat in fallbackStats) {
-                if (recentList.size >= 8) break
-                val pkg = stat.packageName ?: continue
-                if (pkg !in seen) {
-                    apps[pkg]?.let { recentList.add(it); seen.add(pkg) }
-                }
-            }
+        val weekRaw = runCatching {
+            manager.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, now - 7L * 24 * 60 * 60 * 1000, now)
+        }.getOrNull().orEmpty()
+        val recentList = resolveRecentUsageList(summary.recentPackages, weekRaw, apps)
+        val todayApps = summary.perApp.map { entry ->
+            val info = apps[entry.packageName] ?: InstalledAppInfo(entry.packageName, entry.packageName, null)
+            ResolvedAppUsage(info, entry.foregroundMillis, entry.launchCount, entry.lastUsedMs, entry.hourlyMillis)
         }
-        UsageData(allowed = true, loaded = true, recent = recentList, todayMillis = summary.foregroundMillis)
-    } catch (_: Exception) { UsageData(allowed = true, loaded = true, failed = true) }
+        UsageData(
+            allowed = true,
+            loaded = true,
+            recent = recentList,
+            todayMillis = summary.foregroundMillis,
+            todayApps = todayApps,
+            weekApps = aggregateWeekUsage(weekRaw, apps)
+        )
+    } catch (_: Exception) {
+        UsageData(allowed = true, loaded = true, failed = true)
+    }
+}
+
+private fun queryUsageTransitions(manager: UsageStatsManager, midnight: Long, now: Long): List<AppUsageTransition> {
+    val query = manager.queryEvents(midnight - 24L * 3600_000L, now)
+    val event = UsageEvents.Event()
+    val transitions = mutableListOf<AppUsageTransition>()
+    while (query.hasNextEvent()) {
+        query.getNextEvent(event)
+        when (event.eventType) {
+            UsageEvents.Event.ACTIVITY_RESUMED ->
+                transitions += AppUsageTransition(event.packageName, event.timeStamp, true, event.className)
+            UsageEvents.Event.ACTIVITY_PAUSED, UsageEvents.Event.ACTIVITY_STOPPED ->
+                transitions += AppUsageTransition(event.packageName, event.timeStamp, false, event.className)
+            16, 17, 26 -> transitions += AppUsageTransition(null, event.timeStamp, false)
+        }
+    }
+    return transitions
+}
+
+private fun resolveRecentUsageList(
+    recentPackages: List<String>,
+    weekRaw: List<android.app.usage.UsageStats>,
+    apps: Map<String, InstalledAppInfo>
+): List<InstalledAppInfo> {
+    val list = recentPackages.mapNotNull { apps[it] }.take(8).toMutableList()
+    if (list.size >= 8) return list
+    val seen = list.mapTo(HashSet()) { it.packageName }
+    for (stat in weekRaw.sortedByDescending { it.lastTimeUsed }) {
+        if (list.size >= 8) break
+        val pkg = stat.packageName ?: continue
+        if (pkg !in seen) apps[pkg]?.let { list.add(it); seen.add(pkg) }
+    }
+    return list
+}
+
+private fun aggregateWeekUsage(
+    weekRaw: List<android.app.usage.UsageStats>,
+    apps: Map<String, InstalledAppInfo>
+): List<ResolvedAppUsage> {
+    val weekMap = LinkedHashMap<String, Pair<Long, Long>>()
+    for (stat in weekRaw) {
+        val pkg = stat.packageName ?: continue
+        val fg = stat.totalTimeInForeground
+        if (fg <= 0L) continue
+        val prev = weekMap[pkg]
+        weekMap[pkg] = (prev?.first ?: 0L) + fg to maxOf(prev?.second ?: 0L, stat.lastTimeUsed)
+    }
+    return weekMap.entries
+        .sortedByDescending { it.value.first }
+        .map { (pkg, pair) -> ResolvedAppUsage(apps[pkg] ?: InstalledAppInfo(pkg, pkg, null), pair.first, 0, pair.second) }
 }
 
 @Composable
@@ -199,15 +255,32 @@ internal fun RealAppCount() {
 internal fun RealTrafficCount() {
     val context = LocalContext.current
     val expanded by remember(context) { MinusOneRepository.getInstance(context).isPanelExpanded }.collectAsState()
+    val hw by remember(context) { SystemMonitor.observe(context) }.collectAsState()
     var total by remember { mutableStateOf<Long?>(null) }
-    LaunchedEffect(expanded) {
+    LaunchedEffect(expanded, hw.rxBytesPerSec, hw.txBytesPerSec) {
+        if (!expanded && total != null) return@LaunchedEffect
         total = withContext(Dispatchers.IO) {
             val rx = TrafficStats.getTotalRxBytes()
             val tx = TrafficStats.getTotalTxBytes()
             if (rx == TrafficStats.UNSUPPORTED.toLong() || tx == TrafficStats.UNSUPPORTED.toLong()) null else rx + tx
         }
     }
-    val text = total?.let { if (it >= 1024L * 1024 * 1024) String.format(Locale.ROOT, "%.2f GB", it / (1024.0 * 1024 * 1024))
-        else String.format(Locale.ROOT, "%.1f MB", it / (1024.0 * 1024)) } ?: "暂不可用"
-    StatCountComponent(text, "本次开机流量", Icons.Rounded.SwapHoriz)
+    val headline = if (hw.rxBytesPerSec > 0L || hw.txBytesPerSec > 0L) {
+        "↓${formatCompactRate(hw.rxBytesPerSec)} ↑${formatCompactRate(hw.txBytesPerSec)}"
+    } else {
+        formatTotalTraffic(total)
+    }
+    val subtitle = if (total != null) "网速 · 累计 ${formatTotalTraffic(total)}" else "实时网速与流量"
+    StatCountComponent(headline, subtitle, Icons.Rounded.SwapHoriz)
 }
+
+internal fun formatCompactRate(bytesPerSec: Long): String = when {
+    bytesPerSec >= 1024L * 1024L -> String.format(Locale.ROOT, "%.1fM/s", bytesPerSec / (1024.0 * 1024.0))
+    bytesPerSec >= 1024L -> "${bytesPerSec / 1024L}K/s"
+    else -> "${bytesPerSec}B/s"
+}
+
+internal fun formatTotalTraffic(total: Long?): String = total?.let {
+    if (it >= 1024L * 1024 * 1024) String.format(Locale.ROOT, "%.2f GB", it / (1024.0 * 1024 * 1024))
+    else String.format(Locale.ROOT, "%.1f MB", it / (1024.0 * 1024))
+} ?: "暂不可用"

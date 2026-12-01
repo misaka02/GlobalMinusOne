@@ -76,6 +76,7 @@ import com.example.globalminusone.data.resolvedContainerPopupMs
 import com.example.globalminusone.data.resolvedModalMenuMs
 import com.example.globalminusone.data.resolvedPageSwitchMs
 import com.example.globalminusone.data.resolvedSubPanelMs
+import com.example.globalminusone.data.operations.SubPanelKind
 import com.example.globalminusone.data.operations.findComponent
 import com.example.globalminusone.data.operations.parentContainerId
 import com.example.globalminusone.data.operations.flattenComponents
@@ -281,7 +282,8 @@ internal fun MinusOneOverlayContainer(
     }
     val floatingWindowOpen = showFileBrowser || showBrowser
     var fileWindowContentVisible by remember { mutableStateOf(true) }
-    val floatingWindowInputActive = showBrowser || (showFileBrowser && fileWindowContentVisible)
+    val activeSubPanelIsTool = activeSubPanel?.kind != null && activeSubPanel.kind != SubPanelKind.CARDS
+    val floatingWindowInputActive = showBrowser || (showFileBrowser && fileWindowContentVisible) || activeSubPanelIsTool
     // The full-screen overlay stays fixed while FloatingPanelWindow applies IME
     // avoidance. Restore the ordinary card editor's resize policy on exit/hide.
     val updateWorkspaceInputMode by rememberUpdatedState(onFloatingWorkspaceInputMode)
@@ -743,8 +745,27 @@ internal fun MinusOneOverlayContainer(
                             } else {
                                 Spacer(Modifier.height(6.dp))
                             }
-                            // 多页常驻循环滑动容器与 12 种转场动画（编辑模式下禁用左右滑动，防止抢占卡片拖拽手势）
+                            // 多页常驻循环滑动容器或独立工具子面板（编辑模式下禁用左右滑动，防止抢占卡片拖拽手势）
                             Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+                            if (activeSubPanel != null && activeSubPanel.kind != SubPanelKind.CARDS) {
+                                StandaloneToolSubPanel(
+                                    kind = activeSubPanel.kind,
+                                    repository = repository,
+                                    browserSession = browserSession,
+                                    isPanelOpen = isPanelOpen,
+                                    onHostInputAllow = onBrowserHostInputAllowed,
+                                    onPopOutFloating = {
+                                        val targetKind = activeSubPanel.kind
+                                        subPanelNav.pop(activeScopeId)
+                                        if (targetKind == SubPanelKind.BROWSER) {
+                                            showFileBrowser = false; showBrowser = true
+                                        } else {
+                                            showBrowser = false; showFileBrowser = true
+                                        }
+                                    },
+                                    onExitSubPanel = { subPanelNav.pop(activeScopeId) }
+                                )
+                            } else {
                             ResidentLoopPager(
                                 state = pagerState,
                                 pageKey = { visiblePageIds.getOrElse(it) { "empty" } },
@@ -818,6 +839,7 @@ internal fun MinusOneOverlayContainer(
                                         }
                                     }
                                 }
+                            }
                             }
                             if (showQuickToolsPopup && !isEditMode) {
                                 Box(

@@ -78,6 +78,6 @@ private val SettingsDarkColorScheme = darkColorScheme(
 )
 
 @Composable
-fun SettingsTheme(darkTheme: Boolean, content: @Composable () -> Unit) {
-  MaterialTheme(colorScheme = settingsColorScheme(darkTheme), typography = Typography, content = content)
+fun SettingsTheme(darkTheme: Boolean, dynamicColor: Boolean = false, content: @Composable () -> Unit) {
+  GlobalMinusOneTheme(darkTheme = darkTheme, dynamicColor = dynamicColor, content = content)
 }

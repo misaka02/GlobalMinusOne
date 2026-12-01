@@ -150,7 +150,10 @@ class MainActivity : ComponentActivity() {
                 }
                 enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
             }
-            SettingsTheme(darkTheme = darkMode) {
+            SettingsTheme(
+                darkTheme = darkMode,
+                dynamicColor = currentState.appearanceConfig.useDynamicColor
+            ) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background

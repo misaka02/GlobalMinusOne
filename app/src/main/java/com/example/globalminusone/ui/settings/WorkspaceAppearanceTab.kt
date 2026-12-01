@@ -67,7 +67,12 @@ internal fun WorkspaceAppearanceTab(
             AppearanceStudioSection.MOTION -> {
                 item {
                     val adv = state.advancedConfig
-                    AppearanceAppThemeSection(adv.settingsFollowSystemTheme, adv.settingsDarkMode, repository)
+                    AppearanceAppThemeSection(
+                        followSystem = adv.settingsFollowSystemTheme,
+                        darkMode = adv.settingsDarkMode,
+                        dynamicColor = state.appearanceConfig.useDynamicColor,
+                        repository = repository
+                    )
                 }
                 item {
                     WorkspaceSectionCard(title = "页面与弹窗动效") {
@@ -270,7 +275,12 @@ private fun AppearanceCanvasSection(theme: ThemeConfig, repository: MinusOneRepo
 }
 
 @Composable
-private fun AppearanceAppThemeSection(followSystem: Boolean, darkMode: Boolean, repository: MinusOneRepository) {
+private fun AppearanceAppThemeSection(
+    followSystem: Boolean,
+    darkMode: Boolean,
+    dynamicColor: Boolean,
+    repository: MinusOneRepository
+) {
     val selectedIdx = when {
         followSystem -> 0
         darkMode -> 2
@@ -284,5 +294,13 @@ private fun AppearanceAppThemeSection(followSystem: Boolean, darkMode: Boolean, 
                 else -> repository.updateAdvancedConfig { it.copy(settingsFollowSystemTheme = false, settingsDarkMode = true) }
             }
         })
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+            WorkspaceSwitchRow(
+                title = "Material You 壁纸动态取色",
+                checked = dynamicColor,
+                onCheckedChange = { enabled -> repository.updateAppearanceConfig { it.copy(useDynamicColor = enabled) } },
+                subtitle = "Android 12+ 可跟随壁纸提取设置界面主色调"
+            )
+        }
     }
 }

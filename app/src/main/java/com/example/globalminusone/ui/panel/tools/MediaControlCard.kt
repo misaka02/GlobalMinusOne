@@ -1,11 +1,19 @@
 package com.example.globalminusone.ui.panel.tools
 
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.media.AudioPlaybackConfiguration
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.view.KeyEvent
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,7 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -45,8 +53,35 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
-private const val MEDIA_POLL_INTERVAL_MS = 1500L
 private const val MEDIA_TRANSPORT_SETTLE_DELAY_MS = 250L
+private fun registerAudioStateListeners(
+    context: Context,
+    audioManager: AudioManager,
+    onSync: () -> Unit
+): () -> Unit {
+    val handler = Handler(Looper.getMainLooper())
+    val devCb = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) = onSync()
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) = onSync()
+    }
+    val playCb = object : AudioManager.AudioPlaybackCallback() {
+        override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) = onSync()
+    }
+    val volReceiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context?, intent: Intent?) = onSync()
+    }
+    audioManager.registerAudioDeviceCallback(devCb, handler)
+    audioManager.registerAudioPlaybackCallback(playCb, handler)
+    ContextCompat.registerReceiver(
+        context, volReceiver, IntentFilter("android.media.VOLUME_CHANGED_ACTION"), ContextCompat.RECEIVER_NOT_EXPORTED
+    )
+    return {
+        runCatching { audioManager.unregisterAudioDeviceCallback(devCb) }
+        runCatching { audioManager.unregisterAudioPlaybackCallback(playCb) }
+        runCatching { context.unregisterReceiver(volReceiver) }
+    }
+}
+
 private const val VOLUME_STEP_PERCENT = 8
 
 @Composable
@@ -79,12 +114,11 @@ internal fun MediaControlCardContent(
         }
     }
 
-    LaunchedEffect(panelExpanded, audioManager) {
-        if (!panelExpanded) return@LaunchedEffect
-        while (true) {
-            syncAudioSnapshot()
-            delay(MEDIA_POLL_INTERVAL_MS)
-        }
+    DisposableEffect(panelExpanded, audioManager, context) {
+        if (!panelExpanded || audioManager == null) return@DisposableEffect onDispose {}
+        syncAudioSnapshot()
+        val unregister = registerAudioStateListeners(context, audioManager, ::syncAudioSnapshot)
+        onDispose { unregister() }
     }
 
     Column(

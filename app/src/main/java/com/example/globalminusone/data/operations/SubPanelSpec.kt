@@ -9,6 +9,13 @@ import com.example.globalminusone.data.GlobalMinusOneState
 import com.example.globalminusone.data.PageLayoutType
 import com.example.globalminusone.data.ThemeConfig
 
+@Serializable
+enum class SubPanelKind(val label: String) {
+    CARDS("卡片页"),
+    FILE_MANAGER("独立文件管理"),
+    BROWSER("独立浏览器")
+}
+
 /**
  * Configuration for an isolated sub-panel reachable from a [ComponentType.SUB_PANEL_ENTRY] card.
  * Only one panel (root or active sub-panel) is ever displayed on screen at once.
@@ -18,6 +25,7 @@ import com.example.globalminusone.data.ThemeConfig
 data class SubPanelConfig(
     val id: String = UUID.randomUUID().toString(),
     val name: String = "子面板",
+    val kind: SubPanelKind = SubPanelKind.CARDS,
     val inheritGeometry: Boolean = true,
     val panelWidthPercent: Int = 70,
     val panelHeightPercent: Int = 100,

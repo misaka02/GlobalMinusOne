@@ -19,6 +19,7 @@ import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.PageConfig
 import com.example.globalminusone.data.PageLayoutType
 import com.example.globalminusone.data.operations.SubPanelConfig
+import com.example.globalminusone.data.operations.SubPanelKind
 import com.example.globalminusone.ui.panel.LocalPanelPalette
 import com.example.globalminusone.ui.panel.PanelAlertDialog
 import com.example.globalminusone.ui.panel.PanelOverlayTokens
@@ -83,10 +84,19 @@ internal fun SubPanelEditorModal(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
+            SubPanelKindSelector(subPanel = subPanel, repository = repository, tokens = tokens, accent = palette.accent)
             SubPanelGeometrySection(subPanel, repository, palette.accent, tokens)
             SubPanelAppearanceSection(subPanel, repository, palette, tokens)
             HorizontalDivider(color = tokens.divider, thickness = 0.6.dp)
-            SubPanelPagesSection(subPanel, ownedPages, currentTruePageIndex, repository, palette.accent, tokens, onSelectPage)
+            if (subPanel.kind == SubPanelKind.CARDS) {
+                SubPanelPagesSection(subPanel, ownedPages, currentTruePageIndex, repository, palette.accent, tokens, onSelectPage)
+            } else {
+                Text(
+                    "当前为${subPanel.kind.label}模式：打开该子面板时将直接全幅展示内容，可在顶栏随时切为悬浮小窗；既有卡片页数据已保留。",
+                    fontSize = 11.5.sp,
+                    color = tokens.textSecondary
+                )
+            }
             SubPanelTemplateActionsRow(state.subPanelLibrary.size, tokens, {
                 templateNameDraft = name.trim().ifBlank { subPanel.name }
                 showSaveTemplateDialog = true
@@ -110,6 +120,27 @@ internal fun SubPanelEditorModal(
     }
     if (confirmDelete) {
         SubPanelDeleteConfirmDialog(subPanel.name, { confirmDelete = false; onDeleteSubPanel() }) { confirmDelete = false }
+    }
+}
+
+@Composable
+private fun SubPanelKindSelector(
+    subPanel: SubPanelConfig,
+    repository: MinusOneRepository,
+    tokens: PanelOverlayTokens,
+    accent: Color
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("子面板内容模式", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = tokens.textPrimary)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            SubPanelKind.entries.forEach { kind ->
+                FilterChip(
+                    selected = subPanel.kind == kind,
+                    onClick = { repository.updateSubPanel(subPanel.id) { it.copy(kind = kind) } },
+                    label = { Text(kind.label, fontSize = 11.sp, color = if (subPanel.kind == kind) accent else tokens.textPrimary) }
+                )
+            }
+        }
     }
 }
 

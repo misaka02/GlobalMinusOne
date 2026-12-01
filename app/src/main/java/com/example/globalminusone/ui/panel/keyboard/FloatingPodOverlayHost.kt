@@ -86,7 +86,7 @@ internal enum class FloatingPodKind {
     SINGLE_IMAGE,
     PHOTO_CUBE,
     HITOKOTO,
-    CALCULATOR, COUNTDOWN, QR_CODE, TRANSFER_STASH, MEDIA_CONTROL
+    CALCULATOR, COUNTDOWN, QR_CODE, TRANSFER_STASH, MEDIA_CONTROL, SCREEN_TIME, LIVE_MONITOR
 }
 
 internal data class KeyboardCandidateOverlayState(

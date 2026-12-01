@@ -272,6 +272,7 @@ private fun WebDavConfigDialog(
     var passphrase by remember(initial) { mutableStateOf(initial.encryptionPassphrase) }
     var testStatus by remember { mutableStateOf<String?>(null) }
     var testing by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
 
     fun buildDraft() = initial.copy(
         serverUrl = serverUrl.trim(), username = username.trim(), password = password,
@@ -282,11 +283,11 @@ private fun WebDavConfigDialog(
     WorkspaceDialogFrame(
         title = "配置 WebDAV 加密同步",
         subtitle = "公网地址强制 HTTPS；加密口令仅本地持有，遗忘后无法恢复远端快照",
-        onDismiss = onDismiss,
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        onDismiss = { if (!saving) onDismiss() },
+        dismissButton = { TextButton(enabled = !saving, onClick = onDismiss) { Text("取消") } },
         confirmButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(enabled = !testing, onClick = {
+                TextButton(enabled = !testing && !saving, onClick = {
                     testing = true; testStatus = "正在测试连接…"
                     scope.launch {
                         testStatus = WebDavSyncClient.testConnection(buildDraft()).getOrElse { it.message ?: "连接失败" }
@@ -294,12 +295,17 @@ private fun WebDavConfigDialog(
                     }
                 }) { Text("测试连接") }
                 FilledTonalButton(
-                    enabled = passphrase.length >= 6 && serverUrl.isNotBlank(),
+                    enabled = !saving && passphrase.length >= 6 && serverUrl.isNotBlank(),
                     onClick = {
+                        saving = true
                         val updated = buildDraft()
-                        if (WebDavSyncCredentialsStore.save(context, updated)) onSave(updated) else onSaveError()
+                        scope.launch {
+                            val ok = withContext(Dispatchers.IO) { WebDavSyncCredentialsStore.save(context, updated) }
+                            saving = false
+                            if (ok) onSave(updated) else onSaveError()
+                        }
                     }
-                ) { Text("保存") }
+                ) { Text(if (saving) "保存中…" else "保存") }
             }
         }
     ) {

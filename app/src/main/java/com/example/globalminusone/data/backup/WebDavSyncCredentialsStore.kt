@@ -4,15 +4,13 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Log
+import com.example.globalminusone.data.security.SecretCipherEnvelope
 import java.io.IOException
 import java.security.GeneralSecurityException
 import java.security.KeyStore
 import java.security.ProviderException
-import java.util.Base64
-import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
 
 internal data class WebDavSyncConfig(
     val serverUrl: String = "",
@@ -33,9 +31,6 @@ internal object WebDavSyncCredentialsStore {
     private const val PREFS_NAME = "gmo_webdav_sync_v1"
     private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
     private const val KEY_ALIAS = "gmo_webdav_sync_secret_v1"
-    private const val ENC_PREFIX = "enc_v1:"
-    private const val GCM_IV_BYTES = 12
-    private const val GCM_TAG_BITS = 128
 
     private const val KEY_SERVER_URL = "server_url"
     private const val KEY_USERNAME = "username"
@@ -104,14 +99,7 @@ internal object WebDavSyncCredentialsStore {
     private fun encryptOrNull(raw: String): String? {
         if (raw.isEmpty()) return ""
         return try {
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
-                init(Cipher.ENCRYPT_MODE, getOrCreateKey())
-            }
-            val iv = cipher.iv
-            require(iv != null && iv.size == GCM_IV_BYTES) { "Invalid provider GCM IV length" }
-            val bytes = cipher.doFinal(raw.toByteArray(Charsets.UTF_8))
-            val enc = Base64.getEncoder()
-            "$ENC_PREFIX${enc.encodeToString(iv)}:${enc.encodeToString(bytes)}"
+            SecretCipherEnvelope.encryptWithKey(raw, getOrCreateKey())
         } catch (e: GeneralSecurityException) {
             Log.w(TAG, "Failed encrypting WebDAV secret", e)
             null
@@ -128,18 +116,9 @@ internal object WebDavSyncCredentialsStore {
     }
 
     private fun decryptField(stored: String): String {
-        if (stored.isBlank() || !stored.startsWith(ENC_PREFIX)) return ""
+        if (stored.isBlank() || !SecretCipherEnvelope.isEncrypted(stored)) return ""
         return try {
-            val body = stored.removePrefix(ENC_PREFIX)
-            val sep = body.indexOf(':')
-            require(sep > 0 && sep < body.length - 1) { "Malformed WebDAV secret" }
-            val dec = Base64.getDecoder()
-            val iv = dec.decode(body.substring(0, sep))
-            val data = dec.decode(body.substring(sep + 1))
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
-                init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
-            }
-            String(cipher.doFinal(data), Charsets.UTF_8)
+            SecretCipherEnvelope.decryptWithKey(stored, getOrCreateKey())
         } catch (e: GeneralSecurityException) {
             Log.w(TAG, "Failed decrypting WebDAV secret", e)
             ""

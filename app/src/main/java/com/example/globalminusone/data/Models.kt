@@ -11,7 +11,9 @@ import com.example.globalminusone.data.policy.containerPopupHeightDp
 import com.example.globalminusone.data.policy.containerPopupWidthDp
 import com.example.globalminusone.data.policy.containerRowGapDp
 import com.example.globalminusone.data.policy.CustomSpotlightPrefix
+import com.example.globalminusone.data.policy.EdgeTriggerModeProfile
 import com.example.globalminusone.data.policy.PanelOpenPageMode
+import com.example.globalminusone.data.policy.SuspensionBallInteractionMode
 
 /** Sentinel meaning row gap inherits the horizontal item gap. */
 const val ROW_GAP_INHERIT = -999
@@ -52,9 +54,7 @@ enum class TriggerPosition(val label: String) {
     BOTTOM("底部")
 }
 
-/**
- * 呼出方向
- */
+/** 呼出方向 */
 @Serializable
 enum class ShowSideMode(val label: String) {
     FOLLOW_TRIGGER("跟随触发位置"),
@@ -62,9 +62,7 @@ enum class ShowSideMode(val label: String) {
     RIGHT("总是从右边呼出")
 }
 
-/**
- * 手势与按键动作定义
- */
+/** 手势与按键动作定义 */
 @Serializable
 enum class GestureAction(val label: String) {
     NONE("无"),
@@ -84,9 +82,7 @@ enum class GestureAction(val label: String) {
     BREENO_TOUCH("小布识屏(ColorOS)")
 }
 
-/**
- * 兼容旧版的触发侧枚举
- */
+/** 兼容旧版的触发侧枚举 */
 @Serializable
 enum class TriggerSide(val label: String) {
     LEFT("左侧"),
@@ -94,18 +90,14 @@ enum class TriggerSide(val label: String) {
     BOTH("左和右")
 }
 
-/**
- * 兼容旧版的触发样式枚举
- */
+/** 兼容旧版的触发样式枚举 */
 @Serializable
 enum class TriggerStyle(val label: String) {
     EDGE_BAR("手势触发条"),
     FLOATING_BALL("悬浮球")
 }
 
-/**
- * 触发设置配置模型
- */
+/** 触发设置配置模型 */
 @Immutable
 @Serializable
 data class TriggerConfig(
@@ -160,7 +152,8 @@ data class TriggerConfig(
     val vibrateOnTrigger: Boolean = vibrate,
     val hideInLandscape: Boolean = true,
     val autoStartOnBoot: Boolean = true,
-    val blacklistPackages: List<String> = emptyList()
+    val blacklistPackages: List<String> = emptyList(),
+    val modeProfiles: Map<String, EdgeTriggerModeProfile> = emptyMap()
 ) {
     fun isTempDisabled(now: Long = System.currentTimeMillis()): Boolean = tempDisabledUntilMs > now
 
@@ -192,9 +185,7 @@ data class TriggerConfig(
     }
 }
 
-/**
- * 悬浮球设置配置模型
- */
+/** 悬浮球设置配置模型 */
 @Immutable
 @Serializable
 data class SuspensionBallConfig(
@@ -206,17 +197,22 @@ data class SuspensionBallConfig(
     val posXPercent: Float = 0.92f,
     val posYPercent: Float = 0.65f,
     val singleTapAction: GestureAction = GestureAction.LEFT_OPEN_NOS,
-    val doubleTapAction: GestureAction = GestureAction.RECENT,
-    val longPressAction: GestureAction = GestureAction.LOCK,
-    val swipeUpAction: GestureAction = GestureAction.HOME,
-    val swipeDownAction: GestureAction = GestureAction.NOTIFICATION,
-    val swipeLeftAction: GestureAction = GestureAction.BACK,
-    val swipeRightAction: GestureAction = GestureAction.LEFT_OPEN_NOS,
+    val doubleTapAction: GestureAction = GestureAction.NONE,
+    val longPressAction: GestureAction = GestureAction.NONE,
+    val swipeUpAction: GestureAction = GestureAction.NONE,
+    val swipeDownAction: GestureAction = GestureAction.NONE,
+    val swipeLeftAction: GestureAction = GestureAction.NONE,
+    val swipeRightAction: GestureAction = GestureAction.NONE,
     val snapToEdge: Boolean = false,
     val showIcon: Boolean = false,
     val breatheFrequencySeconds: Int = 2,
     val mouseSpeed: String = "一般",
-    val mouseRange: Int = 40
+    val mouseRange: Int = 40,
+    val defaultShowSide: ShowSideMode = ShowSideMode.FOLLOW_TRIGGER,
+    val vibrate: Boolean = true,
+    val useSystemVibrate: Boolean = false,
+    val interactionMode: SuspensionBallInteractionMode = SuspensionBallInteractionMode.SIMPLE_TAP,
+    val positionLocked: Boolean = false
 )
 
 /**
@@ -275,9 +271,7 @@ data class ThemeConfig(
     val bgImageAlpha: Float = 0.85f
 )
 
-/**
- * 兼容旧版预设主题
- */
+/** 兼容旧版预设主题 */
 @Serializable
 enum class ThemePreset(val label: String, val description: String) {
     DARK_GLASS("深色磨砂", "深色毛玻璃质感"),
@@ -286,9 +280,7 @@ enum class ThemePreset(val label: String, val description: String) {
     CYBER_NEON("深蓝配色", "经典暗夜蓝紫配色")
 }
 
-/**
- * 兼容旧版外观配置模型
- */
+/** 兼容旧版外观配置模型 */
 @Immutable
 @Serializable
 data class AppearanceConfig(
@@ -304,21 +296,18 @@ data class AppearanceConfig(
     val showAppLabels: Boolean = true,
     val customMotto: String = "全局负一屏",
     val searchEngineName: String = "Baidu",
-    val searchEngineUrl: String = "https://www.baidu.com/s?wd=%s"
+    val searchEngineUrl: String = "https://www.baidu.com/s?wd=%s",
+    val useDynamicColor: Boolean = false
 )
 
-/**
- * 图标点击行为
- */
+/** 图标点击行为 */
 @Serializable
 enum class IconClickBehavior(val label: String) {
     OPEN_SETTINGS("进入设置界面"),
     OPEN_NOS("直接呼出负一屏")
 }
 
-/**
- * 情景模式单项应用配置
- */
+/** 情景模式单项应用配置 */
 @Immutable
 @Serializable
 data class ScenarioModeItem(

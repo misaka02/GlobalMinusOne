@@ -177,7 +177,8 @@ internal fun SuspensionBallLivePreview(config: SuspensionBallConfig, modifier: M
 }
 
 private fun formatBallPreviewTags(config: SuspensionBallConfig): String = buildList {
-    add(if (config.snapToEdge) "贴边吸附" else "自由停靠")
+    add(config.interactionMode.label)
+    add(if (config.positionLocked) "位置已锁定" else if (config.snapToEdge) "长按可拖·贴边" else "长按可拖·自由")
     if (config.breatheMode) add("呼吸 ${config.breatheFrequencySeconds.coerceIn(1, 5)}s")
     if (config.autoFadeSeconds > 0) add("渐隐 ${config.autoFadeSeconds}s")
     if (config.mouseMode) add("鼠标 ${config.mouseSpeed}")

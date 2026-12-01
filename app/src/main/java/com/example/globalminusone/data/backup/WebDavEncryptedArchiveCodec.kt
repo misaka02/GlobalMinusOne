@@ -126,6 +126,7 @@ internal object WebDavEncryptedArchiveCodec {
             invalidUrlMessage = INVALID_WEBDAV_URL_MSG,
             publicHttpsMessage = PUBLIC_WEBDAV_HTTPS_MSG,
             trimTrailingSlash = true,
+            rejectUserInfoAndQuery = true,
             resolver = resolver
         )
     } else {
@@ -133,7 +134,8 @@ internal object WebDavEncryptedArchiveCodec {
             rawUrl = baseUrl,
             invalidUrlMessage = INVALID_WEBDAV_URL_MSG,
             publicHttpsMessage = PUBLIC_WEBDAV_HTTPS_MSG,
-            trimTrailingSlash = true
+            trimTrailingSlash = true,
+            rejectUserInfoAndQuery = true
         )
     }
 

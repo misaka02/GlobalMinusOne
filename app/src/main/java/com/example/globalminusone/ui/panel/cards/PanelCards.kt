@@ -93,6 +93,8 @@ import com.example.globalminusone.ui.panel.keyboard.FloatingPodKind
 import com.example.globalminusone.ui.panel.keyboard.FunctionalCardPopOutWrapper
 import com.example.globalminusone.ui.panel.gesture.LocalAddAboveComponent
 import com.example.globalminusone.ui.panel.container.LocalFolderEditAction
+import com.example.globalminusone.ui.panel.tools.AppUsageDetailPod
+import com.example.globalminusone.ui.panel.tools.LiveSystemMonitorPod
 import com.example.globalminusone.ui.panel.container.LocalFolderEditing
 import com.example.globalminusone.ui.panel.container.LocalFolderGridSpacing
 import com.example.globalminusone.ui.panel.container.LocalFolderIconSizeDp
@@ -842,17 +844,17 @@ fun RenderComponentItem(
                 FunctionalCardPopOutWrapper(
                     item = item,
                     podKind = FloatingPodKind.BATTERY_DETAIL,
-                    defaultTitle = "电池详情",
+                    defaultTitle = "系统实时监控",
                     icon = Icons.Rounded.BatteryStd,
                     isEditMode = isEditMode,
                     horizontalAnchor = com.example.globalminusone.data.policy.FloatingPodHorizontalAnchor.DOCK_ACTIVE_SIDE,
-                    podWidthDp = 300f,
-                    podHeightDp = 200f,
+                    podWidthDp = 330f,
+                    podHeightDp = 400f,
                     showHeader = true,
                     compactWidthThresholdDp = 0f,
                     compactHeightThresholdDp = 0f,
                     inlineContent = { StatBatteryDetailComponent() },
-                    podContent = { StatBatteryDetailComponent() }
+                    podContent = { LiveSystemMonitorPod(repository, onRequestClose) }
                 )
             }
             ComponentType.STAT_RAM -> {
@@ -865,7 +867,21 @@ fun RenderComponentItem(
                 StatUptimeComponent()
             }
             ComponentType.STAT_SCREEN_TIME -> {
-                StatScreenTimeComponent()
+                FunctionalCardPopOutWrapper(
+                    item = item,
+                    podKind = FloatingPodKind.SCREEN_TIME,
+                    defaultTitle = "应用使用排行与详情",
+                    icon = Icons.Rounded.AccessTime,
+                    isEditMode = isEditMode,
+                    horizontalAnchor = com.example.globalminusone.data.policy.FloatingPodHorizontalAnchor.DOCK_ACTIVE_SIDE,
+                    podWidthDp = 332f,
+                    podHeightDp = 420f,
+                    showHeader = true,
+                    compactWidthThresholdDp = 0f,
+                    compactHeightThresholdDp = 0f,
+                    inlineContent = { StatScreenTimeComponent() },
+                    podContent = { AppUsageDetailPod(onRequestClose) }
+                )
             }
             ComponentType.STAT_APP_COUNT -> {
                 RealAppCount()
@@ -874,7 +890,21 @@ fun RenderComponentItem(
                 NotificationCountContent(context) { repository.isPanelExpanded }
             }
             ComponentType.STAT_DATA_TRAFFIC -> {
-                RealTrafficCount()
+                FunctionalCardPopOutWrapper(
+                    item = item,
+                    podKind = FloatingPodKind.LIVE_MONITOR,
+                    defaultTitle = "网速、功耗与活跃应用",
+                    icon = Icons.Rounded.SwapHoriz,
+                    isEditMode = isEditMode,
+                    horizontalAnchor = com.example.globalminusone.data.policy.FloatingPodHorizontalAnchor.DOCK_ACTIVE_SIDE,
+                    podWidthDp = 330f,
+                    podHeightDp = 400f,
+                    showHeader = true,
+                    compactWidthThresholdDp = 0f,
+                    compactHeightThresholdDp = 0f,
+                    inlineContent = { RealTrafficCount() },
+                    podContent = { LiveSystemMonitorPod(repository, onRequestClose) }
+                )
             }
             ComponentType.STAT_UNLOCK_COUNT -> {
                 UnlockCountContent(context) { repository.isPanelExpanded }

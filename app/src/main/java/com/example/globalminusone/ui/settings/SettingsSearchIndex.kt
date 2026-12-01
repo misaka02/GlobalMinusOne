@@ -22,7 +22,9 @@ data class SettingsSearchEntry(
 object SettingsSearchIndex {
     private val defaultPinyinProvider = PinyinIndexProvider()
 
-    val entries: List<SettingsSearchEntry> = listOf(
+    val entries: List<SettingsSearchEntry> by lazy { baseEntries + extendedSettingsSearchEntries }
+
+    private val baseEntries: List<SettingsSearchEntry> = listOf(
         // 1. Permissions & System Authorizations (Main Home Checklist)
         SettingsSearchEntry(
             id = "perm_accessibility",

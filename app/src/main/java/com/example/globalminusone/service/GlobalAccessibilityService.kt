@@ -12,9 +12,10 @@ import android.provider.Settings
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.widget.Toast
+import com.example.globalminusone.data.ActivityStatisticsStore
 import com.example.globalminusone.data.AdvancedConfig
 import com.example.globalminusone.data.MinusOneRepository
-import com.example.globalminusone.data.ActivityStatisticsStore
+import androidx.compose.runtime.Immutable
 import com.example.globalminusone.system.SystemAccessibilityActions
 import com.example.globalminusone.system.SystemController
 import kotlinx.coroutines.CoroutineScope
@@ -36,6 +37,13 @@ import com.example.globalminusone.service.overlay.extractNotificationVerificatio
  * 2. 监听通知栏自动提取验证码并复制到剪贴板；
  * 3. 提供全局快捷动作（返回键、桌面、多任务、切换上个应用、锁屏、截屏、通知栏、快捷设置、电源菜单、分屏等）。
  */
+@Immutable
+data class ActiveWindowInfo(
+    val packageName: String = "",
+    val className: String = "",
+    val updatedAtMs: Long = 0L
+)
+
 class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityActions {
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -111,6 +119,7 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
         verificationGate.clear()
         instance = null
         _connectedState.value = false
+        _activeWindow.value = ActiveWindowInfo()
         systemController?.release()
         systemController = null
     }
@@ -152,6 +161,11 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
                     !lowerPkg.contains("ime")
                 ) {
                     try {
+                        _activeWindow.value = ActiveWindowInfo(
+                            packageName = pkg,
+                            className = event.className?.toString().orEmpty(),
+                            updatedAtMs = System.currentTimeMillis()
+                        )
                         repo.updateForegroundPackage(pkg)
 
                         // 检查并应用情景模式（含退出应用后自动恢复先前音量与亮度）
@@ -480,6 +494,9 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
 
         private val _connectedState = MutableStateFlow(false)
         val connectedState: StateFlow<Boolean> = _connectedState.asStateFlow()
+
+        private val _activeWindow = MutableStateFlow(ActiveWindowInfo())
+        val activeWindow: StateFlow<ActiveWindowInfo> = _activeWindow.asStateFlow()
 
         /**
          * BUG-004 fix: Checks whether the accessibility service is enabled in system settings

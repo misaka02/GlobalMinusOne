@@ -4,6 +4,7 @@ import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.net.TrafficStats
 import android.os.BatteryManager
 import android.os.Environment
 import android.os.StatFs
@@ -19,6 +20,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @Immutable
@@ -32,11 +34,34 @@ data class HardwareStatus(
     val batteryLevel: Int,
     val isCharging: Boolean,
     val batteryTempCelsius: Float,
-    val batteryVoltageMv: Int
+    val batteryVoltageMv: Int,
+    val batteryCurrentMa: Int = 0,
+    val batteryPowerWatts: Float = 0f,
+    val rxBytesPerSec: Long = 0L,
+    val txBytesPerSec: Long = 0L
 ) {
     companion object {
         val Empty = HardwareStatus(0f, 0f, 0, 0f, 0f, 0, 0, false, 0f, 0)
     }
+}
+
+/** Normalizes Android `BATTERY_PROPERTY_CURRENT_NOW` (which some OEMs report in μA vs mA, with inverted signs). */
+internal fun normalizeBatteryCurrentMa(rawCurrent: Int, isCharging: Boolean): Int {
+    if (rawCurrent == 0 || rawCurrent == Int.MIN_VALUE) return 0
+    val absRaw = abs(rawCurrent.toLong())
+    val absMa = if (absRaw >= 10_000L) (absRaw / 1_000L).toInt() else absRaw.toInt()
+    if (absMa == 0) return 0
+    return if (isCharging) absMa else -absMa
+}
+
+internal fun computeBatteryPowerWatts(currentMa: Int, voltageMv: Int): Float {
+    if (currentMa == 0 || voltageMv <= 0) return 0f
+    return (abs(currentMa).toFloat() * voltageMv.toFloat()) / 1_000_000f
+}
+
+internal fun computeSpeedBytesPerSec(deltaBytes: Long, elapsedMs: Long): Long {
+    if (deltaBytes <= 0L || elapsedMs <= 0L) return 0L
+    return (deltaBytes * 1_000L) / elapsedMs
 }
 
 object SystemMonitor {
@@ -48,6 +73,9 @@ object SystemMonitor {
     @Volatile private var sharedStatus: StateFlow<HardwareStatus>? = null
     @Volatile private var cachedRomAtMs = -1L
     @Volatile private var cachedRomStats = Triple(0f, 0f, 0)
+    @Volatile private var prevTrafficAtMs = -1L
+    @Volatile private var prevRxBytes = -1L
+    @Volatile private var prevTxBytes = -1L
 
     /** One IO sampler for all visible cards; no system reads while there are no collectors. */
     fun observe(context: Context): StateFlow<HardwareStatus> {
@@ -69,79 +97,14 @@ object SystemMonitor {
     }
 
     fun snapshot(context: Context): HardwareStatus {
-        // 1. 运行内存 (RAM) 监控
-        var ramUsedGb = 0f
-        var ramTotalGb = 0f
-        var ramPercent = 0
-        try {
-            val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-            if (activityManager != null) {
-                val memInfo = ActivityManager.MemoryInfo()
-                activityManager.getMemoryInfo(memInfo)
-                val totalBytes = memInfo.totalMem
-                val availBytes = memInfo.availMem
-                val usedBytes = (totalBytes - availBytes).coerceAtLeast(0L)
-
-                val bytesInGb = 1024.0 * 1024.0 * 1024.0
-                ramTotalGb = ((totalBytes.toDouble() / bytesInGb * 10.0).roundToInt() / 10.0).toFloat()
-                ramUsedGb = ((usedBytes.toDouble() / bytesInGb * 10.0).roundToInt() / 10.0).toFloat()
-                ramPercent = if (totalBytes > 0L) {
-                    ((usedBytes.toDouble() / totalBytes.toDouble()) * 100.0).roundToInt().coerceIn(0, 100)
-                } else 0
-            }
-        } catch (_: Exception) {}
-
-        // 2. 存储空间 (ROM) 监控（30 秒节流缓存，避免每帧重复 StatFs）
-        val nowMs = SystemClock.elapsedRealtime()
-        val (romUsedGb, romTotalGb, romPercent) = if (cachedRomAtMs >= 0L && nowMs - cachedRomAtMs < ROM_CACHE_TTL_MS) {
-            cachedRomStats
-        } else {
-            var nextUsed = 0f
-            var nextTotal = 0f
-            var nextPct = 0
-            try {
-                val statFs = StatFs(Environment.getDataDirectory().path)
-                val totalRomBytes = statFs.totalBytes
-                val freeRomBytes = statFs.availableBytes
-                val usedRomBytes = (totalRomBytes - freeRomBytes).coerceAtLeast(0L)
-                val bytesInGb = 1024.0 * 1024.0 * 1024.0
-                nextTotal = ((totalRomBytes.toDouble() / bytesInGb * 10.0).roundToInt() / 10.0).toFloat()
-                nextUsed = ((usedRomBytes.toDouble() / bytesInGb * 10.0).roundToInt() / 10.0).toFloat()
-                nextPct = if (totalRomBytes > 0L) {
-                    ((usedRomBytes.toDouble() / totalRomBytes.toDouble()) * 100.0).roundToInt().coerceIn(0, 100)
-                } else 0
-            } catch (_: Exception) {}
-            Triple(nextUsed, nextTotal, nextPct).also {
-                cachedRomStats = it
-                cachedRomAtMs = nowMs
-            }
-        }
-
-        // 3. 电池与温度状态监控 (通过系统粘性广播实时读取)
-        var batteryLevel = 0
-        var isCharging = false
-        var batteryTempCelsius = 0f
-        var batteryVoltageMv = 0
-        try {
-            val batteryIntent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-            if (batteryIntent != null) {
-                val level = batteryIntent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
-                val scale = batteryIntent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
-                batteryLevel = if (level >= 0 && scale > 0) {
-                    ((level.toFloat() / scale.toFloat()) * 100f).roundToInt().coerceIn(0, 100)
-                } else 0
-
-                val status = batteryIntent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
-                isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
-                        status == BatteryManager.BATTERY_STATUS_FULL
-
-                val rawTemp = batteryIntent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0)
-                // 系统温度单位为 0.1 摄氏度
-                batteryTempCelsius = rawTemp / 10.0f
-
-                batteryVoltageMv = batteryIntent.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0)
-            }
-        } catch (_: Exception) {}
+        val (ramUsedGb, ramTotalGb, ramPercent) = readRamStats(context)
+        val (romUsedGb, romTotalGb, romPercent) = readCachedRomStats()
+        val bat = readBatterySticky(context)
+        val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+        val rawCurrent = runCatching { bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) ?: 0 }.getOrDefault(0)
+        val currentMa = normalizeBatteryCurrentMa(rawCurrent, bat.charging)
+        val powerWatts = computeBatteryPowerWatts(currentMa, bat.voltageMv)
+        val (rxRate, txRate) = sampleNetworkRates()
 
         return HardwareStatus(
             ramUsedGb = ramUsedGb,
@@ -150,10 +113,90 @@ object SystemMonitor {
             romUsedGb = romUsedGb,
             romTotalGb = romTotalGb,
             romPercent = romPercent,
-            batteryLevel = batteryLevel,
-            isCharging = isCharging,
-            batteryTempCelsius = batteryTempCelsius,
-            batteryVoltageMv = batteryVoltageMv
+            batteryLevel = bat.level,
+            isCharging = bat.charging,
+            batteryTempCelsius = bat.tempC,
+            batteryVoltageMv = bat.voltageMv,
+            batteryCurrentMa = currentMa,
+            batteryPowerWatts = powerWatts,
+            rxBytesPerSec = rxRate,
+            txBytesPerSec = txRate
         )
+    }
+
+    private fun readRamStats(context: Context): Triple<Float, Float, Int> {
+        return try {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return Triple(0f, 0f, 0)
+            val memInfo = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
+            val totalBytes = memInfo.totalMem
+            val usedBytes = (totalBytes - memInfo.availMem).coerceAtLeast(0L)
+            val bytesInGb = 1024.0 * 1024.0 * 1024.0
+            val totalGb = ((totalBytes.toDouble() / bytesInGb * 10.0).roundToInt() / 10.0).toFloat()
+            val usedGb = ((usedBytes.toDouble() / bytesInGb * 10.0).roundToInt() / 10.0).toFloat()
+            val pct = if (totalBytes > 0L) ((usedBytes.toDouble() / totalBytes.toDouble()) * 100.0).roundToInt().coerceIn(0, 100) else 0
+            Triple(usedGb, totalGb, pct)
+        } catch (_: Exception) {
+            Triple(0f, 0f, 0)
+        }
+    }
+
+    private fun readCachedRomStats(): Triple<Float, Float, Int> {
+        val nowMs = SystemClock.elapsedRealtime()
+        if (cachedRomAtMs >= 0L && nowMs - cachedRomAtMs < ROM_CACHE_TTL_MS) return cachedRomStats
+        return try {
+            val statFs = StatFs(Environment.getDataDirectory().path)
+            val totalRom = statFs.totalBytes
+            val usedRom = (totalRom - statFs.availableBytes).coerceAtLeast(0L)
+            val bytesInGb = 1024.0 * 1024.0 * 1024.0
+            val nextTotal = ((totalRom.toDouble() / bytesInGb * 10.0).roundToInt() / 10.0).toFloat()
+            val nextUsed = ((usedRom.toDouble() / bytesInGb * 10.0).roundToInt() / 10.0).toFloat()
+            val nextPct = if (totalRom > 0L) ((usedRom.toDouble() / totalRom.toDouble()) * 100.0).roundToInt().coerceIn(0, 100) else 0
+            Triple(nextUsed, nextTotal, nextPct).also {
+                cachedRomStats = it
+                cachedRomAtMs = nowMs
+            }
+        } catch (_: Exception) {
+            Triple(0f, 0f, 0)
+        }
+    }
+
+    private data class BatterySticky(val level: Int, val charging: Boolean, val tempC: Float, val voltageMv: Int)
+
+    private fun readBatterySticky(context: Context): BatterySticky {
+        var levelPct = 0
+        var charging = false
+        var tempC = 0f
+        var voltageMv = 0
+        try {
+            val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            if (intent != null) {
+                val lvl = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+                val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+                levelPct = if (lvl >= 0 && scale > 0) ((lvl.toFloat() / scale.toFloat()) * 100f).roundToInt().coerceIn(0, 100) else 0
+                val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+                charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+                tempC = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10.0f
+                voltageMv = intent.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0)
+            }
+        } catch (_: Exception) {}
+        return BatterySticky(levelPct, charging, tempC, voltageMv)
+    }
+
+    @Synchronized
+    private fun sampleNetworkRates(): Pair<Long, Long> {
+        val nowMs = SystemClock.elapsedRealtime()
+        val rx = TrafficStats.getTotalRxBytes()
+        val tx = TrafficStats.getTotalTxBytes()
+        if (rx < 0L || tx < 0L) return 0L to 0L
+        val elapsed = nowMs - prevTrafficAtMs
+        val rates = if (prevTrafficAtMs >= 0L && elapsed in 200L..60_000L && rx >= prevRxBytes && tx >= prevTxBytes) {
+            computeSpeedBytesPerSec(rx - prevRxBytes, elapsed) to computeSpeedBytesPerSec(tx - prevTxBytes, elapsed)
+        } else {
+            0L to 0L
+        }
+        prevTrafficAtMs = nowMs
+        prevRxBytes = rx
+        prevTxBytes = tx
+        return rates
     }
 }
