@@ -254,6 +254,7 @@ internal fun FunctionalCardPopOutWrapper(
     compactWidthThresholdDp: Float = 120f,
     compactHeightThresholdDp: Float = 120f,
     autoPopInsideContainer: Boolean = false,
+    inlineTapOpensPod: Boolean = false,
     inlineContent: @Composable () -> Unit,
     podContent: @Composable (dismiss: () -> Unit) -> Unit
 ) {
@@ -300,15 +301,16 @@ internal fun FunctionalCardPopOutWrapper(
         val popOutMode = isSingleIconLauncherItem(item) ||
             (autoPopInsideContainer && insideContainer && !explicitInline) ||
             compactBySize
-        LaunchedEffect(overlayHost.pendingAutoOpenPodId, popOutMode, pageActive, isEditMode) {
-            if (popOutMode && pageActive && !isEditMode && overlayHost.consumeAutoOpenPod(item.id)) {
+        val canOpenPod = popOutMode || inlineTapOpensPod
+        LaunchedEffect(overlayHost.pendingAutoOpenPodId, canOpenPod, pageActive, isEditMode) {
+            if (canOpenPod && pageActive && !isEditMode && overlayHost.consumeAutoOpenPod(item.id)) {
                 podOpen = true
             }
         }
         fun readAnchorBounds(): IntRect = anchorCoords[0]?.takeIf { it.isAttached }?.boundsInWindow()?.let { r ->
             IntRect(r.left.roundToInt(), r.top.roundToInt(), r.right.roundToInt(), r.bottom.roundToInt())
         } ?: IntRect.Zero
-        val shouldPublish = popOutMode && pageActive && !isEditMode && podOpen
+        val shouldPublish = canOpenPod && pageActive && !isEditMode && podOpen
 
         fun publishCurrent() {
             overlayHost.publishFunctionalPod(
@@ -353,7 +355,7 @@ internal fun FunctionalCardPopOutWrapper(
             podStyle,
             podVisuals,
             appMenuEnv,
-            popOutMode,
+            canOpenPod,
             isEditMode,
             pageActive
         ) {
@@ -364,28 +366,29 @@ internal fun FunctionalCardPopOutWrapper(
             }
         }
 
-        if (popOutMode) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        val togglePod = {
+            if (!isEditMode) {
+                val next = !podOpen
+                podOpen = next
+                if (next) publishCurrent() else overlayHost.unregisterFunctionalPod(ownerToken)
+            }
+        }
+        when {
+            popOutMode -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CustomShortcutComponent(
                     item = item.copy(title = item.title.ifBlank { defaultTitle }),
                     enabled = !isEditMode,
                     fallbackIcon = icon,
                     isPopOutLauncherIcon = true,
-                    onClick = {
-                        if (!isEditMode) {
-                            val next = !podOpen
-                            podOpen = next
-                            if (next) {
-                                publishCurrent()
-                            } else {
-                                overlayHost.unregisterFunctionalPod(ownerToken)
-                            }
-                        }
-                    }
+                    onClick = togglePod
                 )
             }
-        } else {
-            inlineContent()
+            inlineTapOpensPod -> Box(
+                modifier = Modifier.fillMaxSize().clickable(enabled = !isEditMode, onClick = togglePod)
+            ) {
+                inlineContent()
+            }
+            else -> inlineContent()
         }
     }
 }

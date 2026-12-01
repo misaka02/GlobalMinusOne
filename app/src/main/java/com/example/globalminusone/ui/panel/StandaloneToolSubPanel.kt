@@ -23,9 +23,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.operations.SubPanelKind
+import com.example.globalminusone.ui.panel.cards.CardColorPalette
+import com.example.globalminusone.ui.panel.cards.LocalCardColors
 import com.example.globalminusone.ui.panel.file.FileBrowserPanel
+import com.example.globalminusone.ui.panel.tools.AppUsageDetailPod
+import com.example.globalminusone.ui.panel.tools.LiveSystemMonitorPod
 
-/** Renders standalone full-width File Manager or Browser inside an active sub-panel workspace. */
+/** Renders standalone full-width File Manager, Browser, Live Monitor, or App Usage inside a sub-panel. */
 @Composable
 internal fun StandaloneToolSubPanel(
     kind: SubPanelKind,
@@ -34,7 +38,8 @@ internal fun StandaloneToolSubPanel(
     isPanelOpen: Boolean,
     onHostInputAllow: (Boolean) -> Unit,
     onPopOutFloating: () -> Unit,
-    onExitSubPanel: () -> Unit
+    onExitSubPanel: () -> Unit,
+    onRequestClose: () -> Unit = onExitSubPanel
 ) {
     val basePalette = LocalPanelPalette.current
     val darkChrome = if (kind == SubPanelKind.BROWSER) browserSession.nightMode else basePalette.isDark
@@ -42,7 +47,21 @@ internal fun StandaloneToolSubPanel(
     val effectivePalette = remember(kind, darkChrome, basePalette) {
         resolveToolSubPanelPalette(kind, darkChrome, basePalette)
     }
-    CompositionLocalProvider(LocalPanelPalette provides effectivePalette) {
+    val toolCardColors = remember(effectivePalette) {
+        CardColorPalette(
+            textPrimary = effectivePalette.textPrimary,
+            textSecondary = effectivePalette.textSecondary,
+            titleColor = effectivePalette.textPrimary,
+            textPlaceholder = effectivePalette.textSecondary.copy(alpha = 0.65f),
+            iconBackground = if (effectivePalette.isDark) Color.White.copy(alpha = 0.14f) else Color(0xFFF2F3F5),
+            trackColor = if (effectivePalette.isDark) Color.White.copy(alpha = 0.20f) else Color(0xFFE5E6EB),
+            accent = effectivePalette.accent
+        )
+    }
+    CompositionLocalProvider(
+        LocalPanelPalette provides effectivePalette,
+        LocalCardColors provides toolCardColors
+    ) {
         Surface(
             modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 4.dp),
             shape = RoundedCornerShape(14.dp),
@@ -52,10 +71,16 @@ internal fun StandaloneToolSubPanel(
             Column(Modifier.fillMaxSize()) {
                 StandaloneToolSubPanelHeader(kind, effectivePalette, onPopOutFloating, onExitSubPanel)
                 Box(Modifier.fillMaxWidth().weight(1f)) {
-                    if (kind == SubPanelKind.BROWSER) {
-                        BrowserPanel(browserSession, visible = isPanelOpen, onHostInputAllowed = onHostInputAllow, onClose = onExitSubPanel)
-                    } else {
-                        FileBrowserPanel(repository, compact = false, showCloseControl = false, onDismiss = onExitSubPanel)
+                    when (kind) {
+                        SubPanelKind.BROWSER -> BrowserPanel(
+                            browserSession,
+                            visible = isPanelOpen,
+                            onHostInputAllowed = onHostInputAllow,
+                            onClose = onExitSubPanel
+                        )
+                        SubPanelKind.LIVE_MONITOR -> LiveSystemMonitorPod(repository, onRequestClose)
+                        SubPanelKind.APP_USAGE -> AppUsageDetailPod(repository, onRequestClose)
+                        else -> FileBrowserPanel(repository, compact = false, showCloseControl = false, onDismiss = onExitSubPanel)
                     }
                 }
             }
@@ -97,20 +122,29 @@ private fun StandaloneToolSubPanelHeader(
     onPopOutFloating: () -> Unit,
     onExitSubPanel: () -> Unit
 ) {
+    val headerTitle = when (kind) {
+        SubPanelKind.BROWSER -> "独立浏览器子面板"
+        SubPanelKind.FILE_MANAGER -> "独立文件管理子面板"
+        SubPanelKind.LIVE_MONITOR -> "实时活动与功耗监控"
+        SubPanelKind.APP_USAGE -> "应用使用排行与详情"
+        SubPanelKind.CARDS -> "卡片子面板"
+    }
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 2.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
-            text = if (kind == SubPanelKind.BROWSER) "独立浏览器子面板" else "独立文件管理子面板",
+            text = headerTitle,
             color = palette.textSecondary,
             fontSize = 11.sp,
             fontWeight = FontWeight.Medium
         )
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            TextButton(onClick = onPopOutFloating) {
-                Text("切为悬浮小窗", fontSize = 11.sp, color = palette.accent)
+            if (kind == SubPanelKind.BROWSER || kind == SubPanelKind.FILE_MANAGER) {
+                TextButton(onClick = onPopOutFloating) {
+                    Text("切为悬浮小窗", fontSize = 11.sp, color = palette.accent)
+                }
             }
             TextButton(onClick = onExitSubPanel) {
                 Text("返回上级", fontSize = 11.sp, color = palette.textSecondary)

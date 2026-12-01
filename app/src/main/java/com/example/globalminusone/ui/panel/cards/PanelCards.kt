@@ -837,78 +837,60 @@ fun RenderComponentItem(
             }
 
             // --- 统计与硬件状态卡片类 ---
-            ComponentType.STAT_BATTERY_BAR -> {
-                StatBatteryBarComponent(orientation = item.orientation)
-            }
-            ComponentType.STAT_BATTERY_DETAIL -> {
-                FunctionalCardPopOutWrapper(
-                    item = item,
-                    podKind = FloatingPodKind.BATTERY_DETAIL,
-                    defaultTitle = "系统实时监控",
-                    icon = Icons.Rounded.BatteryStd,
-                    isEditMode = isEditMode,
-                    horizontalAnchor = com.example.globalminusone.data.policy.FloatingPodHorizontalAnchor.DOCK_ACTIVE_SIDE,
-                    podWidthDp = 330f,
-                    podHeightDp = 400f,
-                    showHeader = true,
-                    compactWidthThresholdDp = 0f,
-                    compactHeightThresholdDp = 0f,
-                    inlineContent = { StatBatteryDetailComponent() },
-                    podContent = { LiveSystemMonitorPod(repository, onRequestClose) }
-                )
-            }
-            ComponentType.STAT_RAM -> {
-                StatRamComponent(orientation = item.orientation)
-            }
-            ComponentType.STAT_ROM -> {
-                StatRomComponent(orientation = item.orientation)
-            }
+            ComponentType.STAT_BATTERY_BAR -> StatDetailPopOutWrapper(
+                item, FloatingPodKind.LIVE_MONITOR, "实时活动、功耗与网速",
+                Icons.Rounded.BatteryStd, isEditMode, 430f,
+                { StatBatteryBarComponent(orientation = item.orientation) },
+                { LiveSystemMonitorPod(repository, onRequestClose) }
+            )
+            ComponentType.STAT_BATTERY_DETAIL -> StatDetailPopOutWrapper(
+                item, FloatingPodKind.BATTERY_DETAIL, "系统实时监控",
+                Icons.Rounded.BatteryStd, isEditMode, 430f,
+                { StatBatteryDetailComponent() },
+                { LiveSystemMonitorPod(repository, onRequestClose) }
+            )
+            ComponentType.STAT_RAM -> StatDetailPopOutWrapper(
+                item, FloatingPodKind.LIVE_MONITOR, "实时活动、功耗与内存",
+                Icons.Rounded.Storage, isEditMode, 430f,
+                { StatRamComponent(orientation = item.orientation) },
+                { LiveSystemMonitorPod(repository, onRequestClose) }
+            )
+            ComponentType.STAT_ROM -> StatDetailPopOutWrapper(
+                item, FloatingPodKind.LIVE_MONITOR, "实时活动、功耗与存储",
+                Icons.Rounded.Storage, isEditMode, 430f,
+                { StatRomComponent(orientation = item.orientation) },
+                { LiveSystemMonitorPod(repository, onRequestClose) }
+            )
             ComponentType.STAT_UPTIME -> {
                 StatUptimeComponent()
             }
-            ComponentType.STAT_SCREEN_TIME -> {
-                FunctionalCardPopOutWrapper(
-                    item = item,
-                    podKind = FloatingPodKind.SCREEN_TIME,
-                    defaultTitle = "应用使用排行与详情",
-                    icon = Icons.Rounded.AccessTime,
-                    isEditMode = isEditMode,
-                    horizontalAnchor = com.example.globalminusone.data.policy.FloatingPodHorizontalAnchor.DOCK_ACTIVE_SIDE,
-                    podWidthDp = 332f,
-                    podHeightDp = 420f,
-                    showHeader = true,
-                    compactWidthThresholdDp = 0f,
-                    compactHeightThresholdDp = 0f,
-                    inlineContent = { StatScreenTimeComponent() },
-                    podContent = { AppUsageDetailPod(onRequestClose) }
-                )
-            }
+            ComponentType.STAT_SCREEN_TIME -> StatDetailPopOutWrapper(
+                item, FloatingPodKind.SCREEN_TIME, "应用使用排行与详情",
+                Icons.Rounded.AccessTime, isEditMode, 440f,
+                { StatScreenTimeComponent() },
+                { AppUsageDetailPod(repository, onRequestClose) }
+            )
             ComponentType.STAT_APP_COUNT -> {
                 RealAppCount()
             }
-            ComponentType.STAT_NOTIF_COUNT -> {
-                NotificationCountContent(context) { repository.isPanelExpanded }
-            }
-            ComponentType.STAT_DATA_TRAFFIC -> {
-                FunctionalCardPopOutWrapper(
-                    item = item,
-                    podKind = FloatingPodKind.LIVE_MONITOR,
-                    defaultTitle = "网速、功耗与活跃应用",
-                    icon = Icons.Rounded.SwapHoriz,
-                    isEditMode = isEditMode,
-                    horizontalAnchor = com.example.globalminusone.data.policy.FloatingPodHorizontalAnchor.DOCK_ACTIVE_SIDE,
-                    podWidthDp = 330f,
-                    podHeightDp = 400f,
-                    showHeader = true,
-                    compactWidthThresholdDp = 0f,
-                    compactHeightThresholdDp = 0f,
-                    inlineContent = { RealTrafficCount() },
-                    podContent = { LiveSystemMonitorPod(repository, onRequestClose) }
-                )
-            }
-            ComponentType.STAT_UNLOCK_COUNT -> {
-                UnlockCountContent(context) { repository.isPanelExpanded }
-            }
+            ComponentType.STAT_NOTIF_COUNT -> StatDetailPopOutWrapper(
+                item, FloatingPodKind.SCREEN_TIME, "应用使用排行与通知统计",
+                Icons.Rounded.Notifications, isEditMode, 440f,
+                { NotificationCountContent(context) { repository.isPanelExpanded } },
+                { AppUsageDetailPod(repository, onRequestClose) }
+            )
+            ComponentType.STAT_DATA_TRAFFIC -> StatDetailPopOutWrapper(
+                item, FloatingPodKind.LIVE_MONITOR, "网速、功耗与活跃应用",
+                Icons.Rounded.SwapHoriz, isEditMode, 430f,
+                { RealTrafficCount() },
+                { LiveSystemMonitorPod(repository, onRequestClose) }
+            )
+            ComponentType.STAT_UNLOCK_COUNT -> StatDetailPopOutWrapper(
+                item, FloatingPodKind.SCREEN_TIME, "应用使用排行与解锁统计",
+                Icons.Rounded.Lock, isEditMode, 440f,
+                { UnlockCountContent(context) { repository.isPanelExpanded } },
+                { AppUsageDetailPod(repository, onRequestClose) }
+            )
             // --- 文本、一言、便签、剪贴板、图片、网站 ---
             ComponentType.HITOKOTO_CARD -> {
                 val onSaveMotto: (String) -> Unit = { next ->
@@ -1280,6 +1262,35 @@ fun OperationBarComponent(
             )
         }
     }
+}
+
+@Composable
+private fun StatDetailPopOutWrapper(
+    item: ComponentItem,
+    podKind: FloatingPodKind,
+    defaultTitle: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    isEditMode: Boolean,
+    podHeightDp: Float,
+    inlineContent: @Composable () -> Unit,
+    podContent: @Composable () -> Unit
+) {
+    FunctionalCardPopOutWrapper(
+        item = item,
+        podKind = podKind,
+        defaultTitle = defaultTitle,
+        icon = icon,
+        isEditMode = isEditMode,
+        horizontalAnchor = com.example.globalminusone.data.policy.FloatingPodHorizontalAnchor.DOCK_ACTIVE_SIDE,
+        podWidthDp = 336f,
+        podHeightDp = podHeightDp,
+        showHeader = true,
+        compactWidthThresholdDp = 0f,
+        compactHeightThresholdDp = 0f,
+        inlineTapOpensPod = true,
+        inlineContent = inlineContent,
+        podContent = { podContent() }
+    )
 }
 
 @Composable

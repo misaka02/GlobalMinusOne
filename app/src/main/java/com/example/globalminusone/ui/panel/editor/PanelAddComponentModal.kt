@@ -135,9 +135,9 @@ fun AddComponentModal(
             AddCategoryItem(21, "控制中心开关", Icons.Rounded.Tune, "Wi-Fi/蓝牙/手电筒/响铃等", "系统控制与状态"),
             AddCategoryItem(18, "音量控制", Icons.Rounded.VolumeUp, "支持横条 / 竖条 / 单图标弹出", "系统控制与状态"),
             AddCategoryItem(19, "亮度控制", Icons.Rounded.BrightnessMedium, "支持横条 / 竖条 / 单图标弹出", "系统控制与状态"),
-            AddCategoryItem(17, "电池电量条", Icons.Rounded.BatteryChargingFull, "实时电量百分比与状态条", "系统控制与状态"),
-            AddCategoryItem(25, "电量详情", Icons.Rounded.BatteryChargingFull, "电池电量、充电状态与温度详情", "系统控制与状态"),
-            AddCategoryItem(22, "硬件与使用统计", Icons.Rounded.Storage, "内存/存储/使用时长/通知/解锁统计", "系统控制与状态"),
+            AddCategoryItem(17, "电池电量条", Icons.Rounded.BatteryChargingFull, "实时电量百分比，点击展开活动/功耗/网速监控", "系统控制与状态"),
+            AddCategoryItem(25, "电量详情", Icons.Rounded.BatteryChargingFull, "实时电量、温度与电压，点击展开活动与功耗监控", "系统控制与状态"),
+            AddCategoryItem(22, "硬件与使用统计", Icons.Rounded.Storage, "网速/内存/使用排行（支持各应用详情、24h分布与活跃活动）", "系统控制与状态"),
             // 内容与高级工具
             AddCategoryItem(14, "随手便签", Icons.Rounded.EditNote, "随时记录与编辑文本笔记", "内容与高级工具"),
             AddCategoryItem(29, "剪贴板卡片", Icons.Rounded.ContentPaste, "最近剪贴历史快速查看与复制", "内容与高级工具"),

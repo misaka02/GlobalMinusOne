@@ -66,20 +66,48 @@ private var cachedUsageData: UsageData? = null
 private var cachedUsageAt = 0L
 private var cachedUsagePermission = false
 
-internal suspend fun loadUsageDataSnapshot(context: Context): UsageData = sharedUsageData(context)
-
-private suspend fun sharedUsageData(context: Context): UsageData = withContext(Dispatchers.IO) {
+internal suspend fun loadUsageDataSnapshot(
+    context: Context,
+    forceRefresh: Boolean = false
+): UsageData = withContext(Dispatchers.IO) {
     usageDataMutex.withLock {
         val permission = usageAccessAllowed(context)
         val now = SystemClock.elapsedRealtime()
         val cached = cachedUsageData
-        if (cached != null && permission == cachedUsagePermission && now - cachedUsageAt < 30_000L) cached
+        if (!forceRefresh && cached != null && permission == cachedUsagePermission && now - cachedUsageAt < 30_000L) cached
         else readUsageData(context, permission).also {
             cachedUsageData = it
             cachedUsagePermission = permission
             cachedUsageAt = SystemClock.elapsedRealtime()
         }
     }
+}
+
+internal suspend fun queryLatestResumedActivity(context: Context): Pair<String, String>? = withContext(Dispatchers.IO) {
+    if (!usageAccessAllowed(context)) return@withContext null
+    runCatching {
+        val now = System.currentTimeMillis()
+        val manager = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+        val query = manager.queryEvents(now - 10L * 60_000L, now)
+        val event = UsageEvents.Event()
+        var latestPkg: String? = null
+        var latestCls = ""
+        var latestTs = 0L
+        while (query.hasNextEvent()) {
+            query.getNextEvent(event)
+            if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED && event.timeStamp >= latestTs) {
+                val pkg = event.packageName ?: continue
+                if (pkg != context.packageName && pkg != "com.android.systemui" &&
+                    !pkg.contains("inputmethod", ignoreCase = true) && !pkg.contains("ime", ignoreCase = true)
+                ) {
+                    latestPkg = pkg
+                    latestCls = event.className.orEmpty()
+                    latestTs = event.timeStamp
+                }
+            }
+        }
+        latestPkg?.let { it to latestCls }
+    }.getOrNull()
 }
 
 private fun usageAccessAllowed(context: Context): Boolean {
@@ -187,7 +215,7 @@ private fun rememberUsageData(): UsageData {
         onDispose { lifecycle.removeObserver(observer) }
     }
     LaunchedEffect(context, refresh, expanded) {
-        if (expanded || refresh == 0) data = sharedUsageData(context.applicationContext)
+        if (expanded || refresh == 0) data = loadUsageDataSnapshot(context.applicationContext)
     }
     return data
 }

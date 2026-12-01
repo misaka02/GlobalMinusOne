@@ -1,0 +1,108 @@
+package com.example.globalminusone.service.overlay
+
+import android.content.ComponentName
+import android.content.pm.PackageManager
+import androidx.compose.runtime.Immutable
+
+@Immutable
+data class ActiveWindowInfo(
+    val packageName: String = "",
+    val className: String = "",
+    val updatedAtMs: Long = 0L
+)
+
+data class ActiveWindowSnapshot(
+    val current: ActiveWindowInfo = ActiveWindowInfo(),
+    val history: List<ActiveWindowInfo> = emptyList()
+)
+
+private val NON_ACTIVITY_PREFIXES = listOf(
+    "android.widget.",
+    "android.view.",
+    "android.inputmethodservice.",
+    "androidx.compose.ui.window.",
+    "com.android.internal.policy."
+)
+
+private val NON_ACTIVITY_EXACT = setOf(
+    "android.app.Dialog",
+    "android.app.AlertDialog"
+)
+
+internal fun isTrackableForegroundPackage(selfPackageName: String, pkg: String?): Boolean {
+    if (pkg.isNullOrBlank()) return false
+    if (pkg == selfPackageName || pkg == "com.android.systemui") return false
+    val lower = pkg.lowercase()
+    return !lower.contains("inputmethod") && !lower.contains("ime")
+}
+
+internal fun isNonActivityWindowClass(rawClassName: String): Boolean {
+    val trimmed = rawClassName.trim()
+    if (trimmed.isEmpty()) return true
+    if (trimmed in NON_ACTIVITY_EXACT) return true
+    return NON_ACTIVITY_PREFIXES.any { trimmed.startsWith(it) }
+}
+
+internal fun isVerifiedActivityClass(
+    packageManager: PackageManager,
+    packageName: String,
+    rawClassName: String,
+    cache: MutableMap<String, Boolean>
+): Boolean {
+    if (isNonActivityWindowClass(rawClassName)) return false
+    val key = "$packageName/$rawClassName"
+    cache[key]?.let { return it }
+    if (cache.size >= 128) cache.clear()
+    val verified = runCatching {
+        @Suppress("DEPRECATION")
+        packageManager.getActivityInfo(ComponentName(packageName, rawClassName), 0)
+        true
+    }.getOrDefault(false)
+    cache[key] = verified
+    return verified
+}
+
+/**
+ * Tracks verified foreground Activities and a bounded recent history while preventing transient
+ * non-Activity windows (dialogs, toasts, [android.widget.FrameLayout]) from clobbering the
+ * last known Activity class name for the active package.
+ */
+internal class ActiveWindowTracker(private val maxHistory: Int = 8) {
+    private var current = ActiveWindowInfo()
+    private val history = ArrayDeque<ActiveWindowInfo>()
+
+    @Synchronized
+    fun record(
+        packageName: String,
+        rawClassName: String,
+        isVerifiedActivity: Boolean,
+        nowMs: Long
+    ): ActiveWindowSnapshot {
+        val cleanClass = if (isVerifiedActivity) rawClassName.trim() else ""
+        val nextClass = when {
+            cleanClass.isNotEmpty() -> cleanClass
+            current.packageName == packageName -> current.className
+            else -> ""
+        }
+        val next = ActiveWindowInfo(packageName = packageName, className = nextClass, updatedAtMs = nowMs)
+        current = next
+        val head = history.firstOrNull()
+        val sameEntry = head != null && head.packageName == next.packageName &&
+            (head.className == next.className || head.className.isEmpty())
+        if (sameEntry) {
+            history.removeFirst()
+            history.addFirst(next)
+        } else if (next.packageName.isNotEmpty()) {
+            history.addFirst(next)
+            while (history.size > maxHistory) history.removeLast()
+        }
+        return ActiveWindowSnapshot(current = current, history = history.toList())
+    }
+
+    @Synchronized
+    fun clear(): ActiveWindowSnapshot {
+        current = ActiveWindowInfo()
+        history.clear()
+        return ActiveWindowSnapshot()
+    }
+}

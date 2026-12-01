@@ -13,7 +13,6 @@ import android.widget.Toast
 import com.example.globalminusone.data.ActivityStatisticsStore
 import com.example.globalminusone.data.AdvancedConfig
 import com.example.globalminusone.data.MinusOneRepository
-import androidx.compose.runtime.Immutable
 import com.example.globalminusone.system.SystemAccessibilityActions
 import com.example.globalminusone.system.SystemController
 import com.example.globalminusone.system.copyTextSafely
@@ -26,9 +25,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import com.example.globalminusone.service.overlay.AccessibilityServiceCapabilityPolicy
+import com.example.globalminusone.service.overlay.ActiveWindowTracker
 import com.example.globalminusone.service.overlay.NotificationEventGate
 import com.example.globalminusone.service.overlay.captureAccessibilityScreenSnapshot
 import com.example.globalminusone.service.overlay.extractNotificationVerificationCode
+import com.example.globalminusone.service.overlay.isTrackableForegroundPackage
+import com.example.globalminusone.service.overlay.isVerifiedActivityClass
 
 /**
  * 全局负一屏增强辅助服务：
@@ -36,12 +38,7 @@ import com.example.globalminusone.service.overlay.extractNotificationVerificatio
  * 2. 监听通知栏自动提取验证码并复制到剪贴板；
  * 3. 提供全局快捷动作（返回键、桌面、多任务、切换上个应用、锁屏、截屏、通知栏、快捷设置、电源菜单、分屏等）。
  */
-@Immutable
-data class ActiveWindowInfo(
-    val packageName: String = "",
-    val className: String = "",
-    val updatedAtMs: Long = 0L
-)
+typealias ActiveWindowInfo = com.example.globalminusone.service.overlay.ActiveWindowInfo
 
 class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityActions {
 
@@ -49,6 +46,8 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
     private val notificationGate = NotificationEventGate()
     private val statisticsNotificationGate = NotificationEventGate()
     private val verificationGate = NotificationEventGate()
+    private val activeWindowTracker = ActiveWindowTracker()
+    private val activityVerifyCache = HashMap<String, Boolean>(32)
     private val screenshotExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
     private var systemController: SystemController? = null
     private var cachedKeyguardManager: android.app.KeyguardManager? = null
@@ -83,6 +82,13 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
         systemController = SystemController(this)
         val repo = MinusOneRepository.getInstance(this)
         applyServiceCapabilities(repo.state.value.advancedConfig, inspectingScreenNow = false)
+        val initialPkg = runCatching { rootInActiveWindow?.packageName?.toString() }.getOrNull()
+        if (isTrackableForegroundPackage(packageName, initialPkg) && initialPkg != null) {
+            val snap = activeWindowTracker.record(initialPkg, "", false, System.currentTimeMillis())
+            _activeWindow.value = snap.current
+            _recentActivities.value = snap.history
+            repo.updateForegroundPackage(initialPkg)
+        }
         serviceScope?.cancel()
         serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).apply {
             launch {
@@ -116,9 +122,12 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
         notificationGate.clear()
         statisticsNotificationGate.clear()
         verificationGate.clear()
+        activityVerifyCache.clear()
+        val cleared = activeWindowTracker.clear()
         instance = null
         _connectedState.value = false
-        _activeWindow.value = ActiveWindowInfo()
+        _activeWindow.value = cleared.current
+        _recentActivities.value = cleared.history
         systemController?.release()
         systemController = null
     }
@@ -147,24 +156,19 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
         when (event.eventType) {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
                 val pkg = event.packageName?.toString() ?: return
-                val lowerPkg = pkg.lowercase()
                 if (activeScenarioPackage != null) {
                     val locked = cachedKeyguardManager?.isKeyguardLocked == true
                     val interactive = cachedPowerManager?.isInteractive != false
                     if (locked || !interactive) restoreScenario()
                 }
                 // 过滤自身、SystemUI 及常见输入法窗口
-                if (pkg != packageName &&
-                    pkg != "com.android.systemui" &&
-                    !lowerPkg.contains("inputmethod") &&
-                    !lowerPkg.contains("ime")
-                ) {
+                if (isTrackableForegroundPackage(packageName, pkg)) {
                     try {
-                        _activeWindow.value = ActiveWindowInfo(
-                            packageName = pkg,
-                            className = event.className?.toString().orEmpty(),
-                            updatedAtMs = System.currentTimeMillis()
-                        )
+                        val rawClass = event.className?.toString().orEmpty()
+                        val verified = isVerifiedActivityClass(packageManager, pkg, rawClass, activityVerifyCache)
+                        val snap = activeWindowTracker.record(pkg, rawClass, verified, System.currentTimeMillis())
+                        _activeWindow.value = snap.current
+                        _recentActivities.value = snap.history
                         repo.updateForegroundPackage(pkg)
 
                         // 检查并应用情景模式（含退出应用后自动恢复先前音量与亮度）
@@ -492,6 +496,9 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
 
         private val _activeWindow = MutableStateFlow(ActiveWindowInfo())
         val activeWindow: StateFlow<ActiveWindowInfo> = _activeWindow.asStateFlow()
+
+        private val _recentActivities = MutableStateFlow<List<ActiveWindowInfo>>(emptyList())
+        val recentActivities: StateFlow<List<ActiveWindowInfo>> = _recentActivities.asStateFlow()
 
         /**
          * BUG-004 fix: Checks whether the accessibility service is enabled in system settings

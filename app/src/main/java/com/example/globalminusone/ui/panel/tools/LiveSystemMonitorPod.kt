@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
-import com.example.globalminusone.system.copyTextWithToast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -28,7 +27,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -41,18 +42,27 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.BatteryCurrentUnitMode
 import com.example.globalminusone.data.MinusOneRepository
+import com.example.globalminusone.service.ActiveWindowInfo
 import com.example.globalminusone.service.GlobalAccessibilityService
+import com.example.globalminusone.service.overlay.isTrackableForegroundPackage
 import com.example.globalminusone.system.AppAndIntentLauncher
 import com.example.globalminusone.system.HardwareStatus
 import com.example.globalminusone.system.SystemMonitor
 import com.example.globalminusone.system.computeBatteryPowerWatts
+import com.example.globalminusone.system.copyTextWithToast
 import com.example.globalminusone.system.normalizeBatteryCurrentMa
+import com.example.globalminusone.system.startActivitySafely
 import com.example.globalminusone.ui.panel.cards.LocalCardColors
 import com.example.globalminusone.ui.panel.cards.formatCompactRate
 import com.example.globalminusone.ui.panel.cards.formatTotalTraffic
+import com.example.globalminusone.ui.panel.cards.queryLatestResumedActivity
 import com.example.globalminusone.ui.panel.gesture.PanelGestureAxis
 import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
+
+private val TABULAR_MONITOR_STYLE = TextStyle(fontFeatureSettings = "tnum")
 
 @Composable
 internal fun LiveSystemMonitorPod(
@@ -66,10 +76,9 @@ internal fun LiveSystemMonitorPod(
     LaunchedEffect(unitMode) { SystemMonitor.setBatteryCurrentUnitMode(unitMode) }
     val hw by remember(context) { SystemMonitor.observe(context) }.collectAsState()
     val a11yConnected by GlobalAccessibilityService.connectedState.collectAsState()
-    val activeWin by GlobalAccessibilityService.activeWindow.collectAsState()
+    val recentActivities by GlobalAccessibilityService.recentActivities.collectAsState()
     val fallbackPkg by repository.currentForegroundPackage.collectAsState()
-    val pkg = if (a11yConnected) activeWin.packageName.ifBlank { fallbackPkg } else ""
-    val className = if (a11yConnected) activeWin.className else ""
+    val (pkg, className) = rememberResolvedActiveWindow(context, a11yConnected, fallbackPkg)
     val appInfo = remember(pkg) { if (pkg.isNotBlank()) AppAndIntentLauncher.peekAppInfoCached(pkg) else null }
     val bootTraffic = if (hw.totalRxBytes >= 0L && hw.totalTxBytes >= 0L) hw.totalRxBytes + hw.totalTxBytes else null
 
@@ -88,19 +97,22 @@ internal fun LiveSystemMonitorPod(
             appLabel = appInfo?.label.orEmpty(),
             className = className,
             a11yConnected = a11yConnected,
+            recentActivities = recentActivities,
             accent = colors.accent,
             textPrimary = colors.textPrimary,
             textSecondary = colors.textSecondary,
-            onCopy = { txt -> copyMonitorText(context, txt) },
-            onOpenDetails = { if (pkg.isNotBlank()) { openAppDetailsSettings(context, pkg); onRequestClose() } },
-            onOpenAccessibility = { openAccessibilitySettings(context); onRequestClose() }
+            onCopy = { txt -> copyTextWithToast(context, "ActiveWindow", txt, "已复制：$txt") },
+            onOpenDetails = {
+                val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg"))
+                if (pkg.isNotBlank() && startActivitySafely(context, intent)) onRequestClose()
+            },
+            onOpenAccessibility = {
+                if (startActivitySafely(context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))) onRequestClose()
+            }
         )
         PowerAndBatterySection(
-            hw = hw,
-            unitMode = unitMode,
-            accent = colors.accent,
-            textPrimary = colors.textPrimary,
-            textSecondary = colors.textSecondary,
+            hw = hw, unitMode = unitMode, accent = colors.accent,
+            textPrimary = colors.textPrimary, textSecondary = colors.textSecondary,
             onCycleUnitMode = {
                 val modes = BatteryCurrentUnitMode.entries
                 val next = modes[(modes.indexOf(unitMode) + 1) % modes.size]
@@ -114,11 +126,37 @@ internal fun LiveSystemMonitorPod(
 }
 
 @Composable
+private fun rememberResolvedActiveWindow(
+    context: Context,
+    a11yConnected: Boolean,
+    fallbackPkg: String
+): Pair<String, String> {
+    val activeWin by GlobalAccessibilityService.activeWindow.collectAsState()
+    var usageFallback by remember { mutableStateOf<Pair<String, String>?>(null) }
+    LaunchedEffect(a11yConnected, activeWin.packageName) {
+        if (activeWin.packageName.isBlank()) {
+            usageFallback = queryLatestResumedActivity(context.applicationContext)
+        }
+    }
+    val rootPkg = remember(activeWin.packageName, a11yConnected) {
+        if (!a11yConnected) null else runCatching {
+            GlobalAccessibilityService.instance?.activeWindowRoot()?.packageName?.toString()
+        }.getOrNull()?.takeIf { isTrackableForegroundPackage(context.packageName, it) }
+    }
+    val pkg = activeWin.packageName.ifBlank { fallbackPkg.ifBlank { rootPkg ?: usageFallback?.first.orEmpty() } }
+    val className = activeWin.className.ifBlank {
+        if (usageFallback?.first == pkg) usageFallback?.second.orEmpty() else ""
+    }
+    return pkg to className
+}
+
+@Composable
 private fun ActiveActivitySection(
     pkg: String,
     appLabel: String,
     className: String,
     a11yConnected: Boolean,
+    recentActivities: List<ActiveWindowInfo>,
     accent: Color,
     textPrimary: Color,
     textSecondary: Color,
@@ -132,9 +170,16 @@ private fun ActiveActivitySection(
             TextButton(onClick = onOpenAccessibility) { Text("前往开启辅助服务", fontSize = 12.sp) }
         } else {
             ActiveActivityDetails(
-                pkg = pkg, appLabel = appLabel, className = className, a11yConnected = a11yConnected,
-                textPrimary = textPrimary, textSecondary = textSecondary,
-                onCopy = onCopy, onOpenDetails = onOpenDetails, onOpenAccessibility = onOpenAccessibility
+                pkg = pkg,
+                appLabel = appLabel,
+                className = className,
+                a11yConnected = a11yConnected,
+                recentActivities = recentActivities,
+                textPrimary = textPrimary,
+                textSecondary = textSecondary,
+                onCopy = onCopy,
+                onOpenDetails = onOpenDetails,
+                onOpenAccessibility = onOpenAccessibility
             )
         }
     }
@@ -146,6 +191,7 @@ private fun ActiveActivityDetails(
     appLabel: String,
     className: String,
     a11yConnected: Boolean,
+    recentActivities: List<ActiveWindowInfo>,
     textPrimary: Color,
     textSecondary: Color,
     onCopy: (String) -> Unit,
@@ -169,13 +215,65 @@ private fun ActiveActivityDetails(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             if (pkg.isNotBlank()) {
-                val copyTarget = if (className.isNotBlank()) "$pkg/$className" else pkg
-                TextButton(onClick = { onCopy(copyTarget) }) { Text("复制标识", fontSize = 11.sp) }
+                TextButton(onClick = { onCopy(pkg) }) { Text("复制包名", fontSize = 11.sp) }
+                if (className.isNotBlank()) {
+                    TextButton(onClick = { onCopy("$pkg/$className") }) { Text("复制活动", fontSize = 11.sp) }
+                }
                 TextButton(onClick = onOpenDetails) { Text("应用详情", fontSize = 11.sp) }
             }
             if (!a11yConnected) TextButton(onClick = onOpenAccessibility) { Text("重连辅助服务", fontSize = 11.sp) }
+        }
+        if (recentActivities.isNotEmpty()) {
+            RecentActivityTraceList(recentActivities, textPrimary, textSecondary, onCopy)
+        }
+    }
+}
+
+@Composable
+private fun RecentActivityTraceList(
+    recent: List<ActiveWindowInfo>,
+    textPrimary: Color,
+    textSecondary: Color,
+    onCopy: (String) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 2.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(textPrimary.copy(alpha = 0.04f))
+            .padding(horizontal = 8.dp, vertical = 5.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Text("最近切换轨迹（点击复制）", color = textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+        recent.take(5).forEach { entry ->
+            val label = AppAndIntentLauncher.peekAppInfoCached(entry.packageName)?.label ?: entry.packageName
+            val shortCls = entry.className.substringAfterLast('.').ifBlank { "主界面" }
+            val timeStr = remember(entry.updatedAtMs) {
+                SimpleDateFormat("HH:mm:ss", Locale.ROOT).format(Date(entry.updatedAtMs))
+            }
+            val copyVal = if (entry.className.isNotBlank()) "${entry.packageName}/${entry.className}" else entry.packageName
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(5.dp))
+                    .clickable { onCopy(copyVal) }
+                    .padding(vertical = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "$label · $shortCls",
+                    color = textPrimary,
+                    fontSize = 10.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(end = 6.dp)
+                )
+                Text(timeStr, color = textSecondary, fontSize = 10.sp, style = TABULAR_MONITOR_STYLE)
+            }
         }
     }
 }
@@ -203,15 +301,19 @@ private fun PowerAndBatterySection(
         }
         Spacer(Modifier.height(4.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            MetricTile("电压", "${hw.batteryVoltageMv} mV", textPrimary, textSecondary)
-            MetricTile("温度", String.format(Locale.ROOT, "%.1f °C", hw.batteryTempCelsius), textPrimary, textSecondary)
-            MetricTile("状态", if (hw.isCharging) "外接供电" else "电池放电", textPrimary, textSecondary)
+            MetricTile("电压", if (hw.batteryVoltageMv > 0) "${hw.batteryVoltageMv} mV" else "--", textPrimary, textSecondary)
+            MetricTile("温度", "${hw.batteryTempCelsius} °C", textPrimary, textSecondary)
+            MetricTile("状态", if (hw.isCharging) "充电中" else "放电中", textPrimary, textSecondary)
         }
     }
 }
 
 @Composable
-private fun BatteryUnitModeChip(unitMode: BatteryCurrentUnitMode, accent: Color, onClick: () -> Unit) {
+private fun BatteryUnitModeChip(
+    unitMode: BatteryCurrentUnitMode,
+    accent: Color,
+    onClick: () -> Unit
+) {
     Box(
         modifier = Modifier.heightIn(min = 40.dp).clickable(onClick = onClick),
         contentAlignment = Alignment.Center
@@ -313,7 +415,7 @@ private fun MetricTile(label: String, value: String, textPrimary: Color, textSec
             fontSize = 12.5.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
-            style = TextStyle(fontFeatureSettings = "tnum")
+            style = TABULAR_MONITOR_STYLE
         )
         Text(label, color = textSecondary, fontSize = 10.sp, maxLines = 1)
     }
@@ -322,7 +424,7 @@ private fun MetricTile(label: String, value: String, textPrimary: Color, textSec
 @Composable
 private fun MetricProgressRow(label: String, fraction: Float, accent: Color, textPrimary: Color) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Text(label, color = textPrimary, fontSize = 11.sp, style = TextStyle(fontFeatureSettings = "tnum"))
+        Text(label, color = textPrimary, fontSize = 11.sp, style = TABULAR_MONITOR_STYLE)
         Box(Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(4.dp)).background(textPrimary.copy(alpha = 0.08f))) {
             LinearProgressIndicator(
                 progress = { fraction.coerceIn(0f, 1f) },
@@ -331,24 +433,5 @@ private fun MetricProgressRow(label: String, fraction: Float, accent: Color, tex
                 modifier = Modifier.fillMaxSize()
             )
         }
-    }
-}
-
-private fun copyMonitorText(context: Context, text: String) {
-    copyTextWithToast(context, "ActiveWindow", text, "已复制：$text")
-}
-
-private fun openAppDetailsSettings(context: Context, pkg: String) {
-    runCatching {
-        context.startActivity(
-            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg"))
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        )
-    }
-}
-
-private fun openAccessibilitySettings(context: Context) {
-    runCatching {
-        context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 }

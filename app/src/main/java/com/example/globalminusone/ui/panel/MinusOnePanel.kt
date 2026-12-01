@@ -757,13 +757,18 @@ internal fun MinusOneOverlayContainer(
                                     onPopOutFloating = {
                                         val targetKind = activeSubPanel.kind
                                         subPanelNav.pop(activeScopeId)
-                                        if (targetKind == SubPanelKind.BROWSER) {
-                                            showFileBrowser = false; showBrowser = true
-                                        } else {
-                                            showBrowser = false; showFileBrowser = true
+                                        when (targetKind) {
+                                            SubPanelKind.BROWSER -> {
+                                                showFileBrowser = false; showBrowser = true
+                                            }
+                                            SubPanelKind.FILE_MANAGER -> {
+                                                showBrowser = false; showFileBrowser = true
+                                            }
+                                            else -> Unit
                                         }
                                     },
-                                    onExitSubPanel = { subPanelNav.pop(activeScopeId) }
+                                    onExitSubPanel = { subPanelNav.pop(activeScopeId) },
+                                    onRequestClose = closePanelForExternalApp
                                 )
                             } else {
                             ResidentLoopPager(

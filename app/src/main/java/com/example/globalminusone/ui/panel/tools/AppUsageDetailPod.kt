@@ -4,9 +4,11 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +24,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
@@ -35,6 +38,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,70 +51,242 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.ActivityStatisticsStore
+import com.example.globalminusone.data.MinusOneRepository
+import com.example.globalminusone.data.ScreenAssistantConfig
 import com.example.globalminusone.system.AppAndIntentLauncher
+import com.example.globalminusone.system.copyTextWithToast
+import com.example.globalminusone.system.startActivitySafely
 import com.example.globalminusone.ui.panel.cards.LocalCardColors
 import com.example.globalminusone.ui.panel.cards.ResolvedAppUsage
 import com.example.globalminusone.ui.panel.cards.UsageData
 import com.example.globalminusone.ui.panel.cards.loadUsageDataSnapshot
 import com.example.globalminusone.ui.panel.gesture.PanelGestureAxis
 import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private val TABULAR_USAGE_STYLE = TextStyle(fontFeatureSettings = "tnum")
+
 @Composable
-internal fun AppUsageDetailPod(onRequestClose: () -> Unit) {
+internal fun AppUsageDetailPod(
+    repository: MinusOneRepository,
+    onRequestClose: () -> Unit
+) {
     val context = LocalContext.current
     val colors = LocalCardColors.current
-    var rangeTab by remember { mutableIntStateOf(0) } // 0 = 今日, 1 = 近7日
+    val repoState by repository.state.collectAsState()
+    var rangeTab by remember { mutableIntStateOf(0) }
+    var sortMode by remember { mutableStateOf(UsageSortMode.DURATION) }
+    var showAiEntry by remember { mutableStateOf(false) }
     var expandedPkg by remember { mutableStateOf<String?>(null) }
+    var refreshNonce by remember { mutableIntStateOf(0) }
+    var refreshing by remember { mutableStateOf(false) }
     var data by remember { mutableStateOf(UsageData()) }
     val statsStore = remember(context) { ActivityStatisticsStore.get(context) }
     val counts by statsStore.counts.collectAsState()
 
-    LaunchedEffect(context) {
+    LaunchedEffect(context, refreshNonce) {
+        refreshing = true
         statsStore.refresh()
-        data = loadUsageDataSnapshot(context.applicationContext)
+        data = loadUsageDataSnapshot(context.applicationContext, forceRefresh = refreshNonce > 0)
+        refreshing = false
     }
 
-    val list = if (rangeTab == 0) data.todayApps else data.weekApps
-    val totalMs = list.sumOf { it.foregroundMillis }.coerceAtLeast(if (rangeTab == 0) data.todayMillis else 0L)
+    val isToday = rangeTab == 0
+    val rawList = if (isToday) data.todayApps else data.weekApps
+    val sortedList = remember(rawList, sortMode, isToday) { sortUsageApps(rawList, sortMode, isToday) }
+    val totalMs = sortedList.sumOf { it.foregroundMillis }.coerceAtLeast(if (isToday) data.todayMillis else 0L)
+    val insights = remember(rawList, counts, isToday) {
+        computeLocalUsageInsights(rawList, counts.unlocks, counts.notifications, isToday)
+    }
 
-    Column(Modifier.fillMaxSize().padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            FilterChip(selected = rangeTab == 0, onClick = { rangeTab = 0 }, label = { Text("今日精确排行", fontSize = 11.5.sp) })
-            FilterChip(selected = rangeTab == 1, onClick = { rangeTab = 1 }, label = { Text("近 7 日", fontSize = 11.5.sp) })
-            Spacer(Modifier.weight(1f))
-            Text(
-                text = formatDurationLabel(totalMs),
-                color = colors.accent,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                style = TextStyle(fontFeatureSettings = "tnum")
-            )
+    Column(Modifier.fillMaxSize().padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        UsageTopBarControls(
+            rangeTab, sortMode, showAiEntry, refreshing, totalMs, colors.accent,
+            onSelectRange = { rangeTab = it },
+            onToggleSort = {
+                sortMode = if (sortMode == UsageSortMode.DURATION) UsageSortMode.LAUNCHES else UsageSortMode.DURATION
+            },
+            onRefresh = { refreshNonce++ },
+            onToggleAiEntry = { showAiEntry = !showAiEntry }
+        )
+        UsagePodBody(
+            data = data, list = sortedList, totalMs = totalMs, isToday = isToday, counts = counts,
+            insights = insights, showAiEntry = showAiEntry,
+            assistantConfig = repoState.advancedConfig.screenAssistantConfig,
+            expandedPkg = expandedPkg, accent = colors.accent,
+            textPrimary = colors.textPrimary, textSecondary = colors.textSecondary,
+            onTogglePkg = { pkg -> expandedPkg = if (expandedPkg == pkg) null else pkg },
+            onRequestClose = onRequestClose
+        )
+    }
+}
+
+@Composable
+private fun UsagePodBody(
+    data: UsageData,
+    list: List<ResolvedAppUsage>,
+    totalMs: Long,
+    isToday: Boolean,
+    counts: ActivityStatisticsStore.DailyCounts,
+    insights: LocalUsageInsights,
+    showAiEntry: Boolean,
+    assistantConfig: ScreenAssistantConfig,
+    expandedPkg: String?,
+    accent: Color,
+    textPrimary: Color,
+    textSecondary: Color,
+    onTogglePkg: (String) -> Unit,
+    onRequestClose: () -> Unit
+) {
+    val context = LocalContext.current
+    when {
+        !data.loaded -> Text("正在统计使用记录…", color = textSecondary, fontSize = 12.sp)
+        !data.allowed -> UsagePermissionMissingView(context, textSecondary, onRequestClose)
+        else -> UsageRankListBody(
+            list = list, totalMs = totalMs, isToday = isToday, counts = counts,
+            insights = insights, showAiEntry = showAiEntry, assistantConfig = assistantConfig,
+            expandedPkg = expandedPkg, accent = accent, textPrimary = textPrimary, textSecondary = textSecondary,
+            onTogglePkg = onTogglePkg, onRequestClose = onRequestClose,
+            modifier = Modifier.fillMaxSize()
+        )
+    }
+}
+
+@Composable
+private fun UsageTopBarControls(
+    rangeTab: Int,
+    sortMode: UsageSortMode,
+    showAiEntry: Boolean,
+    refreshing: Boolean,
+    totalMs: Long,
+    accent: Color,
+    onSelectRange: (Int) -> Unit,
+    onToggleSort: () -> Unit,
+    onRefresh: () -> Unit,
+    onToggleAiEntry: () -> Unit
+) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FilterChip(selected = rangeTab == 0, onClick = { onSelectRange(0) }, label = { Text("今日排行", fontSize = 11.sp) })
+            FilterChip(selected = rangeTab == 1, onClick = { onSelectRange(1) }, label = { Text("近7日", fontSize = 11.sp) })
+            if (rangeTab == 0) {
+                FilterChip(selected = false, onClick = onToggleSort, label = { Text(sortMode.label, fontSize = 11.sp) })
+            }
+            FilterChip(selected = false, enabled = !refreshing, onClick = onRefresh, label = {
+                Text(if (refreshing) "刷新中" else "刷新", fontSize = 11.sp)
+            })
+            FilterChip(selected = showAiEntry, onClick = onToggleAiEntry, label = { Text("AI入口", fontSize = 11.sp) })
         }
         Text(
-            "本地计数：今日解锁 ${counts.unlocks} 次 · 已选通知 ${counts.notifications} 条",
-            color = colors.textSecondary,
-            fontSize = 10.5.sp,
-            style = TextStyle(fontFeatureSettings = "tnum")
+            text = formatDurationLabel(totalMs),
+            color = accent,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Bold,
+            style = TABULAR_USAGE_STYLE,
+            modifier = Modifier.padding(start = 6.dp)
         )
-        when {
-            !data.loaded -> Text("正在统计使用记录…", color = colors.textSecondary, fontSize = 12.sp)
-            !data.allowed -> UsagePermissionMissingView(context, colors.textSecondary, onRequestClose)
-            list.isEmpty() -> Text("暂无使用数据", color = colors.textSecondary, fontSize = 12.sp)
-            else -> UsageRankListBody(
-                list = list,
-                totalMs = totalMs,
-                isToday = rangeTab == 0,
-                expandedPkg = expandedPkg,
-                accent = colors.accent,
-                textPrimary = colors.textPrimary,
-                textSecondary = colors.textSecondary,
-                onTogglePkg = { pkg -> expandedPkg = if (expandedPkg == pkg) null else pkg },
-                onRequestClose = onRequestClose,
-                modifier = Modifier.fillMaxWidth().weight(1f)
+    }
+}
+
+@Composable
+private fun UsageOverviewCard(
+    counts: ActivityStatisticsStore.DailyCounts,
+    insights: LocalUsageInsights,
+    isToday: Boolean,
+    accent: Color,
+    textPrimary: Color,
+    textSecondary: Color
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = textPrimary.copy(alpha = 0.04f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(9.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(
+                text = "今日解锁 ${counts.unlocks} 次 · 已选通知 ${counts.notifications} 条",
+                color = textSecondary,
+                fontSize = 10.5.sp,
+                style = TABULAR_USAGE_STYLE
             )
+            Text(insights.headline, color = textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Medium, style = TABULAR_USAGE_STYLE)
+            if (isToday && insights.hourlyTotals.any { it > 0L }) {
+                Text("今日整机 24 小时活跃分布", color = textSecondary, fontSize = 10.sp)
+                HourlyUsageBars(insights.hourlyTotals, accent, textSecondary)
+            }
+            insights.tips.forEach { tip ->
+                Text("• $tip", color = textSecondary, fontSize = 10.5.sp, lineHeight = 14.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun AiUsageEntryCard(
+    apps: List<ResolvedAppUsage>,
+    insights: LocalUsageInsights,
+    counts: ActivityStatisticsStore.DailyCounts,
+    isToday: Boolean,
+    assistantConfig: ScreenAssistantConfig,
+    accent: Color,
+    textPrimary: Color,
+    textSecondary: Color
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var loading by remember { mutableStateOf(false) }
+    var includeAppNames by remember { mutableStateOf(false) }
+    var aiResult by remember { mutableStateOf<String?>(null) }
+    var aiError by remember { mutableStateOf<String?>(null) }
+    val prompt = remember(apps, insights, counts, isToday, includeAppNames) {
+        buildExternalAiUsagePrompt(apps, insights, counts.unlocks, counts.notifications, isToday, includeAppNames)
+    }
+
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = accent.copy(alpha = 0.07f),
+        border = BorderStroke(0.6.dp, accent.copy(alpha = 0.35f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(9.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("可选 AI 评估入口（默认不自动联网）", color = accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                FilterChip(
+                    selected = includeAppNames,
+                    onClick = { includeAppNames = !includeAppNames },
+                    label = { Text(if (includeAppNames) "已含应用名" else "已匿名", fontSize = 10.sp) }
+                )
+            }
+            Text(
+                if (includeAppNames) "注意：已勾选附带前 10 应用名称、时长与启动次数；不含通知正文。"
+                else "默认已匿名化（仅含 应用 #1..#10 时长与频次，不含真实应用名与通知正文）。",
+                color = textSecondary, fontSize = 10.sp
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                TextButton(onClick = {
+                    copyTextWithToast(context, "UsagePrompt", prompt, "已复制使用统计摘要，可直接粘贴给外部 AI")
+                }) { Text("复制给外部 AI", fontSize = 11.sp) }
+                TextButton(
+                    enabled = !loading && apps.isNotEmpty(),
+                    onClick = {
+                        loading = true; aiError = null
+                        scope.launch {
+                            requestConfiguredLlmUsageEvaluation(context.applicationContext, assistantConfig, prompt)
+                                .onSuccess { aiResult = it }.onFailure { aiError = it.message ?: "请求大模型失败" }
+                            loading = false
+                        }
+                    }
+                ) { Text(if (loading) "分析中…" else "调用已配大模型", fontSize = 11.sp) }
+            }
+            aiError?.let { Text(it, color = Color(0xFFD93025), fontSize = 10.5.sp) }
+            aiResult?.let { Text(it, color = textPrimary, fontSize = 11.sp, lineHeight = 15.sp) }
         }
     }
 }
@@ -120,10 +296,9 @@ private fun UsagePermissionMissingView(context: Context, textSecondary: Color, o
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("需要“使用情况访问权限”才能统计各应用前台时长与排行。", color = textSecondary, fontSize = 12.sp)
         TextButton(onClick = {
-            runCatching {
-                context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            if (startActivitySafely(context, Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))) {
+                onRequestClose()
             }
-            onRequestClose()
         }) { Text("前往系统授权") }
     }
 }
@@ -133,6 +308,10 @@ private fun UsageRankListBody(
     list: List<ResolvedAppUsage>,
     totalMs: Long,
     isToday: Boolean,
+    counts: ActivityStatisticsStore.DailyCounts,
+    insights: LocalUsageInsights,
+    showAiEntry: Boolean,
+    assistantConfig: ScreenAssistantConfig,
     expandedPkg: String?,
     accent: Color,
     textPrimary: Color,
@@ -149,6 +328,19 @@ private fun UsageRankListBody(
         modifier = modifier.ownPanelScrollGestures(canScroll, axis = PanelGestureAxis.Vertical),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
+        item(key = "usage-overview") {
+            UsageOverviewCard(counts, insights, isToday, accent, textPrimary, textSecondary)
+        }
+        if (showAiEntry) {
+            item(key = "usage-ai-entry") {
+                AiUsageEntryCard(list, insights, counts, isToday, assistantConfig, accent, textPrimary, textSecondary)
+            }
+        }
+        if (list.isEmpty()) {
+            item(key = "usage-empty") {
+                Text("当前周期暂无使用数据，可尝试点击上方「刷新」。", color = textSecondary, fontSize = 11.5.sp)
+            }
+        }
         itemsIndexed(list, key = { _, entry -> entry.info.packageName }) { idx, entry ->
             UsageAppRankRow(
                 rank = idx + 1,
@@ -161,7 +353,10 @@ private fun UsageRankListBody(
                 textSecondary = textSecondary,
                 onToggle = { onTogglePkg(entry.info.packageName) },
                 onLaunch = { AppAndIntentLauncher.launchApp(context, entry.info.packageName); onRequestClose() },
-                onOpenInfo = { openUsageAppDetails(context, entry.info.packageName); onRequestClose() }
+                onOpenInfo = {
+                    val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${entry.info.packageName}"))
+                    if (startActivitySafely(context, intent)) onRequestClose()
+                }
             )
         }
     }
@@ -203,7 +398,7 @@ private fun UsageAppRankRow(
                     color = if (rank <= 3) accent else textSecondary,
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.Bold,
-                    style = TextStyle(fontFeatureSettings = "tnum")
+                    style = TABULAR_USAGE_STYLE
                 )
                 val bmp = iconBmp
                 if (bmp != null) {
@@ -217,7 +412,7 @@ private fun UsageAppRankRow(
                     text = "${formatDurationLabel(entry.foregroundMillis)} · $pct%",
                     color = textSecondary,
                     fontSize = 11.sp,
-                    style = TextStyle(fontFeatureSettings = "tnum")
+                    style = TABULAR_USAGE_STYLE
                 )
             }
             LinearProgressIndicator(
@@ -298,14 +493,5 @@ private fun formatDurationLabel(ms: Long): String {
         totalMin > 0L -> "${m}分"
         ms > 0L -> "${(ms / 1000L).coerceAtLeast(1L)}秒"
         else -> "0分"
-    }
-}
-
-private fun openUsageAppDetails(context: Context, pkg: String) {
-    runCatching {
-        context.startActivity(
-            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg"))
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        )
     }
 }

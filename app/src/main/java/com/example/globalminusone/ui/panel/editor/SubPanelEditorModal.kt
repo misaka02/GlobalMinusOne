@@ -92,7 +92,7 @@ internal fun SubPanelEditorModal(
                 SubPanelPagesSection(subPanel, ownedPages, currentTruePageIndex, repository, palette.accent, tokens, onSelectPage)
             } else {
                 Text(
-                    "当前为${subPanel.kind.label}模式：打开该子面板时将直接全幅展示内容，可在顶栏随时切为悬浮小窗；既有卡片页数据已保留。",
+                    "当前为${subPanel.kind.label}模式：打开该子面板时将直接全幅展示内容；既有的卡片页数据已保留。",
                     fontSize = 11.5.sp,
                     color = tokens.textSecondary
                 )
@@ -132,7 +132,11 @@ private fun SubPanelKindSelector(
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("子面板内容模式", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = tokens.textPrimary)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        FlowRow(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
             SubPanelKind.entries.forEach { kind ->
                 FilterChip(
                     selected = subPanel.kind == kind,

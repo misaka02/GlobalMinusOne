@@ -13,7 +13,9 @@ import com.example.globalminusone.data.ThemeConfig
 enum class SubPanelKind(val label: String) {
     CARDS("卡片页"),
     FILE_MANAGER("独立文件管理"),
-    BROWSER("独立浏览器")
+    BROWSER("独立浏览器"),
+    LIVE_MONITOR("实时监控"),
+    APP_USAGE("使用统计")
 }
 
 /**
