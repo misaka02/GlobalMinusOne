@@ -154,6 +154,7 @@ internal fun WorkspaceExtendSection(
     val state by repository.state.collectAsState()
     val adv = state.advancedConfig
     var showScenario by remember { mutableStateOf(false) }
+    var showSpotlightPrefixes by remember { mutableStateOf(false) }
     var showEyeColor by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     LaunchedEffect(initialGroup, jumpNonce) {
@@ -172,10 +173,20 @@ internal fun WorkspaceExtendSection(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item { WorkspaceSectionCard(title = "通知提醒") { NotificationPreferences(repository) } }
-        item { ExtendScenarioCard(repository, adv.autoCopyVerificationCode, adv.scenarioModes.size) { showScenario = true } }
+        item {
+            ExtendScenarioCard(
+                repository = repository,
+                autoCopyCode = adv.autoCopyVerificationCode,
+                ruleCount = adv.scenarioModes.size,
+                customPrefixCount = adv.customSpotlightPrefixes.size,
+                onOpenScenario = { showScenario = true },
+                onOpenSpotlightPrefixes = { showSpotlightPrefixes = true }
+            )
+        }
         item { ExtendEyeCard(repository, adv.eyeProtectionEnabled) { showEyeColor = true } }
     }
     if (showScenario) ScenarioModeManageDialog(repository = repository, onDismiss = { showScenario = false })
+    if (showSpotlightPrefixes) SpotlightPrefixSettingsDialog(repository = repository, onDismiss = { showSpotlightPrefixes = false })
     if (showEyeColor) {
         EyeProtectionColorDialog(
             currentColor = adv.eyeProtectionColorHex,
@@ -193,7 +204,9 @@ private fun ExtendScenarioCard(
     repository: MinusOneRepository,
     autoCopyCode: Boolean,
     ruleCount: Int,
-    onOpenScenario: () -> Unit
+    customPrefixCount: Int,
+    onOpenScenario: () -> Unit,
+    onOpenSpotlightPrefixes: () -> Unit
 ) {
     WorkspaceSectionCard(title = "验证码与情景模式") {
         WorkspaceSwitchRow("短信验证码自动复制", autoCopyCode, { v ->
@@ -204,6 +217,12 @@ private fun ExtendScenarioCard(
             subtitle = "按应用自动调整音量与亮度",
             onClick = onOpenScenario,
             trailing = "$ruleCount 项"
+        )
+        WorkspaceActionRow(
+            title = "Spotlight 自定义搜索前缀",
+            subtitle = "配置键盘快启自定义前缀指令，支持 /shot /ocr /lock /home",
+            onClick = onOpenSpotlightPrefixes,
+            trailing = "$customPrefixCount 项"
         )
     }
 }

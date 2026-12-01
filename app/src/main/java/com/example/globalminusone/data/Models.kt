@@ -10,6 +10,7 @@ import com.example.globalminusone.data.policy.containerIconSizeDp
 import com.example.globalminusone.data.policy.containerPopupHeightDp
 import com.example.globalminusone.data.policy.containerPopupWidthDp
 import com.example.globalminusone.data.policy.containerRowGapDp
+import com.example.globalminusone.data.policy.CustomSpotlightPrefix
 import com.example.globalminusone.data.policy.PanelOpenPageMode
 
 /** Sentinel meaning row gap inherits the horizontal item gap. */
@@ -432,7 +433,8 @@ data class AdvancedConfig(
     val screenAssistantConfig: ScreenAssistantConfig = ScreenAssistantConfig(),
     val panelOpenPageMode: PanelOpenPageMode = PanelOpenPageMode.LAST_VISITED,
     val lockedOpenPageId: String = "",
-    val widgetSafeMode: Boolean = false
+    val widgetSafeMode: Boolean = false,
+    val customSpotlightPrefixes: List<CustomSpotlightPrefix> = emptyList()
 )
 
 /** 页面布局类型（0: 线性布局，1: 自由布局，2: 网格布局） */
@@ -629,6 +631,8 @@ data class ComponentItem(
     val appLaunchMode: AppLaunchMode = AppLaunchMode.NORMAL,
     val orientation: ComponentOrientation = ComponentOrientation.AUTO,
     val intentUri: String = "",
+    val markdownFileTemplate: String = "",
+    val markdownEntryTemplate: String = "",
     val iconName: String = "",
     val iconUri: String = "",
     val colorHex: Long = 0xFF2196F3,
@@ -780,11 +784,7 @@ data class CardConfig(
     val customImageHeightDp: Int = 200
 )
 
-/**
- * 全局状态模型
- */
-@Immutable
-@Serializable
+@Immutable @Serializable
 data class AppAppearanceOverride(val displayName: String = "", val iconUri: String = "")
 
 @Immutable

@@ -203,44 +203,13 @@ internal fun NoteCardContent(item: ComponentItem, onTextChanged: (String) -> Uni
         }
         if (boundMdLabel.isNotEmpty()) {
             NoteCardMarkdownAppendBar(boundMdLabel, isAppending, !isEditMode, cardColors.accent, cardColors.textSecondary) {
-                triggerNoteMarkdownAppend(
+                com.example.globalminusone.ui.panel.tools.triggerNoteMarkdownAppend(
                     context = context, scope = scope, uriString = item.intentUri, boundLabel = boundMdLabel,
+                    fileTemplate = item.markdownFileTemplate, entryTemplate = item.markdownEntryTemplate,
                     noteText = noteText, isAppending = isAppending, setAppending = { isAppending = it },
                     onCleared = { noteText = ""; onTextChanged("") }
                 )
             }
-        }
-    }
-}
-
-private fun triggerNoteMarkdownAppend(
-    context: android.content.Context,
-    scope: kotlinx.coroutines.CoroutineScope,
-    uriString: String,
-    boundLabel: String,
-    noteText: String,
-    isAppending: Boolean,
-    setAppending: (Boolean) -> Unit,
-    onCleared: () -> Unit
-) {
-    if (noteText.isBlank()) {
-        android.widget.Toast.makeText(context, "请先输入便签内容再追加", android.widget.Toast.LENGTH_SHORT).show()
-        return
-    }
-    if (isAppending) return
-    setAppending(true)
-    scope.launch {
-        val res = try {
-            com.example.globalminusone.ui.panel.tools.appendNoteToMarkdownUri(context, uriString, noteText)
-        } finally {
-            setAppending(false)
-        }
-        res.onSuccess {
-            onCleared()
-            android.widget.Toast.makeText(context, "已追加至 $boundLabel", android.widget.Toast.LENGTH_SHORT).show()
-        }.onFailure { err ->
-            val msg = "追加失败：${err.message ?: "请检查写入权限"}"
-            android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
         }
     }
 }

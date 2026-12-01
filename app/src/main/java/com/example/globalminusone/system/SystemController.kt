@@ -746,14 +746,14 @@ class SystemController(private val context: Context) {
         Toast.makeText(context, "未找到可用的语音助手应用", Toast.LENGTH_SHORT).show()
     }
 
-    /**
-     * 剪贴板与触觉反馈
-     */
+    /** 剪贴板与触觉反馈 */
     fun readCurrentClipboardText(): String? {
         return try {
             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-            val item = clipboard?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)
-            item?.coerceToText(context)?.toString()
+            val clip = clipboard?.primaryClip ?: return null
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                clip.description?.extras?.getBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, false) == true) return null
+            clip.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
         } catch (e: Exception) {
             Log.e("SystemController", "Failed to read clipboard text", e)
             null

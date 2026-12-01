@@ -40,6 +40,13 @@ internal class PrivateWebProfile(context: Context) {
         lifecycle.bind(view)
     }
 
+    @UiThread fun applyThirdPartyCookiePolicy(view: WebView) {
+        val manager = runCatching {
+            activeName?.let { ProfileStore.getInstance().getProfile(it)?.cookieManager }
+        }.getOrNull() ?: android.webkit.CookieManager.getInstance()
+        manager.setAcceptThirdPartyCookies(view, false)
+    }
+
     /** Null means a bound WebView still needs to be destroyed. */
     @UiThread fun finishIfUnbound(): Boolean? = if (activeName == null) null else
         lifecycle.finishIfUnbound(::deleteActive)
@@ -66,6 +73,11 @@ internal class PrivateWebProfile(context: Context) {
         private const val KEY_PENDING = "pending_profile_names"
         private const val PREFIX = "globalminusone_ephemeral_"
         private val activeNames = mutableSetOf<String>()
+
+        @UiThread fun configureThirdPartyCookies(view: WebView, profile: PrivateWebProfile, privateMode: Boolean) {
+            if (privateMode) profile.applyThirdPartyCookiePolicy(view)
+            else android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(view, false)
+        }
 
         private fun pendingNames(context: Context): Set<String> = context
             .getSharedPreferences(PREFS, Context.MODE_PRIVATE)

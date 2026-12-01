@@ -1035,15 +1035,17 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences) {
         }
     }
 
-    fun bindNoteCardMarkdownFile(pageId: String, componentId: String, fileTitle: String, uriString: String): Boolean =
-        updateState { current ->
-            val idx = current.pages.indexOfFirst { it.id == pageId }
-            if (idx < 0) return@updateState current
-            val pages = current.pages.toMutableList()
-            val updated = pages[idx].components.transformComponent(componentId) { it.copy(intentUri = uriString, subtitle = fileTitle) }
-            pages[idx] = pages[idx].copy(components = updated)
-            current.copy(pages = pages)
+    fun bindNoteCardMarkdownFile(pageId: String, componentId: String, fileTitle: String, uriString: String): Boolean {
+        var matched = false
+        val saved = updateState { cur ->
+            val idx = cur.pages.indexOfFirst { it.id == pageId }.takeIf { it >= 0 } ?: return@updateState cur
+            val upd = cur.pages[idx].components.transformComponent(componentId) {
+                matched = true; it.copy(intentUri = uriString, subtitle = fileTitle)
+            }
+            if (!matched) cur else cur.copy(pages = cur.pages.toMutableList().apply { this[idx] = this[idx].copy(components = upd) })
         }
+        return saved && matched
+    }
 
     /** Persists runtime QWERTY/T9 and candidate order toggles even when layout is locked. */
     fun updateKeyboardLauncherLayout(componentId: String, layout: com.example.globalminusone.data.policy.KeyboardCardLayout): Boolean =

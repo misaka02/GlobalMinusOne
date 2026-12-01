@@ -3,6 +3,7 @@ package com.example.globalminusone.service.overlay
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.graphics.Rect
+import android.os.Looper
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -87,13 +88,17 @@ internal object AccessibilityServiceCapabilityPolicy {
 internal fun captureAccessibilityScreenSnapshot(
     service: AccessibilityService,
     screenSize: Pair<Int, Int>,
-    tag: String = "GlobalAccessibility"
+    tag: String = "GlobalAccessibility",
+    justEnabledInspection: Boolean = false
 ): AccessibilityScreenSnapshot {
+    if (justEnabledInspection && Looper.myLooper() != Looper.getMainLooper()) {
+        runCatching { Thread.sleep(40L) }
+    }
     val activeRoot = runCatching { service.rootInActiveWindow }.getOrNull()
     val extraRoots = ArrayList<AccessibilityNodeInfo>()
     val (screenW, screenH) = screenSize
     return try {
-        val obstructions = collectOverlayObstructions(service, activeRoot, extraRoots, screenW, screenH)
+        val obstructions = collectOverlayObstructions(service, activeRoot, extraRoots, screenW, screenH, justEnabledInspection)
         val allRoots = buildList {
             if (activeRoot != null) add(activeRoot)
             addAll(extraRoots)
@@ -127,11 +132,16 @@ private fun collectOverlayObstructions(
     activeRoot: AccessibilityNodeInfo?,
     extraRoots: MutableList<AccessibilityNodeInfo>,
     screenW: Int,
-    screenH: Int
+    screenH: Int,
+    justEnabledInspection: Boolean
 ): List<ExtractedSubImageCandidate> {
     val bounds = OverlayScreenBounds(screenW, screenH, screenW.toLong() * screenH.toLong())
     val obstructions = ArrayList<ExtractedSubImageCandidate>()
-    val allWindows = runCatching { service.windows }.getOrNull().orEmpty()
+    var allWindows = runCatching { service.windows }.getOrNull().orEmpty()
+    if (justEnabledInspection && allWindows.isEmpty() && Looper.myLooper() != Looper.getMainLooper()) {
+        runCatching { Thread.sleep(40L) }
+        allWindows = runCatching { service.windows }.getOrNull().orEmpty()
+    }
     val activeLayer = allWindows
         .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
         .maxOfOrNull { it.layer } ?: 0

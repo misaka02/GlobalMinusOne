@@ -188,10 +188,14 @@ internal fun ComponentEditContentSection(
                 pendingDraft = pendingDraft,
                 boundUri = draft.intentUri,
                 boundSubtitle = item.subtitle,
+                fileTemplate = draft.markdownFileTemplate,
+                entryTemplate = draft.markdownEntryTemplate,
                 accent = palette.accent,
                 track = modalTrack,
                 textPrimary = modalTextPrimary,
                 textSecondary = modalTextSecondary,
+                onFileTemplateChange = { draft.markdownFileTemplate = it; syncLive() },
+                onEntryTemplateChange = { draft.markdownEntryTemplate = it; syncLive() },
                 onClearBinding = { draft.intentUri = ""; syncLive() }
             )
         }

@@ -3,6 +3,7 @@ package com.example.globalminusone.ui.panel.keyboard
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -35,13 +36,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.MinusOneRepository
+import com.example.globalminusone.data.policy.CustomSpotlightPrefix
 import com.example.globalminusone.data.policy.IndexedSearchApp
 import com.example.globalminusone.data.policy.KeyboardCardColorTokens
 import com.example.globalminusone.data.policy.QuickSearchResultKind
+import com.example.globalminusone.data.policy.SpotlightCommandPolicy
 import com.example.globalminusone.data.policy.UnifiedSearchSourceItem
 import com.example.globalminusone.data.policy.collectUnifiedSearchSources
 import com.example.globalminusone.data.policy.indexUnifiedSources
-import com.example.globalminusone.data.policy.matchUnifiedExtras
+import com.example.globalminusone.service.GlobalAccessibilityService
+import com.example.globalminusone.service.OverlayService
 import com.example.globalminusone.ui.PlatformPinyinProvider
 import com.example.globalminusone.ui.panel.gesture.PanelGestureAxis
 import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
@@ -50,7 +54,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun rememberUnifiedSearchIndex(): List<IndexedSearchApp<UnifiedSearchSourceItem>> {
+internal fun rememberUnifiedSearchState(): Pair<List<IndexedSearchApp<UnifiedSearchSourceItem>>, List<CustomSpotlightPrefix>> {
     val context = LocalContext.current
     val repository = remember(context) { MinusOneRepository.getInstance(context) }
     val state by repository.state.collectAsState()
@@ -64,16 +68,18 @@ internal fun rememberUnifiedSearchIndex(): List<IndexedSearchApp<UnifiedSearchSo
             indexUnifiedSources(collectUnifiedSearchSources(state), PlatformPinyinProvider.instance)
         }
     }
-    return indexed
+    return indexed to state.advancedConfig.customSpotlightPrefixes
 }
 
 internal fun dispatchUnifiedSearchResult(
     context: Context,
     item: UnifiedSearchSourceItem,
     openBrowserUrl: (String) -> Unit,
-    openFileShortcut: (ComponentItem) -> Unit
+    openFileShortcut: (ComponentItem) -> Unit,
+    onClosePanel: () -> Unit = {}
 ) {
     when (item.kind) {
+        QuickSearchResultKind.ACTION -> executeSpotlightLocalAction(context, item.payload, onClosePanel)
         QuickSearchResultKind.COMMAND,
         QuickSearchResultKind.WEBSITE -> openBrowserUrl(item.payload)
         QuickSearchResultKind.FILE -> item.sourceComponent?.let(openFileShortcut)
@@ -89,6 +95,30 @@ internal fun dispatchUnifiedSearchResult(
                 "已复制${item.kind.badge}内容"
             }
             Toast.makeText(context, feedback, Toast.LENGTH_SHORT).show()
+        }
+    }
+}
+
+private fun executeSpotlightLocalAction(context: Context, actionId: String, onClosePanel: () -> Unit) {
+    when (actionId) {
+        SpotlightCommandPolicy.ACTION_REGION_SHOT -> {
+            onClosePanel()
+            OverlayService.start(context, OverlayService.ACTION_REGION_SCREENSHOT)
+        }
+        SpotlightCommandPolicy.ACTION_SCREEN_OCR -> {
+            onClosePanel()
+            OverlayService.start(context, OverlayService.ACTION_SCREEN_ASSISTANT)
+        }
+        SpotlightCommandPolicy.ACTION_LOCK_SCREEN -> {
+            val ok = GlobalAccessibilityService.instance?.performLockScreen() == true
+            if (ok) onClosePanel() else Toast.makeText(context, "请先启用无障碍服务以支持锁屏", Toast.LENGTH_SHORT).show()
+        }
+        SpotlightCommandPolicy.ACTION_GO_HOME -> {
+            onClosePanel()
+            if (GlobalAccessibilityService.instance?.performHome() != true) {
+                val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                runCatching { context.startActivity(home) }
+            }
         }
     }
 }

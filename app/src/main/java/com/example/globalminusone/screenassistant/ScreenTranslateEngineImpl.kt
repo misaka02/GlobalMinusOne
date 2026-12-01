@@ -407,7 +407,7 @@ internal object ScreenTranslateEngineImpl {
         acceptNon2xx: Boolean = false
     ): Pair<Int, String> {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = method; connectTimeout = connectMs; readTimeout = readMs
+            requestMethod = method; instanceFollowRedirects = false; connectTimeout = connectMs; readTimeout = readMs
             if (body != null) doOutput = true
             headers.forEach { (k, v) -> setRequestProperty(k, v) }
         }
@@ -416,7 +416,19 @@ internal object ScreenTranslateEngineImpl {
             val code = conn.responseCode
             if (!acceptNon2xx) require(code in 200..299) { "HTTP $code ($url)" }
             val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
-            code to stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            code to stream.use { input ->
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(8192)
+                var total = 0
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    total += n
+                    require(total <= 2 * 1024 * 1024) { "翻译响应体积超过 2 MiB 安全上限" }
+                    out.write(buf, 0, n)
+                }
+                out.toString(Charsets.UTF_8.name())
+            }
         } finally {
             conn.disconnect()
         }

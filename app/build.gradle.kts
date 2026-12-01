@@ -16,12 +16,12 @@ android {
         minSdk = 26
         targetSdk = 36
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 146
-        versionName = "2.8.0"
+        versionCode = 147
+        versionName = "2.9.0"
     }
 
     androidResources {
-        localeFilters += listOf("zh", "en")
+        localeFilters += listOf("zh")
     }
 
     val releaseSigningProps = Properties().apply {

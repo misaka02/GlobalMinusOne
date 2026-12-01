@@ -89,6 +89,8 @@ internal class ComponentEditDraft(item: ComponentItem) {
     var titleText by mutableStateOf(item.title)
     var textContent by mutableStateOf(item.textContent)
     var intentUri by mutableStateOf(item.intentUri)
+    var markdownFileTemplate by mutableStateOf(item.markdownFileTemplate)
+    var markdownEntryTemplate by mutableStateOf(item.markdownEntryTemplate)
     var subPanelId by mutableStateOf(item.subPanelId)
     var appLaunchMode by mutableStateOf(item.appLaunchMode)
     var orientation by mutableStateOf(item.orientation)
@@ -124,6 +126,8 @@ internal class ComponentEditDraft(item: ComponentItem) {
         title = titleText,
         textContent = textContent,
         intentUri = intentUri,
+        markdownFileTemplate = markdownFileTemplate,
+        markdownEntryTemplate = markdownEntryTemplate,
         subPanelId = subPanelId,
         appLaunchMode = appLaunchMode,
         orientation = orientation,

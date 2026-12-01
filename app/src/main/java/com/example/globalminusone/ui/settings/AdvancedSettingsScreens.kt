@@ -72,10 +72,12 @@ internal fun AppPickerDialog(
 
     LaunchedEffect(context) {
         loadingApps = true
-        appList = com.example.globalminusone.system.AppAndIntentLauncher.getInstalledApps(context)
-            .map { AppItemInfo(packageName = it.packageName, label = it.label) }
-            .distinctBy { it.packageName }
-            .sortedBy { it.label }
+        val installed = com.example.globalminusone.system.AppAndIntentLauncher.getInstalledApps(context)
+        appList = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            installed.map { AppItemInfo(packageName = it.packageName, label = it.label) }
+                .distinctBy { it.packageName }
+                .sortedBy { it.label }
+        }
         loadingApps = false
     }
 

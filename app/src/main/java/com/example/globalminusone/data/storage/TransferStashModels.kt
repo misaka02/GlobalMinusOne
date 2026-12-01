@@ -94,6 +94,16 @@ internal object TransferStashOperations {
         return if (target.pinned) list else list.filterNot { it.id == id }
     }
 
+    fun pruneExpiredUnpinned(
+        list: List<TransferStashItem>,
+        maxAgeDays: Int,
+        nowMs: Long = System.currentTimeMillis()
+    ): List<TransferStashItem> {
+        if (maxAgeDays <= 0 || list.isEmpty()) return list
+        val maxAgeMs = maxAgeDays.toLong() * 24L * 60L * 60L * 1000L
+        return list.filter { item -> item.pinned || item.createdAtMs <= 0L || (nowMs - item.createdAtMs) <= maxAgeMs }
+    }
+
     fun droppedItems(before: List<TransferStashItem>, after: List<TransferStashItem>): List<TransferStashItem> {
         val retainedIds = after.mapTo(HashSet(after.size * 2)) { it.id }
         val retainedCaches = after.mapNotNull { it.localCachePath.takeIf(String::isNotBlank) }.toHashSet()

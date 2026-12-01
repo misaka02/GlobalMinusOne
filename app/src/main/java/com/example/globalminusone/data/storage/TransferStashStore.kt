@@ -12,21 +12,30 @@ internal object TransferStashStore {
     private const val PREF_NAME = "gmo_transfer_stash_v1"
     private const val KEY_ITEMS = "items_json"
     private const val KEY_BURN = "burn_after_read"
+    private const val KEY_EXPIRE_DAYS = "auto_expire_days"
+    const val DEFAULT_EXPIRE_DAYS = 7
 
     @Volatile private var loaded = false
     private val _items = MutableStateFlow<List<TransferStashItem>>(emptyList())
     private val _burnAfterRead = MutableStateFlow(false)
+    private val _autoExpireDays = MutableStateFlow(DEFAULT_EXPIRE_DAYS)
 
     val items: StateFlow<List<TransferStashItem>> = _items.asStateFlow()
     val burnAfterRead: StateFlow<Boolean> = _burnAfterRead.asStateFlow()
+    val autoExpireDays: StateFlow<Int> = _autoExpireDays.asStateFlow()
 
     @Synchronized
     fun ensureLoaded(context: Context) {
         if (loaded) return
         val prefs = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-        _items.value = TransferStashOperations.decode(prefs.getString(KEY_ITEMS, null))
+        val rawList = TransferStashOperations.decode(prefs.getString(KEY_ITEMS, null))
+        val expireDays = prefs.getInt(KEY_EXPIRE_DAYS, DEFAULT_EXPIRE_DAYS)
+        val pruned = TransferStashOperations.pruneExpiredUnpinned(rawList, expireDays)
+        _items.value = rawList
         _burnAfterRead.value = prefs.getBoolean(KEY_BURN, false)
+        _autoExpireDays.value = expireDays
         loaded = true
+        if (pruned != rawList) saveItems(context, pruned)
     }
 
     @Synchronized
@@ -35,6 +44,17 @@ internal object TransferStashStore {
         _burnAfterRead.value = enabled
         context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .edit().putBoolean(KEY_BURN, enabled).apply()
+    }
+
+    @Synchronized
+    fun setAutoExpireDays(context: Context, days: Int) {
+        ensureLoaded(context)
+        val sanitized = days.coerceAtLeast(0)
+        _autoExpireDays.value = sanitized
+        context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit().putInt(KEY_EXPIRE_DAYS, sanitized).apply()
+        val pruned = TransferStashOperations.pruneExpiredUnpinned(_items.value, sanitized)
+        if (pruned != _items.value) saveItems(context, pruned)
     }
 
     @Synchronized
@@ -84,10 +104,11 @@ internal object TransferStashStore {
     }
 
     private fun saveItems(context: Context, next: List<TransferStashItem>) {
-        val dropped = TransferStashOperations.droppedItems(_items.value, next)
-        _items.value = next
+        val cleaned = TransferStashOperations.pruneExpiredUnpinned(next, _autoExpireDays.value)
+        val dropped = TransferStashOperations.droppedItems(_items.value, cleaned)
+        _items.value = cleaned
         context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-            .edit().putString(KEY_ITEMS, TransferStashOperations.encode(next)).apply()
+            .edit().putString(KEY_ITEMS, TransferStashOperations.encode(cleaned)).apply()
         cleanupDroppedArtifacts(context.applicationContext, dropped)
     }
 

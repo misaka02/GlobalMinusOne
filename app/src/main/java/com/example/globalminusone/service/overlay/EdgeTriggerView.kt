@@ -57,8 +57,6 @@ private enum class GestureMode {
     IGNORED
 }
 
-
-
 internal fun resolveEdgeTriggerAlpha(
     touchVisible: Boolean,
     touchAlpha: Float,
@@ -95,6 +93,7 @@ internal class EdgeTriggerView(
     private var pendingSwipeAction = GestureAction.NONE
     private var followDirection = TriggerSwipeDirection.RIGHT
     private var dragStartProjectedPx = 0f
+    private var dragStartDx = 0f
     private var velocityTracker: VelocityTracker? = null
 
     // 二次滑动防误触状态
@@ -149,10 +148,31 @@ internal class EdgeTriggerView(
         velocityTracker?.clear() ?: run { velocityTracker = VelocityTracker.obtain() }
         velocityTracker?.addMovement(event)
     }
-
-    private fun recycleVelocityTracker() {
-        velocityTracker?.recycle()
-        velocityTracker = null
+    private fun recycleVelocityTracker() { velocityTracker?.recycle(); velocityTracker = null }
+    private fun physicalTriggerSide(): TriggerSide =
+        if (position == TriggerPosition.RIGHT) TriggerSide.RIGHT else TriggerSide.LEFT
+    private fun updateSidePullProgress(dx: Float, dy: Float) {
+        val (screenW, screenH) = host.getScreenSize()
+        val panelW = screenW.toFloat() * (host.panelWidthPercent / 100f).coerceIn(0.3f, 1f)
+        val inward = SidePullTriggerPolicy.inwardDeltaPx(physicalTriggerSide(), dx, dragStartDx)
+        host.setOpenProgress(
+            SidePullTriggerPolicy.followProgressWithInward(dy, dragStartProjectedPx, inward, screenH, panelW)
+        )
+    }
+    private fun settleSidePullFollow(dx: Float, dy: Float, vx: Float, vy: Float, density: Float) {
+        val config = host.triggerConfig
+        val (screenW, screenH) = host.getScreenSize()
+        val panelW = screenW.toFloat() * (host.panelWidthPercent / 100f).coerceIn(0.3f, 1f)
+        val triggerEdge = physicalTriggerSide()
+        val inward = SidePullTriggerPolicy.inwardDeltaPx(triggerEdge, dx, dragStartDx)
+        val prog = SidePullTriggerPolicy.followProgressWithInward(dy, dragStartProjectedPx, inward, screenH, panelW)
+        val vProg = SidePullTriggerPolicy.releaseVelocityProgressPerSec(triggerEdge, vx, vy, screenH, panelW)
+        if (SidePullTriggerPolicy.shouldSettleOpen(prog, vProg, dy, dragStartProjectedPx, inward, config.minimumSwipeDistanceDp, density)) {
+            if (config.vibrate && !hasVibrated) host.performTickHaptic(config.useSystemVibrate)
+            host.animateOpenPanel(host.activeSide, vProg)
+        } else {
+            host.animateClosePanel(vProg)
+        }
     }
 
     override fun onDetachedFromWindow() {
@@ -195,32 +215,18 @@ internal class EdgeTriggerView(
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         super.onLayout(changed, left, top, right, bottom)
-        if (visibility == View.VISIBLE) {
-            updateGestureExclusion(true)
-        }
+        if (visibility == View.VISIBLE) updateGestureExclusion(true)
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val config = host.triggerConfig
-        val colorInt = config.touchColorHex.toInt()
-        val effectiveAlpha = resolveEdgeTriggerAlpha(
-            touchVisible = config.touchVisible,
-            touchAlpha = config.touchAlpha,
-            isTouched = isTouched,
-            isSecondSlideHighlighted = isSecondSlideHighlighted
-        )
-
+        val effectiveAlpha = resolveEdgeTriggerAlpha(config.touchVisible, config.touchAlpha, isTouched, isSecondSlideHighlighted)
         if (effectiveAlpha <= 0.001f) return
-
-        val alphaInt = (effectiveAlpha * 255).roundToInt().coerceIn(0, 255)
-        paint.color = colorInt
-        paint.alpha = alphaInt
-
-        val w = width.toFloat()
-        val h = height.toFloat()
-        val radius = minOf(w, h) / 2f
-        canvas.drawRoundRect(0f, 0f, w, h, radius, radius, paint)
+        paint.color = config.touchColorHex.toInt()
+        paint.alpha = (effectiveAlpha * 255).roundToInt().coerceIn(0, 255)
+        val w = width.toFloat(); val h = height.toFloat()
+        canvas.drawRoundRect(0f, 0f, w, h, minOf(w, h) / 2f, minOf(w, h) / 2f, paint)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -273,6 +279,7 @@ internal class EdgeTriggerView(
                 downRawX = event.rawX
                 downRawY = event.rawY
                 dragStartProjectedPx = 0f
+                dragStartDx = 0f
                 isTouched = true
                 hasVibrated = false
                 hasMoved = false
@@ -294,24 +301,26 @@ internal class EdgeTriggerView(
                     if (gestureMode == GestureMode.IGNORED) return true
                     val dx = event.rawX - downRawX
                     val dy = event.rawY - downRawY
-                    val recognition = SidePullTriggerPolicy.sidePullRecognition(dx, dy, touchSlop.toFloat(), config.minimumSwipeDistanceDp, density)
-                    if (!SidePullTriggerPolicy.supports(position) || recognition == SidePullRecognition.CANCEL) {
-                        if (gestureMode == GestureMode.FOLLOW_PANEL_DRAG) host.animateClosePanel()
-                        gestureMode = GestureMode.IGNORED; hasMoved = true
-                        return true
-                    }
                     if (hypot(dx, dy) > touchSlop) hasMoved = true
-                    if (recognition == SidePullRecognition.FOLLOW && gestureMode != GestureMode.FOLLOW_PANEL_DRAG) {
-                        host.activeSide = host.resolveTriggerOpenSide(position)
-                        dragStartProjectedPx = dy.coerceAtLeast(0f)
-                        gestureMode = GestureMode.FOLLOW_PANEL_DRAG
-                        host.preparePanelForDragging()
-                        host.setOpenProgress(0f)
-                        if (config.vibrate && !hasVibrated) { host.performTickHaptic(config.useSystemVibrate); hasVibrated = true }
+                    if (gestureMode != GestureMode.FOLLOW_PANEL_DRAG) {
+                        val recognition = SidePullTriggerPolicy.sidePullRecognition(
+                            dx, dy, touchSlop.toFloat(), config.minimumSwipeDistanceDp, density
+                        )
+                        if (!SidePullTriggerPolicy.supports(position) || recognition == SidePullRecognition.CANCEL) {
+                            gestureMode = GestureMode.IGNORED; hasMoved = true
+                            return true
+                        }
+                        if (recognition == SidePullRecognition.FOLLOW) {
+                            host.activeSide = host.resolveTriggerOpenSide(position)
+                            dragStartProjectedPx = dy.coerceAtLeast(0f)
+                            dragStartDx = dx
+                            gestureMode = GestureMode.FOLLOW_PANEL_DRAG
+                            host.preparePanelForDragging()
+                            host.setOpenProgress(0f)
+                            if (config.vibrate && !hasVibrated) { host.performTickHaptic(config.useSystemVibrate); hasVibrated = true }
+                        }
                     }
-                    if (gestureMode == GestureMode.FOLLOW_PANEL_DRAG) {
-                        host.setOpenProgress(SidePullTriggerPolicy.followProgress(dy - dragStartProjectedPx, host.getScreenSize().second))
-                    }
+                    if (gestureMode == GestureMode.FOLLOW_PANEL_DRAG) updateSidePullProgress(dx, dy)
                     return true
                 }
 
@@ -407,25 +416,13 @@ internal class EdgeTriggerView(
                 if (sidePull) {
                     val dx = event.rawX - downRawX
                     val dy = event.rawY - downRawY
-                    val (_, screenHeight) = host.getScreenSize()
-                    val vProg = (vy / (screenHeight.coerceAtLeast(1) * 0.35f)).coerceIn(-24f, 24f)
                     if (gestureMode == GestureMode.FOLLOW_PANEL_DRAG) {
-                        val progress = SidePullTriggerPolicy.followProgress(dy - dragStartProjectedPx, screenHeight)
-                        val shouldOpen = SidePullTriggerPolicy.supports(position) &&
-                            vProg > -TriggerGesturePolicy.FLING_VELOCITY_PROGRESS_PER_SEC && (
-                                vProg >= TriggerGesturePolicy.FLING_VELOCITY_PROGRESS_PER_SEC ||
-                                    progress >= 0.42f ||
-                                    SidePullTriggerPolicy.sidePullRecognition(dx, dy, touchSlop.toFloat(), config.minimumSwipeDistanceDp, density) == SidePullRecognition.FOLLOW
-                                )
-                        if (shouldOpen) {
-                            if (config.vibrate && !hasVibrated) host.performTickHaptic(config.useSystemVibrate)
-                            host.animateOpenPanel(host.resolveTriggerOpenSide(position), vProg)
-                        } else {
-                            host.animateClosePanel(vProg)
-                        }
+                        settleSidePullFollow(dx, dy, vx, vy, density)
                     } else {
                         val shouldOpen = gestureMode != GestureMode.IGNORED && SidePullTriggerPolicy.supports(position) &&
-                            SidePullTriggerPolicy.sidePullRecognition(dx, dy, touchSlop.toFloat(), config.minimumSwipeDistanceDp, density) == SidePullRecognition.FOLLOW
+                            SidePullTriggerPolicy.sidePullRecognition(
+                                dx, dy, touchSlop.toFloat(), config.minimumSwipeDistanceDp, density
+                            ) == SidePullRecognition.FOLLOW
                         if (shouldOpen) {
                             if (config.vibrate && !hasVibrated) host.performTickHaptic(config.useSystemVibrate)
                             host.animateOpenPanel(host.resolveTriggerOpenSide(position))

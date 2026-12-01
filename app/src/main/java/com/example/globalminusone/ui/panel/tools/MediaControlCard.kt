@@ -19,10 +19,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,15 +40,23 @@ import com.example.globalminusone.data.policy.formatMediaPlaybackStatus
 import com.example.globalminusone.data.policy.resolvePrimaryMediaOutputRoute
 import com.example.globalminusone.ui.panel.cards.LocalCardColors
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 private const val MEDIA_POLL_INTERVAL_MS = 1500L
+private const val MEDIA_TRANSPORT_SETTLE_DELAY_MS = 250L
 private const val VOLUME_STEP_PERCENT = 8
 
 @Composable
-internal fun MediaControlCardContent() {
+internal fun MediaControlCardContent(
+    expandedState: () -> StateFlow<Boolean> = { MutableStateFlow(true) }
+) {
     val context = LocalContext.current
     val palette = LocalCardColors.current
+    val scope = rememberCoroutineScope()
+    val panelExpanded by expandedState().collectAsState()
     val audioManager = remember(context) {
         context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     }
@@ -60,7 +70,17 @@ internal fun MediaControlCardContent() {
         outputRoute = readOutputRoute(audioManager)
     }
 
-    LaunchedEffect(audioManager) {
+    fun triggerTransport(keyCode: Int) {
+        sendMediaKey(audioManager, keyCode)
+        syncAudioSnapshot()
+        scope.launch {
+            delay(MEDIA_TRANSPORT_SETTLE_DELAY_MS)
+            syncAudioSnapshot()
+        }
+    }
+
+    LaunchedEffect(panelExpanded, audioManager) {
+        if (!panelExpanded) return@LaunchedEffect
         while (true) {
             syncAudioSnapshot()
             delay(MEDIA_POLL_INTERVAL_MS)
@@ -83,9 +103,9 @@ internal fun MediaControlCardContent() {
             isPlaying = isPlaying,
             accent = palette.accent,
             textPrimary = palette.textPrimary,
-            onPrevious = { sendMediaKey(audioManager, KeyEvent.KEYCODE_MEDIA_PREVIOUS); syncAudioSnapshot() },
-            onTogglePlay = { sendMediaKey(audioManager, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE); syncAudioSnapshot() },
-            onNext = { sendMediaKey(audioManager, KeyEvent.KEYCODE_MEDIA_NEXT); syncAudioSnapshot() }
+            onPrevious = { triggerTransport(KeyEvent.KEYCODE_MEDIA_PREVIOUS) },
+            onTogglePlay = { triggerTransport(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) },
+            onNext = { triggerTransport(KeyEvent.KEYCODE_MEDIA_NEXT) }
         )
         MediaVolumeStepRow(
             volumePercent = volumePercent,

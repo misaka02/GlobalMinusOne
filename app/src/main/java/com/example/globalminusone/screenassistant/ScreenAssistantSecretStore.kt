@@ -8,7 +8,6 @@ import java.io.IOException
 import java.security.GeneralSecurityException
 import java.security.KeyStore
 import java.security.ProviderException
-import java.security.SecureRandom
 import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -39,14 +38,11 @@ internal object SecretCipherEnvelope {
         }
     }
 
-    fun encryptWithKey(
-        plain: String,
-        secretKey: SecretKey,
-        random: SecureRandom = SecureRandom()
-    ): String {
-        val iv = ByteArray(GCM_IV_BYTES).also { random.nextBytes(it) }
+    fun encryptWithKey(plain: String, secretKey: SecretKey): String {
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, secretKey, GCMParameterSpec(GCM_TAG_BITS, iv))
+        cipher.init(Cipher.ENCRYPT_MODE, secretKey)
+        val iv = cipher.iv
+        require(iv != null && iv.size == GCM_IV_BYTES) { "Invalid provider GCM IV length" }
         val cipherBytes = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
         val encoder = Base64.getEncoder()
         return "$ENCRYPTED_PREFIX${encoder.encodeToString(iv)}:${encoder.encodeToString(cipherBytes)}"

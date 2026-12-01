@@ -3,6 +3,8 @@ package com.example.globalminusone
 import android.accessibilityservice.AccessibilityServiceInfo
 import com.example.globalminusone.data.AdvancedConfig
 import com.example.globalminusone.data.NotificationPreferencesConfig
+import com.example.globalminusone.screenassistant.NativeOcrStageCommand
+import com.example.globalminusone.screenassistant.ScreenAssistantAttachmentManager
 import com.example.globalminusone.screenassistant.SecretCipherEnvelope
 import com.example.globalminusone.screenassistant.validateApiEndpointForConnect
 import com.example.globalminusone.screenassistant.validateApiEndpointUrl
@@ -12,6 +14,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
 import java.net.InetAddress
 import javax.crypto.KeyGenerator
 
@@ -120,5 +123,35 @@ class V271StageAHardeningTest {
 
         assertTrue(validateApiEndpointUrl("ftp://127.0.0.1/file").isFailure)
         assertTrue(validateApiEndpointUrl("not a url").isFailure)
+    }
+
+    @Test
+    fun `root ocr stage command uses root-only dir and attachment stream enforces byte limit`() {
+        val cmd = NativeOcrStageCommand.buildStageCommand(
+            execPath = "/data/user/0/pkg/files/gmo-ocr",
+            ortPath = "/data/user/0/pkg/files/libort.so",
+            execSha256 = "a".repeat(64),
+            ortSha256 = "b".repeat(64),
+            stamp = "v2:test"
+        )
+        assertFalse(cmd.contains("/data/local/tmp"))
+        assertTrue(cmd.contains("/data/local/gmo-ocr-root-v1"))
+        assertTrue(cmd.contains("chmod 0700"))
+        assertTrue(cmd.contains("chown 0:0"))
+        assertTrue(cmd.contains("sha256sum"))
+
+        val small = ScreenAssistantAttachmentManager.readBoundedUtf8Stream(
+            ByteArrayInputStream("hello\tworld\n".toByteArray()),
+            maxBytes = 32L
+        )
+        assertEquals("hello\tworld\n", small)
+        assertTrue(
+            runCatching {
+                ScreenAssistantAttachmentManager.readBoundedUtf8Stream(
+                    ByteArrayInputStream(ByteArray(64) { 'a'.code.toByte() }),
+                    maxBytes = 32L
+                )
+            }.isFailure
+        )
     }
 }

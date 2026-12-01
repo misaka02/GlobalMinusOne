@@ -151,7 +151,7 @@ public final class SystemViewCaptureHook implements IXposedHookLoadPackage {
         try {
             int callingUid = Binder.getCallingUid();
             int selfUid = resolveSelfAppUid(param.thisObject);
-            if (callingUid < 10000 || selfUid < 10000 || callingUid != selfUid) {
+            if (!isAuthorizedAppUid(callingUid, selfUid)) {
                 writeReplyException(reply, new SecurityException("Unauthorized GMO caller uid=" + callingUid));
                 return;
             }
@@ -255,6 +255,10 @@ public final class SystemViewCaptureHook implements IXposedHookLoadPackage {
         } finally {
             Binder.restoreCallingIdentity(id);
         }
+    }
+
+    private static boolean isAuthorizedAppUid(int callingUid, int selfUid) {
+        return callingUid >= 10000 && callingUid == selfUid;
     }
 
     private static List<String> sanitizeTokens(String[] rawTokens) {

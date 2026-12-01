@@ -67,13 +67,23 @@ class FileAccessActivity : ComponentActivity() {
                             check(cursor.moveToFirst() && cursor.getString(1) == DocumentsContract.Document.MIME_TYPE_DIR) { "无法读取选择的目录" }
                             cursor.getString(0)?.takeIf { it.isNotBlank() } ?: "已授权目录"
                         } ?: error("无法读取选择的目录")
-                        val requestedWrite = intent.action == ACTION_ADD_WRITABLE_DIRECTORY
+                        val requestedWrite = intent.action == ACTION_ADD_WRITABLE_DIRECTORY ||
+                            intent.action == ACTION_PICK_NOTE_MARKDOWN_TREE
                         val returned = flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
                         grantedFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
                             (if (requestedWrite) returned and Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
                         contentResolver.takePersistableUriPermission(uri, grantedFlags)
                         persistedNow = true
                         FileBrowserRoot(uri.toString(), title)
+                    }
+                    if (intent.action == ACTION_PICK_NOTE_MARKDOWN_TREE) {
+                        val targetPage = intent.getStringExtra(EXTRA_PAGE_ID) ?: error("目标页面已失效")
+                        val targetCard = intent.getStringExtra(EXTRA_COMPONENT_ID) ?: error("目标卡片已失效")
+                        val saved = repository.bindNoteCardMarkdownFile(targetPage, targetCard, "目录 · ${root.title}", root.uri)
+                        if (!saved && persistedNow && !alreadyPersisted) releasePersistedQuietly(uri, grantedFlags)
+                        val writable = contentResolver.persistedUriPermissions.any { it.uri.toString() == root.uri && it.isWritePermission }
+                        finishAccess(if (saved) "已绑定日记目录：${root.title}${if (writable) "" else "（仅只读；未授写入）"}" else "布局已锁定或目标卡片已删除，未保存")
+                        return@launch
                     }
                     val replace = intent.getStringExtra(EXTRA_REPLACE_URI)
                     val accepted = repository.updateFileBrowserConfig { config ->
@@ -245,7 +255,7 @@ class FileAccessActivity : ComponentActivity() {
                     ACTION_PICK_APP_ICON,
                     ACTION_PICK_NOTE_MARKDOWN -> launchDocumentPicker()
                     ACTION_ALL_FILES -> launchAllFilesSettings()
-                    ACTION_ADD_DIRECTORY, ACTION_ADD_WRITABLE_DIRECTORY -> launchTreePicker()
+                    ACTION_ADD_DIRECTORY, ACTION_ADD_WRITABLE_DIRECTORY, ACTION_PICK_NOTE_MARKDOWN_TREE -> launchTreePicker()
                     else -> finishAccess("文件访问请求无效")
                 }
             }
@@ -279,8 +289,14 @@ class FileAccessActivity : ComponentActivity() {
     private fun launchTreePicker() {
         try {
             treePicker.launch(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION or
-                    (if (intent.action == ACTION_ADD_WRITABLE_DIRECTORY) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0))
+                val wantsWrite = intent.action == ACTION_ADD_WRITABLE_DIRECTORY ||
+                    intent.action == ACTION_PICK_NOTE_MARKDOWN_TREE
+                addFlags(
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                        Intent.FLAG_GRANT_PREFIX_URI_PERMISSION or
+                        (if (wantsWrite) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
+                )
                 intent.getStringExtra(EXTRA_REPLACE_URI)?.let {
                     putExtra(DocumentsContract.EXTRA_INITIAL_URI, Uri.parse(it))
                 }
@@ -320,7 +336,8 @@ class FileAccessActivity : ComponentActivity() {
             ACTION_PICK_IMAGE,
             ACTION_PICK_COMPONENT_ICON,
             ACTION_PICK_APP_ICON,
-            ACTION_PICK_NOTE_MARKDOWN
+            ACTION_PICK_NOTE_MARKDOWN,
+            ACTION_PICK_NOTE_MARKDOWN_TREE
         )
         if (pickedFile) android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show()
         PanelFileBrowser.completeAccess(this, message, returnToBrowser = !pickedFile)
@@ -333,6 +350,7 @@ class FileAccessActivity : ComponentActivity() {
         const val ACTION_PICK_IMAGE = "com.example.globalminusone.action.PICK_IMAGE_CARD"
         const val ACTION_PICK_FILE = "com.example.globalminusone.action.PICK_FILE_SHORTCUT"
         const val ACTION_PICK_NOTE_MARKDOWN = "com.example.globalminusone.action.PICK_NOTE_MARKDOWN"
+        const val ACTION_PICK_NOTE_MARKDOWN_TREE = "com.example.globalminusone.action.PICK_NOTE_MARKDOWN_TREE"
         const val EXTRA_PAGE_ID = "file_shortcut_page_id"
         const val EXTRA_COMPONENT_ID = "file_shortcut_component_id"
         const val ACTION_ADD_WRITABLE_DIRECTORY = "com.example.globalminusone.action.ADD_WRITABLE_FILE_DIRECTORY"

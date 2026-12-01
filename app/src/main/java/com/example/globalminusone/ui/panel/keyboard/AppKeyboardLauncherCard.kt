@@ -171,9 +171,13 @@ fun AppKeyboardLauncherCard(
 
     val isT9 = activeLayout == KeyboardCardLayout.T9
     val panelActions = LocalPanelActions.current
-    val unifiedIndex = rememberUnifiedSearchIndex()
-    val extraResults = remember(unifiedIndex, query, isT9) {
-        if (query.trim().isEmpty()) emptyList() else matchUnifiedExtras(unifiedIndex, query, t9Mode = isT9)
+    val (unifiedIndex, customSpotlightPrefixes) = rememberUnifiedSearchState()
+    val extraResults = remember(unifiedIndex, query, isT9, customSpotlightPrefixes) {
+        if (query.trim().isEmpty()) {
+            emptyList()
+        } else {
+            matchUnifiedExtras(unifiedIndex, query, t9Mode = isT9, customPrefixes = customSpotlightPrefixes)
+        }
     }
     var overlayDismissedForQuery by remember(item.id) { mutableStateOf(false) }
     val recencySnapshot = remember(KeyboardLauncherRecencyStore.snapshot().first, query) { KeyboardLauncherRecencyStore.snapshot().second }
@@ -194,13 +198,16 @@ fun AppKeyboardLauncherCard(
         candidatePopupExpanded = false; podExpanded = false; showAllCandidates = false
         overlayHost?.unregister(ownerToken)
     }
+    fun onPickExtra(res: com.example.globalminusone.data.policy.UnifiedSearchSourceItem) {
+        dispatchUnifiedSearchResult(context, res, panelActions.openBrowserUrl, panelActions.openFileShortcut, onRequestClose)
+        resetOverlayAfterPick()
+    }
     fun launchCandidate(candidate: KeyboardCandidateEntry) {
         if (isEditMode) return
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         if (AppAndIntentLauncher.launchApp(context, candidate.packageName)) {
             KeyboardLauncherRecencyStore.recordLaunch(context, candidate.packageName)
-            resetOverlayAfterPick()
-            onRequestClose()
+            resetOverlayAfterPick(); onRequestClose()
         }
     }
     fun backspace() {
@@ -282,7 +289,9 @@ fun AppKeyboardLauncherCard(
                 val narrow = AppQuickSearchMatcher.matchApps(
                     indexedApps, nextQuery, t9Mode = isT9, recentPackages = recencySnapshot, maxResults = 2
                 )
-                val extra = matchUnifiedExtras(unifiedIndex, nextQuery, t9Mode = isT9, maxResults = 1)
+                val extra = matchUnifiedExtras(
+                    unifiedIndex, nextQuery, t9Mode = isT9, maxResults = 1, customPrefixes = customSpotlightPrefixes
+                )
                 if (narrow.size == 1 && extra.isEmpty()) launchCandidate(narrow.first())
             }
         }
@@ -346,10 +355,7 @@ fun AppKeyboardLauncherCard(
                     candidateOrderMode = activeOrderMode,
                     onToggleCandidateOrderMode = ::toggleOrderMode,
                     extraResults = extraResults,
-                    onSelectExtraResult = { res ->
-                        dispatchUnifiedSearchResult(context, res, panelActions.openBrowserUrl, panelActions.openFileShortcut)
-                        resetOverlayAfterPick()
-                    }
+                    onSelectExtraResult = ::onPickExtra
                 )
             )
         }
@@ -630,10 +636,7 @@ fun AppKeyboardLauncherCard(
                                 extraResults = extraResults,
                                 kbdColors = kbdColors,
                                 accentColor = palette.accent,
-                                onSelect = { res ->
-                                    dispatchUnifiedSearchResult(context, res, panelActions.openBrowserUrl, panelActions.openFileShortcut)
-                                    resetOverlayAfterPick()
-                                },
+                                onSelect = ::onPickExtra,
                                 modifier = Modifier.widthIn(max = podDims.candidateMaxStripWidthDp.dp)
                             )
                         }

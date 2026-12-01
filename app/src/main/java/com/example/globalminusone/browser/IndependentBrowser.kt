@@ -498,7 +498,7 @@ internal fun IndependentBrowser(
                                                     textZoom = tab.textZoom
                                                     userAgentString = if (tab.desktop) desktopAgent(resolvedDefaultUa) else resolvedDefaultUa
                                                 }
-                                                CookieManager.getInstance().setAcceptThirdPartyCookies(view, false)
+                                                PrivateWebProfile.configureThirdPartyCookies(view, privateProfile, privateMode)
                                                 BrowserWebViewDarkController.applyNativeWebViewDarkSettings(view, hostFrame, nightCtx, initialNight)
                                                 view.setDownloadListener { downloadUrl, _, _, _, _ ->
                                                     if (tab.callbacks.accepts(token)) {

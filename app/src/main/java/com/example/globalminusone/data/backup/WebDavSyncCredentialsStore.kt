@@ -8,7 +8,6 @@ import java.io.IOException
 import java.security.GeneralSecurityException
 import java.security.KeyStore
 import java.security.ProviderException
-import java.security.SecureRandom
 import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -21,7 +20,8 @@ internal data class WebDavSyncConfig(
     val password: String = "",
     val remotePath: String = "GlobalMinusOne/snapshot-v1.gmo.enc",
     val encryptionPassphrase: String = "",
-    val lastSyncSummary: String = ""
+    val lastSyncSummary: String = "",
+    val lastRemoteValidator: String = ""
 )
 
 /**
@@ -43,6 +43,7 @@ internal object WebDavSyncCredentialsStore {
     private const val KEY_REMOTE_PATH = "remote_path"
     private const val KEY_PASSPHRASE = "passphrase_enc"
     private const val KEY_LAST_SYNC = "last_sync_summary"
+    private const val KEY_LAST_VALIDATOR = "last_remote_validator"
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -73,7 +74,8 @@ internal object WebDavSyncCredentialsStore {
             password = decryptField(p.getString(KEY_PASSWORD, "").orEmpty()),
             remotePath = p.getString(KEY_REMOTE_PATH, "GlobalMinusOne/snapshot-v1.gmo.enc").orEmpty(),
             encryptionPassphrase = decryptField(p.getString(KEY_PASSPHRASE, "").orEmpty()),
-            lastSyncSummary = p.getString(KEY_LAST_SYNC, "").orEmpty()
+            lastSyncSummary = p.getString(KEY_LAST_SYNC, "").orEmpty(),
+            lastRemoteValidator = p.getString(KEY_LAST_VALIDATOR, "").orEmpty()
         )
     }
 
@@ -92,17 +94,21 @@ internal object WebDavSyncCredentialsStore {
         return true
     }
 
-    fun updateLastSyncSummary(context: Context, summary: String) {
-        prefs(context).edit().putString(KEY_LAST_SYNC, summary).apply()
+    fun updateLastSyncMetadata(context: Context, summary: String? = null, remoteValidator: String? = null) {
+        prefs(context).edit().apply {
+            summary?.let { putString(KEY_LAST_SYNC, it) }
+            remoteValidator?.let { putString(KEY_LAST_VALIDATOR, it) }
+        }.apply()
     }
 
     private fun encryptOrNull(raw: String): String? {
         if (raw.isEmpty()) return ""
         return try {
-            val iv = ByteArray(GCM_IV_BYTES).also { SecureRandom().nextBytes(it) }
             val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
-                init(Cipher.ENCRYPT_MODE, getOrCreateKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
+                init(Cipher.ENCRYPT_MODE, getOrCreateKey())
             }
+            val iv = cipher.iv
+            require(iv != null && iv.size == GCM_IV_BYTES) { "Invalid provider GCM IV length" }
             val bytes = cipher.doFinal(raw.toByteArray(Charsets.UTF_8))
             val enc = Base64.getEncoder()
             "$ENC_PREFIX${enc.encodeToString(iv)}:${enc.encodeToString(bytes)}"

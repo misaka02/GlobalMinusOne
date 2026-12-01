@@ -16,6 +16,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -30,9 +31,11 @@ import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.backup.BackupImportSelection
 import com.example.globalminusone.data.backup.DecodedNativeBackup
 import com.example.globalminusone.data.backup.NativeBackupStore
+import com.example.globalminusone.data.backup.WebDavDownloadPreview
 import com.example.globalminusone.data.backup.WebDavSyncClient
 import com.example.globalminusone.data.backup.WebDavSyncConfig
 import com.example.globalminusone.data.backup.WebDavSyncCredentialsStore
+import com.example.globalminusone.data.backup.WebDavUploadOutcome
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -44,14 +47,21 @@ internal fun WebDavSyncEntry(repository: MinusOneRepository) {
     val scope = rememberCoroutineScope()
     val state by repository.state.collectAsState()
     val restoreAllowed = !state.editMode && !state.advancedConfig.layoutLocked
-    var config by remember { mutableStateOf(WebDavSyncCredentialsStore.load(context)) }
+    var config by remember { mutableStateOf(WebDavSyncConfig()) }
+    var configLoaded by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var showConfigDialog by remember { mutableStateOf(false) }
-    var pendingBackup by remember { mutableStateOf<DecodedNativeBackup?>(null) }
+    var conflictValidator by remember { mutableStateOf<String?>(null) }
+    var pendingPreview by remember { mutableStateOf<WebDavDownloadPreview?>(null) }
+
+    LaunchedEffect(context) {
+        config = withContext(Dispatchers.IO) { WebDavSyncCredentialsStore.load(context) }
+        configLoaded = true
+    }
 
     fun runTask(task: suspend () -> Unit) {
-        if (busy) return
+        if (busy || !configLoaded) return
         busy = true
         scope.launch {
             try {
@@ -62,27 +72,36 @@ internal fun WebDavSyncEntry(repository: MinusOneRepository) {
         }
     }
 
+    fun triggerUpload(forceOverwrite: Boolean) {
+        runTask {
+            val res = WebDavSyncClient.uploadEncryptedSnapshot(context, repository, config, forceOverwrite)
+            res.onSuccess { outcome ->
+                when (outcome) {
+                    is WebDavUploadOutcome.Success -> {
+                        config = withContext(Dispatchers.IO) { WebDavSyncCredentialsStore.load(context) }
+                        message = "已加密上传至 WebDAV：${outcome.summary}"
+                    }
+                    is WebDavUploadOutcome.Conflict -> conflictValidator = outcome.remoteValidator
+                }
+            }.onFailure { message = it.message ?: "WebDAV 上传失败" }
+        }
+    }
+
+    fun triggerDownload() {
+        runTask {
+            WebDavSyncClient.downloadAndPreviewSnapshot(context, repository, config)
+                .onSuccess { pendingPreview = it }
+                .onFailure { message = it.message ?: "WebDAV 拉取失败" }
+        }
+    }
+
     WebDavSyncOverviewSection(
         config = config,
-        busy = busy,
+        busy = busy || !configLoaded,
         restoreAllowed = restoreAllowed,
         onOpenConfig = { showConfigDialog = true },
-        onUpload = {
-            runTask {
-                val res = WebDavSyncClient.uploadEncryptedSnapshot(context, repository, config)
-                res.onSuccess {
-                    config = WebDavSyncCredentialsStore.load(context)
-                    message = "已加密上传至 WebDAV：$it"
-                }.onFailure { message = it.message ?: "WebDAV 上传失败" }
-            }
-        },
-        onDownload = {
-            runTask {
-                WebDavSyncClient.downloadAndPreviewSnapshot(context, repository, config)
-                    .onSuccess { pendingBackup = it }
-                    .onFailure { message = it.message ?: "WebDAV 拉取失败" }
-            }
-        }
+        onUpload = { triggerUpload(forceOverwrite = false) },
+        onDownload = { triggerDownload() }
     )
 
     WebDavSyncDialogs(
@@ -91,21 +110,25 @@ internal fun WebDavSyncEntry(repository: MinusOneRepository) {
         busy = busy,
         restoreAllowed = restoreAllowed,
         showConfigDialog = showConfigDialog,
-        pendingBackup = pendingBackup,
+        pendingBackup = pendingPreview?.backup,
+        conflictValidator = conflictValidator,
         message = message,
         onDismissConfig = { showConfigDialog = false },
         onSaveConfig = { updated ->
             config = updated; showConfigDialog = false; message = "WebDAV 凭据已加密保存至本机密钥库"
         },
         onSaveError = { message = "WebDAV 凭据加密存储失败，请检查系统密钥库状态" },
-        onDismissPending = { if (!busy) pendingBackup = null },
-        onConfirmRestore = { backup, selection ->
+        onDismissPending = { if (!busy) pendingPreview = null },
+        onConfirmRestore = { _, selection ->
+            val preview = pendingPreview ?: return@WebDavSyncDialogs
             runTask {
-                message = executeWebDavRestore(context, repository, backup, selection) {
-                    pendingBackup = null
-                }
+                message = executeWebDavRestore(context, repository, preview, selection) { pendingPreview = null }
+                config = withContext(Dispatchers.IO) { WebDavSyncCredentialsStore.load(context) }
             }
         },
+        onDismissConflict = { conflictValidator = null },
+        onConflictPullFirst = { conflictValidator = null; triggerDownload() },
+        onConflictForceUpload = { conflictValidator = null; triggerUpload(forceOverwrite = true) },
         onDismissMessage = { message = null }
     )
 }
@@ -113,12 +136,19 @@ internal fun WebDavSyncEntry(repository: MinusOneRepository) {
 private suspend fun executeWebDavRestore(
     context: Context,
     repository: MinusOneRepository,
-    backup: DecodedNativeBackup,
+    preview: WebDavDownloadPreview,
     selection: BackupImportSelection,
     onSuccessClear: () -> Unit
 ): String {
     val store = NativeBackupStore(context, repository)
-    val result = runCatching { withContext(Dispatchers.IO) { store.restoreSelective(backup, selection) } }
+    val result = runCatching {
+        withContext(Dispatchers.IO) {
+            store.restoreSelective(preview.backup, selection)
+            if (preview.remoteValidator.isNotBlank()) {
+                WebDavSyncCredentialsStore.updateLastSyncMetadata(context, remoteValidator = preview.remoteValidator)
+            }
+        }
+    }
     return result.fold(
         onSuccess = {
             onSuccessClear()
@@ -139,16 +169,39 @@ private fun WebDavSyncDialogs(
     restoreAllowed: Boolean,
     showConfigDialog: Boolean,
     pendingBackup: DecodedNativeBackup?,
+    conflictValidator: String?,
     message: String?,
     onDismissConfig: () -> Unit,
     onSaveConfig: (WebDavSyncConfig) -> Unit,
     onSaveError: () -> Unit,
     onDismissPending: () -> Unit,
     onConfirmRestore: (DecodedNativeBackup, BackupImportSelection) -> Unit,
+    onDismissConflict: () -> Unit,
+    onConflictPullFirst: () -> Unit,
+    onConflictForceUpload: () -> Unit,
     onDismissMessage: () -> Unit
 ) {
     if (showConfigDialog) {
         WebDavConfigDialog(initial = config, onDismiss = onDismissConfig, onSave = onSaveConfig, onSaveError = onSaveError)
+    }
+    conflictValidator?.let { validator ->
+        WorkspaceDialogFrame(
+            title = "检测到远端快照有更新",
+            subtitle = "标识：$validator",
+            onDismiss = onDismissConflict,
+            dismissButton = { TextButton(onClick = onDismissConflict) { Text("取消") } },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(enabled = restoreAllowed && !busy, onClick = onConflictPullFirst) { Text("先拉取预览") }
+                    FilledTonalButton(enabled = !busy, onClick = onConflictForceUpload) { Text("仍覆盖上传") }
+                }
+            }
+        ) {
+            Text(
+                "WebDAV 服务器上已存在与上次同步记录不一致的备份（可能是其他设备上传），建议先拉取确认，或选择强行覆盖远端快照。",
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
     }
     pendingBackup?.let { backup ->
         BackupRestoreOptionsDialog(

@@ -3,14 +3,22 @@ package com.example.globalminusone.ui.panel.tools
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Point
+import android.graphics.RectF
 import android.net.Uri
 import android.view.View
 import android.widget.Toast
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +29,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -28,10 +37,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -43,37 +55,42 @@ import com.example.globalminusone.data.storage.TransferStashItem
 import com.example.globalminusone.data.storage.TransferStashKind
 import com.example.globalminusone.data.storage.TransferStashStore
 import com.example.globalminusone.ui.AppIcons as Icons
+import com.example.globalminusone.ui.panel.LocalPanelActions
 import com.example.globalminusone.ui.panel.cards.ClipboardTextAccess
 import com.example.globalminusone.ui.panel.cards.LocalCardColors
 import com.example.globalminusone.ui.panel.gesture.PanelGestureAxis
 import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
 import com.example.globalminusone.ui.panel.gesture.rememberPanelFlingBehavior
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.InputStream
+import kotlin.math.roundToInt
+
+private const val STASH_THUMBNAIL_PX = 96
 
 @Composable
 internal fun TransferStashCardContent(clipboardAccess: ClipboardTextAccess) {
     val context = LocalContext.current
     val hostView = LocalView.current
     val palette = LocalCardColors.current
+    val collapsePanel = LocalPanelActions.current.closePanelForExternalApp
     val items by TransferStashStore.items.collectAsState()
     val burnAfterRead by TransferStashStore.burnAfterRead.collectAsState()
+    val autoExpireDays by TransferStashStore.autoExpireDays.collectAsState()
 
     LaunchedEffect(context) { TransferStashStore.ensureLoaded(context) }
 
     Column(modifier = Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         StashHeaderActions(
             burnAfterRead = burnAfterRead,
+            autoExpireDays = autoExpireDays,
             hasItems = items.isNotEmpty(),
             accent = palette.accent,
             textPrimary = palette.textPrimary,
-            onGrabClipboard = {
-                val txt = clipboardAccess.readCurrentClipboardText()?.trim().orEmpty()
-                if (txt.isEmpty()) Toast.makeText(context, "剪贴板为空", Toast.LENGTH_SHORT).show()
-                else {
-                    TransferStashStore.addText(context, txt)
-                    Toast.makeText(context, "已收入临时中转站", Toast.LENGTH_SHORT).show()
-                }
-            },
+            onGrabClipboard = { grabClipboardIntoStash(context, clipboardAccess) },
             onToggleBurn = { TransferStashStore.setBurnAfterRead(context, !burnAfterRead) },
+            onCycleExpire = { TransferStashStore.setAutoExpireDays(context, nextExpireDays(autoExpireDays)) },
             onClear = { TransferStashStore.clearUnpinned(context) }
         )
         if (items.isEmpty()) {
@@ -101,7 +118,7 @@ internal fun TransferStashCardContent(clipboardAccess: ClipboardTextAccess) {
                         textPrimary = palette.textPrimary,
                         textSecondary = palette.textSecondary,
                         onUse = { dispatchStashEntry(context, entry, clipboardAccess) },
-                        onLongPressDrag = { startStashCrossAppDrag(hostView, context, entry) },
+                        onLongPressDrag = { startStashCrossAppDrag(hostView, context, entry, collapsePanel) },
                         onPin = { TransferStashStore.togglePin(context, entry.id) },
                         onDelete = { TransferStashStore.remove(context, entry.id) }
                     )
@@ -111,7 +128,65 @@ internal fun TransferStashCardContent(clipboardAccess: ClipboardTextAccess) {
     }
 }
 
-private fun startStashCrossAppDrag(view: View, context: Context, entry: TransferStashItem) {
+private fun grabClipboardIntoStash(context: Context, clipboardAccess: ClipboardTextAccess) {
+    val txt = clipboardAccess.readCurrentClipboardText()?.trim().orEmpty()
+    if (txt.isEmpty()) {
+        Toast.makeText(context, "剪贴板为空", Toast.LENGTH_SHORT).show()
+    } else {
+        TransferStashStore.addText(context, txt)
+        Toast.makeText(context, "已收入临时中转站", Toast.LENGTH_SHORT).show()
+    }
+}
+
+private fun nextExpireDays(current: Int): Int = when (current) {
+    7 -> 30
+    30 -> 0
+    0 -> 1
+    1 -> 3
+    else -> 7
+}
+
+private class StashCapsuleDragShadowBuilder(
+    private val label: String,
+    private val density: Float
+) : View.DragShadowBuilder() {
+    private val widthPx = (164f * density).roundToInt().coerceAtLeast(120)
+    private val heightPx = (40f * density).roundToInt().coerceAtLeast(36)
+
+    override fun onProvideShadowMetrics(outShadowSize: Point, outShadowTouchPoint: Point) {
+        outShadowSize.set(widthPx, heightPx)
+        outShadowTouchPoint.set(widthPx / 2, heightPx / 2)
+    }
+
+    override fun onDrawShadow(canvas: Canvas) {
+        val radius = heightPx / 2f
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xE6222831.toInt() }
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 1.5f * density
+            color = 0x99FFFFFF.toInt()
+        }
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFFFFFFFF.toInt()
+            textSize = 12f * density
+            isFakeBoldText = true
+            textAlign = Paint.Align.CENTER
+        }
+        val rect = RectF(1f, 1f, widthPx - 1f, heightPx - 1f)
+        canvas.drawRoundRect(rect, radius, radius, bgPaint)
+        canvas.drawRoundRect(rect, radius, radius, borderPaint)
+        val clipped = if (label.length > 12) "${label.take(11)}…" else label
+        val textY = heightPx / 2f - (textPaint.descent() + textPaint.ascent()) / 2f
+        canvas.drawText(clipped, widthPx / 2f, textY, textPaint)
+    }
+}
+
+private fun startStashCrossAppDrag(
+    view: View,
+    context: Context,
+    entry: TransferStashItem,
+    collapsePanel: (() -> Unit)?
+) {
     val clipData: ClipData
     val flags: Int
     if (entry.kind == TransferStashKind.TEXT) {
@@ -122,14 +197,18 @@ private fun startStashCrossAppDrag(view: View, context: Context, entry: Transfer
         clipData = ClipData.newUri(context.contentResolver, entry.title.ifBlank { "中转站文件" }, uri)
         flags = View.DRAG_FLAG_GLOBAL or View.DRAG_FLAG_GLOBAL_URI_READ
     }
+    val density = context.resources.displayMetrics.density.takeIf { it > 0f } ?: 1f
+    val shadow = StashCapsuleDragShadowBuilder(entry.title.ifBlank { "中转站条目" }, density)
     val started = try {
-        view.startDragAndDrop(clipData, View.DragShadowBuilder(view), null, flags)
+        view.startDragAndDrop(clipData, shadow, null, flags)
     } catch (_: IllegalStateException) {
         false
     } catch (_: SecurityException) {
         false
     }
-    if (!started) {
+    if (started) {
+        collapsePanel?.invoke()
+    } else {
         Toast.makeText(context, "当前悬浮窗环境不支持跨应用拖拽，请点按复制或分享", Toast.LENGTH_SHORT).show()
     }
 }
@@ -161,20 +240,31 @@ private fun dispatchStashEntry(
 @Composable
 private fun StashHeaderActions(
     burnAfterRead: Boolean,
+    autoExpireDays: Int,
     hasItems: Boolean,
     accent: Color,
     textPrimary: Color,
     onGrabClipboard: () -> Unit,
     onToggleBurn: () -> Unit,
+    onCycleExpire: () -> Unit,
     onClear: () -> Unit
 ) {
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+    Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
         StashChip("收剪贴板", accent.copy(alpha = 0.16f), accent, onGrabClipboard)
         StashChip(
             label = if (burnAfterRead) "阅后即焚:开" else "阅后即焚:关",
             bg = if (burnAfterRead) accent.copy(alpha = 0.22f) else textPrimary.copy(alpha = 0.08f),
             fg = if (burnAfterRead) accent else textPrimary,
             onClick = onToggleBurn
+        )
+        StashChip(
+            label = if (autoExpireDays > 0) "${autoExpireDays}天清理" else "不自动清",
+            bg = textPrimary.copy(alpha = 0.08f),
+            fg = textPrimary,
+            onClick = onCycleExpire
         )
         if (hasItems) StashChip("清未置顶", textPrimary.copy(alpha = 0.08f), textPrimary, onClear)
     }
@@ -195,6 +285,38 @@ private fun StashChip(label: String, bg: Color, fg: Color, onClick: () -> Unit) 
     )
 }
 
+@Composable
+private fun rememberStashThumbnail(entry: TransferStashItem): Bitmap? {
+    val context = LocalContext.current
+    val isImage = entry.kind == TransferStashKind.URI && (
+        entry.mimeType.startsWith("image/", ignoreCase = true) ||
+            entry.title.endsWith(".png", true) || entry.title.endsWith(".jpg", true) ||
+            entry.title.endsWith(".jpeg", true) || entry.title.endsWith(".webp", true)
+        )
+    val thumb by produceState<Bitmap?>(initialValue = null, entry.id, entry.localCachePath, entry.uriString) {
+        value = if (!isImage) null else withContext(Dispatchers.IO) { decodeSampledThumbnail(context, entry) }
+    }
+    return thumb
+}
+
+private fun decodeSampledThumbnail(context: Context, entry: TransferStashItem): Bitmap? = runCatching {
+    fun openSource(): InputStream? {
+        val local = entry.localCachePath.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.isFile }
+        if (local != null) return local.inputStream()
+        val uri = runCatching { Uri.parse(entry.uriString) }.getOrNull() ?: return null
+        return context.contentResolver.openInputStream(uri)
+    }
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    openSource()?.use { BitmapFactory.decodeStream(it, null, bounds) } ?: return@runCatching null
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+    var sample = 1
+    while (bounds.outWidth / (sample * 2) >= STASH_THUMBNAIL_PX && bounds.outHeight / (sample * 2) >= STASH_THUMBNAIL_PX) {
+        sample *= 2
+    }
+    val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+    openSource()?.use { BitmapFactory.decodeStream(it, null, decodeOpts) }
+}.getOrNull()
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TransferStashRow(
@@ -207,6 +329,7 @@ private fun TransferStashRow(
     onPin: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val thumbnail = rememberStashThumbnail(entry)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -218,16 +341,25 @@ private fun TransferStashRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Text(
-            text = if (entry.kind == TransferStashKind.URI) "文件" else "文本",
-            color = accent,
-            fontSize = 9.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier
-                .clip(RoundedCornerShape(4.dp))
-                .background(accent.copy(alpha = 0.15f))
-                .padding(horizontal = 4.dp, vertical = 1.dp)
-        )
+        if (thumbnail != null) {
+            Image(
+                bitmap = thumbnail.asImageBitmap(),
+                contentDescription = entry.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.size(30.dp).clip(RoundedCornerShape(5.dp))
+            )
+        } else {
+            Text(
+                text = if (entry.kind == TransferStashKind.URI) "文件" else "文本",
+                color = accent,
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(accent.copy(alpha = 0.15f))
+                    .padding(horizontal = 4.dp, vertical = 1.dp)
+            )
+        }
         Text(
             text = entry.title,
             color = textPrimary,

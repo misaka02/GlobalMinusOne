@@ -18,7 +18,39 @@ env:
   CI_GRADLE_JVMARGS: -Dorg.gradle.jvmargs=-Xmx3072m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8
 
 jobs:
+  detekt:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Verify and run Detekt static analysis
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/detekt"
+          curl -fsSL "https://repo1.maven.org/maven2/dev/detekt/detekt-cli/2.0.0-alpha.6/detekt-cli-2.0.0-alpha.6-all.jar" -o "$RUNNER_TEMP/detekt/detekt-cli.jar"
+          curl -fsSL "https://repo1.maven.org/maven2/io/nlopez/compose/rules/detekt/0.6.8/detekt-compose-0.6.8-all.jar" -o "$RUNNER_TEMP/detekt/detekt-compose.jar"
+          printf '%s\n' \
+            "d46ca62ea4d62769b5d5c3ba94d49fa9b80ba11c7dba74ddb6df7fcc2c19c5fd  $RUNNER_TEMP/detekt/detekt-cli.jar" \
+            "ae727a8411ce9c3eab0ebf6ba7021bc4bed52c938b2341455623bc9383f3b247  $RUNNER_TEMP/detekt/detekt-compose.jar" \
+            | sha256sum -c -
+          java -jar "$RUNNER_TEMP/detekt/detekt-cli.jar" \
+            --plugins "$RUNNER_TEMP/detekt/detekt-compose.jar" \
+            --config config/detekt/detekt.yml \
+            --build-upon-default-config \
+            --baseline config/detekt/baseline.xml \
+            --language-version 2.3 \
+            --jvm-target 17 \
+            --input app/src/main/java
+
   verify-and-build:
+    needs: [detekt]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -37,6 +69,7 @@ jobs:
         run: chmod +x gradlew
 
       - name: Configure optional release signing
+        if: github.event_name != 'pull_request'
         env:
           GMO_SIGNING_KEYSTORE_BASE64: ${{ secrets.GMO_SIGNING_KEYSTORE_BASE64 }}
           GMO_SIGNING_STORE_PASSWORD: ${{ secrets.GMO_SIGNING_STORE_PASSWORD }}
@@ -44,12 +77,10 @@ jobs:
           GMO_SIGNING_KEY_PASSWORD: ${{ secrets.GMO_SIGNING_KEY_PASSWORD }}
         run: |
           if [ -n "$GMO_SIGNING_KEYSTORE_BASE64" ] && [ -n "$GMO_SIGNING_STORE_PASSWORD" ] && [ -n "$GMO_SIGNING_KEY_ALIAS" ] && [ -n "$GMO_SIGNING_KEY_PASSWORD" ]; then
+            umask 077
             KEYSTORE_PATH="$RUNNER_TEMP/release-signing.keystore"
             printf '%s' "$GMO_SIGNING_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_PATH"
             echo "GMO_SIGNING_STORE_FILE=$KEYSTORE_PATH" >> "$GITHUB_ENV"
-            echo "CUSTOM_SIGNING=true" >> "$GITHUB_ENV"
-          else
-            echo "CUSTOM_SIGNING=false" >> "$GITHUB_ENV"
           fi
 
       - name: Run JVM unit tests
@@ -64,7 +95,12 @@ jobs:
       - name: Assemble Debug APK
         run: ./gradlew assembleDebug --no-daemon --console=plain "${{ env.CI_GRADLE_JVMARGS }}"
 
+      - name: Assemble Release APK (PR check)
+        if: github.event_name == 'pull_request'
+        run: ./gradlew assembleRelease --no-daemon --console=plain "${{ env.CI_GRADLE_JVMARGS }}"
+
       - name: Assemble Release APK
+        if: github.event_name != 'pull_request'
         env:
           GMO_SIGNING_STORE_PASSWORD: ${{ secrets.GMO_SIGNING_STORE_PASSWORD }}
           GMO_SIGNING_KEY_ALIAS: ${{ secrets.GMO_SIGNING_KEY_ALIAS }}

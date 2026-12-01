@@ -220,7 +220,7 @@ internal object NativeOcrWireCodec {
 internal object NativeOcrRunner {
     const val MAX_FRAME_SIDE_PX = 1440
     const val MAX_FRAME_PIXELS = 1_650_000L
-    private const val ROOT_STAGE_DIR = "/data/local/tmp/gmo-ocr-root-v1"
+    private const val ROOT_STAGE_DIR = NativeOcrStageCommand.ROOT_STAGE_DIR
     private val SHA256_RE = Regex("^[a-f0-9]{64}$")
     private val SAFE_PATH_RE = Regex("^[A-Za-z0-9_./:-]{1,256}$")
 
@@ -517,14 +517,13 @@ internal object NativeOcrRunner {
         require(SHA256_RE.matches(bins.execSha256) && SHA256_RE.matches(bins.ortSha256))
         require(SAFE_PATH_RE.matches(bins.execFile.absolutePath) && SAFE_PATH_RE.matches(bins.ortLibFile.absolutePath))
         if (!forceRestage && stagedEpoch == epoch && stagedStamp == stamp) return true
-        val stageCmd = "mkdir -p $ROOT_STAGE_DIR && chmod 0755 $ROOT_STAGE_DIR && " +
-            "s=\$(cat $ROOT_STAGE_DIR/.stamp 2>/dev/null || true); " +
-            "if [ \"\$s\" != '$stamp' ] || [ ! -x $ROOT_STAGE_DIR/gmo-ocr-native ] || [ ! -x $ROOT_STAGE_DIR/libonnxruntime.so ]; then " +
-            "cp -f '${bins.execFile.absolutePath}' $ROOT_STAGE_DIR/gmo-ocr-native && " +
-            "cp -f '${bins.ortLibFile.absolutePath}' $ROOT_STAGE_DIR/libonnxruntime.so && " +
-            "chmod 0755 $ROOT_STAGE_DIR/gmo-ocr-native $ROOT_STAGE_DIR/libonnxruntime.so && " +
-            "(chcon u:object_r:shell_data_file:s0 $ROOT_STAGE_DIR $ROOT_STAGE_DIR/gmo-ocr-native $ROOT_STAGE_DIR/libonnxruntime.so 2>/dev/null || true) && " +
-            "printf '%s' '$stamp' > $ROOT_STAGE_DIR/.stamp; fi"
+        val stageCmd = NativeOcrStageCommand.buildStageCommand(
+            bins.execFile.absolutePath,
+            bins.ortLibFile.absolutePath,
+            bins.execSha256,
+            bins.ortSha256,
+            stamp
+        )
         val res = UserRootSession.runBoundedCommand(stageCmd, 4096, 8_000L)
         if (!res.leaseCurrent || res.timedOut || res.exitCode != 0) {
             stagedEpoch = -1L
@@ -552,7 +551,7 @@ internal object NativeOcrRunner {
             val proc = if (useInteractive) {
                 UserRootSession.openInteractiveSuProcess(currentEpoch)
             } else {
-                val daemonCmd = "cd $ROOT_STAGE_DIR && export LD_LIBRARY_PATH=$ROOT_STAGE_DIR && exec $ROOT_STAGE_DIR/gmo-ocr-native || exit 79"
+                val daemonCmd = NativeOcrStageCommand.buildDaemonExecCommand()
                 UserRootSession.openDirectSuProcess(daemonCmd, currentEpoch)
             }
             if (proc == null) {

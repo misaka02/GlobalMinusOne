@@ -3,10 +3,12 @@ package com.example.globalminusone
 import com.example.globalminusone.data.backup.WebDavEncryptedArchiveCodec
 import com.example.globalminusone.data.backup.WebDavSyncClient
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.InetAddress
+import java.net.URL
 
 class V290StageDWebDavSyncTest {
 
@@ -69,5 +71,18 @@ class V290StageDWebDavSyncTest {
         assertTrue(WebDavSyncClient.isAcceptableMkcolStatus(405))
         assertFalse(WebDavSyncClient.isAcceptableMkcolStatus(403))
         assertFalse(WebDavSyncClient.isAcceptableMkcolStatus(302))
+
+        val encodedDirs = WebDavSyncClient.computeWebDavParentDirs(
+            baseUrl = URL("https://dav.example.com/dav%20folder"),
+            targetUrl = URL("https://dav.example.com/dav%20folder/My%20Sync/snap.gmo.enc")
+        )
+        assertEquals(1, encodedDirs.size)
+        assertEquals("https://dav.example.com/dav%20folder/My%20Sync/", encodedDirs[0].toString())
+
+        assertFalse(WebDavSyncClient.hasRemoteConflict("\"etag-1\"", remoteExists = false, remoteValidator = ""))
+        assertFalse(WebDavSyncClient.hasRemoteConflict("\"etag-1\"", remoteExists = true, remoteValidator = "\"etag-1\""))
+        assertTrue(WebDavSyncClient.hasRemoteConflict("\"etag-1\"", remoteExists = true, remoteValidator = "\"etag-2\""))
+        assertTrue(WebDavSyncClient.hasRemoteConflict("\"etag-1\"", remoteExists = true, remoteValidator = ""))
+        assertTrue(WebDavSyncClient.hasRemoteConflict("", remoteExists = true, remoteValidator = "\"etag-1\""))
     }
 }

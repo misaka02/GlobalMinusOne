@@ -456,10 +456,16 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
     /** Captures a sanitized snapshot of visible text, media bounds, and third-party floating overlay obstructions. */
     fun captureAccessibilitySnapshot(): com.example.globalminusone.screenassistant.AccessibilityScreenSnapshot {
         val advancedConfig = MinusOneRepository.getInstance(this).state.value.advancedConfig
-        val inspecting = inspectionDepth.incrementAndGet() > 0
+        val prevDepth = inspectionDepth.getAndIncrement()
+        val inspecting = prevDepth + 1 > 0
         applyServiceCapabilities(advancedConfig, inspectingScreenNow = inspecting)
         return try {
-            captureAccessibilityScreenSnapshot(this, captureDisplaySize(), TAG)
+            captureAccessibilityScreenSnapshot(
+                service = this,
+                screenSize = captureDisplaySize(),
+                tag = TAG,
+                justEnabledInspection = (prevDepth == 0)
+            )
         } finally {
             val stillInspecting = inspectionDepth.decrementAndGet().coerceAtLeast(0) > 0
             applyServiceCapabilities(advancedConfig, inspectingScreenNow = stillInspecting)

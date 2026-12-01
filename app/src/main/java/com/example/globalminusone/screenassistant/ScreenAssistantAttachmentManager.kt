@@ -9,10 +9,11 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.net.HttpURLConnection
-import java.net.URL
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.zip.GZIPInputStream
@@ -36,6 +37,8 @@ internal object ScreenAssistantAttachmentManager {
     private const val TAG = "ScreenAssistantAttach"
     private const val DIR_NAME = "screen_assistant/attachments"
     private const val INDEX_FILE = "lexicons_index.json"
+    private const val MAX_LEXICON_DECOMPRESSED_BYTES = 16L * 1024L * 1024L
+    private val storeLock = Any()
     private val json = Json {
         ignoreUnknownKeys = true
         prettyPrint = true
@@ -47,16 +50,16 @@ internal object ScreenAssistantAttachmentManager {
     private fun indexFile(context: Context): File =
         File(attachmentDir(context), INDEX_FILE)
 
-    fun listLexicons(context: Context): List<DownloadedLexiconAttachment> {
+    fun listLexicons(context: Context): List<DownloadedLexiconAttachment> = synchronized(storeLock) {
         val f = indexFile(context)
-        if (!f.exists()) return emptyList()
-        return runCatching {
+        if (!f.exists()) return@synchronized emptyList()
+        runCatching {
             json.decodeFromString<List<DownloadedLexiconAttachment>>(f.readText(Charsets.UTF_8))
                 .filter { File(attachmentDir(context), it.fileName).exists() }
         }.getOrDefault(emptyList())
     }
 
-    private fun saveIndex(context: Context, list: List<DownloadedLexiconAttachment>) {
+    private fun saveIndex(context: Context, list: List<DownloadedLexiconAttachment>) = synchronized(storeLock) {
         val target = indexFile(context)
         val tmp = File(target.parentFile, "$INDEX_FILE.tmp")
         tmp.writeText(json.encodeToString(list), Charsets.UTF_8)
@@ -72,18 +75,18 @@ internal object ScreenAssistantAttachmentManager {
         onProgressPercent: (Int) -> Unit = {}
     ): Result<DownloadedLexiconAttachment> = withContext(Dispatchers.IO) {
         val cleanUrl = rawUrl.trim()
-        if (!cleanUrl.startsWith("https://", ignoreCase = true) && !cleanUrl.startsWith("http://", ignoreCase = true)) {
-            return@withContext Result.failure(IllegalArgumentException("请输入以 http:// 或 https:// 开头的词库地址"))
+        val parsedUrl = validateApiEndpointForConnect(cleanUrl).getOrElse {
+            return@withContext Result.failure(it)
         }
         val dir = attachmentDir(context)
         val tmpFile = File(dir, "dl_${UUID.randomUUID()}.tmp")
         var conn: HttpURLConnection? = null
         try {
-            conn = (URL(cleanUrl).openConnection() as HttpURLConnection).apply {
+            conn = (parsedUrl.openConnection() as HttpURLConnection).apply {
                 connectTimeout = 12_000
                 readTimeout = 25_000
-                instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "GlobalMinusOne/2.4 ScreenAssistant")
+                instanceFollowRedirects = false
+                setRequestProperty("User-Agent", "GlobalMinusOne/2.9 ScreenAssistant")
             }
             val code = conn.responseCode
             if (code !in 200..299) {
@@ -233,16 +236,16 @@ internal object ScreenAssistantAttachmentManager {
         updated
     }
 
-    fun loadActiveLexiconMap(context: Context, lexiconId: String): Map<String, String> {
+    fun loadActiveLexiconMap(context: Context, lexiconId: String): Map<String, String> = synchronized(storeLock) {
         val all = listLexicons(context)
-        val chosen = all.firstOrNull { it.id == lexiconId } ?: all.firstOrNull() ?: return emptyMap()
+        val chosen = all.firstOrNull { it.id == lexiconId } ?: all.firstOrNull() ?: return@synchronized emptyMap()
         val file = File(attachmentDir(context), chosen.fileName)
-        if (!file.exists()) return emptyMap()
+        if (!file.exists()) return@synchronized emptyMap()
         val entries = ScreenAssistantPolicy.parseLexiconContent(file.readText(Charsets.UTF_8))
-        return entries.associate { it.source to it.target }
+        entries.associate { it.source to it.target }
     }
 
-    fun deleteLexicon(context: Context, lexiconId: String) {
+    fun deleteLexicon(context: Context, lexiconId: String) = synchronized(storeLock) {
         val remaining = listLexicons(context).filter { item ->
             if (item.id == lexiconId) {
                 runCatching { File(attachmentDir(context), item.fileName).delete() }
@@ -252,15 +255,29 @@ internal object ScreenAssistantAttachmentManager {
         saveIndex(context, remaining)
     }
 
+    internal fun readBoundedUtf8Stream(
+        input: InputStream,
+        maxBytes: Long = MAX_LEXICON_DECOMPRESSED_BYTES
+    ): String = input.use { stream ->
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(16_384)
+        var total = 0L
+        while (true) {
+            val read = stream.read(buf)
+            if (read <= 0) break
+            total += read
+            require(total <= maxBytes) { "词库解压后体积超过 16MB 安全上限" }
+            out.write(buf, 0, read)
+        }
+        out.toString(Charsets.UTF_8.name())
+    }
+
     private fun readMaybeGzipText(file: File, nameHint: String): String {
         val isGz = nameHint.endsWith(".gz", ignoreCase = true) || runCatching {
             file.inputStream().use { ins -> ins.read() == 0x1f && ins.read() == 0x8b }
         }.getOrDefault(false)
-        return if (isGz) {
-            GZIPInputStream(file.inputStream()).bufferedReader(Charsets.UTF_8).use { it.readText() }
-        } else {
-            file.readText(Charsets.UTF_8)
-        }
+        val stream: InputStream = if (isGz) GZIPInputStream(file.inputStream()) else file.inputStream()
+        return readBoundedUtf8Stream(stream, MAX_LEXICON_DECOMPRESSED_BYTES)
     }
 
     private fun saveCanonicalLexiconTsv(file: File, entries: List<LexiconEntry>) {

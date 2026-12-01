@@ -7,6 +7,7 @@ import com.example.globalminusone.data.operations.flattenComponents
 
 internal enum class QuickSearchResultKind(val badge: String) {
     CALC("计算"),
+    ACTION("动作"),
     COMMAND("指令"),
     NOTE("便签"),
     CLIPBOARD("剪贴板"),
@@ -167,10 +168,11 @@ internal fun matchUnifiedExtras(
     indexed: List<IndexedSearchApp<UnifiedSearchSourceItem>>,
     rawQuery: String,
     t9Mode: Boolean = false,
-    maxResults: Int = 8
+    maxResults: Int = 8,
+    customPrefixes: List<CustomSpotlightPrefix> = emptyList()
 ): List<UnifiedSearchSourceItem> {
     if (rawQuery.trim().isEmpty() || maxResults <= 0) return emptyList()
-    val instant = if (t9Mode) emptyList() else resolveSpotlightInstantItems(rawQuery)
+    val instant = if (t9Mode) emptyList() else resolveSpotlightInstantItems(rawQuery, customPrefixes)
     val matched = AppQuickSearchMatcher.matchApps(
         indexed = indexed,
         rawQuery = rawQuery,

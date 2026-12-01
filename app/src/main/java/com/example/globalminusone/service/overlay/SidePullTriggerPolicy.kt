@@ -1,6 +1,7 @@
 package com.example.globalminusone.service.overlay
 
 import com.example.globalminusone.data.TriggerPosition
+import com.example.globalminusone.data.TriggerSide
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.hypot
@@ -82,4 +83,64 @@ internal object SidePullTriggerPolicy {
 
     fun followProgress(dy: Float, screenHeightPx: Int): Float =
         (dy.coerceAtLeast(0f) / (screenHeightPx.coerceAtLeast(1) * .35f)).coerceIn(0f, 1f)
+
+    fun inwardDeltaPx(side: TriggerSide, dx: Float, startDx: Float): Float {
+        if (!dx.isFinite() || !startDx.isFinite()) return 0f
+        val deltaX = dx - startDx
+        return if (side == TriggerSide.RIGHT) -deltaX else deltaX
+    }
+
+    /**
+     * Combines downward travel from [dragStartDy] (allowing upward movement to roll progress back cleanly)
+     * with inward horizontal continuation ([inwardDeltaPx] >= 0) so an L-shaped pull-down-then-in gesture
+     * advances smoothly without cancelling.
+     */
+    fun followProgressWithInward(
+        dy: Float,
+        dragStartDy: Float,
+        inwardDeltaPx: Float,
+        screenHeightPx: Int,
+        panelWidthPx: Float
+    ): Float {
+        if (!dy.isFinite() || !dragStartDy.isFinite() || !inwardDeltaPx.isFinite()) return 0f
+        val vRange = screenHeightPx.coerceAtLeast(1) * 0.35f
+        val hRange = panelWidthPx.coerceAtLeast(1f) * 0.65f
+        val verticalProgress = (dy - dragStartDy) / vRange
+        val inwardProgress = inwardDeltaPx.coerceAtLeast(0f) / hRange
+        return (verticalProgress + inwardProgress).coerceIn(0f, 1f)
+    }
+
+    fun releaseVelocityProgressPerSec(
+        side: TriggerSide,
+        vx: Float,
+        vy: Float,
+        screenHeightPx: Int,
+        panelWidthPx: Float
+    ): Float {
+        val vRange = screenHeightPx.coerceAtLeast(1) * 0.35f
+        val hRange = panelWidthPx.coerceAtLeast(1f) * 0.65f
+        val inwardVx = if (side == TriggerSide.RIGHT) -vx else vx
+        return (vy / vRange + inwardVx.coerceAtLeast(0f) / hRange).coerceIn(-24f, 24f)
+    }
+
+    fun shouldSettleOpen(
+        progress: Float,
+        effectiveVelocityPerSec: Float,
+        dy: Float,
+        dragStartDy: Float,
+        inwardDeltaPx: Float,
+        minimumDistanceDp: Int,
+        density: Float
+    ): Boolean {
+        if (effectiveVelocityPerSec <= -TriggerGesturePolicy.FLING_VELOCITY_PROGRESS_PER_SEC) return false
+        if (effectiveVelocityPerSec >= TriggerGesturePolicy.FLING_VELOCITY_PROGRESS_PER_SEC && progress > 0.02f) {
+            return true
+        }
+        if (progress >= 0.38f) return true
+        val scale = density.takeIf { it.isFinite() && it > 0f } ?: 1f
+        val minPx = minimumDistanceDp.coerceAtLeast(12) * scale
+        val keptDownward = progress >= 0.12f && dy >= minPx && dy >= dragStartDy - 8f * scale
+        val pulledInward = inwardDeltaPx >= minPx * 0.8f && progress >= 0.12f
+        return keptDownward || pulledInward
+    }
 }
