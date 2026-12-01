@@ -145,6 +145,7 @@ fun AddComponentModal(
             AddCategoryItem(35, "悬浮倒计时", Icons.Rounded.AccessTime, "常用预设倒计时，收起面板继续计时", "内容与高级工具"),
             AddCategoryItem(36, "剪贴板转二维码", Icons.Rounded.QrCodeScanner, "剪贴板链接或文本瞬间生成离线二维码", "内容与高级工具"),
             AddCategoryItem(37, "临时中转站", Icons.Rounded.SwapHoriz, "跨应用暂存图文与分享内容，支持阅后即焚", "内容与高级工具"),
+            AddCategoryItem(38, "媒体播控", Icons.Rounded.PlayArrow, "切歌、播放暂停、音量步进与音频输出切换", "系统控制与状态"),
             AddCategoryItem(8, "单张图片", Icons.Rounded.Image, "展示自定义相册图片", "内容与高级工具"),
             AddCategoryItem(15, "图片魔方", Icons.Rounded.ViewAgenda, "多图自动轮播或点击翻页", "内容与高级工具"),
             AddCategoryItem(12, "文字标签", Icons.Rounded.TextFields, "自定义标题或分组说明文字", "内容与高级工具"),

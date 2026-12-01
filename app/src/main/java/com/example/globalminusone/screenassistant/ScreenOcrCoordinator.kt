@@ -22,7 +22,6 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
-import java.net.URL
 import kotlin.math.max
 import kotlin.math.min
 
@@ -305,13 +304,10 @@ internal object ScreenOcrCoordinator {
     fun postJsonWithAuth(endpoint: String, bearerKey: String, jsonBody: String, timeoutMs: Int): Result<String> {
         var conn: HttpURLConnection? = null
         return try {
-            val parsedUrl = URL(endpoint.trim())
-            require(
-                (parsedUrl.protocol.equals("https", true) || parsedUrl.protocol.equals("http", true)) &&
-                    !parsedUrl.host.isNullOrBlank()
-            ) { "接口地址必须为有效的 http/https URL" }
+            val parsedUrl = validateApiEndpointForConnect(endpoint).getOrThrow()
             conn = (parsedUrl.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
+                instanceFollowRedirects = false
                 doOutput = true
                 connectTimeout = 10_000
                 readTimeout = timeoutMs

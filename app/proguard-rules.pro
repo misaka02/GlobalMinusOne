@@ -2,13 +2,7 @@
 -keepattributes *Annotation*, InnerClasses
 -dontnote kotlinx.serialization.AnnotationsKt
 
-# Keep AndroidManifest components and Activities.
--keep public class com.example.globalminusone.service.OverlayService
--keep public class com.example.globalminusone.service.GlobalAccessibilityService
--keep public class com.example.globalminusone.service.MinusOneTileService
--keep public class com.example.globalminusone.service.BootReceiver
--keep public class com.example.globalminusone.MainActivity
--keep public class com.example.globalminusone.WidgetPickerActivity
+# AndroidManifest components are kept automatically by AAPT2 generated rules.
 
 # These entry points are constructed by privileged-service loaders using class names.
 # Keep only the loader contracts, not entire Shizuku/libsu or browser packages.

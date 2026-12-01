@@ -27,7 +27,6 @@ internal interface SwitchCardControls {
     val keepAwake: StateFlow<Boolean>
     fun canControlTorch(): Boolean
     fun toggleTorch(): Boolean
-    fun requestTorchPermission()
     fun cycleRingerMode(): String
     fun toggleMute()
     fun toggleVibrate()
@@ -48,7 +47,6 @@ internal fun rememberSwitchCardControls(system: SystemController): SwitchCardCon
             override val keepAwake: StateFlow<Boolean> get() = system.keepAwake
             override fun canControlTorch(): Boolean = system.canControlTorch()
             override fun toggleTorch(): Boolean = system.toggleTorch()
-            override fun requestTorchPermission() = system.requestTorchPermission()
             override fun cycleRingerMode(): String = system.cycleRingerMode()
             override fun toggleMute() = system.toggleMute()
             override fun toggleVibrate() = system.toggleVibrate()

@@ -93,18 +93,26 @@ fun resolvePanelOpenTarget(
     state: GlobalMinusOneState,
     foregroundPackage: String = ""
 ): PanelOpenPageTarget? {
-    if (foregroundPackage.isNotBlank()) {
-        val rule = state.advancedConfig.scenarioModes.firstOrNull {
-            it.enabled && it.packageName == foregroundPackage && it.targetPageId.isNotBlank()
-        }
-        if (rule != null) {
-            resolvePageTargetById(state, rule.targetPageId)?.let { return it }
-        }
-    }
+    val scenarioTarget = resolveScenarioTarget(state, foregroundPackage)
+    if (scenarioTarget != null) return scenarioTarget
     if (state.advancedConfig.panelOpenPageMode != PanelOpenPageMode.LOCKED_PAGE) return null
-    resolvePageTargetById(state, state.advancedConfig.lockedOpenPageId)?.let { return it }
+    val lockedTarget = resolvePageTargetById(state, state.advancedConfig.lockedOpenPageId)
     val fallbackRoot = state.pages.indexOfFirst { it.subPanelId.isEmpty() }.coerceAtLeast(0)
-    return PanelOpenPageTarget(fallbackRoot, SubPanelNavStack())
+    return lockedTarget ?: PanelOpenPageTarget(fallbackRoot, SubPanelNavStack())
+}
+
+private fun resolveScenarioTarget(
+    state: GlobalMinusOneState,
+    foregroundPackage: String
+): PanelOpenPageTarget? {
+    if (foregroundPackage.isBlank()) return null
+    val rule = state.advancedConfig.scenarioModes.firstOrNull {
+        it.enabled && it.packageName == foregroundPackage &&
+            (it.targetPageId.isNotBlank() || it.targetPodComponentId.isNotBlank())
+    } ?: return null
+    return resolvePageTargetById(state, rule.targetPageId)
+        ?: findPageIdHostingScenarioComponent(state, rule.targetPodComponentId)
+            ?.let { hostPage -> resolvePageTargetById(state, hostPage) }
 }
 
 private fun resolvePageTargetById(

@@ -208,9 +208,7 @@ internal object ScreenTranslateEngineImpl {
         TraditionalTranslateProvider.GOOGLE_WEB -> batchTranslateViaDelimited(texts, targetLang) { q, sl -> callGoogleWebTranslate(q, targetLang, sl) }
         TraditionalTranslateProvider.MY_MEMORY -> batchTranslateViaDelimited(texts, targetLang, 8, 420) { q, _ -> callMyMemoryTranslate(q, targetLang) }
         TraditionalTranslateProvider.CUSTOM_LIBRE -> {
-            require(customUrl.startsWith("https://", true) || customUrl.startsWith("http://", true)) {
-                "自定义 LibreTranslate 地址必须以 http:// 或 https:// 开头"
-            }
+            validateApiEndpointForConnect(customUrl).getOrThrow()
             batchTranslateViaDelimited(texts, targetLang, 8, 1200) { q, _ -> callLibreTranslate(customUrl, q, targetLang) }
         }
         TraditionalTranslateProvider.AUTO -> texts

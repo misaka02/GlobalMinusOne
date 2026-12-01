@@ -57,6 +57,9 @@ internal class ScreenAssistantImageExport(
         } != null
     }
 
+    override suspend fun stash(image: ScreenAssistantImage): Boolean =
+        stashScreenImageToTransfer(context, image)
+
     override suspend fun prepareShare(image: ScreenAssistantImage): Uri? {
         var prepared: Uri? = null
         try {

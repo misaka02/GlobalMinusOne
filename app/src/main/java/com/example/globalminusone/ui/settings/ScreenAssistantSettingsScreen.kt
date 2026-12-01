@@ -594,9 +594,10 @@ internal fun ScreenAssistantSettingsScreen(
                         llmModel = model.ifBlank { "gpt-4o-mini" }
                     )
                 }
-                ScreenAssistantSecretStore.setLlmApiKey(context, key)
+                val saved = ScreenAssistantSecretStore.setLlmApiKey(context, key)
                 showLlmConfigDialog = false
-                Toast.makeText(context, "已保存大模型翻译配置与本机密钥", Toast.LENGTH_SHORT).show()
+                val msg = if (saved) "已保存大模型翻译配置与加密本机密钥" else "接口配置已保存，但密钥加密存储失败，请检查系统密钥库状态"
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
             },
             onDismiss = { showLlmConfigDialog = false }
         )
@@ -617,9 +618,10 @@ internal fun ScreenAssistantSettingsScreen(
                         visionLlmModel = model.ifBlank { "gpt-4o-mini" }
                     )
                 }
-                ScreenAssistantSecretStore.setVisionLlmApiKey(context, key)
+                val saved = ScreenAssistantSecretStore.setVisionLlmApiKey(context, key)
                 showVisionOcrDialog = false
-                Toast.makeText(context, "已保存视觉 OCR 配置与本机密钥", Toast.LENGTH_SHORT).show()
+                val msg = if (saved) "已保存视觉 OCR 配置与加密本机密钥" else "接口配置已保存，但密钥加密存储失败，请检查系统密钥库状态"
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
             },
             onDismiss = { showVisionOcrDialog = false }
         )
@@ -635,9 +637,10 @@ internal fun ScreenAssistantSettingsScreen(
             initialKey = ScreenAssistantSecretStore.getCustomOcrApiKey(context),
             onConfirm = { url, _, key ->
                 updateSaConfig { it.copy(customOcrUrl = url) }
-                ScreenAssistantSecretStore.setCustomOcrApiKey(context, key)
+                val saved = ScreenAssistantSecretStore.setCustomOcrApiKey(context, key)
                 showCustomOcrDialog = false
-                Toast.makeText(context, "已保存自定义 HTTP OCR 地址", Toast.LENGTH_SHORT).show()
+                val msg = if (saved) "已保存自定义 HTTP OCR 地址与加密密钥" else "接口地址已保存，但密钥加密存储失败，请检查系统密钥库状态"
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
             },
             onDismiss = { showCustomOcrDialog = false }
         )

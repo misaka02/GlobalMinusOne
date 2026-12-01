@@ -106,7 +106,19 @@ private fun dispatchDisplayOrCardCategory(catId: Int, host: AddCatalogHost): Boo
     return true
 }
 
+private val TOOL_POD_CATALOG = mapOf(
+    34 to (ComponentType.CALCULATOR_CARD to "轻量计算器"),
+    35 to (ComponentType.COUNTDOWN_CARD to "悬浮倒计时"),
+    36 to (ComponentType.QR_CODE_CARD to "剪贴板二维码"),
+    37 to (ComponentType.TRANSFER_STASH_CARD to "临时中转站"),
+    38 to (ComponentType.MEDIA_CONTROL_CARD to "媒体播控")
+)
+
 private fun dispatchControlOrSubPanelCategory(catId: Int, context: Context, host: AddCatalogHost) {
+    TOOL_POD_CATALOG[catId]?.let { (type, title) ->
+        addToolPod(type, title, host)
+        return
+    }
     when (catId) {
         17 -> host.onAddAndDismiss(
             ComponentItem(type = ComponentType.STAT_BATTERY_BAR, title = "剩余电量", showTitle = true, w = 10, h = 6),
@@ -136,10 +148,6 @@ private fun dispatchControlOrSubPanelCategory(catId: Int, context: Context, host
             "已添加剪贴板卡片"
         )
         33 -> handleAddSubPanelEntry(context, host)
-        34 -> addToolPod(ComponentType.CALCULATOR_CARD, "轻量计算器", host)
-        35 -> addToolPod(ComponentType.COUNTDOWN_CARD, "悬浮倒计时", host)
-        36 -> addToolPod(ComponentType.QR_CODE_CARD, "剪贴板二维码", host)
-        37 -> addToolPod(ComponentType.TRANSFER_STASH_CARD, "临时中转站", host)
     }
 }
 

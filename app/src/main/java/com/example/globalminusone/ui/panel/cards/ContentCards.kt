@@ -55,6 +55,7 @@ import com.example.globalminusone.data.GlobalMinusOneState
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.system.SystemController
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.map
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -165,44 +166,115 @@ fun NoteCardComponent(
 internal fun NoteCardContent(item: ComponentItem, onTextChanged: (String) -> Unit) {
     val cardColors = LocalCardColors.current
     val isEditMode = LocalIsEditMode.current
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     var noteText by remember(item.id, item.textContent) { mutableStateOf(item.textContent) }
+    var isAppending by remember(item.id) { mutableStateOf(false) }
+    val boundMdLabel = remember(item.intentUri, item.subtitle) {
+        com.example.globalminusone.data.policy.resolveBoundMarkdownLabel(item.intentUri, item.subtitle)
+    }
     val noteScroll = rememberScrollState()
     val canScrollNote = !isEditMode && (noteScroll.canScrollForward || noteScroll.canScrollBackward)
 
-    Box(
-        modifier = Modifier.fillMaxSize().padding(8.dp)
-            .ownPanelScrollGestures(
-                enabled = canScrollNote,
-                canScrollVertically = { dy -> if (dy < 0f) noteScroll.canScrollForward else noteScroll.canScrollBackward },
-                axis = PanelGestureAxis.Vertical
-            )
-            .verticalScroll(noteScroll, enabled = canScrollNote, flingBehavior = rememberPanelFlingBehavior())
-    ) {
-        BasicTextField(
-            value = noteText,
-            onValueChange = {
-                noteText = it
-                onTextChanged(it)
-            },
-            enabled = !isEditMode,
-            modifier = Modifier.fillMaxWidth(),
-            textStyle = TextStyle(
-                color = cardColors.textPrimary,
-                fontSize = 12.sp,
-                lineHeight = 16.sp
-            ),
-            cursorBrush = SolidColor(cardColors.accent),
-            decorationBox = { inner ->
-                if (noteText.isEmpty()) {
-                    Text(
-                        text = "点击可输入便签...",
-                        color = cardColors.textPlaceholder,
-                        fontSize = 12.sp
-                    )
+    Column(modifier = Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Box(
+            modifier = Modifier.weight(1f).fillMaxWidth()
+                .ownPanelScrollGestures(
+                    enabled = canScrollNote,
+                    canScrollVertically = { dy -> if (dy < 0f) noteScroll.canScrollForward else noteScroll.canScrollBackward },
+                    axis = PanelGestureAxis.Vertical
+                )
+                .verticalScroll(noteScroll, enabled = canScrollNote, flingBehavior = rememberPanelFlingBehavior())
+        ) {
+            BasicTextField(
+                value = noteText,
+                onValueChange = { noteText = it; onTextChanged(it) },
+                enabled = !isEditMode,
+                modifier = Modifier.fillMaxWidth(),
+                textStyle = TextStyle(color = cardColors.textPrimary, fontSize = 12.sp, lineHeight = 16.sp),
+                cursorBrush = SolidColor(cardColors.accent),
+                decorationBox = { inner ->
+                    if (noteText.isEmpty()) {
+                        Text(text = "点击可输入便签...", color = cardColors.textPlaceholder, fontSize = 12.sp)
+                    }
+                    inner()
                 }
-                inner()
+            )
+        }
+        if (boundMdLabel.isNotEmpty()) {
+            NoteCardMarkdownAppendBar(boundMdLabel, isAppending, !isEditMode, cardColors.accent, cardColors.textSecondary) {
+                triggerNoteMarkdownAppend(
+                    context = context, scope = scope, uriString = item.intentUri, boundLabel = boundMdLabel,
+                    noteText = noteText, isAppending = isAppending, setAppending = { isAppending = it },
+                    onCleared = { noteText = ""; onTextChanged("") }
+                )
             }
+        }
+    }
+}
+
+private fun triggerNoteMarkdownAppend(
+    context: android.content.Context,
+    scope: kotlinx.coroutines.CoroutineScope,
+    uriString: String,
+    boundLabel: String,
+    noteText: String,
+    isAppending: Boolean,
+    setAppending: (Boolean) -> Unit,
+    onCleared: () -> Unit
+) {
+    if (noteText.isBlank()) {
+        android.widget.Toast.makeText(context, "请先输入便签内容再追加", android.widget.Toast.LENGTH_SHORT).show()
+        return
+    }
+    if (isAppending) return
+    setAppending(true)
+    scope.launch {
+        val res = try {
+            com.example.globalminusone.ui.panel.tools.appendNoteToMarkdownUri(context, uriString, noteText)
+        } finally {
+            setAppending(false)
+        }
+        res.onSuccess {
+            onCleared()
+            android.widget.Toast.makeText(context, "已追加至 $boundLabel", android.widget.Toast.LENGTH_SHORT).show()
+        }.onFailure { err ->
+            val msg = "追加失败：${err.message ?: "请检查写入权限"}"
+            android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+}
+
+@Composable
+private fun NoteCardMarkdownAppendBar(
+    boundLabel: String,
+    appending: Boolean,
+    enabled: Boolean,
+    accent: androidx.compose.ui.graphics.Color,
+    textSecondary: androidx.compose.ui.graphics.Color,
+    onAppend: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text(
+            text = "MD · $boundLabel",
+            color = textSecondary,
+            fontSize = 10.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
         )
+        TextButton(
+            onClick = onAppend,
+            enabled = enabled && !appending,
+            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+            modifier = Modifier.height(24.dp)
+        ) {
+            Text(if (appending) "写入中" else "追加", color = accent, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+        }
     }
 }
 
@@ -349,6 +421,21 @@ internal fun ClipboardCardContent(records: List<ClipboardRecord>, history: Clipb
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
+                            val rowContext = androidx.compose.ui.platform.LocalContext.current
+                            IconButton(
+                                onClick = {
+                                    com.example.globalminusone.data.storage.TransferStashStore.addText(rowContext, record.text)
+                                    android.widget.Toast.makeText(rowContext, "已推入中转站", android.widget.Toast.LENGTH_SHORT).show()
+                                },
+                                modifier = Modifier.size(22.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.SwapHoriz,
+                                    contentDescription = "推入中转站",
+                                    tint = cardColors.textSecondary,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                            }
                             IconButton(
                                 onClick = { history.togglePinClipboard(record.id) },
                                 modifier = Modifier.size(22.dp)

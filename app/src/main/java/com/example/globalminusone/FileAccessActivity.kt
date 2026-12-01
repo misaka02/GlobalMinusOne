@@ -139,8 +139,9 @@ class FileAccessActivity : ComponentActivity() {
                     }?.takeIf { it.isNotBlank() } ?: "未命名文件"
                     contentResolver.openFileDescriptor(uri, "r")?.use { } ?: error("无法读取所选文件")
                     if (imageRequest) check(contentResolver.getType(uri)?.startsWith("image/") == true) { "请选择图片文件" }
+                    val wantsWrite = intent.action == ACTION_PICK_FILE || intent.action == ACTION_PICK_NOTE_MARKDOWN
                     grantFlags = returned and (Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                        if (intent.action == ACTION_PICK_FILE) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
+                        if (wantsWrite) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
                     contentResolver.takePersistableUriPermission(uri, grantFlags)
                     persistedNow = true
                     name
@@ -152,7 +153,8 @@ class FileAccessActivity : ComponentActivity() {
                 val saved = saveValidatedDocument(uri, title)
                 if (!saved && persistedNow && !alreadyPersisted) releasePersistedQuietly(uri, grantFlags)
                 val writable = contentResolver.persistedUriPermissions.any { it.uri == uri && it.isWritePermission }
-                finishAccess(if (saved) if (intent.action in setOf(ACTION_PICK_COMPONENT_ICON, ACTION_PICK_APP_ICON)) "已更新图标" else "已保存文件：$title${if (intent.action == ACTION_PICK_FILE) if (writable) "（已授读写，实际写入由提供方决定）" else "（仅只读；提供方未授写入）" else ""}"
+                val isFileTarget = intent.action == ACTION_PICK_FILE || intent.action == ACTION_PICK_NOTE_MARKDOWN
+                finishAccess(if (saved) if (intent.action in setOf(ACTION_PICK_COMPONENT_ICON, ACTION_PICK_APP_ICON)) "已更新图标" else "已保存文件：$title${if (isFileTarget) if (writable) "（已授读写，实际写入由提供方决定）" else "（仅只读；提供方未授写入）" else ""}"
                     else "布局已锁定或目标页面/卡片已删除，未保存")
             } catch (e: CancellationException) {
                 if (persistedNow && !alreadyPersisted) releasePersistedQuietly(uri, grantFlags)
@@ -180,12 +182,18 @@ class FileAccessActivity : ComponentActivity() {
             val gridRow = intent.getIntExtra("target_grid_row", -1)
             val gridCell = if (gridCol >= 0 && gridRow >= 0) gridCol to gridRow else null
             val targetPage = intent.getStringExtra(EXTRA_PAGE_ID) ?: error("目标页面已失效")
-            if (intent.action == ACTION_PICK_IMAGE) {
-                repository.saveImageCard(targetPage, intent.getStringExtra(EXTRA_COMPONENT_ID), title, uri.toString(),
-                    intent.getStringExtra("container_id"), intent.getStringExtra("before_component_id"), gridCell)
-            } else {
-                repository.saveFileShortcut(targetPage, intent.getStringExtra(EXTRA_COMPONENT_ID), title, uri.toString(),
-                    intent.getStringExtra("container_id"), intent.getStringExtra("before_component_id"), gridCell)
+            when (intent.action) {
+                ACTION_PICK_IMAGE -> repository.saveImageCard(
+                    targetPage, intent.getStringExtra(EXTRA_COMPONENT_ID), title, uri.toString(),
+                    intent.getStringExtra("container_id"), intent.getStringExtra("before_component_id"), gridCell
+                )
+                ACTION_PICK_NOTE_MARKDOWN -> repository.bindNoteCardMarkdownFile(
+                    targetPage, intent.getStringExtra(EXTRA_COMPONENT_ID) ?: error("目标卡片已失效"), title, uri.toString()
+                )
+                else -> repository.saveFileShortcut(
+                    targetPage, intent.getStringExtra(EXTRA_COMPONENT_ID), title, uri.toString(),
+                    intent.getStringExtra("container_id"), intent.getStringExtra("before_component_id"), gridCell
+                )
             }
         }
     }
@@ -231,7 +239,11 @@ class FileAccessActivity : ComponentActivity() {
                 if (completed) return@launch
                 launched = true
                 when (intent.action) {
-                    ACTION_PICK_FILE, ACTION_PICK_IMAGE, ACTION_PICK_COMPONENT_ICON, ACTION_PICK_APP_ICON -> launchDocumentPicker()
+                    ACTION_PICK_FILE,
+                    ACTION_PICK_IMAGE,
+                    ACTION_PICK_COMPONENT_ICON,
+                    ACTION_PICK_APP_ICON,
+                    ACTION_PICK_NOTE_MARKDOWN -> launchDocumentPicker()
                     ACTION_ALL_FILES -> launchAllFilesSettings()
                     ACTION_ADD_DIRECTORY, ACTION_ADD_WRITABLE_DIRECTORY -> launchTreePicker()
                     else -> finishAccess("文件访问请求无效")
@@ -253,9 +265,13 @@ class FileAccessActivity : ComponentActivity() {
         try {
             documentPicker.launch(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 type = if (intent.action in setOf(ACTION_PICK_IMAGE, ACTION_PICK_COMPONENT_ICON, ACTION_PICK_APP_ICON)) "image/*" else "*/*"
+                if (intent.action == ACTION_PICK_NOTE_MARKDOWN) {
+                    putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("text/markdown", "text/x-markdown", "text/plain"))
+                }
                 addCategory(Intent.CATEGORY_OPENABLE)
+                val wantsWrite = intent.action == ACTION_PICK_FILE || intent.action == ACTION_PICK_NOTE_MARKDOWN
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
-                    if (intent.action == ACTION_PICK_FILE) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
+                    if (wantsWrite) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
             })
         } catch (_: Exception) { finishAccess("此设备无法打开文件选择器") }
     }
@@ -299,7 +315,13 @@ class FileAccessActivity : ComponentActivity() {
         completed = true
         pendingDocument = null
         finish()
-        val pickedFile = intent.action in setOf(ACTION_PICK_FILE, ACTION_PICK_IMAGE, ACTION_PICK_COMPONENT_ICON, ACTION_PICK_APP_ICON)
+        val pickedFile = intent.action in setOf(
+            ACTION_PICK_FILE,
+            ACTION_PICK_IMAGE,
+            ACTION_PICK_COMPONENT_ICON,
+            ACTION_PICK_APP_ICON,
+            ACTION_PICK_NOTE_MARKDOWN
+        )
         if (pickedFile) android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show()
         PanelFileBrowser.completeAccess(this, message, returnToBrowser = !pickedFile)
     }
@@ -310,6 +332,7 @@ class FileAccessActivity : ComponentActivity() {
         const val EXTRA_ICON_PACKAGE = "icon_package"
         const val ACTION_PICK_IMAGE = "com.example.globalminusone.action.PICK_IMAGE_CARD"
         const val ACTION_PICK_FILE = "com.example.globalminusone.action.PICK_FILE_SHORTCUT"
+        const val ACTION_PICK_NOTE_MARKDOWN = "com.example.globalminusone.action.PICK_NOTE_MARKDOWN"
         const val EXTRA_PAGE_ID = "file_shortcut_page_id"
         const val EXTRA_COMPONENT_ID = "file_shortcut_component_id"
         const val ACTION_ADD_WRITABLE_DIRECTORY = "com.example.globalminusone.action.ADD_WRITABLE_FILE_DIRECTORY"

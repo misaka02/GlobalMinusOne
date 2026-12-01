@@ -1,12 +1,16 @@
 package com.example.globalminusone.ui.panel.tools
 
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.view.View
 import android.widget.Toast
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -47,6 +52,7 @@ import com.example.globalminusone.ui.panel.gesture.rememberPanelFlingBehavior
 @Composable
 internal fun TransferStashCardContent(clipboardAccess: ClipboardTextAccess) {
     val context = LocalContext.current
+    val hostView = LocalView.current
     val palette = LocalCardColors.current
     val items by TransferStashStore.items.collectAsState()
     val burnAfterRead by TransferStashStore.burnAfterRead.collectAsState()
@@ -73,7 +79,7 @@ internal fun TransferStashCardContent(clipboardAccess: ClipboardTextAccess) {
         if (items.isEmpty()) {
             Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Text(
-                    text = "可通过系统分享选「暂存到负一屏中转站」或点「收剪贴板」暂存图文与文件",
+                    text = "可通过系统分享、剪贴板/识屏「暂存」收录内容；点按复制或长按拖拽跨应用",
                     color = palette.textSecondary,
                     fontSize = 11.sp,
                     textAlign = TextAlign.Center
@@ -95,12 +101,36 @@ internal fun TransferStashCardContent(clipboardAccess: ClipboardTextAccess) {
                         textPrimary = palette.textPrimary,
                         textSecondary = palette.textSecondary,
                         onUse = { dispatchStashEntry(context, entry, clipboardAccess) },
+                        onLongPressDrag = { startStashCrossAppDrag(hostView, context, entry) },
                         onPin = { TransferStashStore.togglePin(context, entry.id) },
                         onDelete = { TransferStashStore.remove(context, entry.id) }
                     )
                 }
             }
         }
+    }
+}
+
+private fun startStashCrossAppDrag(view: View, context: Context, entry: TransferStashItem) {
+    val clipData: ClipData
+    val flags: Int
+    if (entry.kind == TransferStashKind.TEXT) {
+        clipData = ClipData.newPlainText(entry.title.ifBlank { "中转站文本" }, entry.textPayload)
+        flags = View.DRAG_FLAG_GLOBAL
+    } else {
+        val uri = runCatching { Uri.parse(entry.uriString) }.getOrNull() ?: return
+        clipData = ClipData.newUri(context.contentResolver, entry.title.ifBlank { "中转站文件" }, uri)
+        flags = View.DRAG_FLAG_GLOBAL or View.DRAG_FLAG_GLOBAL_URI_READ
+    }
+    val started = try {
+        view.startDragAndDrop(clipData, View.DragShadowBuilder(view), null, flags)
+    } catch (_: IllegalStateException) {
+        false
+    } catch (_: SecurityException) {
+        false
+    }
+    if (!started) {
+        Toast.makeText(context, "当前悬浮窗环境不支持跨应用拖拽，请点按复制或分享", Toast.LENGTH_SHORT).show()
     }
 }
 
@@ -165,6 +195,7 @@ private fun StashChip(label: String, bg: Color, fg: Color, onClick: () -> Unit) 
     )
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TransferStashRow(
     entry: TransferStashItem,
@@ -172,6 +203,7 @@ private fun TransferStashRow(
     textPrimary: Color,
     textSecondary: Color,
     onUse: () -> Unit,
+    onLongPressDrag: () -> Unit,
     onPin: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -181,7 +213,7 @@ private fun TransferStashRow(
             .clip(RoundedCornerShape(8.dp))
             .background(textPrimary.copy(alpha = 0.07f))
             .border(0.6.dp, textPrimary.copy(alpha = 0.12f), RoundedCornerShape(8.dp))
-            .clickable(onClick = onUse)
+            .combinedClickable(onClick = onUse, onLongClick = onLongPressDrag)
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)

@@ -38,6 +38,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.globalminusone.BuildConfig
 import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.ComponentType
 import com.example.globalminusone.data.ContainerLayoutType
@@ -325,7 +326,7 @@ fun RenderContainerActionIcon(
         title == "酷安" || iconName == "coolapk" || pkg == "com.coolapk.market" -> {
             CoolapkAvatarIcon(modifier = modifier)
         }
-        title == "全局负一屏" || pkg == "com.example.globalminusone" -> {
+        title == "全局负一屏" || iconName == "globalminusone" || pkg == BuildConfig.APPLICATION_ID -> {
             GlobalMinusOneAvatarIcon(modifier = modifier)
         }
         title == "区域截屏" || iconName == "crop" -> {

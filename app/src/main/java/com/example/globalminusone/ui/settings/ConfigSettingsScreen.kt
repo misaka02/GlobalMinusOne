@@ -162,6 +162,8 @@ internal fun ConfigSettingsScreen(
             HorizontalDivider(Modifier.padding(horizontal = 20.dp))
             NativeBackupEntry(repository, autoLaunchPageImportToken = autoLaunchPageImportToken)
             HorizontalDivider(Modifier.padding(horizontal = 20.dp))
+            WebDavSyncEntry(repository)
+            HorizontalDivider(Modifier.padding(horizontal = 20.dp))
             PanelsImportEntry(repository)
         }
 

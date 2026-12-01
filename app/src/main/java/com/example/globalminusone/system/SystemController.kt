@@ -1,17 +1,15 @@
 package com.example.globalminusone.system
 
 import android.annotation.SuppressLint
-import android.Manifest
 import android.database.ContentObserver
-import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
-import com.example.globalminusone.MainActivity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.BroadcastReceiver
 import android.content.IntentFilter
 import android.content.Context
 import android.content.Intent
+import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
@@ -210,34 +208,36 @@ class SystemController(private val context: Context) {
     }
 
     /**
-     * 手电筒开关控制
+     * 手电筒开关控制（Android 6.0+ setTorchMode 无需 CAMERA 运行时权限）
      */
-    fun canControlTorch(): Boolean = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+    fun canControlTorch(): Boolean = targetTorchCameraId() != null
+
     private fun closePanelForSystemUi() {
         context.panelVisibilityRequests().close(context)
     }
-    fun requestTorchPermission() {
-        closePanelForSystemUi()
-        context.startActivity(Intent(context, MainActivity::class.java)
-            .setAction(MainActivity.ACTION_REQUEST_TORCH_PERMISSION).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-    }
-    fun toggleTorch(): Boolean {
-        if (!canControlTorch()) return false
-        return try {
-            val targetCameraId = targetTorchCameraId()
 
-            if (targetCameraId != null) {
-                val nextState = !_isTorchOn.value
-                cameraManager.setTorchMode(targetCameraId, nextState)
-                // The torch callback, not an accepted request, supplies the displayed state.
-                true
-            } else {
-                Toast.makeText(context, "未找到可用闪光灯", Toast.LENGTH_SHORT).show()
-                false
-            }
-        } catch (e: Exception) {
+    fun toggleTorch(): Boolean {
+        val targetCameraId = targetTorchCameraId()
+        if (targetCameraId == null) {
+            Toast.makeText(context, "未找到可用闪光灯", Toast.LENGTH_SHORT).show()
+            return false
+        }
+        return try {
+            val nextState = !_isTorchOn.value
+            cameraManager.setTorchMode(targetCameraId, nextState)
+            // The torch callback, not an accepted request, supplies the displayed state.
+            true
+        } catch (e: CameraAccessException) {
             Log.e("SystemController", "Failed to toggle torch", e)
             Toast.makeText(context, "手电筒开关失败: ${e.message}", Toast.LENGTH_SHORT).show()
+            false
+        } catch (e: SecurityException) {
+            Log.e("SystemController", "Torch permission rejected by system", e)
+            Toast.makeText(context, "系统限制手电筒访问: ${e.message}", Toast.LENGTH_SHORT).show()
+            false
+        } catch (e: IllegalArgumentException) {
+            Log.e("SystemController", "Invalid torch camera id", e)
+            Toast.makeText(context, "未找到可用闪光灯", Toast.LENGTH_SHORT).show()
             false
         }
     }

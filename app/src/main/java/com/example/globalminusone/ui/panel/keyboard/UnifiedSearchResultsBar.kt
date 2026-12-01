@@ -74,14 +74,21 @@ internal fun dispatchUnifiedSearchResult(
     openFileShortcut: (ComponentItem) -> Unit
 ) {
     when (item.kind) {
+        QuickSearchResultKind.COMMAND,
         QuickSearchResultKind.WEBSITE -> openBrowserUrl(item.payload)
         QuickSearchResultKind.FILE -> item.sourceComponent?.let(openFileShortcut)
+        QuickSearchResultKind.CALC,
         QuickSearchResultKind.NOTE,
         QuickSearchResultKind.CLIPBOARD,
         QuickSearchResultKind.TODO -> {
             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
             cm?.setPrimaryClip(ClipData.newPlainText(item.kind.badge, item.payload))
-            Toast.makeText(context, "已复制${item.kind.badge}内容", Toast.LENGTH_SHORT).show()
+            val feedback = if (item.kind == QuickSearchResultKind.CALC) {
+                "已复制计算结果: ${item.payload}"
+            } else {
+                "已复制${item.kind.badge}内容"
+            }
+            Toast.makeText(context, feedback, Toast.LENGTH_SHORT).show()
         }
     }
 }

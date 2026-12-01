@@ -12,14 +12,22 @@ import android.provider.Settings
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.widget.Toast
+import com.example.globalminusone.data.AdvancedConfig
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.ActivityStatisticsStore
 import com.example.globalminusone.system.SystemAccessibilityActions
 import com.example.globalminusone.system.SystemController
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import com.example.globalminusone.service.overlay.AccessibilityServiceCapabilityPolicy
 import com.example.globalminusone.service.overlay.NotificationEventGate
+import com.example.globalminusone.service.overlay.captureAccessibilityScreenSnapshot
 import com.example.globalminusone.service.overlay.extractNotificationVerificationCode
 
 /**
@@ -36,6 +44,10 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
     private val verificationGate = NotificationEventGate()
     private val screenshotExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
     private var systemController: SystemController? = null
+    private var cachedKeyguardManager: android.app.KeyguardManager? = null
+    private var cachedPowerManager: android.os.PowerManager? = null
+    private var serviceScope: CoroutineScope? = null
+    private val inspectionDepth = java.util.concurrent.atomic.AtomicInteger(0)
     private var activeScenarioPackage: String? = null
     private var savedVolumeBeforeScenario: Int? = null
     private var savedBrightnessBeforeScenario: Int? = null
@@ -57,17 +69,21 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        runCatching {
-            serviceInfo?.let { info ->
-                info.flags = info.flags or
-                    android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
-                    android.accessibilityservice.AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
-                serviceInfo = info
-            }
-        }.onFailure { Log.w(TAG, "Could not enable accessibility node identifiers", it) }
+        cachedKeyguardManager = getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
+        cachedPowerManager = getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
         instance = this
         _connectedState.value = true
         systemController = SystemController(this)
+        val repo = MinusOneRepository.getInstance(this)
+        applyServiceCapabilities(repo.state.value.advancedConfig, inspectingScreenNow = false)
+        serviceScope?.cancel()
+        serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).apply {
+            launch {
+                repo.state.collect { st ->
+                    applyServiceCapabilities(st.advancedConfig, inspectionDepth.get() > 0)
+                }
+            }
+        }
         if (!screenReceiverRegistered) {
             androidx.core.content.ContextCompat.registerReceiver(this, screenReceiver,
                 android.content.IntentFilter().apply {
@@ -79,9 +95,17 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
         Log.d(TAG, "GlobalAccessibilityService connected")
     }
 
+    private fun applyServiceCapabilities(config: AdvancedConfig, inspectingScreenNow: Boolean) {
+        AccessibilityServiceCapabilityPolicy.applyTo(this, config, inspectingScreenNow, TAG)
+    }
+
     private fun resetServiceSession() {
         restoreScenario()
         unregisterScreenReceiver()
+        serviceScope?.cancel()
+        serviceScope = null
+        cachedKeyguardManager = null
+        cachedPowerManager = null
         notificationGate.clear()
         statisticsNotificationGate.clear()
         verificationGate.clear()
@@ -117,12 +141,12 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
                 val pkg = event.packageName?.toString() ?: return
                 val lowerPkg = pkg.lowercase()
                 if (activeScenarioPackage != null) {
-                    val locked = (getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager)?.isKeyguardLocked == true
-                    val interactive = (getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager)?.isInteractive != false
+                    val locked = cachedKeyguardManager?.isKeyguardLocked == true
+                    val interactive = cachedPowerManager?.isInteractive != false
                     if (locked || !interactive) restoreScenario()
                 }
                 // 过滤自身、SystemUI 及常见输入法窗口
-                if (pkg != "com.example.globalminusone" &&
+                if (pkg != packageName &&
                     pkg != "com.android.systemui" &&
                     !lowerPkg.contains("inputmethod") &&
                     !lowerPkg.contains("ime")
@@ -208,8 +232,8 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
             }
         }
         val pending = notification.contentIntent
-        val interactive = (getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager)?.isInteractive == true
-        val locked = (getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager)?.isKeyguardLocked != false
+        val interactive = cachedPowerManager?.isInteractive == true
+        val locked = cachedKeyguardManager?.isKeyguardLocked != false
         if (prefs.autoJumpEnabled && pending != null && pending.creatorPackage == pkg &&
             (Build.VERSION.SDK_INT < 31 || pending.isActivity) && interactive && !locked &&
             !repo.state.value.editMode && !repo.isPanelExpanded.value) {
@@ -431,81 +455,14 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
 
     /** Captures a sanitized snapshot of visible text, media bounds, and third-party floating overlay obstructions. */
     fun captureAccessibilitySnapshot(): com.example.globalminusone.screenassistant.AccessibilityScreenSnapshot {
-        val activeRoot = runCatching { rootInActiveWindow }.getOrNull()
-        val extraRoots = ArrayList<android.view.accessibility.AccessibilityNodeInfo>()
+        val advancedConfig = MinusOneRepository.getInstance(this).state.value.advancedConfig
+        val inspecting = inspectionDepth.incrementAndGet() > 0
+        applyServiceCapabilities(advancedConfig, inspectingScreenNow = inspecting)
         return try {
-            val (screenW, screenH) = captureDisplaySize()
-            val screenArea = screenW.toLong() * screenH.toLong()
-            val obstructions = ArrayList<com.example.globalminusone.screenassistant.ExtractedSubImageCandidate>()
-            val allWindows = runCatching { windows }.getOrNull().orEmpty()
-            val activeLayer = allWindows
-                .filter { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }
-                .maxOfOrNull { it.layer } ?: 0
-            for (win in allWindows) {
-                val wType = win.type
-                if (wType == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION) {
-                    val wRoot = runCatching { win.root }.getOrNull()
-                    if (wRoot != null) {
-                        val wPkg = wRoot.packageName?.toString().orEmpty()
-                        if (wPkg == packageName || wRoot == activeRoot) {
-                            @Suppress("DEPRECATION")
-                            runCatching { wRoot.recycle() }
-                        } else {
-                            extraRoots += wRoot
-                        }
-                    }
-                    if (win.layer <= activeLayer) continue
-                }
-                val isOverlayWin = wType == android.view.accessibility.AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY ||
-                    wType == android.view.accessibility.AccessibilityWindowInfo.TYPE_SYSTEM ||
-                    (wType == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION && win.layer > activeLayer)
-                if (!isOverlayWin) continue
-                val wRoot = runCatching { win.root }.getOrNull()
-                val wPkg = wRoot?.packageName?.toString().orEmpty()
-                @Suppress("DEPRECATION")
-                runCatching { wRoot?.recycle() }
-                if (wPkg == packageName) continue
-                val rect = android.graphics.Rect()
-                win.getBoundsInScreen(rect)
-                val wPx = rect.width().coerceAtLeast(0)
-                val hPx = rect.height().coerceAtLeast(0)
-                val area = wPx.toLong() * hPx.toLong()
-                // Ignore full-width status/navigation bars and oversized windows; focus on floating orbs/bubbles/mini-overlays.
-                if (wPx in 24..((screenW * 75) / 100) && hPx >= 24 && area <= (screenArea * 25L) / 100L) {
-                    obstructions.add(
-                        com.example.globalminusone.screenassistant.ExtractedSubImageCandidate(
-                            id = "ov_${obstructions.size}",
-                            leftPx = rect.left.coerceAtLeast(0),
-                            topPx = rect.top.coerceAtLeast(0),
-                            rightPx = rect.right.coerceAtMost(screenW),
-                            bottomPx = rect.bottom.coerceAtMost(screenH),
-                            sourceTag = "悬浮遮挡",
-                            confidence = 1f
-                        )
-                    )
-                }
-            }
-            val allRoots = buildList {
-                if (activeRoot != null) add(activeRoot)
-                addAll(extraRoots)
-            }
-            val base = com.example.globalminusone.screenassistant.ScreenCaptureHub.captureMultiWindowAccessibilitySnapshot(
-                rootNodes = allRoots,
-                selfPackage = packageName,
-                displayWidth = screenW,
-                displayHeight = screenH
-            )
-            base.copy(overlayObstructions = obstructions)
-        } catch (failure: Exception) {
-            Log.w(TAG, "Screen nodes changed during capture", failure)
-            com.example.globalminusone.screenassistant.AccessibilityScreenSnapshot(emptyList(), emptyList())
+            captureAccessibilityScreenSnapshot(this, captureDisplaySize(), TAG)
         } finally {
-            @Suppress("DEPRECATION")
-            runCatching { activeRoot?.recycle() }
-            extraRoots.forEach {
-                @Suppress("DEPRECATION")
-                runCatching { it.recycle() }
-            }
+            val stillInspecting = inspectionDepth.decrementAndGet().coerceAtLeast(0) > 0
+            applyServiceCapabilities(advancedConfig, inspectingScreenNow = stillInspecting)
         }
     }
 

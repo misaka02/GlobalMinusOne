@@ -139,7 +139,8 @@ fun defaultPageGridSpan(type: ComponentType, totalColumns: Int): Pair<Int, Int> 
         ComponentType.CALCULATOR_CARD,
         ComponentType.COUNTDOWN_CARD,
         ComponentType.QR_CODE_CARD,
-        ComponentType.TRANSFER_STASH_CARD -> cols to 2
+        ComponentType.TRANSFER_STASH_CARD,
+        ComponentType.MEDIA_CONTROL_CARD -> cols to 2
 
         ComponentType.SUB_PANEL_ENTRY -> 1 to 1
 

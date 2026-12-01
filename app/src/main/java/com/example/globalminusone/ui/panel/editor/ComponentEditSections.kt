@@ -181,6 +181,20 @@ internal fun ComponentEditContentSection(
                 cursorBrush = SolidColor(palette.accent)
             )
         }
+        if (item.type == ComponentType.NOTE_CARD) {
+            com.example.globalminusone.ui.panel.tools.NoteMarkdownBindingSection(
+                pageId = originalPageId,
+                componentId = item.id,
+                pendingDraft = pendingDraft,
+                boundUri = draft.intentUri,
+                boundSubtitle = item.subtitle,
+                accent = palette.accent,
+                track = modalTrack,
+                textPrimary = modalTextPrimary,
+                textSecondary = modalTextSecondary,
+                onClearBinding = { draft.intentUri = ""; syncLive() }
+            )
+        }
     }
 
     if (item.type == ComponentType.SHELL_COMMAND) {

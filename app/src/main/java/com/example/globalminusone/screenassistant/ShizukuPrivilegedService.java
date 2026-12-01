@@ -53,7 +53,7 @@ public final class ShizukuPrivilegedService extends Binder {
 
     private static final int MAX_UI_NODES = 1600;
     private static final int MAX_UI_DEPTH = 48;
-    private static final String SELF_PKG = "com.example.globalminusone";
+    private static final String SELF_PKG = com.example.globalminusone.BuildConfig.APPLICATION_ID;
     private static final String SYSTEMUI_PKG = "com.android.systemui";
     private static final String WORK_ROOT = "/data/local/tmp/gmo-ocr-v1";
     private static final Pattern SAFE_NAME = Pattern.compile("^[a-zA-Z0-9._-]{1,96}$");

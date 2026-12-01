@@ -300,6 +300,11 @@ internal fun FunctionalCardPopOutWrapper(
         val popOutMode = isSingleIconLauncherItem(item) ||
             (autoPopInsideContainer && insideContainer && !explicitInline) ||
             compactBySize
+        LaunchedEffect(overlayHost.pendingAutoOpenPodId, popOutMode, pageActive, isEditMode) {
+            if (popOutMode && pageActive && !isEditMode && overlayHost.consumeAutoOpenPod(item.id)) {
+                podOpen = true
+            }
+        }
         fun readAnchorBounds(): IntRect = anchorCoords[0]?.takeIf { it.isAttached }?.boundsInWindow()?.let { r ->
             IntRect(r.left.roundToInt(), r.top.roundToInt(), r.right.roundToInt(), r.bottom.roundToInt())
         } ?: IntRect.Zero

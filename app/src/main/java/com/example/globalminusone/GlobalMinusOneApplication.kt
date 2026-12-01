@@ -3,6 +3,10 @@ package com.example.globalminusone
 import android.app.Application
 import android.content.ComponentCallbacks2
 import android.content.Context
+import android.content.Intent
+import androidx.core.content.pm.ShortcutInfoCompat
+import androidx.core.content.pm.ShortcutManagerCompat
+import androidx.core.graphics.drawable.IconCompat
 import com.example.globalminusone.service.OverlayService
 import com.example.globalminusone.service.GlobalAccessibilityService
 import com.example.globalminusone.system.AppAndIntentLauncher
@@ -76,6 +80,38 @@ class GlobalMinusOneApplication : Application(), PanelVisibilityRequestsOwner, S
         // No WebView initialization when no private profile is registered. A previous
         // crash is cleaned at the process entry shared by activities and services.
         runCatching { com.example.globalminusone.browser.PrivateWebProfile.cleanupStaleOnStartup(this) }
+        publishDynamicShortcuts()
+    }
+
+    private fun publishDynamicShortcuts() {
+        runCatching {
+            val icon = IconCompat.createWithResource(this, R.mipmap.ic_launcher)
+            val mainIntent = Intent(this, MainActivity::class.java)
+                .setAction(Intent.ACTION_VIEW)
+                .putExtra("force_settings", true)
+                .putExtra("open_screen", "MAIN")
+            val ocrIntent = Intent(this, MainActivity::class.java)
+                .setAction(Intent.ACTION_VIEW)
+                .putExtra("force_settings", true)
+                .putExtra("open_screen", "SCREEN_ASSISTANT")
+            ShortcutManagerCompat.setDynamicShortcuts(
+                this,
+                listOf(
+                    ShortcutInfoCompat.Builder(this, "open_main_settings")
+                        .setShortLabel(getString(R.string.shortcut_settings_short))
+                        .setLongLabel(getString(R.string.shortcut_settings_long))
+                        .setIcon(icon)
+                        .setIntent(mainIntent)
+                        .build(),
+                    ShortcutInfoCompat.Builder(this, "open_ocr_settings")
+                        .setShortLabel(getString(R.string.shortcut_ocr_short))
+                        .setLongLabel(getString(R.string.shortcut_ocr_long))
+                        .setIcon(icon)
+                        .setIntent(ocrIntent)
+                        .build()
+                )
+            )
+        }
     }
 
     override fun onTrimMemory(level: Int) {

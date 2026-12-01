@@ -25,6 +25,8 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import com.example.globalminusone.system.privilege.PrivilegeAction
 import com.example.globalminusone.system.privilege.ShizukuRadioSession
@@ -55,7 +57,7 @@ class RadioController(context: Context) {
     val bluetooth = bluetoothMutable.asStateFlow()
     private val operation = Mutex()
     private var observers = 0
-    private val observationScope = CoroutineScope(Dispatchers.Main.immediate)
+    private val observationScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var bluetoothRefreshJob: Job? = null
     private var bluetoothRefreshPending = false
     private val receiver = object : BroadcastReceiver() {
@@ -81,6 +83,7 @@ class RadioController(context: Context) {
     }
     fun release() {
         cancelBluetoothObservationRefresh()
+        observationScope.cancel()
         if (observers > 0) runCatching { app.unregisterReceiver(receiver) }
         observers = 0; shizuku.close()
     }

@@ -8,6 +8,7 @@ import android.os.IBinder
 import android.os.Parcel
 import android.os.ParcelFileDescriptor
 import android.view.accessibility.AccessibilityNodeInfo
+import com.example.globalminusone.BuildConfig
 import com.example.globalminusone.system.privilege.RootStatus
 import com.example.globalminusone.system.privilege.ShizukuPermissions
 import com.example.globalminusone.system.privilege.ShizukuUserServiceClient
@@ -108,7 +109,7 @@ internal object ScreenCaptureHub {
         val clean = pkg.trim()
         return clean.length in 3..128 &&
             PACKAGE_REGEX.matches(clean) &&
-            clean != "com.example.globalminusone" &&
+            clean != BuildConfig.APPLICATION_ID &&
             clean != "com.android.systemui"
     }
 
@@ -450,7 +451,7 @@ internal object ScreenCaptureHub {
         val screenArea = if (screenW > 0 && screenH > 0) screenW.toLong() * screenH.toLong() else 0L
 
         for (node in nodes) {
-            if (node.pkg == "com.example.globalminusone" || node.pkg == "com.android.systemui") continue
+            if (node.pkg == BuildConfig.APPLICATION_ID || node.pkg == "com.android.systemui") continue
             if (bestPkg.isEmpty() && isSafeInspectablePackage(node.pkg)) bestPkg = node.pkg
             if (node.rightPx <= 0 || node.bottomPx <= 0) continue
             if (screenW > 0 && node.leftPx >= screenW) continue

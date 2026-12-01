@@ -1058,7 +1058,8 @@ fun RenderComponentItem(
                 )
             }
             ComponentType.CALCULATOR_CARD, ComponentType.COUNTDOWN_CARD,
-            ComponentType.QR_CODE_CARD, ComponentType.TRANSFER_STASH_CARD -> {
+            ComponentType.QR_CODE_CARD, ComponentType.TRANSFER_STASH_CARD,
+            ComponentType.MEDIA_CONTROL_CARD -> {
                 Stage3ToolCardPopOut(item = item, isEditMode = isEditMode, state = state, systemController = systemController)
             }
         }
@@ -1106,6 +1107,13 @@ private fun Stage3ToolCardPopOut(
                 podContent = { TransferStashCardContent(clipAccess) }
             )
         }
+        ComponentType.MEDIA_CONTROL_CARD -> FunctionalCardPopOutWrapper(
+            item = item, podKind = FloatingPodKind.MEDIA_CONTROL, defaultTitle = "媒体播控",
+            icon = Icons.Rounded.PlayArrow, isEditMode = isEditMode, horizontalAnchor = anchor,
+            podWidthDp = 300f, podHeightDp = 172f, showHeader = true,
+            inlineContent = { com.example.globalminusone.ui.panel.tools.MediaControlCardContent() },
+            podContent = { com.example.globalminusone.ui.panel.tools.MediaControlCardContent() }
+        )
         else -> {}
     }
 }

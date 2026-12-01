@@ -497,6 +497,7 @@ internal class ScreenAssistantHudController(
             setPadding(dp(14f), dp(10f), dp(10f), dp(8f))
             addView(labelView("全部文字", 13.5f, bold = true), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             addView(plainActionBtn("复制", true) { selectedPlainText().takeIf { it.isNotBlank() }?.let(onCopyText) })
+            addView(plainActionBtn("暂存") { selectedPlainText().takeIf { it.isNotBlank() }?.let { stashTextToTransfer(context, it) } })
             addView(plainActionBtn("搜索") { selectedPlainText().takeIf { it.isNotBlank() }?.let(onSearchQuery) })
             addView(plainActionBtn("分享") { selectedPlainText().takeIf { it.isNotBlank() }?.let(onShareText) })
             addView(plainActionBtn("收起") {
@@ -1021,29 +1022,22 @@ internal class ScreenAssistantHudController(
                     DockSlot(HudIcon.COPY, "复制", "#2B7DE9", onClick = {
                         presentation.tokenSelectionOutput().takeIf { it.isNotBlank() }?.let(onCopyText)
                     }),
-                    DockSlot(
-                        HudIcon.SELECT_ALL,
-                        if (isSubSpan) "整行" else "全选",
-                        onClick = {
-                            if (isSubSpan && singleBlock != null) {
-                                presentation.selectTextSpans(mapOf(singleBlock.id to ScreenTextSelectionPolicy.fullSpan(singleBlock)))
-                            } else {
-                                presentation.selectTextSpans(presentation.blocks.associate { it.id to ScreenTextSelectionPolicy.fullSpan(it) })
-                            }
-                            rebuildTokenChips()
-                            onRefreshAll()
+                    DockSlot(HudIcon.SELECT_ALL, if (isSubSpan) "整行" else "全选", onClick = {
+                        if (isSubSpan && singleBlock != null) {
+                            presentation.selectTextSpans(mapOf(singleBlock.id to ScreenTextSelectionPolicy.fullSpan(singleBlock)))
+                        } else {
+                            presentation.selectTextSpans(presentation.blocks.associate { it.id to ScreenTextSelectionPolicy.fullSpan(it) })
                         }
-                    ),
-                    DockSlot(
-                        HudIcon.TOKENS,
-                        "拆词",
-                        if (presentation.showTokenTuner) "#2B7DE9" else null,
-                        onClick = {
-                            presentation.showTokenTuner = !presentation.showTokenTuner
-                            onRefreshAll()
-                        }
-                    ),
+                        rebuildTokenChips(); onRefreshAll()
+                    }),
+                    DockSlot(HudIcon.TOKENS, "拆词", if (presentation.showTokenTuner) "#2B7DE9" else null, onClick = {
+                        presentation.showTokenTuner = !presentation.showTokenTuner; onRefreshAll()
+                    }),
                     DockSlot(HudIcon.TRANSLATE, "翻译", onClick = { onRunTranslate() }),
+                    DockSlot(HudIcon.SWAP, "暂存", onClick = {
+                        presentation.tokenSelectionOutput().ifBlank { presentation.selectedText() }
+                            .takeIf { it.isNotBlank() }?.let { stashTextToTransfer(context, it) }
+                    }),
                     DockSlot(HudIcon.SEARCH, "搜索", onClick = {
                         val q = presentation.tokenSelectionOutput().ifBlank { presentation.selectedText() }
                         if (q.isNotBlank()) onSearchQuery(q)
@@ -1055,16 +1049,14 @@ internal class ScreenAssistantHudController(
             } else {
                 val saveHex = if (activeSub?.isUnderlyingOriginal == true) "#1E8449" else "#2B7DE9"
                 listOf(
-                    DockSlot(
-                        HudIcon.SAVE,
-                        if (activeSub?.isUnderlyingOriginal == true) "存单层图" else "保存",
-                        saveHex,
-                        onClick = {
-                            if (activeSub != null) imageActions.dispatch(Action.SAVE, ScreenAssistantImage.Extracted(activeSub))
-                        }
-                    ),
+                    DockSlot(HudIcon.SAVE, if (activeSub?.isUnderlyingOriginal == true) "存单层图" else "保存", saveHex, onClick = {
+                        if (activeSub != null) imageActions.dispatch(Action.SAVE, ScreenAssistantImage.Extracted(activeSub))
+                    }),
                     DockSlot(HudIcon.COPY, "复制", onClick = {
                         if (activeSub != null) imageActions.dispatch(Action.COPY, ScreenAssistantImage.Extracted(activeSub))
+                    }),
+                    DockSlot(HudIcon.SWAP, "暂存", onClick = {
+                        if (activeSub != null) imageActions.dispatchStash(ScreenAssistantImage.Extracted(activeSub))
                     }),
                     DockSlot(
                         if (hasBox) HudIcon.CROP else HudIcon.EYE,
@@ -1077,13 +1069,10 @@ internal class ScreenAssistantHudController(
                             } else {
                                 presentation.previewingActiveSubImage = !presentation.previewingActiveSubImage
                             }
-                            onInvalidateCanvas()
-                            onRefreshAll()
+                            onInvalidateCanvas(); onRefreshAll()
                         }
                     ),
-                    DockSlot(HudIcon.TEXT, "识字", onClick = {
-                        if (activeSub != null) onRecognizeSubImage(activeSub.bitmap)
-                    }),
+                    DockSlot(HudIcon.TEXT, "识字", onClick = { if (activeSub != null) onRecognizeSubImage(activeSub.bitmap) }),
                     DockSlot(HudIcon.SHARE, "分享", onClick = {
                         if (activeSub != null) imageActions.dispatch(Action.SHARE, ScreenAssistantImage.Extracted(activeSub))
                     })

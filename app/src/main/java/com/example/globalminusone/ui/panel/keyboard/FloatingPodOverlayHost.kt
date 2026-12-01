@@ -86,7 +86,7 @@ internal enum class FloatingPodKind {
     SINGLE_IMAGE,
     PHOTO_CUBE,
     HITOKOTO,
-    CALCULATOR, COUNTDOWN, QR_CODE, TRANSFER_STASH
+    CALCULATOR, COUNTDOWN, QR_CODE, TRANSFER_STASH, MEDIA_CONTROL
 }
 
 internal data class KeyboardCandidateOverlayState(
@@ -154,70 +154,58 @@ internal class KeyboardCandidateOverlayHost {
 
     var activeFunctionalPod by mutableStateOf<FunctionalPodOverlayState?>(null)
         private set
-
+    var pendingAutoOpenPodId by mutableStateOf<String?>(null)
+        private set
     var hostWidthDp by mutableStateOf<Float?>(null)
         internal set
-
     var hostSafeVerticalWindowRangePx by mutableStateOf<Pair<Int, Int>?>(null)
         internal set
+
+    fun requestAutoOpenPod(componentId: String) { if (componentId.isNotBlank()) pendingAutoOpenPodId = componentId }
+    fun consumeAutoOpenPod(componentId: String): Boolean =
+        (pendingAutoOpenPodId == componentId).also { if (it) pendingAutoOpenPodId = null }
+    fun clearAutoOpenPod() { pendingAutoOpenPodId = null }
 
     fun publish(state: KeyboardCandidateOverlayState) {
         val prevPod = activeFunctionalPod
         val prevKbd = activeState?.takeIf { it.ownerToken !== state.ownerToken }
-        activeFunctionalPod = null
-        activeState = state
-        prevPod?.onDismiss?.invoke()
-        prevKbd?.onDismissOverlay?.invoke()
+        activeFunctionalPod = null; activeState = state
+        prevPod?.onDismiss?.invoke(); prevKbd?.onDismissOverlay?.invoke()
     }
 
     fun unregister(ownerToken: Any) {
         val cur = activeState ?: return
-        if (cur.ownerToken === ownerToken || cur.ownerCardId == ownerToken) {
-            activeState = null
-        }
+        if (cur.ownerToken === ownerToken || cur.ownerCardId == ownerToken) activeState = null
     }
 
     fun publishFunctionalPod(state: FunctionalPodOverlayState) {
         val prevKbd = activeState
         val prevPod = activeFunctionalPod?.takeIf { it.ownerToken !== state.ownerToken }
-        activeState = null
-        activeFunctionalPod = state
-        prevKbd?.onDismissOverlay?.invoke()
-        prevPod?.onDismiss?.invoke()
+        activeState = null; activeFunctionalPod = state
+        prevKbd?.onDismissOverlay?.invoke(); prevPod?.onDismiss?.invoke()
     }
 
     fun unregisterFunctionalPod(ownerToken: Any) {
         val cur = activeFunctionalPod ?: return
-        if (cur.ownerToken === ownerToken || cur.ownerCardId == ownerToken) {
-            activeFunctionalPod = null
-        }
+        if (cur.ownerToken === ownerToken || cur.ownerCardId == ownerToken) activeFunctionalPod = null
     }
 
     fun dismiss() {
-        val prevKbd = activeState
-        val prevPod = activeFunctionalPod
-        activeState = null
-        activeFunctionalPod = null
-        prevKbd?.onDismissOverlay?.invoke()
-        prevPod?.onDismiss?.invoke()
+        val prevKbd = activeState; val prevPod = activeFunctionalPod
+        activeState = null; activeFunctionalPod = null
+        prevKbd?.onDismissOverlay?.invoke(); prevPod?.onDismiss?.invoke()
     }
 }
 
 internal val LocalKeyboardCandidateOverlayHost = compositionLocalOf<KeyboardCandidateOverlayHost?> { null }
 
 @Composable
-internal fun KeyboardCandidateOverlayHostBox(
-    modifier: Modifier = Modifier,
-    content: @Composable () -> Unit
-) {
+internal fun KeyboardCandidateOverlayHostBox(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     val host = remember { KeyboardCandidateOverlayHost() }
     CompositionLocalProvider(LocalKeyboardCandidateOverlayHost provides host) {
         Box(modifier = modifier) {
             content()
-            KeyboardCandidateOverlayLayer(
-                host = host,
-                modifier = Modifier.fillMaxSize()
-            )
+            KeyboardCandidateOverlayLayer(host = host, modifier = Modifier.fillMaxSize())
         }
     }
 }

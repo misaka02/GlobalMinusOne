@@ -49,8 +49,10 @@ import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.ScenarioModeItem
 import com.example.globalminusone.data.policy.PanelOpenPageChoice
+import com.example.globalminusone.data.policy.ScenarioPodChoice
 import com.example.globalminusone.data.policy.ScenarioTriggerProtection
 import com.example.globalminusone.data.policy.buildPanelOpenPageChoices
+import com.example.globalminusone.data.policy.buildScenarioPodChoices
 import com.example.globalminusone.system.AppAndIntentLauncher
 import com.example.globalminusone.system.InstalledAppInfo
 import com.example.globalminusone.ui.AppIcons as Icons
@@ -184,6 +186,7 @@ private data class ScenarioRuleDraft(
     val brightness: Float = 60f,
     val query: String = "",
     val targetPageId: String = "",
+    val targetPodComponentId: String = "",
     val triggerProtection: ScenarioTriggerProtection = ScenarioTriggerProtection.NORMAL
 )
 
@@ -196,6 +199,8 @@ internal fun ScenarioModeManageDialog(
     val state by repository.state.collectAsState()
     val pageChoices = remember(state.pages, state.subPanels) { buildPanelOpenPageChoices(state) }
     val pageLabels = remember(pageChoices) { pageChoices.associate { it.pageId to it.label } }
+    val podChoices = remember(state.pages) { buildScenarioPodChoices(state) }
+    val podLabels = remember(podChoices) { podChoices.associate { it.componentId to it.label } }
     var addingRule by remember { mutableStateOf(false) }
     var apps by remember { mutableStateOf<List<InstalledAppInfo>>(emptyList()) }
     var loadingApps by remember { mutableStateOf(false) }
@@ -211,7 +216,7 @@ internal fun ScenarioModeManageDialog(
 
     WorkspaceDialogFrame(
         title = if (addingRule) "新增情景规则" else "应用情景模式",
-        subtitle = if (addingRule) "设置应用专属音量、亮度及呼出目标页" else "进入指定应用自动调节亮度、音量与默认页",
+        subtitle = if (addingRule) "设置应用专属音量、亮度、呼出页与默认浮舱" else "进入指定应用自动调节亮度、音量、默认页与默认浮舱",
         onDismiss = onDismiss,
         dismissButton = {
             if (addingRule) TextButton(onClick = { addingRule = false }) { Text("返回列表") }
@@ -226,6 +231,7 @@ internal fun ScenarioModeManageDialog(
                         volumePercent = draft.volume.toInt().coerceIn(0, 100),
                         brightnessPercent = draft.brightness.toInt().coerceIn(0, 100),
                         enabled = true, targetPageId = draft.targetPageId,
+                        targetPodComponentId = draft.targetPodComponentId,
                         triggerProtection = draft.triggerProtection
                     )
                     repository.updateAdvancedConfig { cfg ->
@@ -240,9 +246,9 @@ internal fun ScenarioModeManageDialog(
         }
     ) {
         if (addingRule) {
-            ScenarioRuleAddContent(apps, loadingApps, pageChoices, draft) { draft = it }
+            ScenarioRuleAddContent(apps, loadingApps, pageChoices, podChoices, draft) { draft = it }
         } else {
-            ScenarioRuleListContent(state.advancedConfig.scenarioModes, pageLabels) { pkg ->
+            ScenarioRuleListContent(state.advancedConfig.scenarioModes, pageLabels, podLabels) { pkg ->
                 repository.updateAdvancedConfig { cfg ->
                     cfg.copy(scenarioModes = cfg.scenarioModes.filterNot { it.packageName == pkg })
                 }
@@ -256,6 +262,7 @@ private fun ScenarioRuleAddContent(
     apps: List<InstalledAppInfo>,
     loadingApps: Boolean,
     pageChoices: List<PanelOpenPageChoice>,
+    podChoices: List<ScenarioPodChoice>,
     draft: ScenarioRuleDraft,
     onDraftChange: (ScenarioRuleDraft) -> Unit
 ) {
@@ -264,7 +271,7 @@ private fun ScenarioRuleAddContent(
         if (q.isEmpty()) apps
         else apps.filter { it.label.contains(q, ignoreCase = true) || it.packageName.contains(q, ignoreCase = true) }
     }
-    Column(modifier = Modifier.height(380.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(modifier = Modifier.height(410.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
             text = draft.selectedApp?.let { "已选应用：${it.label}" } ?: "请先点选下方应用：",
             fontSize = 13.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary
@@ -273,6 +280,9 @@ private fun ScenarioRuleAddContent(
         Slider(value = draft.volume, onValueChange = { onDraftChange(draft.copy(volume = it)) }, valueRange = 0f..100f)
         Slider(value = draft.brightness, onValueChange = { onDraftChange(draft.copy(brightness = it)) }, valueRange = 0f..100f)
         ScenarioPageTargetRow(pageChoices, draft.targetPageId) { onDraftChange(draft.copy(targetPageId = it)) }
+        if (podChoices.isNotEmpty()) {
+            ScenarioPodTargetRow(podChoices, draft.targetPodComponentId) { onDraftChange(draft.copy(targetPodComponentId = it)) }
+        }
         ScenarioProtectionRow(draft.triggerProtection) { onDraftChange(draft.copy(triggerProtection = it)) }
         OutlinedTextField(
             value = draft.query, onValueChange = { onDraftChange(draft.copy(query = it)) },
@@ -330,6 +340,30 @@ private fun ScenarioPageTargetRow(
 }
 
 @Composable
+private fun ScenarioPodTargetRow(
+    podChoices: List<ScenarioPodChoice>,
+    selectedPodId: String,
+    onSelect: (String) -> Unit
+) {
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        item {
+            FilterChip(
+                selected = selectedPodId.isEmpty(),
+                onClick = { onSelect("") },
+                label = { Text("不弹浮舱", fontSize = 11.sp) }
+            )
+        }
+        items(podChoices, key = { it.componentId }) { choice ->
+            FilterChip(
+                selected = selectedPodId == choice.componentId,
+                onClick = { onSelect(choice.componentId) },
+                label = { Text(choice.label, fontSize = 11.sp) }
+            )
+        }
+    }
+}
+
+@Composable
 private fun ScenarioProtectionRow(
     selected: ScenarioTriggerProtection,
     onSelect: (ScenarioTriggerProtection) -> Unit
@@ -349,6 +383,7 @@ private fun ScenarioProtectionRow(
 private fun ScenarioRuleListContent(
     list: List<ScenarioModeItem>,
     pageLabels: Map<String, String>,
+    podLabels: Map<String, String>,
     onDelete: (String) -> Unit
 ) {
     Column(modifier = Modifier.height(240.dp)) {
@@ -360,9 +395,11 @@ private fun ScenarioRuleListContent(
             LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(list, key = { it.packageName }) { item ->
                     val pageNote = item.targetPageId.takeIf { it.isNotBlank() }?.let { id -> pageLabels[id] ?: "指定页" }
+                    val podNote = item.targetPodComponentId.takeIf { it.isNotBlank() }?.let { id -> podLabels[id] ?: "指定浮舱" }
                     val protNote = item.triggerProtection.takeIf { it != ScenarioTriggerProtection.NORMAL }?.shortLabel
                     val summary = "音量:${item.volumePercent}% · 亮度:${item.brightnessPercent}%" +
                         (pageNote?.let { " · 呼出:$it" } ?: "") +
+                        (podNote?.let { " · 浮舱:$it" } ?: "") +
                         (protNote?.let { " · 防误触:$it" } ?: "")
                     Surface(
                         shape = RoundedCornerShape(12.dp),

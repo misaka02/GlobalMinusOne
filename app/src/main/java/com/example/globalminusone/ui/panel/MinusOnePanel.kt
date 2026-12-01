@@ -250,6 +250,13 @@ internal fun MinusOneOverlayContainer(
         }
         if (isPanelOpen) {
             systemController.refreshBrightness()
+            val latest = repository.state.value
+            if (!latest.editMode) {
+                com.example.globalminusone.data.policy.resolveScenarioAutoOpenPodId(
+                    latest,
+                    repository.currentForegroundPackage.value
+                )?.let(keyboardCandidateHost::requestAutoOpenPod)
+            }
         }
     }
     LaunchedEffect(!isPanelOpen) {
@@ -257,6 +264,7 @@ internal fun MinusOneOverlayContainer(
             overlayPortal.clear()
             modalHost.dismiss()
             keyboardCandidateHost.dismiss()
+            keyboardCandidateHost.clearAutoOpenPod()
             folderReturnState.clear()
             showQuickToolsPopup = false
             subPanelNav.onPanelClosed()

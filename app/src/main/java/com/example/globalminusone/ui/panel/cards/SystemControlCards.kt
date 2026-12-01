@@ -30,10 +30,8 @@ internal fun SystemSwitchCard(
                 title = if (isTorchOn) "手电筒·开" else "手电筒",
                 icon = if (isTorchOn) Icons.Rounded.FlashlightOn else Icons.Rounded.FlashlightOff,
                 active = isTorchOn,
-                subtitle = if (controls.canControlTorch()) "点按切换" else "需相机权限（点按申请）",
-                onClick = { if (!isEditMode) {
-                    if (controls.canControlTorch()) controls.toggleTorch() else controls.requestTorchPermission()
-                } }
+                subtitle = if (controls.canControlTorch()) "点按切换" else "设备无可用闪光灯",
+                onClick = { if (!isEditMode) controls.toggleTorch() }
             )
         }
         ComponentType.SWITCH_RINGER -> {

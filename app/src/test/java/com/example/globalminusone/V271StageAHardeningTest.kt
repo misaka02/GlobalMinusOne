@@ -1,0 +1,124 @@
+package com.example.globalminusone
+
+import android.accessibilityservice.AccessibilityServiceInfo
+import com.example.globalminusone.data.AdvancedConfig
+import com.example.globalminusone.data.NotificationPreferencesConfig
+import com.example.globalminusone.screenassistant.SecretCipherEnvelope
+import com.example.globalminusone.screenassistant.validateApiEndpointForConnect
+import com.example.globalminusone.screenassistant.validateApiEndpointUrl
+import com.example.globalminusone.service.overlay.AccessibilityServiceCapabilityPolicy
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.net.InetAddress
+import javax.crypto.KeyGenerator
+
+class V271StageAHardeningTest {
+
+    @Test
+    fun `stash copy limit permits unknown size and enforces 32MB ceiling`() {
+        assertTrue(isWithinStashCopyLimit(null))
+        assertTrue(isWithinStashCopyLimit(-1L))
+        assertTrue(isWithinStashCopyLimit(0L))
+        assertTrue(isWithinStashCopyLimit(MAX_STASH_COPY_BYTES))
+        assertFalse(isWithinStashCopyLimit(MAX_STASH_COPY_BYTES + 1L))
+    }
+
+    @Test
+    fun `stash file sanitization and outcome toast formatting remain deterministic`() {
+        assertEquals("shared_file", sanitizeStashFileName("   "))
+        assertEquals("__etc_passwd.txt", sanitizeStashFileName("../etc/passwd.txt"))
+        assertTrue(formatStashIngestToast(StashIngestOutcome(savedCount = 2, skippedOversizeCount = 1)).contains("跳过"))
+        assertTrue(formatStashIngestToast(StashIngestOutcome(savedCount = 0, skippedOversizeCount = 1)).contains("32 MB"))
+        assertTrue(formatStashIngestToast(StashIngestOutcome(savedCount = 0, skippedOversizeCount = 0)).contains("未检测到"))
+    }
+
+    @Test
+    fun `accessibility capability policy stays minimal idle and elevates only when needed`() {
+        val idleReq = AccessibilityServiceCapabilityPolicy.requirements(
+            config = AdvancedConfig(),
+            inspectingScreenNow = false
+        )
+        assertFalse(idleReq.listenNotifications)
+        assertFalse(idleReq.inspectScreenTree)
+
+        val otpReq = AccessibilityServiceCapabilityPolicy.requirements(
+            config = AdvancedConfig(autoCopyVerificationCode = true),
+            inspectingScreenNow = false
+        )
+        assertTrue(otpReq.listenNotifications)
+        assertFalse(otpReq.inspectScreenTree)
+
+        val allowedPkgReq = AccessibilityServiceCapabilityPolicy.requirements(
+            config = AdvancedConfig(
+                notificationPreferences = NotificationPreferencesConfig(allowedPackages = setOf("com.example.chat"))
+            ),
+            inspectingScreenNow = true
+        )
+        assertTrue(allowedPkgReq.listenNotifications)
+        assertTrue(allowedPkgReq.inspectScreenTree)
+
+        val idleSpec = AccessibilityServiceCapabilityPolicy.resolve(AdvancedConfig(), inspectingScreenNow = false)
+        assertTrue((idleSpec.flags and AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS) != 0)
+        assertEquals(0, idleSpec.flags and AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS)
+        assertEquals(0, idleSpec.flags and AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS)
+
+        val activeSpec = AccessibilityServiceCapabilityPolicy.resolve(AdvancedConfig(), inspectingScreenNow = true)
+        assertTrue((activeSpec.flags and AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS) != 0)
+        assertTrue((activeSpec.flags and AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS) != 0)
+    }
+
+    @Test
+    fun `secret cipher envelope encrypts with unique IV and rejects tampered ciphertext`() {
+        val generator = KeyGenerator.getInstance("AES").apply { init(256) }
+        val key = generator.generateKey()
+        val secret = "sk-test-1234567890-abcdef"
+
+        val encA = SecretCipherEnvelope.encryptWithKey(secret, key)
+        val encB = SecretCipherEnvelope.encryptWithKey(secret, key)
+
+        assertTrue(SecretCipherEnvelope.isEncrypted(encA))
+        assertFalse(SecretCipherEnvelope.isEncrypted("enc_v1:legacy-plain-api-key"))
+        assertNotEquals(encA, encB)
+        assertFalse(encA.contains(secret))
+        assertEquals(secret, SecretCipherEnvelope.decryptWithKey(encA, key))
+
+        val tampered = encA.dropLast(2) + if (encA.endsWith("AA")) "BB" else "AA"
+        assertTrue(runCatching { SecretCipherEnvelope.decryptWithKey(tampered, key) }.isFailure)
+    }
+
+    @Test
+    fun `api endpoint url policy requires https for public hosts and verifies local http resolution`() {
+        assertTrue(validateApiEndpointUrl("https://api.openai.com/v1").isSuccess)
+        assertTrue(validateApiEndpointUrl("http://127.0.0.1:8080/ocr").isSuccess)
+        assertTrue(validateApiEndpointUrl("http://localhost:5000/translate").isSuccess)
+        assertTrue(validateApiEndpointUrl("http://[::1]:5000/translate").isSuccess)
+        assertTrue(validateApiEndpointUrl("http://[fd12:3456:789a::1]:11434/v1").isSuccess)
+        assertTrue(validateApiEndpointUrl("http://[fe80::1%25wlan0]:8080/ocr").isSuccess)
+        assertTrue(validateApiEndpointUrl("http://192.168.1.25:11434/v1").isSuccess)
+        assertTrue(validateApiEndpointUrl("http://10.0.0.5:8000/v1").isSuccess)
+        assertTrue(validateApiEndpointUrl("http://172.16.4.2:8000/v1").isSuccess)
+
+        // `.local` must NOT bypass syntax check without runtime private-IP DNS resolution proof.
+        assertTrue(validateApiEndpointUrl("http://evil.local/v1").isFailure)
+        assertTrue(
+            validateApiEndpointForConnect("http://nas.local:11434/v1") {
+                arrayOf(InetAddress.getByAddress("nas.local", byteArrayOf(192.toByte(), 168.toByte(), 1, 50)))
+            }.isSuccess
+        )
+        assertTrue(
+            validateApiEndpointForConnect("http://evil.local/v1") {
+                arrayOf(InetAddress.getByAddress("evil.local", byteArrayOf(93, 184.toByte(), 216.toByte(), 34)))
+            }.isFailure
+        )
+
+        val publicHttp = validateApiEndpointUrl("http://api.example.com/v1")
+        assertTrue(publicHttp.isFailure)
+        assertTrue(publicHttp.exceptionOrNull()?.message.orEmpty().contains("https://"))
+
+        assertTrue(validateApiEndpointUrl("ftp://127.0.0.1/file").isFailure)
+        assertTrue(validateApiEndpointUrl("not a url").isFailure)
+    }
+}

@@ -9,6 +9,7 @@ import android.os.Parcel;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
 import android.view.WindowManager;
+import com.example.globalminusone.BuildConfig;
 import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
 import java.io.DataOutputStream;
@@ -61,7 +62,7 @@ public final class SystemViewCaptureHook implements IXposedHookLoadPackage {
     public static final int STATUS_INTERNAL_ERROR = 4;
 
     private static final String ANDROID_PKG = "android";
-    private static final String SELF_PKG = "com.example.globalminusone";
+    private static final String SELF_PKG = BuildConfig.APPLICATION_ID;
     private static final String SYSTEMUI_PKG = "com.android.systemui";
     private static final byte[] STREAM_MAGIC = new byte[]{'G', 'M', 'O', 'X'};
 

@@ -327,6 +327,7 @@ data class ScenarioModeItem(
     val brightnessPercent: Int = -1,
     val enabled: Boolean = true,
     val targetPageId: String = "",
+    val targetPodComponentId: String = "",
     val triggerProtection: com.example.globalminusone.data.policy.ScenarioTriggerProtection =
         com.example.globalminusone.data.policy.ScenarioTriggerProtection.NORMAL
 )
@@ -550,7 +551,8 @@ enum class ComponentType(
     CALCULATOR_CARD(70, "计算器", ComponentCategory.NOTE, 32, 16),
     COUNTDOWN_CARD(71, "倒计时", ComponentCategory.NOTE, 32, 11),
     QR_CODE_CARD(72, "二维码", ComponentCategory.NOTE, 32, 16),
-    TRANSFER_STASH_CARD(73, "临时中转站", ComponentCategory.FILES, 32, 14);
+    TRANSFER_STASH_CARD(73, "临时中转站", ComponentCategory.FILES, 32, 14),
+    MEDIA_CONTROL_CARD(74, "媒体播控", ComponentCategory.SLIDER, 32, 12);
 
     companion object {
         fun fromCnum(cnum: Int): ComponentType? = values().firstOrNull { it.cnum == cnum }

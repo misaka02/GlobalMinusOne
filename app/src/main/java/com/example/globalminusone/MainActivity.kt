@@ -42,10 +42,6 @@ class MainActivity : ComponentActivity() {
     private val navigationRequestState = androidx.compose.runtime.mutableStateOf<com.example.globalminusone.ui.settings.SettingsNavigationRequest?>(null)
 
     private fun nextNavigationNonce(): Long = navigationNonceGenerator.incrementAndGet()
-    private val torchPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        Toast.makeText(this, if (granted) "已允许手电筒访问，请点按面板开关" else "相机权限未授予，手电筒未开启", Toast.LENGTH_SHORT).show()
-        if (!granted) showPermissionSettings(android.Manifest.permission.CAMERA) else finishPermissionRequest()
-    }
     private fun finishPermissionRequest() {
         if (Settings.canDrawOverlays(this) && repository.state.value.triggerConfig.serviceEnabled) {
             OverlayService.start(this, OverlayService.ACTION_OPEN_PANEL)
@@ -63,16 +59,12 @@ class MainActivity : ComponentActivity() {
         }
         else finishPermissionRequest()
     }
-    private fun requestTorchPermission() {
-        OverlayService.start(this, OverlayService.ACTION_CLOSE_PANEL)
-        requestRuntimePermission(Manifest.permission.CAMERA) { torchPermission.launch(Manifest.permission.CAMERA) }
-    }
     private fun requestRuntimePermission(permission: String, launch: () -> Unit) {
         if (androidx.core.content.ContextCompat.checkSelfPermission(this, permission) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
             finishPermissionRequest()
         } else if (shouldShowRequestPermissionRationale(permission)) {
             android.app.AlertDialog.Builder(this).setTitle("允许所需权限")
-                .setMessage(if (permission == Manifest.permission.CAMERA) "手电筒开关需要相机权限。" else "读取蓝牙状态需要附近设备权限；Android 13 及以上仍需在系统界面切换。")
+                .setMessage("读取蓝牙状态需要附近设备权限；Android 13 及以上仍需在系统界面切换。")
                 .setPositiveButton("继续") { _, _ -> launch() }
                 .setNegativeButton("取消") { _, _ -> finishPermissionRequest() }
                 .setOnCancelListener { finishPermissionRequest() }.show()
@@ -97,11 +89,9 @@ class MainActivity : ComponentActivity() {
         )?.let { request ->
             navigationRequestState.value = request
         }
-        if (intent.action == ACTION_REQUEST_TORCH_PERMISSION) requestTorchPermission()
         if (intent.action == ACTION_REQUEST_BLUETOOTH_PERMISSION) requestBluetoothPermission()
     }
     companion object {
-        const val ACTION_REQUEST_TORCH_PERMISSION = "com.example.globalminusone.action.REQUEST_TORCH_PERMISSION"
         const val ACTION_REQUEST_BLUETOOTH_PERMISSION = "com.example.globalminusone.action.REQUEST_BLUETOOTH_PERMISSION"
     }
 
@@ -109,9 +99,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         repository = MinusOneRepository.getInstance(this)
-        val permissionRequest = intent?.action == ACTION_REQUEST_TORCH_PERMISSION || intent?.action == ACTION_REQUEST_BLUETOOTH_PERMISSION
+        val permissionRequest = intent?.action == ACTION_REQUEST_BLUETOOTH_PERMISSION
         if (permissionRequest && savedInstanceState == null) {
-            if (intent?.action == ACTION_REQUEST_TORCH_PERMISSION) requestTorchPermission() else requestBluetoothPermission()
+            requestBluetoothPermission()
         }
 
         val requestedScreen = intent?.getStringExtra("open_screen")?.takeIf { it.isNotBlank() }

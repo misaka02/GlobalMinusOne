@@ -65,7 +65,7 @@ object DefaultPresets {
                             iconName = "globalminusone",
                             colorHex = "#2196F3",
                             intentUri = "action:com.example.globalminusone.MAIN",
-                            packageName = "com.example.globalminusone"
+                            packageName = com.example.globalminusone.BuildConfig.APPLICATION_ID
                         )
                     )
                 ),
