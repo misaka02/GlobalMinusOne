@@ -148,7 +148,8 @@ private suspend fun activateRootMode(context: android.content.Context, repositor
 internal fun WorkspaceExtendSection(
     repository: MinusOneRepository,
     initialGroup: String = "",
-    jumpNonce: Long = 0L
+    jumpNonce: Long = 0L,
+    autoLaunchCustomCardImportToken: Long = 0L
 ) {
     val adv by repository.collectStateSlice { it.advancedConfig }
     var showScenario by remember { mutableStateOf(false) }
@@ -157,9 +158,10 @@ internal fun WorkspaceExtendSection(
     val listState = rememberLazyListState()
     LaunchedEffect(initialGroup, jumpNonce) {
         val idx = when (initialGroup) {
-            "通知" -> 0
-            "其它" -> 1
-            "护眼与滤色" -> 2
+            "自定义卡片" -> 0
+            "通知" -> 1
+            "其它" -> 2
+            "护眼与滤色" -> 3
             else -> null
         }
         if (idx != null) listState.animateScrollToItem(idx)
@@ -170,6 +172,11 @@ internal fun WorkspaceExtendSection(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        item {
+            WorkspaceSectionCard(title = "自定义卡片（JSON / HTML·JS 扩展）") {
+                CustomCardSettingsEntry(autoLaunchImportToken = autoLaunchCustomCardImportToken)
+            }
+        }
         item { WorkspaceSectionCard(title = "通知提醒") { NotificationPreferences(repository) } }
         item {
             ExtendScenarioCard(

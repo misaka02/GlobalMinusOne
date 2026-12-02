@@ -55,7 +55,8 @@ internal fun resolveWorkspaceDestination(screen: String): MainWorkspaceDestinati
     "ADVANCE" -> MainWorkspaceDestination(MainWorkspaceTab.TRIGGER, triggerSegment = TriggerSegment.BEHAVIOR)
     "THEME" -> MainWorkspaceDestination(MainWorkspaceTab.APPEARANCE)
     "SCREEN_ASSISTANT" -> MainWorkspaceDestination(MainWorkspaceTab.TOOLS, toolsSegment = ToolsSegment.SCREEN)
-    "EXTEND" -> MainWorkspaceDestination(MainWorkspaceTab.TOOLS, toolsSegment = ToolsSegment.EXTEND)
+    "EXTEND", "CUSTOM_CARDS", "CUSTOM_CARDS_IMPORT" ->
+        MainWorkspaceDestination(MainWorkspaceTab.TOOLS, toolsSegment = ToolsSegment.EXTEND)
     "CONFIG", "CONFIG_IMPORT_PAGE" -> MainWorkspaceDestination(MainWorkspaceTab.TOOLS, toolsSegment = ToolsSegment.BACKUP)
     "ABOUT" -> MainWorkspaceDestination(MainWorkspaceTab.OVERVIEW, showAbout = true)
     "PERMISSIONS" -> MainWorkspaceDestination(MainWorkspaceTab.OVERVIEW, expandPermissions = true)

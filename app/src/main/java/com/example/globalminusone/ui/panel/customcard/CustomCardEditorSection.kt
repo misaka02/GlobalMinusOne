@@ -1,5 +1,6 @@
 package com.example.globalminusone.ui.panel.customcard
 
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -17,12 +18,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -40,8 +45,11 @@ import com.example.globalminusone.data.customcard.BuiltInCustomCardTemplates
 import com.example.globalminusone.data.customcard.CustomCardInstallRecord
 import com.example.globalminusone.data.customcard.CustomCardManifest
 import com.example.globalminusone.data.customcard.CustomCardPackageStore
+import com.example.globalminusone.data.customcard.CustomCardRuntime
 import com.example.globalminusone.data.customcard.CustomCardStoreRegistry
 import com.example.globalminusone.data.customcard.DeclarativeTemplateEvaluator
+import com.example.globalminusone.service.OverlayService
+import com.example.globalminusone.system.AppAndIntentLauncher
 import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.panel.editor.ComponentEditDraft
 
@@ -52,41 +60,107 @@ internal fun AddComponentCustomCardSubPage(
     secondaryText: Color,
     itemBg: Color,
     itemBorderColor: Color,
-    onAdd: (ComponentItem, String) -> Boolean
+    onAdd: (ComponentItem, String) -> Boolean,
+    onDismissModal: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val store = remember(context) { CustomCardPackageStore.forAppFilesDir(context.filesDir) }
     val storeRevision by CustomCardStoreRegistry.revision.collectAsState()
     val cards = remember(storeRevision) { store.listInstalled().filter { it.meta.enabled } }
+    var showGuide by remember { mutableStateOf(false) }
 
-    Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(
-            text = "更多 `.gmocard.json` / `.gmocard.zip` 卡片可在「主应用 → 设置 → 配置、备份与迁移 → 自定义卡片」导入与管理。",
-            color = secondaryText,
-            fontSize = 11.sp
-        )
-        if (cards.isEmpty()) {
-            CustomCardEmptyTemplatesBox(
-                primaryText = primaryText,
-                secondaryText = secondaryText,
-                itemBg = itemBg,
-                itemBorderColor = itemBorderColor,
-                onInstallSamples = { installBuiltInTemplates(store) }
+    fun installSamplesWithToast() {
+        val count = installBuiltInTemplates(store)
+        Toast.makeText(context, "已安装 $count 个官方示例卡片", Toast.LENGTH_SHORT).show()
+    }
+    fun jumpToSettings(screen: String) {
+        onDismissModal()
+        OverlayService.start(context, OverlayService.ACTION_CLOSE_PANEL)
+        AppAndIntentLauncher.launchMainSettings(context, screen)
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            CustomCardModalTopToolbar(
+                onImportClick = { jumpToSettings("CUSTOM_CARDS_IMPORT") },
+                onManageClick = { jumpToSettings("CUSTOM_CARDS") },
+                onGuideClick = { showGuide = true }
             )
-        } else {
-            LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(cards, key = { it.manifest.id }) { record ->
-                    InstalledCustomCardRow(
-                        record = record,
-                        accent = accent,
-                        primaryText = primaryText,
-                        secondaryText = secondaryText,
-                        itemBg = itemBg,
-                        itemBorderColor = itemBorderColor,
-                        onSelect = { addCustomCardComponent(record.manifest, onAdd) }
-                    )
+            if (cards.isEmpty()) {
+                CustomCardEmptyTemplatesBox(primaryText, secondaryText, itemBg, itemBorderColor, ::installSamplesWithToast)
+            } else {
+                CustomCardInstalledList(
+                    cards = cards,
+                    colors = CustomCardListColors(accent, primaryText, secondaryText, itemBg, itemBorderColor),
+                    onAdd = onAdd,
+                    onInstallSamples = ::installSamplesWithToast,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+        if (showGuide) {
+            CustomCardPanelGuideDialog(onInstallSamples = ::installSamplesWithToast, onDismiss = { showGuide = false })
+        }
+    }
+}
+
+private data class CustomCardListColors(
+    val accent: Color,
+    val primaryText: Color,
+    val secondaryText: Color,
+    val itemBg: Color,
+    val itemBorderColor: Color
+)
+
+@Composable
+private fun CustomCardInstalledList(
+    cards: List<CustomCardInstallRecord>,
+    colors: CustomCardListColors,
+    onAdd: (ComponentItem, String) -> Boolean,
+    onInstallSamples: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val missingSamples = remember(cards) {
+        val ids = cards.map { it.manifest.id }.toSet()
+        BuiltInCustomCardTemplates.all.any { it.id !in ids }
+    }
+    LazyColumn(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(cards, key = { it.manifest.id }) { record ->
+            InstalledCustomCardRow(
+                record = record,
+                accent = colors.accent,
+                primaryText = colors.primaryText,
+                secondaryText = colors.secondaryText,
+                itemBg = colors.itemBg,
+                itemBorderColor = colors.itemBorderColor,
+                onSelect = { addCustomCardComponent(record.manifest, onAdd) }
+            )
+        }
+        if (missingSamples) {
+            item {
+                TextButton(onClick = onInstallSamples) {
+                    Text("补全官方示例（含 HTML/JS 示例）", color = colors.accent, fontSize = 12.sp)
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun CustomCardModalTopToolbar(
+    onImportClick: () -> Unit,
+    onManageClick: () -> Unit,
+    onGuideClick: () -> Unit
+) {
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilledTonalButton(onClick = onImportClick, modifier = Modifier.weight(1f)) {
+            Text("导入卡片", fontSize = 12.sp, maxLines = 1)
+        }
+        OutlinedButton(onClick = onManageClick, modifier = Modifier.weight(1f)) {
+            Text("管理/粘贴", fontSize = 12.sp, maxLines = 1)
+        }
+        OutlinedButton(onClick = onGuideClick, modifier = Modifier.weight(1f)) {
+            Text("开发指南", fontSize = 12.sp, maxLines = 1)
         }
     }
 }
@@ -108,12 +182,12 @@ private fun CustomCardEmptyTemplatesBox(
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("尚未安装自定义卡片", color = primaryText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             Text(
-                "可先一键安装 3 个官方示例模板（设备状态速览 / 轻量打卡计数 / GitHub 仓库探针）体验或按文档改写。",
+                "可点击上方「导入卡片」导入 `.gmocard.json` / `.html` / `.gmocard.zip`，或一键安装 5 个官方示例体验。",
                 color = secondaryText,
                 fontSize = 11.sp
             )
             FilledTonalButton(onClick = onInstallSamples) {
-                Text("安装 3 个官方示例卡片")
+                Text("安装 5 个官方示例卡片")
             }
         }
     }
@@ -129,6 +203,7 @@ private fun InstalledCustomCardRow(
     itemBorderColor: Color,
     onSelect: () -> Unit
 ) {
+    val runtimeTag = if (record.manifest.runtime == CustomCardRuntime.WEBVIEW) "HTML/JS" else "JSON"
     Surface(
         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(onClick = onSelect),
         color = itemBg,
@@ -143,7 +218,7 @@ private fun InstalledCustomCardRow(
             Icon(Icons.Rounded.Code, contentDescription = null, tint = accent, modifier = Modifier.size(20.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "${record.manifest.name} · v${record.manifest.version}",
+                    text = "${record.manifest.name} · v${record.manifest.version} [$runtimeTag]",
                     color = primaryText,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -284,7 +359,7 @@ private fun addCustomCardComponent(m: CustomCardManifest, onAdd: (ComponentItem,
 internal fun installBuiltInTemplates(store: CustomCardPackageStore): Int {
     var count = 0
     for (tpl in BuiltInCustomCardTemplates.all) {
-        val staged = store.inspectPackage(tpl.jsonBundle.toByteArray(Charsets.UTF_8), tpl.fileName).getOrNull() ?: continue
+        val staged = store.inspectPackage(tpl.rawContent.toByteArray(Charsets.UTF_8), tpl.fileName).getOrNull() ?: continue
         if (store.commitImport(staged).isSuccess) count++
     }
     return count

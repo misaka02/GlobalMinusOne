@@ -10,6 +10,15 @@ internal val extendedSettingsSearchEntries: List<SettingsSearchEntry> = listOf(
         keywords = listOf("webdav", "同步", "云备份", "坚果云", "nas", "端到端加密")
     ),
     SettingsSearchEntry(
+        id = "extend_custom_cards",
+        title = "自定义卡片导入、管理与开发指南",
+        subtitle = "导入 .gmocard.json / .html / .gmocard.zip 卡片或粘贴代码，查看 API 与 AI 提示词",
+        category = "扩展设置",
+        targetScreen = "CUSTOM_CARDS",
+        targetGroup = "自定义卡片",
+        keywords = listOf("自定义卡片", "导入卡片", "卡片插件", "html", "json", "gmocard", "开发指南", "ai写卡", "custom card")
+    ),
+    SettingsSearchEntry(
         id = "extend_spotlight_prefix",
         title = "Spotlight 快搜自定义指令前缀与本地动作",
         subtitle = "管理如 b / gh / /shot / /ocr / /lock 等检索前缀与直达指令",

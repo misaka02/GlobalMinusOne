@@ -8,7 +8,7 @@ internal const val CUSTOM_CARD_SCHEMA_VERSION = 1
 @Serializable
 enum class CustomCardRuntime(val label: String) {
     DECLARATIVE("声明式 JSON"),
-    WEBVIEW("HTML/JS 网页（V2 预留）")
+    WEBVIEW("HTML/JS 网页")
 }
 
 @Serializable
@@ -133,8 +133,11 @@ internal object CustomCardManifestValidator {
         if (manifest.schemaVersion != CUSTOM_CARD_SCHEMA_VERSION) {
             errors += "不支持的 schemaVersion=${manifest.schemaVersion}，当前仅支持 $CUSTOM_CARD_SCHEMA_VERSION"
         }
-        if (!ID_REGEX.matches(manifest.id)) {
-            errors += "卡片 id 必须匹配 ^[a-z0-9][a-z0-9._-]{1,63}$"
+        if (!ID_REGEX.matches(manifest.id) ||
+            manifest.id.contains(".staging-") ||
+            manifest.id.contains(".backup-")
+        ) {
+            errors += "卡片 id 必须匹配 ^[a-z0-9][a-z0-9._-]{1,63}$ 且不得包含 .staging- / .backup-"
         }
         val cleanName = manifest.name.trim()
         if (cleanName.isEmpty() || cleanName.length > 48) {
@@ -155,6 +158,11 @@ internal object CustomCardManifestValidator {
             lower.endsWith(".tmp")
         if (badEntry) {
             errors += "入口文件名不合法或与保留文件名冲突：${manifest.entry}"
+        } else if (manifest.runtime == CustomCardRuntime.WEBVIEW &&
+            !lower.endsWith(".html") &&
+            !lower.endsWith(".htm")
+        ) {
+            errors += "WEBVIEW 运行时入口文件必须为 .html / .htm：${manifest.entry}"
         }
         if (manifest.defaultW !in 4..32 || manifest.defaultH !in 4..48) {
             errors += "默认宽高必须在 defaultW=4..32, defaultH=4..48 范围内"

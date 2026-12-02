@@ -7,7 +7,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -27,11 +30,15 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,9 +51,10 @@ import com.example.globalminusone.data.customcard.CustomCardInstallRecord
 import com.example.globalminusone.data.customcard.CustomCardManifest
 import com.example.globalminusone.data.customcard.CustomCardPackageStore
 import com.example.globalminusone.data.customcard.CustomCardPermission
+import com.example.globalminusone.data.customcard.CustomCardRuntime
 import com.example.globalminusone.data.customcard.CustomCardStoreRegistry
 import com.example.globalminusone.data.customcard.StagedCustomCardPackage
-import com.example.globalminusone.system.copyTextWithToast
+import com.example.globalminusone.ui.panel.customcard.CustomCardSettingsGuideDialog
 import com.example.globalminusone.ui.panel.customcard.installBuiltInTemplates
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -54,79 +62,92 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+@Stable
+private class CustomCardManagerUiState {
+    var busy by mutableStateOf(false)
+    var statusMessage by mutableStateOf<String?>(null)
+    var pendingStage by mutableStateOf<StagedCustomCardPackage?>(null)
+    var showManagerDialog by mutableStateOf(false)
+    var showPasteDialog by mutableStateOf(false)
+    var showGuideDialog by mutableStateOf(false)
+    var pendingDeleteId by mutableStateOf<String?>(null)
+}
+
 @Composable
-internal fun CustomCardSettingsEntry() {
+internal fun CustomCardSettingsEntry(
+    modifier: Modifier = Modifier,
+    autoLaunchImportToken: Long = 0L
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val store = remember(context) { CustomCardPackageStore.forAppFilesDir(context.filesDir) }
     val revision by CustomCardStoreRegistry.revision.collectAsState()
     val cards = remember(revision) { store.listInstalled() }
-    var busy by remember { mutableStateOf(false) }
-    var statusMessage by remember { mutableStateOf<String?>(null) }
-    var pendingStage by remember { mutableStateOf<StagedCustomCardPackage?>(null) }
-    var showManagerDialog by remember { mutableStateOf(false) }
-    var pendingDeleteId by remember { mutableStateOf<String?>(null) }
+    val uiState = remember { CustomCardManagerUiState() }
+    var lastConsumedImportToken by rememberSaveable { mutableLongStateOf(0L) }
 
     val openPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null || busy) return@rememberLauncherForActivityResult
-        busy = true
+        if (uri == null || uiState.busy) return@rememberLauncherForActivityResult
+        uiState.busy = true
         scope.launch {
             inspectSelectedCardUri(context, uri, store)
-                .onSuccess { pendingStage = it; statusMessage = null }
-                .onFailure { statusMessage = "导入检查失败：${it.message ?: "未知格式错误"}" }
-            busy = false
+                .onSuccess { uiState.pendingStage = it; uiState.statusMessage = null }
+                .onFailure { uiState.statusMessage = "导入检查失败：${it.message ?: "未知格式错误"}" }
+            uiState.busy = false
         }
     }
 
-    Column(
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)
-    ) {
-        Text("自定义卡片（扩展接口）", style = MaterialTheme.typography.titleMedium)
-        Text(
-            "已安装 ${cards.size} 张（启用 ${cards.count { it.meta.enabled }} 张），支持导入 `.gmocard.json` / `.gmocard.zip`，权限与数据与主配置隔离。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        CustomCardEntryButtons(
-            busy = busy, cardCount = cards.size,
-            onImportClick = { openPicker.launch(arrayOf("*/*")) },
-            onManageClick = { showManagerDialog = true },
-            onCopyPromptClick = { copyTextWithToast(context, "custom_card_sdk_prompt", AI_CARD_AUTHORING_PROMPT, "已复制 AI 写卡规范提示词") }
-        )
-        statusMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
+    LaunchedEffect(autoLaunchImportToken) {
+        if (autoLaunchImportToken > lastConsumedImportToken) {
+            lastConsumedImportToken = autoLaunchImportToken
+            openPicker.launch(arrayOf("*/*"))
+        }
     }
 
-    CustomCardEntryDialogs(
-        store, cards, pendingStage, showManagerDialog, pendingDeleteId, busy,
-        { pendingStage = null }, { showManagerDialog = false }, { pendingDeleteId = it }, { pendingDeleteId = null },
-        { msg -> statusMessage = msg },
-        onConfirmInstall = { staged ->
-            if (busy) return@CustomCardEntryDialogs
-            busy = true
-            pendingStage = null
-            scope.launch {
-                val res = withContext(Dispatchers.IO) { store.commitImport(staged) }
-                res.onSuccess { rec -> statusMessage = "已安装「${rec.manifest.name}」(${rec.manifest.id})" }
-                    .onFailure { err -> statusMessage = "安装失败：${err.message}" }
-                busy = false
+    Box(modifier = modifier.fillMaxWidth()) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+        ) {
+            Text(
+                "已安装 ${cards.size} 张（启用 ${cards.count { it.meta.enabled }} 张），支持导入 `.gmocard.json` / `.html` / `.gmocard.zip` 或直接粘贴代码。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            CustomCardEntryButtons(
+                busy = uiState.busy,
+                cardCount = cards.size,
+                onImportFileClick = { openPicker.launch(arrayOf("*/*")) },
+                onPasteCodeClick = { uiState.showPasteDialog = true },
+                onManageClick = { uiState.showManagerDialog = true },
+                onGuideClick = { uiState.showGuideDialog = true }
+            )
+            uiState.statusMessage?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
             }
         }
-    )
+        CustomCardEntryDialogs(store = store, cards = cards, uiState = uiState)
+    }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CustomCardEntryButtons(
     busy: Boolean,
     cardCount: Int,
-    onImportClick: () -> Unit,
+    onImportFileClick: () -> Unit,
+    onPasteCodeClick: () -> Unit,
     onManageClick: () -> Unit,
-    onCopyPromptClick: () -> Unit
+    onGuideClick: () -> Unit
 ) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilledTonalButton(enabled = !busy, onClick = onImportClick) { Text("导入卡片") }
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        FilledTonalButton(enabled = !busy, onClick = onImportFileClick) { Text("导入文件") }
+        OutlinedButton(enabled = !busy, onClick = onPasteCodeClick) { Text("粘贴代码") }
         OutlinedButton(onClick = onManageClick) { Text("管理 ($cardCount)") }
-        OutlinedButton(onClick = onCopyPromptClick) { Text("AI 规范") }
+        OutlinedButton(onClick = onGuideClick) { Text("开发指南") }
     }
 }
 
@@ -134,49 +155,82 @@ private fun CustomCardEntryButtons(
 private fun CustomCardEntryDialogs(
     store: CustomCardPackageStore,
     cards: List<CustomCardInstallRecord>,
-    pendingStage: StagedCustomCardPackage?,
-    showManagerDialog: Boolean,
-    pendingDeleteId: String?,
-    busy: Boolean,
-    onClearPendingStage: () -> Unit,
-    onCloseManager: () -> Unit,
-    onRequestDelete: (String) -> Unit,
-    onClearDelete: () -> Unit,
-    onStatus: (String) -> Unit,
-    onConfirmInstall: (StagedCustomCardPackage) -> Unit
+    uiState: CustomCardManagerUiState
 ) {
-    pendingStage?.let { staged ->
+    val scope = rememberCoroutineScope()
+    uiState.pendingStage?.let { staged ->
         CustomCardImportReviewDialog(
             staged = staged,
-            confirmEnabled = !busy,
-            onConfirm = { onConfirmInstall(staged) },
-            onDismiss = onClearPendingStage
+            confirmEnabled = !uiState.busy,
+            onConfirm = {
+                if (uiState.busy) return@CustomCardImportReviewDialog
+                uiState.busy = true
+                uiState.pendingStage = null
+                scope.launch {
+                    withContext(Dispatchers.IO) { store.commitImport(staged) }
+                        .onSuccess { rec -> uiState.statusMessage = "已安装「${rec.manifest.name}」(${rec.manifest.id})" }
+                        .onFailure { err -> uiState.statusMessage = "安装失败：${err.message}" }
+                    uiState.busy = false
+                }
+            },
+            onDismiss = { uiState.pendingStage = null }
         )
     }
+    CustomCardSecondaryDialogs(store = store, cards = cards, uiState = uiState)
+}
 
-    if (showManagerDialog) {
+@Composable
+private fun CustomCardSecondaryDialogs(
+    store: CustomCardPackageStore,
+    cards: List<CustomCardInstallRecord>,
+    uiState: CustomCardManagerUiState
+) {
+    val scope = rememberCoroutineScope()
+    if (uiState.showPasteDialog) {
+        CustomCardPasteImportDialog(
+            busy = uiState.busy,
+            onInspectCode = { rawText, hint ->
+                if (uiState.busy) return@CustomCardPasteImportDialog
+                uiState.busy = true
+                uiState.showPasteDialog = false
+                scope.launch {
+                    withContext(Dispatchers.IO) { store.inspectPackage(rawText.toByteArray(Charsets.UTF_8), hint) }
+                        .onSuccess { uiState.pendingStage = it; uiState.statusMessage = null }
+                        .onFailure { uiState.statusMessage = "代码检查失败：${it.message ?: "格式有误"}" }
+                    uiState.busy = false
+                }
+            },
+            onDismiss = { uiState.showPasteDialog = false }
+        )
+    }
+    if (uiState.showGuideDialog) {
+        CustomCardSettingsGuideDialog(
+            onInstallSamples = { uiState.statusMessage = "已安装 ${installBuiltInTemplates(store)} 个官方示例卡片" },
+            onDismiss = { uiState.showGuideDialog = false }
+        )
+    }
+    if (uiState.showManagerDialog) {
         CustomCardManagerDialog(
             cards = cards,
             onToggle = { id, enabled -> store.setEnabled(id, enabled) },
-            onRequestDelete = onRequestDelete,
-            onInstallSamples = { onStatus("已安装 ${installBuiltInTemplates(store)} 个官方示例卡片") },
-            onDismiss = onCloseManager
+            onRequestDelete = { uiState.pendingDeleteId = it },
+            onInstallSamples = { uiState.statusMessage = "已安装 ${installBuiltInTemplates(store)} 个官方示例卡片" },
+            onDismiss = { uiState.showManagerDialog = false }
         )
     }
-
-    pendingDeleteId?.let { cardId ->
+    uiState.pendingDeleteId?.let { cardId ->
         AlertDialog(
-            onDismissRequest = onClearDelete,
+            onDismissRequest = { uiState.pendingDeleteId = null },
             title = { Text("删除自定义卡片") },
             text = { Text("确认卸载卡片 `$cardId` 及其私有存储数据？面板中引用它的组件将显示占位提示。") },
             confirmButton = {
                 Button(onClick = {
                     store.deleteCard(cardId)
-                    onClearDelete()
-                    onStatus("已删除卡片 $cardId")
+                    uiState.pendingDeleteId = null
+                    uiState.statusMessage = "已删除卡片 $cardId"
                 }) { Text("删除") }
             },
-            dismissButton = { TextButton(onClick = onClearDelete) { Text("取消") } }
+            dismissButton = { TextButton(onClick = { uiState.pendingDeleteId = null }) { Text("取消") } }
         )
     }
 }
@@ -285,6 +339,7 @@ private fun InstalledCardManageRow(
     onToggle: (String, Boolean) -> Unit,
     onRequestDelete: (String) -> Unit
 ) {
+    val tag = if (rec.manifest.runtime == CustomCardRuntime.WEBVIEW) "HTML/JS" else "JSON"
     Surface(
         shape = RoundedCornerShape(12.dp),
         border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -293,7 +348,12 @@ private fun InstalledCardManageRow(
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(rec.manifest.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        "${rec.manifest.name} [$tag]",
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                     Text(
                         "${rec.manifest.id} · v${rec.manifest.version}",
                         style = MaterialTheme.typography.bodySmall,
@@ -357,12 +417,3 @@ private fun readBoundedPackageBytes(context: Context, uri: Uri): Result<ByteArra
     }
     out.toByteArray()
 }
-
-private val AI_CARD_AUTHORING_PROMPT = """
-请帮我编写一个可导入 GlobalMinusOne（全局负一屏）的自定义卡片 `.gmocard.json`，严格遵守 schemaVersion = 1：
-1. 顶层结构：{"manifest": {...}, "spec": {...}}
-2. manifest 必填：id（仅小写字母/数字/._-，2..64位）、name、version、runtime="DECLARATIVE"、entry="card.json"、defaultW(4..32)、defaultH(4..48)、minRefreshSec、permissions（仅可从 system.metrics, clipboard.read, clipboard.write, stash.write, open.uri, network, storage 中选）、allowedDomains（若用 network 则必须填精确 HTTPS 域名数组，禁止 * 或 IP）、propsSchema。
-3. spec 字段：refreshSec、可选 dataSource({"url":"https://...","method":"GET","headers":{},"timeoutSec":8})、body（组件节点数组）、可选 expandedBody（弹出大窗扩展节点）。
-4. 支持节点 type：column / row / text / metric / progress / badge / button / divider / list；占位符 {{props.*}} / {{storage.*}} / {{host.*}} / {{data.*}} / {{item.*}}；button.action 支持 refresh / expand_pod / toast / copy / stash / open_uri / storage_set / storage_inc / clipboard_to_storage。
-只输出纯 JSON，不要多余解释。
-""".trimIndent()

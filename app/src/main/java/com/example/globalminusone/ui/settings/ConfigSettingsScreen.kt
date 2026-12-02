@@ -165,8 +165,6 @@ internal fun ConfigSettingsScreen(
             WebDavSyncEntry(repository)
             HorizontalDivider(Modifier.padding(horizontal = 20.dp))
             PanelsImportEntry(repository)
-            HorizontalDivider(Modifier.padding(horizontal = 20.dp))
-            CustomCardSettingsEntry()
         }
 
         // 底部两个大圆角药丸按钮：导入 与 新建

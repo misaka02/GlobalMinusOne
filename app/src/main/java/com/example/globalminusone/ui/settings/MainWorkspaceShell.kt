@@ -59,6 +59,7 @@ private class WorkspaceRouteController(initialDest: MainWorkspaceDestination, in
     var lastNonce by mutableLongStateOf(0L)
     var forceExpandOcrToken by mutableLongStateOf(if (initialDest.toolsSegment == ToolsSegment.SCREEN) 1L else 0L)
     var autoLaunchImportToken by mutableLongStateOf(if (initialRaw == "CONFIG_IMPORT_PAGE") 1L else 0L)
+    var autoLaunchCustomCardImportToken by mutableLongStateOf(if (initialRaw == "CUSTOM_CARDS_IMPORT") 1L else 0L)
     var pendingGroup by mutableStateOf("")
     var pendingJumpNonce by mutableLongStateOf(0L)
 
@@ -70,10 +71,16 @@ private class WorkspaceRouteController(initialDest: MainWorkspaceDestination, in
         showAbout = dest.showAbout
         if (dest.expandPermissions) permissionsExpanded = true
         if (dest.showTutorial) showTutorial = true
-        pendingGroup = if (group.isNotEmpty()) group else if (screen == "SCREEN_ASSISTANT") "OCR" else ""
+        pendingGroup = when {
+            group.isNotEmpty() -> group
+            screen == "SCREEN_ASSISTANT" -> "OCR"
+            screen == "CUSTOM_CARDS" || screen == "CUSTOM_CARDS_IMPORT" -> "自定义卡片"
+            else -> ""
+        }
         pendingJumpNonce += 1L
         if (expandOcr || screen == "SCREEN_ASSISTANT") forceExpandOcrToken += 1L
         if (screen == "CONFIG_IMPORT_PAGE") autoLaunchImportToken += 1L
+        if (screen == "CUSTOM_CARDS_IMPORT") autoLaunchCustomCardImportToken += 1L
     }
 
     companion object {
@@ -83,7 +90,7 @@ private class WorkspaceRouteController(initialDest: MainWorkspaceDestination, in
                     c.activeTab.name, c.triggerSegment.name, c.toolsSegment.name,
                     c.showAbout, c.searchOpen, c.searchQuery, c.permissionsExpanded,
                     c.showTutorial, c.lastNonce, c.forceExpandOcrToken, c.autoLaunchImportToken,
-                    c.pendingGroup, c.pendingJumpNonce
+                    c.pendingGroup, c.pendingJumpNonce, c.autoLaunchCustomCardImportToken
                 )
             },
             restore = { saved ->
@@ -101,6 +108,7 @@ private class WorkspaceRouteController(initialDest: MainWorkspaceDestination, in
                 ctrl.autoLaunchImportToken = saved[10] as Long
                 ctrl.pendingGroup = saved[11] as String
                 ctrl.pendingJumpNonce = saved[12] as Long
+                ctrl.autoLaunchCustomCardImportToken = saved.getOrNull(13) as? Long ?: 0L
                 ctrl
             }
         )
@@ -290,6 +298,7 @@ private fun WorkspaceActiveTabBody(
             pendingJumpNonce = controller.pendingJumpNonce,
             forceExpandOcrToken = controller.forceExpandOcrToken,
             autoLaunchImportToken = controller.autoLaunchImportToken,
+            autoLaunchCustomCardImportToken = controller.autoLaunchCustomCardImportToken,
             onBackRoot = { controller.activeTab = MainWorkspaceTab.OVERVIEW }
         )
     }
@@ -342,6 +351,7 @@ private fun WorkspaceToolsTab(
     pendingJumpNonce: Long,
     forceExpandOcrToken: Long,
     autoLaunchImportToken: Long,
+    autoLaunchCustomCardImportToken: Long,
     onBackRoot: () -> Unit
 ) {
     Column(Modifier.fillMaxSize()) {
@@ -359,7 +369,8 @@ private fun WorkspaceToolsTab(
                     ToolsSegment.EXTEND -> WorkspaceExtendSection(
                         repository = repository,
                         initialGroup = pendingGroup,
-                        jumpNonce = pendingJumpNonce
+                        jumpNonce = pendingJumpNonce,
+                        autoLaunchCustomCardImportToken = autoLaunchCustomCardImportToken
                     )
                     ToolsSegment.BACKUP -> ConfigSettingsScreen(
                         repository = repository,

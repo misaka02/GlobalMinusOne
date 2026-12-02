@@ -4,7 +4,9 @@ import com.example.globalminusone.data.customcard.CustomCardManifest
 import com.example.globalminusone.data.customcard.CustomCardPermission
 import com.example.globalminusone.data.customcard.DeclarativeHttpSource
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.io.InputStream
+import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.URI
@@ -43,19 +45,42 @@ internal object CustomCardNetworkSecurity {
         val uri = URI(url.trim())
         require(uri.scheme.equals("https", ignoreCase = true)) { "仅允许使用 https:// 地址" }
         require(uri.rawUserInfo.isNullOrBlank()) { "禁止在 URL 中携带凭据信息" }
-        val host = uri.host?.lowercase()?.trimEnd('.')
+        val host = uri.host?.lowercase(Locale.ROOT)?.trimEnd('.')
         require(!host.isNullOrBlank()) { "请求地址缺少有效域名" }
         require(host in manifest.normalizedDomains()) { "域名 $host 不在卡片白名单内" }
         uri.toURL()
     }
 
-    fun verifyAndPickPublicAddress(host: String): InetAddress {
-        val addresses = InetAddress.getAllByName(host)
-        require(addresses.isNotEmpty()) { "无法解析域名：$host" }
+    fun verifyAndListPublicAddresses(host: String): List<InetAddress> =
+        filterAndOrderPublicAddresses(InetAddress.getAllByName(host))
+
+    fun filterAndOrderPublicAddresses(addresses: Array<InetAddress>): List<InetAddress> {
+        require(addresses.isNotEmpty()) { "无法解析域名" }
         for (addr in addresses) {
             require(!isDisallowedAddress(addr)) { "已拦截内网或保留地址访问：${addr.hostAddress}" }
         }
-        return addresses.first()
+        val ipv4 = addresses.filterIsInstance<Inet4Address>()
+        val others = addresses.filterNot { it is Inet4Address }
+        return ipv4 + others
+    }
+
+    fun openPinnedGetWithFallback(
+        originalUrl: URL,
+        addresses: List<InetAddress>,
+        source: DeclarativeHttpSource
+    ): HttpsURLConnection {
+        var lastError: IOException? = null
+        for (addr in addresses) {
+            val conn = openPinnedConnection(originalUrl, addr, source)
+            try {
+                conn.connect()
+                return conn
+            } catch (ex: IOException) {
+                conn.disconnect()
+                lastError = ex
+            }
+        }
+        throw (lastError ?: IOException("无法连接目标服务器"))
     }
 
     fun buildPinnedIpUrl(originalUrl: URL, pinned: InetAddress): URL {

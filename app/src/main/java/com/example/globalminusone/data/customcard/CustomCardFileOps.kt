@@ -104,6 +104,55 @@ internal object CustomCardFileOps {
         error("无法安装到目标卡片目录")
     }
 
+    fun writeStagingContents(stagingDir: File, files: Map<String, ByteArray>, previousStorage: ByteArray?) {
+        val stagingCanonical = stagingDir.canonicalPath
+        for ((relPath, bytes) in files) {
+            val target = resolveContainedFile(stagingDir, relPath) ?: error("路径越界：$relPath")
+            check(target.canonicalPath.startsWith(stagingCanonical + File.separator)) { "路径越界：$relPath" }
+            target.parentFile?.mkdirs()
+            atomicWriteBytes(target, bytes)
+        }
+        if (previousStorage != null) {
+            atomicWriteBytes(File(stagingDir, CustomCardPackageStore.FILE_STORAGE), previousStorage)
+        }
+    }
+
+    private val STAGING_DIR_REGEX = Regex(
+        """^(.+)\.staging-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"""
+    )
+    private val BACKUP_DIR_REGEX = Regex(
+        """^(.+)\.backup-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"""
+    )
+
+    fun recoverOrphanedCardDirs(rootDir: File) {
+        if (!rootDir.isDirectory) return
+        val entries = rootDir.listFiles().orEmpty().filter { it.isDirectory }
+        entries.filter { STAGING_DIR_REGEX.matches(it.name) }.forEach { it.deleteRecursively() }
+        val backupsById = entries
+            .mapNotNull { dir -> BACKUP_DIR_REGEX.matchEntire(dir.name)?.let { it.groupValues[1] to dir } }
+            .groupBy({ it.first }, { it.second })
+        backupsById.forEach { (cardId, dirs) -> restoreOrCleanBackupGroup(rootDir, cardId, dirs) }
+    }
+
+    private fun restoreOrCleanBackupGroup(rootDir: File, cardId: String, dirs: List<File>) {
+        if (!CustomCardManifestValidator.ID_REGEX.matches(cardId)) {
+            dirs.forEach { it.deleteRecursively() }
+            return
+        }
+        val targetDir = File(rootDir, cardId)
+        val sorted = dirs.sortedByDescending { it.lastModified() }
+        if (!targetDir.isDirectory) {
+            val newest = sorted.firstOrNull() ?: return
+            if (moveOrCopyDir(newest, targetDir)) {
+                sorted.drop(1).forEach { if (it.exists()) it.deleteRecursively() }
+            } else {
+                targetDir.deleteRecursively()
+            }
+            return
+        }
+        sorted.forEach { if (it.exists()) it.deleteRecursively() }
+    }
+
     private fun moveOrCopyDir(source: File, dest: File): Boolean {
         if (source.renameTo(dest)) return true
         val copied = source.copyRecursively(dest, overwrite = true)

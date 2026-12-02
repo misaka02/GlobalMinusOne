@@ -1,0 +1,248 @@
+package com.example.globalminusone.ui.panel.customcard
+
+import android.view.ViewGroup
+import android.webkit.WebView
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import com.example.globalminusone.browser.NightModeWebViewContext
+import com.example.globalminusone.data.ComponentItem
+import com.example.globalminusone.data.MinusOneRepository
+import com.example.globalminusone.data.customcard.CustomCardPackageStore
+import com.example.globalminusone.data.customcard.DeclarativeTemplateEvaluator
+import com.example.globalminusone.data.customcard.LoadedCustomCard
+import com.example.globalminusone.system.customcard.CustomCardWebSecurity
+import com.example.globalminusone.ui.panel.LocalPanelPalette
+import com.example.globalminusone.ui.panel.cards.LocalCardColors
+import java.io.File
+
+@Stable
+private class WebCardViewHolder {
+    var webView: WebView? = null
+    var nightContext: NightModeWebViewContext? = null
+    var bridge: WebCardRuntimeBridge? = null
+}
+
+@Composable
+internal fun WebCustomCardSurface(
+    item: ComponentItem,
+    loaded: LoadedCustomCard,
+    slotMounted: Boolean,
+    webActive: Boolean,
+    store: CustomCardPackageStore,
+    repository: MinusOneRepository,
+    isEditMode: Boolean = false,
+    isPodView: Boolean = false,
+    reloadTrigger: Int = 0,
+    onExpandPod: () -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    val slotKey = "${item.id}:inline"
+    val activeSlots by WebCustomCardSlotRegistry.activeSlots.collectAsState()
+    if (!isPodView) {
+        DisposableEffect(slotKey, slotMounted, isEditMode) {
+            if (slotMounted && !isEditMode) WebCustomCardSlotRegistry.tryAcquire(slotKey)
+            else WebCustomCardSlotRegistry.release(slotKey)
+            onDispose { WebCustomCardSlotRegistry.release(slotKey) }
+        }
+    }
+
+    val cardDir = loaded.cardDir
+    val manifest = loaded.record.manifest
+    var crashCounter by remember(item.id, manifest.id) { mutableIntStateOf(0) }
+    var renderCrashed by remember(item.id, manifest.id, reloadTrigger) { mutableStateOf(false) }
+
+    Box(modifier = modifier.fillMaxSize()) {
+        when {
+            isEditMode -> WebCardPlaceholderBox(manifest.name, "HTML/JS 卡片 · 编辑模式中已暂停交互（退出编辑后可用）")
+            cardDir == null -> WebCardPlaceholderBox(manifest.name, "网页卡片安装目录不可用")
+            renderCrashed -> WebCardCrashFallbackBox(manifest.name) { renderCrashed = false; crashCounter++ }
+            !isPodView && !slotMounted -> WebCardPlaceholderBox(manifest.name, "HTML/JS 卡片 · 切至当前页后加载")
+            !isPodView && slotKey !in activeSlots -> WebCardStandbyCover(
+                title = manifest.name,
+                description = manifest.description.ifBlank { "同屏活跃 Web 卡片已达上限，点击立即唤醒" },
+                onWake = { WebCustomCardSlotRegistry.promote(slotKey) }
+            )
+            else -> {
+                val props = remember(manifest, item.customCardPropsJson) {
+                    DeclarativeTemplateEvaluator.mergeProps(manifest, item.customCardPropsJson)
+                }
+                key(item.id, manifest.id, loaded.record.meta.installedAtMs, reloadTrigger, crashCounter, isPodView) {
+                    SandboxedWebViewHost(
+                        cardDir = cardDir, loaded = loaded, props = props, active = webActive,
+                        isPodView = isPodView, store = store, repository = repository,
+                        onExpandPod = onExpandPod, onCrash = { renderCrashed = true }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SandboxedWebViewHost(
+    cardDir: File,
+    loaded: LoadedCustomCard,
+    props: Map<String, String>,
+    active: Boolean,
+    isPodView: Boolean,
+    store: CustomCardPackageStore,
+    repository: MinusOneRepository,
+    onExpandPod: () -> Unit,
+    onCrash: () -> Unit
+) {
+    val context = LocalContext.current
+    val panelPalette = LocalPanelPalette.current
+    val cardColors = LocalCardColors.current
+    val scope = rememberCoroutineScope()
+    val themeTokens = WebCustomCardViewFactory.buildWebCardTokens(
+        panelPalette, cardColors, panelPalette.themeConfig.cardCornerRadiusDp
+    )
+    val latestTheme by rememberUpdatedState(themeTokens)
+    val latestExpand by rememberUpdatedState(onExpandPod)
+    val latestCrash by rememberUpdatedState(onCrash)
+    val holder = remember { WebCardViewHolder() }
+    val manifest = loaded.record.manifest
+
+    BindWebCardEffects(active = active, themeTokens = themeTokens, holder = holder)
+
+    AndroidView(
+        modifier = Modifier.fillMaxSize(),
+        factory = { viewCtx ->
+            val mountConfig = WebCardMountConfig(
+                cardId = manifest.id, entry = manifest.entry, cardDir = cardDir,
+                manifest = manifest, props = props, store = store, repository = repository,
+                isPodView = isPodView, scope = scope, themeProvider = { latestTheme },
+                onExpandPod = { latestExpand() }, onRenderCrashed = { latestCrash() }
+            )
+            mountWebCardIntoHolder(viewCtx, context.applicationContext, mountConfig, holder, active)
+        }
+    )
+}
+
+@Composable
+private fun BindWebCardEffects(
+    active: Boolean,
+    themeTokens: com.example.globalminusone.system.customcard.WebCardThemeTokens,
+    holder: WebCardViewHolder
+) {
+    LaunchedEffect(active) {
+        val wv = holder.webView ?: return@LaunchedEffect
+        if (active) wv.onResume() else wv.onPause()
+        wv.evaluateJavascript(
+            "window.dispatchEvent(new CustomEvent('gmo:visibilitychange',{detail:{visible:$active}}));",
+            null
+        )
+    }
+    LaunchedEffect(themeTokens) {
+        holder.nightContext?.nightMode = themeTokens.isDark
+        holder.webView?.evaluateJavascript(CustomCardWebSecurity.buildThemeCssScript(themeTokens), null)
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            WebCustomCardViewFactory.teardownWebView(holder.webView, holder.bridge)
+            holder.webView = null
+            holder.bridge = null
+            holder.nightContext = null
+        }
+    }
+}
+
+private fun mountWebCardIntoHolder(
+    viewCtx: android.content.Context,
+    appContext: android.content.Context,
+    mountConfig: WebCardMountConfig,
+    holder: WebCardViewHolder,
+    active: Boolean
+): WebView {
+    val (wv, nightCtx) = WebCustomCardViewFactory.createWebView(viewCtx, mountConfig, mountConfig.themeProvider().isDark)
+    wv.layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+    val bridge = WebCardRuntimeBridge(appContext, wv, mountConfig)
+    wv.addJavascriptInterface(bridge, "_gmoNative")
+    holder.webView = wv
+    holder.nightContext = nightCtx
+    holder.bridge = bridge
+    if (active) wv.onResume() else wv.onPause()
+    wv.loadUrl(CustomCardWebSecurity.cardBaseUrl(mountConfig.cardId, mountConfig.entry))
+    return wv
+}
+
+@Composable
+private fun WebCardPlaceholderBox(title: String, subtitle: String) {
+    val colors = LocalCardColors.current
+    Box(modifier = Modifier.fillMaxSize().padding(10.dp), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(title, color = colors.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            Text(subtitle, color = colors.textSecondary, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+private fun WebCardStandbyCover(title: String, description: String, onWake: () -> Unit) {
+    val colors = LocalCardColors.current
+    val palette = LocalPanelPalette.current
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = colors.iconBackground.copy(alpha = 0.72f),
+        border = BorderStroke(0.8.dp, palette.cardBorder),
+        modifier = Modifier.fillMaxSize().padding(4.dp)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(10.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(title, color = colors.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            Spacer(modifier = Modifier.height(3.dp))
+            Text(description, color = colors.textSecondary, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Spacer(modifier = Modifier.height(6.dp))
+            FilledTonalButton(onClick = onWake) {
+                Text("点击唤醒运行", fontSize = 11.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun WebCardCrashFallbackBox(title: String, onReload: () -> Unit) {
+    val colors = LocalCardColors.current
+    Box(modifier = Modifier.fillMaxSize().padding(10.dp), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(title, color = colors.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            Text("网页渲染进程已回收", color = colors.textSecondary, fontSize = 10.sp)
+            TextButton(onClick = onReload) { Text("重新加载", color = colors.accent, fontSize = 11.sp) }
+        }
+    }
+}

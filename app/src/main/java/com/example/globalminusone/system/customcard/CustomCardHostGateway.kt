@@ -35,6 +35,11 @@ internal data class CustomCardActionOutcome(
     val updatedStorage: Map<String, String>? = null
 )
 
+internal data class CustomCardHttpResponse(
+    val statusCode: Int,
+    val body: String
+)
+
 internal object CustomCardHostGateway {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
@@ -49,7 +54,15 @@ internal object CustomCardHostGateway {
         manifest: CustomCardManifest,
         resolvedUrl: String,
         ioDispatcher: CoroutineDispatcher = Dispatchers.IO
-    ): Result<JsonElement> = withContext(ioDispatcher) {
+    ): Result<JsonElement> = fetchHttpsText(source, manifest, resolvedUrl, ioDispatcher)
+        .mapCatching { resp -> json.parseToJsonElement(resp.body) }
+
+    suspend fun fetchHttpsText(
+        source: DeclarativeHttpSource,
+        manifest: CustomCardManifest,
+        resolvedUrl: String,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    ): Result<CustomCardHttpResponse> = withContext(ioDispatcher) {
         runCatching {
             require(source.method.trim().equals("GET", ignoreCase = true)) {
                 "当前仅支持 GET 请求"
@@ -57,8 +70,8 @@ internal object CustomCardHostGateway {
             var currentUrl = validateHttpsUrlForCard(resolvedUrl, manifest).getOrThrow()
             var hops = 0
             while (true) {
-                val pinnedAddr = CustomCardNetworkSecurity.verifyAndPickPublicAddress(currentUrl.host)
-                val conn = CustomCardNetworkSecurity.openPinnedConnection(currentUrl, pinnedAddr, source)
+                val addresses = CustomCardNetworkSecurity.verifyAndListPublicAddresses(currentUrl.host)
+                val conn = CustomCardNetworkSecurity.openPinnedGetWithFallback(currentUrl, addresses, source)
                 try {
                     val code = conn.responseCode
                     if (code in setOf(301, 302, 303, 307, 308)) {
@@ -72,7 +85,7 @@ internal object CustomCardHostGateway {
                     }
                     require(code in 200..299) { "HTTP 请求失败 ($code)" }
                     val raw = CustomCardNetworkSecurity.readCappedUtf8(conn.inputStream)
-                    return@runCatching json.parseToJsonElement(raw)
+                    return@runCatching CustomCardHttpResponse(statusCode = code, body = raw)
                 } finally {
                     conn.disconnect()
                 }

@@ -156,7 +156,7 @@ class V2140CustomCardAndStorageTest {
         withLocalTempDir { dir ->
             val store = CustomCardPackageStore.forAppFilesDir(dir)
             val tpl = BuiltInCustomCardTemplates.all.first()
-            val stagedJson = store.inspectPackage(tpl.jsonBundle.toByteArray(Charsets.UTF_8), tpl.fileName).getOrThrow()
+            val stagedJson = store.inspectPackage(tpl.rawContent.toByteArray(Charsets.UTF_8), tpl.fileName).getOrThrow()
             val installed = store.commitImport(stagedJson).getOrThrow()
             assertEquals(tpl.id, installed.manifest.id)
             assertTrue(store.listInstalled().any { it.manifest.id == tpl.id })
@@ -199,14 +199,14 @@ class V2140CustomCardAndStorageTest {
         withLocalTempDir { dir ->
             val store = CustomCardPackageStore.forAppFilesDir(dir)
             val tpl = BuiltInCustomCardTemplates.all[1]
-            val staged = store.inspectPackage(tpl.jsonBundle.toByteArray(Charsets.UTF_8), tpl.fileName).getOrThrow()
+            val staged = store.inspectPackage(tpl.rawContent.toByteArray(Charsets.UTF_8), tpl.fileName).getOrThrow()
             store.commitImport(staged).getOrThrow()
 
             assertTrue(store.writeStorage(tpl.id, mapOf("count" to "42", "note" to "ok")).isSuccess)
             assertEquals("42", store.readStorage(tpl.id)["count"])
 
             // Upgrading the same card ID preserves private storage.
-            val upgraded = store.inspectPackage(tpl.jsonBundle.toByteArray(Charsets.UTF_8), tpl.fileName).getOrThrow()
+            val upgraded = store.inspectPackage(tpl.rawContent.toByteArray(Charsets.UTF_8), tpl.fileName).getOrThrow()
             store.commitImport(upgraded).getOrThrow()
             assertEquals("42", store.readStorage(tpl.id)["count"])
 
@@ -219,9 +219,9 @@ class V2140CustomCardAndStorageTest {
     fun builtInSampleTemplatesAllValidateAndImportCleanly() {
         withLocalTempDir { dir ->
             val store = CustomCardPackageStore.forAppFilesDir(dir)
-            assertEquals(3, BuiltInCustomCardTemplates.all.size)
-            for (tpl in BuiltInCustomCardTemplates.all) {
-                val staged = store.inspectPackage(tpl.jsonBundle.toByteArray(Charsets.UTF_8), tpl.fileName).getOrThrow()
+            assertEquals(3, BuiltInCustomCardTemplates.declarative.size)
+            for (tpl in BuiltInCustomCardTemplates.declarative) {
+                val staged = store.inspectPackage(tpl.rawContent.toByteArray(Charsets.UTF_8), tpl.fileName).getOrThrow()
                 assertEquals(CustomCardRuntime.DECLARATIVE, staged.manifest.runtime)
                 assertTrue(CustomCardManifestValidator.validate(staged.manifest).isEmpty())
                 store.commitImport(staged).getOrThrow()

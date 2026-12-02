@@ -95,9 +95,11 @@ internal fun CustomCardPanelSlot(
         CustomCardSlotState(initial)
     }
     var refreshTrigger by remember { mutableIntStateOf(0) }
+    val isWebReady = loaded?.record?.manifest?.runtime == CustomCardRuntime.WEBVIEW && loaded.record.meta.enabled
+    val panelActive = panelExpanded && LocalPageViewportActive.current
 
     BindCustomCardDataEffect(
-        active = panelExpanded && LocalPageViewportActive.current,
+        active = panelActive && loaded?.record?.manifest?.runtime != CustomCardRuntime.WEBVIEW,
         loaded = loaded,
         propsJson = item.customCardPropsJson,
         refreshTrigger = refreshTrigger,
@@ -118,26 +120,121 @@ internal fun CustomCardPanelSlot(
         }
     }
 
+    CustomCardPopOutFrame(
+        args = CustomCardHostArgs(
+            item = item, loaded = loaded, isWebReady = isWebReady, panelActive = panelActive,
+            isEditMode = isEditMode, store = store, repository = repository, slotState = slotState,
+            onRefresh = { refreshTrigger++ }, onExpandPod = { overlayHost?.requestAutoOpenPod(item.id) },
+            onAction = onAction
+        )
+    )
+}
+
+private data class CustomCardHostArgs(
+    val item: ComponentItem,
+    val loaded: LoadedCustomCard?,
+    val isWebReady: Boolean,
+    val panelActive: Boolean,
+    val isEditMode: Boolean,
+    val store: CustomCardPackageStore,
+    val repository: MinusOneRepository,
+    val slotState: CustomCardSlotState,
+    val onRefresh: () -> Unit,
+    val onExpandPod: () -> Unit,
+    val onAction: (DeclarativeAction, DeclarativeEvalContext) -> Unit
+)
+
+@Composable
+private fun CustomCardPopOutFrame(
+    args: CustomCardHostArgs,
+    modifier: Modifier = Modifier
+) {
+    val overlayHost = LocalKeyboardCandidateOverlayHost.current
+    val item = args.item
+    val loaded = args.loaded
+    val isWebReady = args.isWebReady
+    val podOpenForThis = overlayHost?.activeFunctionalPod?.ownerCardId == item.id
+    var webReloadNonce by remember { mutableIntStateOf(0) }
     FunctionalCardPopOutWrapper(
         item = item, podKind = FloatingPodKind.CUSTOM_CARD,
         defaultTitle = loaded?.record?.manifest?.name ?: item.title.ifBlank { "自定义卡片" },
-        icon = Icons.Rounded.Code, isEditMode = isEditMode,
+        icon = Icons.Rounded.Code, isEditMode = args.isEditMode,
         horizontalAnchor = FloatingPodHorizontalAnchor.DOCK_ACTIVE_SIDE,
-        podWidthDp = 312f, podHeightDp = 320f, showHeader = true,
-        inlineTapOpensPod = specHasExpandableUi(loaded?.spec),
+        podWidthDp = if (isWebReady) 328f else 312f,
+        podHeightDp = if (isWebReady) 380f else 320f,
+        showHeader = true,
+        inlineTapOpensPod = !isWebReady && specHasExpandableUi(loaded?.spec),
         inlineContent = {
-            CustomCardSlotBody(
-                item, loaded, slotState.viewState, isEditMode, false,
-                { refreshTrigger++ }, { overlayHost?.requestAutoOpenPod(item.id) }, onAction
-            )
+            if (isWebReady && loaded != null) {
+                WebCustomCardInlineContainer(
+                    item = item, loaded = loaded, slotMounted = args.panelActive,
+                    webActive = args.panelActive && !podOpenForThis, store = args.store,
+                    repository = args.repository, isEditMode = args.isEditMode,
+                    reloadNonce = webReloadNonce, onReload = { webReloadNonce++ },
+                    onExpandPod = args.onExpandPod, modifier = modifier
+                )
+            } else {
+                CustomCardSlotBody(
+                    item, loaded, args.slotState.viewState, args.isEditMode, false,
+                    args.onRefresh, args.onExpandPod, args.onAction
+                )
+            }
         },
         podContent = { _ ->
-            CustomCardSlotBody(
-                item, loaded, slotState.viewState, false, true,
-                { refreshTrigger++ }, {}, onAction
-            )
+            if (isWebReady && loaded != null) {
+                WebCustomCardSurface(
+                    item = item, loaded = loaded, slotMounted = true, webActive = true,
+                    store = args.store, repository = args.repository, isEditMode = false,
+                    isPodView = true, reloadTrigger = webReloadNonce
+                )
+            } else {
+                CustomCardSlotBody(
+                    item, loaded, args.slotState.viewState, false, true,
+                    args.onRefresh, {}, args.onAction
+                )
+            }
         }
     )
+}
+
+@Composable
+private fun WebCustomCardInlineContainer(
+    item: ComponentItem,
+    loaded: LoadedCustomCard,
+    slotMounted: Boolean,
+    webActive: Boolean,
+    store: CustomCardPackageStore,
+    repository: MinusOneRepository,
+    isEditMode: Boolean = false,
+    reloadNonce: Int = 0,
+    onReload: () -> Unit = {},
+    onExpandPod: () -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalCardColors.current
+    Column(modifier = modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 6.dp)) {
+        CustomCardCompactHeader(
+            title = item.title.ifBlank { loaded.record.manifest.name },
+            showExpand = true,
+            colors = colors,
+            onReload = onReload,
+            onExpandPod = onExpandPod
+        )
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            WebCustomCardSurface(
+                item = item,
+                loaded = loaded,
+                slotMounted = slotMounted,
+                webActive = webActive,
+                store = store,
+                repository = repository,
+                isEditMode = isEditMode,
+                isPodView = false,
+                reloadTrigger = reloadNonce,
+                onExpandPod = onExpandPod
+            )
+        }
+    }
 }
 
 @Composable
@@ -297,7 +394,8 @@ private fun resolveFallbackMessage(item: ComponentItem, loaded: LoadedCustomCard
     loaded == null && item.customCardId.isBlank() -> "请在属性编辑中选择已导入卡片"
     loaded == null -> "卡片未找到或已卸载：${item.customCardId}"
     !loaded.record.meta.enabled -> "该自定义卡片已在设置中停用"
-    loaded.record.manifest.runtime == CustomCardRuntime.WEBVIEW -> "HTML/JS Web 运行时将在 V2 阶段启用"
+    loaded.record.manifest.runtime == CustomCardRuntime.WEBVIEW ->
+        if (loaded.cardDir == null) "网页卡片目录缺失" else null
     loaded.spec == null -> "声明式卡片内容解析失败"
     else -> null
 }
