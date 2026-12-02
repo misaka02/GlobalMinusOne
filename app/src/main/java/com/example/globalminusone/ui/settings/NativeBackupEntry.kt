@@ -41,7 +41,8 @@ import java.io.File
 @Composable
 fun NativeBackupEntry(
     repository: MinusOneRepository,
-    autoLaunchPageImportToken: Long = 0L
+    autoLaunchPageImportToken: Long = 0L,
+    onConsumePageImportToken: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -124,10 +125,16 @@ fun NativeBackupEntry(
                 enabled = !busy && restoreAllowed
             ) { Text("导入 / 恢复…") }
         }
+        val latestConsumePageImport by rememberUpdatedState(onConsumePageImportToken)
         LaunchedEffect(autoLaunchPageImportToken, restoreAllowed, busy) {
+            if (autoLaunchPageImportToken == 0L) {
+                lastAutoLaunchToken = 0L
+                return@LaunchedEffect
+            }
             if (autoLaunchPageImportToken > lastAutoLaunchToken && restoreAllowed && !busy) {
                 lastAutoLaunchToken = autoLaunchPageImportToken
                 preferPageAppendMode = true
+                latestConsumePageImport()
                 open.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
             }
         }

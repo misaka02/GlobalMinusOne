@@ -241,6 +241,7 @@ private fun PreviewWebViewSurface(
                 wv.layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                 val br = WebCardRuntimeBridge(context.applicationContext, wv, cfg)
                 wv.addJavascriptInterface(br, "_gmoNative")
+                WebCustomCardViewFactory.attachTouchHandler(wv, cfg.isPodView, br)
                 holder.webView = wv
                 holder.bridge = br
                 wv.onResume()
@@ -397,7 +398,7 @@ internal fun CustomCardInspectAndPreviewPanel(
         if (initialStaged == null) {
             PasteCodeEditorSection(
                 rawCode = rawCode,
-                onCodeChange = { rawCode = it },
+                onCodeChange = { rawCode = it; staged = null; inspectError = null },
                 onClear = { rawCode = ""; staged = null; inspectError = null }
             )
         }

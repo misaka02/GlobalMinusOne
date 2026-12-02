@@ -13,6 +13,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
+import androidx.annotation.Keep
 import androidx.compose.ui.graphics.Color
 import androidx.webkit.WebViewAssetLoader
 import com.example.globalminusone.browser.BrowserWebViewDarkController
@@ -24,6 +25,7 @@ import com.example.globalminusone.data.customcard.CustomCardManifestValidator
 import com.example.globalminusone.data.customcard.CustomCardPackageStore
 import com.example.globalminusone.data.storage.TransferStashStore
 import com.example.globalminusone.system.copyTextWithToast
+import com.example.globalminusone.system.customcard.CustomCardBridgeGuard
 import com.example.globalminusone.system.customcard.CustomCardWebBridgeHandler
 import com.example.globalminusone.system.customcard.CustomCardWebSecurity
 import com.example.globalminusone.system.customcard.WebCardHostCallbacks
@@ -38,6 +40,7 @@ import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -64,6 +67,7 @@ internal class WebCardMountConfig(
     val onDiagnostic: (String) -> Unit = {}
 )
 
+@Keep
 internal class WebCardRuntimeBridge(
     private val appContext: Context,
     private val webView: WebView,
@@ -71,6 +75,11 @@ internal class WebCardRuntimeBridge(
 ) {
     @Volatile
     private var disposed = false
+    private val bridgeGuard = CustomCardBridgeGuard()
+
+    fun recordUserInteraction() {
+        bridgeGuard.recordUserInteraction()
+    }
 
     @JavascriptInterface
     fun invoke(requestId: String, method: String, payloadJson: String) {
@@ -78,28 +87,33 @@ internal class WebCardRuntimeBridge(
             if (disposed) return@post
             val currentUrl = webView.url
             if (!CustomCardWebSecurity.isAllowedCardDocumentUrl(currentUrl, config.cardId)) {
-                sendBridgeResult(requestId, Result.failure(IllegalStateException("拒绝跨源桥接调用")))
+                sendBridgeResultAsync(requestId, Result.failure(IllegalStateException("拒绝跨源桥接调用")))
                 return@post
             }
             config.scope.launch {
-                val res = CustomCardWebBridgeHandler.dispatch(
-                    method = method,
-                    payloadJson = payloadJson,
-                    manifest = config.manifest,
-                    props = config.props,
-                    store = config.store,
-                    callbacks = buildHostCallbacks(),
-                    context = appContext,
-                    previewStorage = config.previewStorage
-                )
+                val res = runGuardedDispatch(method, payloadJson)
                 res.onFailure { err ->
                     if (!disposed) config.onDiagnostic("桥接[$method]: ${err.message ?: "调用失败"}")
                 }
                 if (!disposed && CustomCardWebSecurity.isAllowedCardDocumentUrl(webView.url, config.cardId)) {
-                    sendBridgeResult(requestId, res)
+                    sendBridgeResultAsync(requestId, res)
                 }
             }
         }
+    }
+
+    private suspend fun runGuardedDispatch(method: String, payloadJson: String): Result<JsonElement> {
+        val guardResult = bridgeGuard.checkAndConsume(method)
+        if (guardResult.isFailure) return Result.failure(guardResult.exceptionOrNull() ?: IllegalStateException("调用受限"))
+        val exec: suspend () -> Result<JsonElement> = {
+            CustomCardWebBridgeHandler.dispatch(
+                method = method, payloadJson = payloadJson, manifest = config.manifest, props = config.props,
+                store = config.store, callbacks = buildHostCallbacks(), context = appContext,
+                previewStorage = config.previewStorage
+            )
+        }
+        return if (method.trim() == "fetch") runCatching { bridgeGuard.withFetchSlot { exec().getOrThrow() } }
+        else exec()
     }
 
     @JavascriptInterface
@@ -131,7 +145,9 @@ internal class WebCardRuntimeBridge(
         override fun readClipboard(): String = readPrimaryClipTextSafely(appContext)
         override fun writeStash(text: String) {
             TransferStashStore.addText(appContext, text)
-            Toast.makeText(appContext, "已存入临时中转站", Toast.LENGTH_SHORT).show()
+            config.scope.launch(Dispatchers.Main) {
+                Toast.makeText(appContext, "已存入临时中转站", Toast.LENGTH_SHORT).show()
+            }
         }
         override fun openUri(url: String): Boolean =
             startActivitySafely(appContext, Intent(Intent.ACTION_VIEW, Uri.parse(url)))
@@ -159,15 +175,23 @@ internal class WebCardRuntimeBridge(
             config.repository?.let { it.toggleTodo(id); true } == true
     }
 
-    private fun sendBridgeResult(requestId: String, result: Result<JsonElement>) {
+    private fun sendBridgeResultAsync(requestId: String, result: Result<JsonElement>) {
         val idNum = requestId.trim().toLongOrNull() ?: return
-        result.onSuccess { elem ->
-            val rawJson = Json.encodeToString(JsonElement.serializer(), elem)
-            val quoted = CustomCardWebSecurity.quoteJsString(rawJson)
-            webView.evaluateJavascript("window.__gmoResolve($idNum,true,$quoted,'');", null)
-        }.onFailure { err ->
-            val quotedErr = CustomCardWebSecurity.quoteJsString(err.message ?: "桥接调用失败")
-            webView.evaluateJavascript("window.__gmoResolve($idNum,false,'null',$quotedErr);", null)
+        config.scope.launch(Dispatchers.Default) {
+            val jsScript = result.fold(
+                onSuccess = { elem ->
+                    val rawJson = Json.encodeToString(JsonElement.serializer(), elem)
+                    val quoted = CustomCardWebSecurity.quoteJsString(rawJson)
+                    "window.__gmoResolve($idNum,true,$quoted,'');"
+                },
+                onFailure = { err ->
+                    val quotedErr = CustomCardWebSecurity.quoteJsString(err.message ?: "桥接调用失败")
+                    "window.__gmoResolve($idNum,false,'null',$quotedErr);"
+                }
+            )
+            withContext(Dispatchers.Main) {
+                if (!disposed) webView.evaluateJavascript(jsScript, null)
+            }
         }
     }
 }
@@ -215,18 +239,22 @@ internal object WebCustomCardViewFactory {
         runCatching { wv.destroy() }
     }
 
+    fun attachTouchHandler(view: WebView, isPodView: Boolean, bridge: WebCardRuntimeBridge) {
+        view.setOnTouchListener { v, ev ->
+            if (isPodView) v.parent?.requestDisallowInterceptTouchEvent(true)
+            if (ev.actionMasked == android.view.MotionEvent.ACTION_DOWN ||
+                ev.actionMasked == android.view.MotionEvent.ACTION_UP
+            ) bridge.recordUserInteraction()
+            false
+        }
+    }
+
     private fun configureWebSettings(view: WebView, isPodView: Boolean) {
         view.setBackgroundColor(android.graphics.Color.TRANSPARENT)
         view.isVerticalScrollBarEnabled = isPodView
         view.isHorizontalScrollBarEnabled = false
         view.isFocusable = isPodView
         view.isFocusableInTouchMode = isPodView
-        if (isPodView) {
-            view.setOnTouchListener { v, _ ->
-                v.parent?.requestDisallowInterceptTouchEvent(true)
-                false
-            }
-        }
         view.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = false

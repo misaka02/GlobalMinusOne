@@ -26,9 +26,15 @@ internal data class LoadedCustomCard(
 internal object CustomCardStoreRegistry {
     private val _revision = MutableStateFlow(0L)
     val revision: StateFlow<Long> = _revision.asStateFlow()
+    private val _errorRevision = MutableStateFlow(0L)
+    val errorRevision: StateFlow<Long> = _errorRevision.asStateFlow()
 
     fun notifyChanged() {
         _revision.value = _revision.value + 1L
+    }
+
+    fun notifyErrorChanged() {
+        _errorRevision.value = _errorRevision.value + 1L
     }
 }
 
@@ -157,7 +163,7 @@ internal class CustomCardPackageStore(private val rootDir: File) {
                     File(dir, FILE_META),
                     json.encodeToString(CustomCardInstallMeta.serializer(), updated)
                 )
-                CustomCardStoreRegistry.notifyChanged()
+                CustomCardStoreRegistry.notifyErrorChanged()
             }
         }
     }

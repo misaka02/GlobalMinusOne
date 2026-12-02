@@ -76,29 +76,35 @@ internal object CustomCardNetworkSecurity {
         addresses: List<InetAddress>,
         source: DeclarativeHttpSource
     ): HttpsURLConnection {
+        val postBytes = preparePostBodyBytes(source)
         var lastError: IOException? = null
         for (addr in addresses) {
             val conn = openPinnedConnection(originalUrl, addr, source)
+            var connected = false
             try {
                 conn.connect()
-                writePostBodyIfNeeded(conn, source)
+                connected = true
+                if (postBytes != null) {
+                    conn.outputStream.use { os ->
+                        os.write(postBytes)
+                        os.flush()
+                    }
+                }
                 return conn
             } catch (ex: IOException) {
                 conn.disconnect()
+                if (connected && postBytes != null) throw ex
                 lastError = ex
             }
         }
         throw (lastError ?: IOException("无法连接目标服务器"))
     }
 
-    private fun writePostBodyIfNeeded(conn: HttpsURLConnection, source: DeclarativeHttpSource) {
-        if (!source.method.trim().equals("POST", ignoreCase = true) || source.body.isEmpty()) return
+    internal fun preparePostBodyBytes(source: DeclarativeHttpSource): ByteArray? {
+        if (!source.method.trim().equals("POST", ignoreCase = true) || source.body.isEmpty()) return null
         val bytes = source.body.toByteArray(Charsets.UTF_8)
         require(bytes.size <= MAX_HTTP_REQUEST_BYTES) { "POST 请求体超过 64 KB 上限" }
-        conn.outputStream.use { os ->
-            os.write(bytes)
-            os.flush()
-        }
+        return bytes
     }
 
     fun buildPinnedIpUrl(originalUrl: URL, pinned: InetAddress): URL {

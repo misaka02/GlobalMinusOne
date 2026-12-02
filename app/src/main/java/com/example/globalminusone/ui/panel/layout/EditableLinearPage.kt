@@ -256,6 +256,7 @@ internal fun EditableLinearPage(page: PageConfig, pageIndex: Int, state: GlobalM
                 val id = moving ?: return@LaunchedEffect
                 snapshotFlow { viewport.pointer to viewport.consumedScroll }.collect { (point, consumed) ->
                     point ?: return@collect
+                    if (dragTrash?.isHoveringTrash == true) return@collect
                     val currentTopY = (origin + (point.y - pointerOrigin) + consumed - scrollOrigin).coerceAtLeast(0f)
                     val draggedCenterY = currentTopY + (latestHeights[id] ?: sy) * 0.5f
                     val nextOrder = resolveLinearDragOrder(latestOrder, id, draggedCenterY, latestStarts, latestHeights)
@@ -322,7 +323,10 @@ internal fun EditableLinearPage(page: PageConfig, pageIndex: Int, state: GlobalM
                                         repository.selectComponent(item.id); moving = item.id; viewport.begin(Offset(0f, pointerOrigin))
                                         dragTrash?.beginCardDrag(item.title.ifBlank { item.type.label }, dragTargetCoordinates, point)
                                     }, onDrag = { change, amount ->
-                                        if (moving == item.id) { change.consume(); viewport.moveBy(amount); dragTrash?.moveBy(amount) }
+                                        if (moving == item.id) {
+                                            change.consume(); viewport.moveBy(amount)
+                                            dragTrash?.trackCardMove(dragTargetCoordinates, change.position, amount)
+                                        }
                                     }, onDragEnd = {
                                         if (dragTrash?.consumeDropOnTrash() == true) {
                                             removeDraggedCardWithToast(context, repository, page.id, item)

@@ -82,7 +82,7 @@ class RadioController(context: Context) {
             runCatching {
                 ContextCompat.registerReceiver(
                     app, btReceiver, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED),
-                    ContextCompat.RECEIVER_EXPORTED
+                    ContextCompat.RECEIVER_NOT_EXPORTED
                 )
             }
         }

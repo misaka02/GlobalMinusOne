@@ -47,7 +47,7 @@ private data class WorkspaceShellSlice(
 )
 
 @Stable
-private class WorkspaceRouteController(initialDest: MainWorkspaceDestination, initialRaw: String?) {
+internal class WorkspaceRouteController(initialDest: MainWorkspaceDestination, initialRaw: String?) {
     var activeTab by mutableStateOf(initialDest.tab)
     var triggerSegment by mutableStateOf(initialDest.triggerSegment)
     var toolsSegment by mutableStateOf(initialDest.toolsSegment)
@@ -62,6 +62,14 @@ private class WorkspaceRouteController(initialDest: MainWorkspaceDestination, in
     var autoLaunchCustomCardImportToken by mutableLongStateOf(if (initialRaw == "CUSTOM_CARDS_IMPORT") 1L else 0L)
     var pendingGroup by mutableStateOf("")
     var pendingJumpNonce by mutableLongStateOf(0L)
+
+    fun consumeCustomCardImportToken() {
+        autoLaunchCustomCardImportToken = 0L
+    }
+
+    fun consumeBackupImportToken() {
+        autoLaunchImportToken = 0L
+    }
 
     fun applyRoute(screen: String, group: String = "", expandOcr: Boolean = false) {
         val dest = resolveWorkspaceDestination(screen)
@@ -120,6 +128,7 @@ internal fun MainWorkspaceShell(
     repository: MinusOneRepository,
     initialScreen: String? = null,
     navigationRequest: SettingsNavigationRequest? = null,
+    onConsumeNavigationRequest: (Long) -> Unit = {},
     onReturnToPanel: () -> Unit = {}
 ) {
     val shellSlice by repository.collectStateSlice {
@@ -129,6 +138,25 @@ internal fun MainWorkspaceShell(
             modalMenuMs = it.themeConfig.resolvedModalMenuMs()
         )
     }
+    val initialRaw = navigationRequest?.screen ?: initialScreen
+    val controller = rememberSaveable(saver = WorkspaceRouteController.Saver) {
+        WorkspaceRouteController(resolveWorkspaceDestination(initialRaw ?: "MAIN"), initialRaw)
+    }
+
+    val latestConsumeNav by androidx.compose.runtime.rememberUpdatedState(onConsumeNavigationRequest)
+    LaunchedEffect(navigationRequest) {
+        if (SettingsNavigationPolicy.shouldApply(navigationRequest, controller.lastNonce)) {
+            navigationRequest?.let { req ->
+                controller.lastNonce = req.nonce
+                controller.applyRoute(req.screen)
+                latestConsumeNav(req.nonce)
+            }
+        }
+    }
+    LaunchedEffect(initialScreen) {
+        if (navigationRequest == null && !initialScreen.isNullOrBlank()) controller.applyRoute(initialScreen)
+    }
+
     if (shellSlice.editMode) {
         EditDraftBlockingScreen(repository = repository, onReturnToPanel = onReturnToPanel)
         return
@@ -136,8 +164,7 @@ internal fun MainWorkspaceShell(
     MainWorkspaceContent(
         shellSlice = shellSlice,
         repository = repository,
-        initialScreen = initialScreen,
-        navigationRequest = navigationRequest
+        controller = controller
     )
 }
 
@@ -145,25 +172,8 @@ internal fun MainWorkspaceShell(
 private fun MainWorkspaceContent(
     shellSlice: WorkspaceShellSlice,
     repository: MinusOneRepository,
-    initialScreen: String?,
-    navigationRequest: SettingsNavigationRequest?
+    controller: WorkspaceRouteController
 ) {
-    val initialRaw = navigationRequest?.screen ?: initialScreen
-    val controller = rememberSaveable(saver = WorkspaceRouteController.Saver) {
-        WorkspaceRouteController(resolveWorkspaceDestination(initialRaw ?: "MAIN"), initialRaw)
-    }
-
-    LaunchedEffect(navigationRequest) {
-        if (SettingsNavigationPolicy.shouldApply(navigationRequest, controller.lastNonce)) {
-            navigationRequest?.let { req ->
-                controller.lastNonce = req.nonce
-                controller.applyRoute(req.screen)
-            }
-        }
-    }
-    LaunchedEffect(initialScreen) {
-        if (navigationRequest == null && !initialScreen.isNullOrBlank()) controller.applyRoute(initialScreen)
-    }
 
     BackHandler(enabled = controller.searchOpen || controller.showAbout || controller.activeTab != MainWorkspaceTab.OVERVIEW) {
         when {
@@ -298,7 +308,9 @@ private fun WorkspaceActiveTabBody(
             pendingJumpNonce = controller.pendingJumpNonce,
             forceExpandOcrToken = controller.forceExpandOcrToken,
             autoLaunchImportToken = controller.autoLaunchImportToken,
+            onConsumeBackupImportToken = { controller.consumeBackupImportToken() },
             autoLaunchCustomCardImportToken = controller.autoLaunchCustomCardImportToken,
+            onConsumeCustomCardImportToken = { controller.consumeCustomCardImportToken() },
             onBackRoot = { controller.activeTab = MainWorkspaceTab.OVERVIEW }
         )
     }
@@ -351,7 +363,9 @@ private fun WorkspaceToolsTab(
     pendingJumpNonce: Long,
     forceExpandOcrToken: Long,
     autoLaunchImportToken: Long,
+    onConsumeBackupImportToken: () -> Unit,
     autoLaunchCustomCardImportToken: Long,
+    onConsumeCustomCardImportToken: () -> Unit,
     onBackRoot: () -> Unit
 ) {
     Column(Modifier.fillMaxSize()) {
@@ -370,11 +384,13 @@ private fun WorkspaceToolsTab(
                         repository = repository,
                         initialGroup = pendingGroup,
                         jumpNonce = pendingJumpNonce,
-                        autoLaunchCustomCardImportToken = autoLaunchCustomCardImportToken
+                        autoLaunchCustomCardImportToken = autoLaunchCustomCardImportToken,
+                        onConsumeCustomCardImportToken = onConsumeCustomCardImportToken
                     )
                     ToolsSegment.BACKUP -> ConfigSettingsScreen(
                         repository = repository,
                         autoLaunchPageImportToken = autoLaunchImportToken,
+                        onConsumePageImportToken = onConsumeBackupImportToken,
                         onBack = onBackRoot
                     )
                 }

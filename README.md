@@ -18,8 +18,9 @@
 
 ## 核心特性
 
-- **临界阻尼物理动效**：侧边唤出跟手弹簧、速度感知 VSYNC 驱动与多页首尾循环翻页，支持自定义动画时长（含极速/零动画瞬切），并接入系统 `onTrimMemory` 位图缓存回收。
-- **三布局多页画布与嵌套容器**：支持线性流（Linear）、自由网格画布（Free）与规整网格（Grid），支持容器盒及弹窗式文件夹嵌套、自适应极简顶栏与 `92–1200dp` 宽度定制。
+- **临界阻尼物理动效与状态切片**：侧边唤出跟手弹簧、速度感知 VSYNC 驱动与多页首尾循环翻页，全面通过 `MinusOneStateSlices` 按需切片订阅与 `AtomicStateFileStore` 原子合并落盘，并内置 ART Baseline Profile 启动加速。
+- **自定义卡片生态（声明式 JSON + 沙箱 HTML/JS，[SDK 文档](docs/CUSTOM_CARD_SDK.md)）**：支持粘贴代码实时预览、自动 AI 格式容错规范化、受限虚拟域（`https://card.gmo.local/`）+ CSP 隔离、Pinned IP/SNI 防重绑定与可控宿主桥接（系统指标/存储/剪贴板/中转站/便签/待办/应用/使用统计/媒体控制/HTTPS 请求）。
+- **三布局多页画布与拖入回收站**：支持线性流（Linear）、自由网格画布（Free）与规整网格（Grid），支持容器盒及弹窗式文件夹嵌套、自适应极简顶栏与 `92–1200dp` 宽度定制；三种布局均支持长按拖动至面板底部回收站胶囊一键移除卡片。
 - **12+ 类「单图标弹出」浮舱 & 多样卡片**：
   - 支持单图标弹出的功能/内容卡片：应用抽屉、键盘快启（Spotlight 实时算术、自定义搜索前缀与 `/` 本地动作）、最近运行、亮度条、音量条、媒体播控、剪贴板、便签（支持 SAF 本地 Markdown 文件与日记目录模板追加）、桌面小部件（`AppWidget`）、电池详情、单图卡片、魔方相册（`Photo Cube`）、一言、临时中转站（支持跨应用拖拽与缩略图预览/自动清理）；
   - 以及应用快捷方式、自定义 Intent、网站链接、文件快捷入口、Wi-Fi / 蓝牙 / 手电筒等状态磁贴与实时统计；
@@ -51,7 +52,7 @@
 
 ### GitHub Actions（构建与静态检查）
 每次向 `main` 分支推送代码或提交 Pull Request 时，GitHub Actions（[`.github/workflows/android-ci.yml`](.github/workflows/android-ci.yml)）会自动在云端执行：
-- JVM 全量单元测试（`:app:testDebugUnitTest`，`1,200+` 项）
+- JVM 全量单元测试（`:app:testDebugUnitTest`，`1,270+` 项）
 - AndroidTest Kotlin 编译检查（`:app:compileDebugAndroidTestKotlin`）
 - Detekt 与 Android Lint 静态检查（`:app:lintDebug`）
 - Debug 与 R8 Release APK 构建（`:app:assembleDebug`、`:app:assembleRelease`）与 Workflow Artifacts 归档。
@@ -64,7 +65,7 @@
 - **Gradle**: Wrapper 9.1.0 / AGP 9.0.1 / Kotlin 2.3.20
 
 ```bash
-# 运行 JVM 单元测试（1,200+ 项）
+# 运行 JVM 单元测试（1,270+ 项）
 ./gradlew testDebugUnitTest
 
 # 检查 AndroidTest 源码编译

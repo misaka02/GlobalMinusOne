@@ -1150,17 +1150,17 @@ private fun PageGridComponentSlot(
                                 dragDeltaPx = Offset.Zero
                                 currentOnFinishReorder(false)
                             },
-                            onDrag = { _, dragAmount ->
+                            onDrag = { change, dragAmount ->
                                 if (!isDragging) return@detectStationaryDragGestures
                                 currentViewport?.moveBy(dragAmount)
-                                if (currentOnRemoveByTrash != null) dragTrash?.moveBy(dragAmount)
+                                dragTrash?.takeIf { currentOnRemoveByTrash != null }
+                                    ?.trackCardMove(dragTargetCoords[0], change.position, dragAmount)
                                 dragDeltaPx += dragAmount
                                 val curX = (dragOriginPx.x + dragDeltaPx.x).coerceIn(0f, maxCanvasXPx)
-                                val curY = (dragOriginPx.y + dragDeltaPx.y +
-                                    ((currentViewport?.consumedScroll ?: 0f) - dragScrollStart)).coerceAtLeast(0f)
-                                currentOnDragPreviewDp(
-                                    with(density) { curX.toDp().value },
-                                    with(density) { curY.toDp().value }
+                                val scrollDelta = (currentViewport?.consumedScroll ?: 0f) - dragScrollStart
+                                val curY = (dragOriginPx.y + dragDeltaPx.y + scrollDelta).coerceAtLeast(0f)
+                                if (dragTrash?.isHoveringTrash != true) currentOnDragPreviewDp(
+                                    with(density) { curX.toDp().value }, with(density) { curY.toDp().value }
                                 )
                             }
                         )

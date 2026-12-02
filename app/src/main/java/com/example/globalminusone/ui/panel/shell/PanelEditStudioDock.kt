@@ -4,7 +4,9 @@ import android.content.Context
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -239,6 +241,7 @@ private fun EditStudioMainBar(
     onToggleCollapse: (Boolean) -> Unit
 ) {
     Surface(
+        modifier = Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
         shape = RoundedCornerShape(PanelOverlayRadii.Card),
         color = surfaceColor,
         border = BorderStroke(0.8.dp, tokens.border),
@@ -276,6 +279,7 @@ private fun EditSelectionContextPill(
 ) {
     val label = selectedCardTitle?.takeIf { it.isNotBlank() } ?: "当前组件"
     Surface(
+        modifier = Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
         shape = RoundedCornerShape(14.dp),
         color = surfaceColor,
         border = BorderStroke(0.8.dp, accent.copy(alpha = 0.48f)),

@@ -73,8 +73,8 @@ internal object CustomCardWebBridgeHandler {
                 dispatchWorkspaceData(op, perms, payload, callbacks, context, ioDispatcher)
             "apps.list", "apps.launch", "usage.today" ->
                 dispatchAppsAndUsage(op, perms, payload, context, ioDispatcher)
-            "media.status", "media.command" -> dispatchMedia(op, perms, payload, context)
-            else -> dispatchUiOrSystem(op, perms, payload, callbacks)
+            "media.status", "media.command" -> withContext(ioDispatcher) { dispatchMedia(op, perms, payload, context) }
+            else -> dispatchUiOrSystem(op, perms, payload, callbacks, ioDispatcher)
         }
     }
 
@@ -179,7 +179,7 @@ internal object CustomCardWebBridgeHandler {
         }
         "notes.set" -> {
             require(CustomCardPermission.NOTES_WRITE in perms) { "缺少 notes.write 权限" }
-            JsonPrimitive(callbacks.writeNoteText(payload["text"]?.jsonPrimitive?.contentOrNull.orEmpty()))
+            JsonPrimitive(withContext(ioDispatcher) { callbacks.writeNoteText(payload["text"]?.jsonPrimitive?.contentOrNull.orEmpty()) })
         }
         "todos.list" -> {
             require(CustomCardPermission.NOTES_READ in perms) { "缺少 notes.read 权限" }
@@ -189,13 +189,13 @@ internal object CustomCardWebBridgeHandler {
             require(CustomCardPermission.NOTES_WRITE in perms) { "缺少 notes.write 权限" }
             val content = payload["text"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
             require(content.isNotEmpty()) { "待办内容不能为空" }
-            JsonPrimitive(callbacks.addTodo(content))
+            JsonPrimitive(withContext(ioDispatcher) { callbacks.addTodo(content) })
         }
         else -> {
             require(CustomCardPermission.NOTES_WRITE in perms) { "缺少 notes.write 权限" }
             val id = payload["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
             require(id.isNotEmpty()) { "todos.toggle 缺少 id" }
-            JsonPrimitive(callbacks.toggleTodo(id))
+            JsonPrimitive(withContext(ioDispatcher) { callbacks.toggleTodo(id) })
         }
     }
 
@@ -240,11 +240,12 @@ internal object CustomCardWebBridgeHandler {
         return JsonPrimitive(context?.let { CustomCardHostDataProviders.dispatchMediaCommand(it, cmd) } == true)
     }
 
-    private fun dispatchUiOrSystem(
+    private suspend fun dispatchUiOrSystem(
         method: String,
         perms: Set<CustomCardPermission>,
         payload: JsonObject,
-        callbacks: WebCardHostCallbacks
+        callbacks: WebCardHostCallbacks,
+        ioDispatcher: CoroutineDispatcher
     ): JsonElement = when (method) {
         "copy" -> {
             require(CustomCardPermission.CLIPBOARD_WRITE in perms) { "缺少 clipboard.write 权限" }
@@ -263,7 +264,7 @@ internal object CustomCardWebBridgeHandler {
             require(CustomCardPermission.STASH_WRITE in perms) { "缺少 stash.write 权限" }
             val text = payload["text"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
             require(text.isNotEmpty()) { "写入中转站的内容为空" }
-            callbacks.writeStash(text)
+            withContext(ioDispatcher) { callbacks.writeStash(text) }
             JsonPrimitive(true)
         }
         "openUri" -> {

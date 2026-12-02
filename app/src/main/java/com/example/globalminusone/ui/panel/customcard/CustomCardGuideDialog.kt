@@ -48,7 +48,7 @@ internal val AI_JSON_CARD_PROMPT = """
   },
   "spec": {
     "refreshSec": 60,
-    "dataSource": {"url": "https://example.com/api", "method": "GET", "headers": {}, "body": "", "timeoutSec": 8},
+    "dataSource": null,
     "body": [
       {"type": "row", "children": [
         {"type": "metric", "label": "电量", "value": "{{host.battery}}%", "tone": "accent"},
@@ -64,7 +64,7 @@ internal val AI_JSON_CARD_PROMPT = """
 1. permissions 可选集合（不声明则禁止调用）：
    "system.metrics", "storage", "clipboard.read", "clipboard.write", "stash.write", "stash.read",
    "notes.read", "notes.write", "apps.read", "apps.launch", "usage.read", "media.control", "open.uri", "network"。
-   若使用 network 必须把精确 HTTPS 域名放进 allowedDomains（禁止通配符 * 或私有 IP）。
+   若使用网络请求，需设置 dataSource={"url":"https://example.com/api","method":"GET","headers":{},"body":"","timeoutSec":8} 并同时将 "network" 加入 permissions、把精确 HTTPS 域名放进 allowedDomains（禁止通配符 * 或私有 IP）。
 2. dataSource.method 仅支持 "GET" 或 "POST"；占位符仅支持：
    - {{props.<key>}}、{{storage.<key>}}、{{data.<path.0>}}、{{item.<field>}}
    - {{host.*}}（需 system.metrics，未申请仅含 time/date/fullDate/weekday）：

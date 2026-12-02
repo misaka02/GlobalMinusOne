@@ -72,6 +72,8 @@ internal fun PanelThumbDock(
     val baseTokens = panelOverlayTokens(palette)
     val (dockStyle, tokens) = rememberDockTokens(palette, baseTokens)
     val latestQuickToolsToggle by rememberUpdatedState(onQuickToolsToggle)
+    val dockReady by rememberUpdatedState(chromeAlpha >= 0.85f)
+    fun guarded(action: () -> Unit): () -> Unit = { if (dockReady) action() }
     val realPage by remember(currentPageProvider, pages.size) {
         derivedStateOf { currentPageProvider().coerceIn(0, (pages.size - 1).coerceAtLeast(0)) }
     }
@@ -97,10 +99,10 @@ internal fun PanelThumbDock(
                     accent = palette.accent,
                     tokens = tokens,
                     onDismiss = { onQuickToolsToggle(false) },
-                    onOpenBrowser = { onQuickToolsToggle(false); onOpenBrowser() },
-                    onOpenFiles = { onQuickToolsToggle(false); onOpenFiles() },
-                    onOpenAdd = { onQuickToolsToggle(false); onOpenAddComponent() },
-                    onEnterEdit = { onQuickToolsToggle(false); onEnterEditMode() }
+                    onOpenBrowser = guarded { onQuickToolsToggle(false); onOpenBrowser() },
+                    onOpenFiles = guarded { onQuickToolsToggle(false); onOpenFiles() },
+                    onOpenAdd = guarded { onQuickToolsToggle(false); onOpenAddComponent() },
+                    onEnterEdit = guarded { onQuickToolsToggle(false); onEnterEditMode() }
                 )
             }
             ThumbDockBarSurface(
@@ -114,12 +116,12 @@ internal fun PanelThumbDock(
                 accent = palette.accent,
                 dockStyle = dockStyle,
                 tokens = tokens,
-                onOpenCommandSheet = { onQuickToolsToggle(false); onOpenCommandSheet() },
-                onOpenBrowser = { onQuickToolsToggle(false); onOpenBrowser() },
-                onOpenFiles = { onQuickToolsToggle(false); onOpenFiles() },
-                onTogglePopup = { onQuickToolsToggle(!quickToolsExpanded) },
-                onOpenAddComponent = { onQuickToolsToggle(false); onOpenAddComponent() },
-                onEnterEditMode = { onQuickToolsToggle(false); onEnterEditMode() }
+                onOpenCommandSheet = guarded { onQuickToolsToggle(false); onOpenCommandSheet() },
+                onOpenBrowser = guarded { onQuickToolsToggle(false); onOpenBrowser() },
+                onOpenFiles = guarded { onQuickToolsToggle(false); onOpenFiles() },
+                onTogglePopup = guarded { onQuickToolsToggle(!quickToolsExpanded) },
+                onOpenAddComponent = guarded { onQuickToolsToggle(false); onOpenAddComponent() },
+                onEnterEditMode = guarded { onQuickToolsToggle(false); onEnterEditMode() }
             )
         }
     }

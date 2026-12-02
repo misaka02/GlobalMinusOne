@@ -38,6 +38,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -76,13 +77,15 @@ private class CustomCardManagerUiState {
 @Composable
 internal fun CustomCardSettingsEntry(
     modifier: Modifier = Modifier,
-    autoLaunchImportToken: Long = 0L
+    autoLaunchImportToken: Long = 0L,
+    onConsumeAutoLaunchImport: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val store = remember(context) { CustomCardPackageStore.forAppFilesDir(context.filesDir) }
     val revision by CustomCardStoreRegistry.revision.collectAsState()
-    val cards = remember(revision) { store.listInstalled() }
+    val errorRevision by CustomCardStoreRegistry.errorRevision.collectAsState()
+    val cards = remember(revision, errorRevision) { store.listInstalled() }
     val uiState = remember { CustomCardManagerUiState() }
     var lastConsumedImportToken by rememberSaveable { mutableLongStateOf(0L) }
 
@@ -97,9 +100,15 @@ internal fun CustomCardSettingsEntry(
         }
     }
 
+    val latestConsumeImport by rememberUpdatedState(onConsumeAutoLaunchImport)
     LaunchedEffect(autoLaunchImportToken) {
+        if (autoLaunchImportToken == 0L) {
+            lastConsumedImportToken = 0L
+            return@LaunchedEffect
+        }
         if (autoLaunchImportToken > lastConsumedImportToken) {
             lastConsumedImportToken = autoLaunchImportToken
+            latestConsumeImport()
             openPicker.launch(arrayOf("*/*"))
         }
     }

@@ -208,6 +208,7 @@ private fun mountWebCardIntoHolder(
     wv.layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
     val bridge = WebCardRuntimeBridge(appContext, wv, mountConfig)
     wv.addJavascriptInterface(bridge, "_gmoNative")
+    WebCustomCardViewFactory.attachTouchHandler(wv, mountConfig.isPodView, bridge)
     holder.webView = wv
     holder.nightContext = nightCtx
     holder.bridge = bridge

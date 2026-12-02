@@ -62,7 +62,7 @@ internal object CustomCardHtmlParser {
                 }
             }
         } else {
-            synthesizeDefaultManifest(rawBytes, fileName, html)
+            synthesizeDefaultManifest(rawBytes, fileName, html, existingIds)
         }
         val errors = CustomCardManifestValidator.validate(manifest)
         require(errors.isEmpty()) { errors.joinToString("\n") }
@@ -104,7 +104,8 @@ internal object CustomCardHtmlParser {
     private fun synthesizeDefaultManifest(
         rawBytes: ByteArray,
         fileName: String,
-        html: String
+        html: String,
+        existingIds: Set<String> = emptySet()
     ): CustomCardManifest {
         val rawStem = fileName.substringAfterLast('/').substringAfterLast('\\')
             .substringBeforeLast('.')
@@ -114,7 +115,8 @@ internal object CustomCardHtmlParser {
         val fallbackHash = shortHash(rawBytes)
         val candidateId = if (cleanStem.isNotEmpty()) "html.$cleanStem" else "html.card.$fallbackHash"
         val safeId = candidateId.take(64).trimEnd('.', '-', '_').ifEmpty { "html.card.$fallbackHash" }
-        val finalId = if (CustomCardManifestValidator.ID_REGEX.matches(safeId)) safeId else "html.card.$fallbackHash"
+        val baseId = if (CustomCardManifestValidator.ID_REGEX.matches(safeId)) safeId else "html.card.$fallbackHash"
+        val finalId = disambiguateCardId(baseId, rawBytes, existingIds)
 
         val htmlTitle = TITLE_REGEX.find(html)?.groupValues?.getOrNull(1)
             ?.replace(Regex("\\s+"), " ")

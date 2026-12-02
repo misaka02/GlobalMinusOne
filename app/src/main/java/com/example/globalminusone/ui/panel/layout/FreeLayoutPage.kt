@@ -556,7 +556,7 @@ fun FreeLayoutComponentSlot(
     val snapPosition = (if (dragReorders) Offset(item.x * stepX, item.y * stepY) else positionTarget) + (if (dragReorders) displayOffset else Offset.Zero)
     LaunchedEffect(isDragging, liveX, liveY) {
         if (isDragging) {
-            currentOnDragPreview?.invoke(liveX, liveY)
+            if (dragTrash?.isHoveringTrash != true) currentOnDragPreview?.invoke(liveX, liveY)
             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         }
     }
@@ -666,7 +666,8 @@ fun FreeLayoutComponentSlot(
                                 dragDx += dragAmount.x
                                 dragDy += dragAmount.y
                                 currentViewport?.moveBy(dragAmount)
-                                if (currentOnRemoveByTrash != null) dragTrash?.moveBy(dragAmount)
+                                dragTrash?.takeIf { currentOnRemoveByTrash != null }
+                                    ?.trackCardMove(dragTargetCoordinates[0], change.position, dragAmount)
                             }
                         )
                     }

@@ -168,8 +168,14 @@ class MainActivity : ComponentActivity() {
                 ) {
                     GlobalMinusOneMainApp(
                         repository = repository,
-                        initialScreen = navigationRequestState.value?.screen,
+                        initialScreen = null,
                         navigationRequest = navigationRequestState.value,
+                        onConsumeNavigationRequest = { consumedNonce ->
+                            if (navigationRequestState.value?.nonce == consumedNonce) {
+                                navigationRequestState.value = null
+                                intent?.removeExtra("open_screen")
+                            }
+                        },
                         onReturnToPanel = {
                             if (Settings.canDrawOverlays(this) && repository.state.value.triggerConfig.serviceEnabled) {
                                 OverlayService.start(this, OverlayService.ACTION_OPEN_PANEL)

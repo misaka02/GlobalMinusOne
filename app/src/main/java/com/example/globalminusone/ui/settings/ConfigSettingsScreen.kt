@@ -117,6 +117,7 @@ import com.example.globalminusone.ui.collectStateSlice
 internal fun ConfigSettingsScreen(
     repository: MinusOneRepository,
     autoLaunchPageImportToken: Long = 0L,
+    onConsumePageImportToken: () -> Unit = {},
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -160,7 +161,11 @@ internal fun ConfigSettingsScreen(
                 }
             }
             HorizontalDivider(Modifier.padding(horizontal = 20.dp))
-            NativeBackupEntry(repository, autoLaunchPageImportToken = autoLaunchPageImportToken)
+            NativeBackupEntry(
+                repository,
+                autoLaunchPageImportToken = autoLaunchPageImportToken,
+                onConsumePageImportToken = onConsumePageImportToken
+            )
             HorizontalDivider(Modifier.padding(horizontal = 20.dp))
             WebDavSyncEntry(repository)
             HorizontalDivider(Modifier.padding(horizontal = 20.dp))

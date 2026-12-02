@@ -149,7 +149,8 @@ internal fun WorkspaceExtendSection(
     repository: MinusOneRepository,
     initialGroup: String = "",
     jumpNonce: Long = 0L,
-    autoLaunchCustomCardImportToken: Long = 0L
+    autoLaunchCustomCardImportToken: Long = 0L,
+    onConsumeCustomCardImportToken: () -> Unit = {}
 ) {
     val adv by repository.collectStateSlice { it.advancedConfig }
     var showScenario by remember { mutableStateOf(false) }
@@ -174,7 +175,10 @@ internal fun WorkspaceExtendSection(
     ) {
         item {
             WorkspaceSectionCard(title = "自定义卡片（JSON / HTML·JS 扩展）") {
-                CustomCardSettingsEntry(autoLaunchImportToken = autoLaunchCustomCardImportToken)
+                CustomCardSettingsEntry(
+                    autoLaunchImportToken = autoLaunchCustomCardImportToken,
+                    onConsumeAutoLaunchImport = onConsumeCustomCardImportToken
+                )
             }
         }
         item { WorkspaceSectionCard(title = "通知提醒") { NotificationPreferences(repository) } }

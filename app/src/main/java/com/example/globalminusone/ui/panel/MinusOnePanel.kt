@@ -273,6 +273,7 @@ internal fun MinusOneOverlayContainer(
             keyboardCandidateHost.clearAutoOpenPod()
             folderReturnState.clear()
             cardDragTrashState.cancelDrag()
+            PanelFileBrowser.consumeReturnToBrowser()
             showQuickToolsPopup = false
             subPanelNav.onPanelClosed()
         }
@@ -408,7 +409,10 @@ internal fun MinusOneOverlayContainer(
         }
     }
     LaunchedEffect(isEditMode, !isPanelOpen) {
-        if (isEditMode) showQuickToolsPopup = false
+        if (isEditMode) {
+            showQuickToolsPopup = false
+            PanelFileBrowser.consumeReturnToBrowser()
+        }
         if (!isEditMode || !isPanelOpen) {
             previewPanelTheme = null; panelGeometryExpanded = false; triggerZoneExpanded = false
             panelNumbersOpen = false; isDraggingPanelGeometry = false
@@ -990,7 +994,7 @@ internal fun MinusOneOverlayContainer(
                         },
                         onDone = { triggerZoneExpanded = false }
                     )
-            if (isEditMode) {
+            if (isEditMode && !cardDragTrashState.isDragging) {
                 val editLocalPage = pagerState.currentRealPage
                 val editTruePage = visibleTrueIndices.getOrNull(editLocalPage) ?: 0
                 val curPage = pageRenderState.pages.getOrNull(editTruePage)
@@ -1289,7 +1293,9 @@ internal fun MinusOneOverlayContainer(
                     CardDragTrashBinOverlay(
                         state = cardDragTrashState,
                         palette = palette,
-                        modifier = Modifier.align(Alignment.TopCenter).zIndex(25f)
+                        panelBoundsInRoot = panelWindowRect,
+                        screenHeightPx = screenHeightPx,
+                        modifier = Modifier.zIndex(25f)
                     )
                     val modalPalette = if (showBrowser) browserWindowPalette else palette
                     CompositionLocalProvider(LocalPanelPalette provides modalPalette) {

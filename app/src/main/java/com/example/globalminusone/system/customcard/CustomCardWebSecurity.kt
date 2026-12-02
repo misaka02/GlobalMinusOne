@@ -281,16 +281,27 @@ internal object CustomCardWebSecurity {
         val snippet = "<style>html,body{margin:0;padding:0;background:transparent;" +
             "color:var(--gmo-fg,#1f2329);font-family:system-ui,-apple-system,sans-serif;}</style>" +
             "<script>$sdkScript</script>"
-        val openMatch = HEAD_OPEN_REGEX.find(rawHtml)
-        if (openMatch != null) {
-            val idx = openMatch.range.last + 1
-            return rawHtml.substring(0, idx) + snippet + rawHtml.substring(idx)
+        val insertIdx = findHeadInsertionIndex(rawHtml).coerceIn(0, rawHtml.length)
+        return rawHtml.substring(0, insertIdx) + snippet + rawHtml.substring(insertIdx)
+    }
+
+    internal fun findHeadInsertionIndex(rawHtml: String): Int {
+        var pos = 0
+        val len = rawHtml.length
+        while (pos < len) {
+            if (rawHtml.startsWith("<!--", pos)) {
+                val endComment = rawHtml.indexOf("-->", pos + 4)
+                pos = if (endComment >= 0) endComment + 3 else return 0
+                continue
+            }
+            val nextComment = rawHtml.indexOf("<!--", pos).let { if (it >= 0) it else len }
+            val chunk = rawHtml.substring(pos, nextComment)
+            val openMatch = HEAD_OPEN_REGEX.find(chunk)
+            if (openMatch != null) return pos + openMatch.range.last + 1
+            val closeMatch = HEAD_CLOSE_REGEX.find(chunk)
+            if (closeMatch != null) return pos + closeMatch.range.first
+            pos = nextComment
         }
-        val closeMatch = HEAD_CLOSE_REGEX.find(rawHtml)
-        if (closeMatch != null) {
-            val idx = closeMatch.range.first
-            return rawHtml.substring(0, idx) + snippet + rawHtml.substring(idx)
-        }
-        return snippet + rawHtml
+        return 0
     }
 }

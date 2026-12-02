@@ -1,13 +1,10 @@
 package com.example.globalminusone.system.customcard
 
-import android.app.AppOpsManager
-import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
-import android.os.Process
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.KeyEvent
@@ -17,7 +14,6 @@ import com.example.globalminusone.data.storage.TransferStashStore
 import com.example.globalminusone.system.AppAndIntentLauncher
 import com.example.globalminusone.system.media.publicBrightnessPercent
 import com.example.globalminusone.system.startActivitySafely
-import java.util.Calendar
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.serialization.json.JsonArray
@@ -102,45 +98,29 @@ internal object CustomCardHostDataProviders {
         return startActivitySafely(context, launchIntent)
     }
 
-    fun readTodayUsageJson(context: Context, limit: Int): JsonObject {
-        if (!hasUsageStatsPermission(context)) {
+    suspend fun readTodayUsageJson(context: Context, limit: Int): JsonObject {
+        val snapshot = com.example.globalminusone.system.UsageTodayStatsProvider.readTodayUsageSummary(context)
+        if (!snapshot.granted) {
             return buildJsonObject {
                 put("granted", false)
                 put("totalMinutes", 0)
                 put("topApps", JsonArray(emptyList()))
             }
         }
-        val manager = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
-        val start = Calendar.getInstance().apply {
-            set(Calendar.HOUR_OF_DAY, 0)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-        }.timeInMillis
-        val now = System.currentTimeMillis()
-        val stats = runCatching { manager?.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, start, now).orEmpty() }
-            .getOrDefault(emptyList())
-        val totalsByPkg = linkedMapOf<String, Long>()
-        for (entry in stats) {
-            val ms = entry.totalTimeInForeground
-            if (ms > 0L) totalsByPkg[entry.packageName] = (totalsByPkg[entry.packageName] ?: 0L) + ms
-        }
-        val sorted = totalsByPkg.entries.sortedByDescending { it.value }
-        val totalMinutes = (sorted.sumOf { it.value } / 60_000L).toInt()
         val topArr = buildJsonArray {
-            sorted.take(limit.coerceIn(1, 30)).forEach { (pkg, ms) ->
+            snapshot.topApps.take(limit.coerceIn(1, 30)).forEach { entry ->
                 add(
                     buildJsonObject {
-                        put("packageName", pkg)
-                        put("label", resolveAppLabel(context, pkg))
-                        put("minutes", (ms / 60_000L).toInt())
+                        put("packageName", entry.packageName)
+                        put("label", resolveAppLabel(context, entry.packageName))
+                        put("minutes", (entry.foregroundMillis / 60_000L).toInt())
                     }
                 )
             }
         }
         return buildJsonObject {
             put("granted", true)
-            put("totalMinutes", totalMinutes)
+            put("totalMinutes", snapshot.totalMinutes)
             put("topApps", topArr)
         }
     }
@@ -194,17 +174,6 @@ internal object CustomCardHostDataProviders {
             else -> "已连接"
         }
     }.getOrDefault("未知")
-
-    @Suppress("DEPRECATION")
-    private fun hasUsageStatsPermission(context: Context): Boolean {
-        val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager ?: return false
-        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            appOps.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), context.packageName)
-        } else {
-            appOps.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), context.packageName)
-        }
-        return mode == AppOpsManager.MODE_ALLOWED
-    }
 
     private fun sendKey(audio: AudioManager, keyCode: Int): Boolean = runCatching {
         audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))

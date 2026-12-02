@@ -8,12 +8,14 @@ fun GlobalMinusOneMainApp(
     repository: MinusOneRepository,
     initialScreen: String? = null,
     navigationRequest: SettingsNavigationRequest? = null,
+    onConsumeNavigationRequest: (Long) -> Unit = {},
     onReturnToPanel: () -> Unit = {}
 ) {
     MainWorkspaceShell(
         repository = repository,
         initialScreen = initialScreen,
         navigationRequest = navigationRequest,
+        onConsumeNavigationRequest = onConsumeNavigationRequest,
         onReturnToPanel = onReturnToPanel
     )
 }

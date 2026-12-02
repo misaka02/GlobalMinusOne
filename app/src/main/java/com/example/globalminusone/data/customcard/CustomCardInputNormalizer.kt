@@ -152,14 +152,8 @@ internal object CustomCardInputNormalizer {
         val digest = MessageDigest.getInstance("SHA-256").digest(contentBytes)
         val hash6 = digest.take(3).joinToString("") { "%02x".format(Locale.ROOT, it.toInt() and 0xFF) }
         val base = if (cleaned.isNotEmpty()) "${cleaned.take(56).trimEnd('.', '-', '_')}.$hash6" else "user.card.$hash6"
-        var candidate = if (CustomCardManifestValidator.ID_REGEX.matches(base)) base else "user.card.$hash6"
-        var seq = 2
-        while (candidate in existingIds) {
-            val suffix = ".$seq"
-            candidate = "${candidate.take(64 - suffix.length).trimEnd('.', '-', '_')}$suffix"
-            seq++
-        }
-        return candidate
+        val validBase = if (CustomCardManifestValidator.ID_REGEX.matches(base)) base else "user.card.$hash6"
+        return disambiguateCardId(validBase, contentBytes, existingIds, forceSuffixOnCollisionOnly = false)
     }
 
     private fun resolveRuntimeName(raw: String?, isHtml: Boolean): String = when (raw?.trim()?.lowercase(Locale.ROOT)) {
@@ -277,4 +271,26 @@ internal object CustomCardInputNormalizer {
         }
         return JsonObject(m)
     }
+}
+
+internal fun disambiguateCardId(
+    baseId: String,
+    contentBytes: ByteArray,
+    existingIds: Set<String>,
+    forceSuffixOnCollisionOnly: Boolean = true
+): String {
+    var candidate = baseId
+    if (forceSuffixOnCollisionOnly && candidate in existingIds) {
+        val digest = MessageDigest.getInstance("SHA-256").digest(contentBytes)
+        val hash6 = digest.take(3).joinToString("") { "%02x".format(Locale.ROOT, it.toInt() and 0xFF) }
+        val hashed = "${baseId.take(56).trimEnd('.', '-', '_')}.$hash6"
+        candidate = if (CustomCardManifestValidator.ID_REGEX.matches(hashed)) hashed else "user.card.$hash6"
+    }
+    var seq = 2
+    while (candidate in existingIds) {
+        val suffix = ".$seq"
+        candidate = "${candidate.take(64 - suffix.length).trimEnd('.', '-', '_')}$suffix"
+        seq++
+    }
+    return candidate
 }

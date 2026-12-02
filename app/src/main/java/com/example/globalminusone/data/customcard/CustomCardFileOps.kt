@@ -54,8 +54,8 @@ internal object CustomCardFileOps {
     }
 
     private fun sanitizeZipEntryPath(rawName: String): String {
-        val normalized = rawName.replace('\\', '/').trimStart('/')
-        require(rawName == normalized) { "压缩包包含非法绝对路径：$rawName" }
+        require(!rawName.startsWith("/") && !rawName.startsWith("\\")) { "压缩包包含非法绝对路径：$rawName" }
+        val normalized = rawName.replace('\\', '/')
         require(normalized.isNotEmpty() && !normalized.contains("..") && !normalized.contains(':')) {
             "压缩包路径不安全：$rawName"
         }
@@ -75,15 +75,21 @@ internal object CustomCardFileOps {
     fun atomicWriteBytes(target: File, bytes: ByteArray) {
         target.parentFile?.mkdirs()
         val tmp = File(target.parentFile, "${target.name}.tmp")
-        FileOutputStream(tmp).use { fos ->
-            fos.write(bytes)
-            fos.flush()
-            fos.fd.sync()
-        }
+        var committed = false
         try {
-            Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-        } catch (_: AtomicMoveNotSupportedException) {
-            Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            FileOutputStream(tmp).use { fos ->
+                fos.write(bytes)
+                fos.flush()
+                fos.fd.sync()
+            }
+            try {
+                Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+            committed = true
+        } finally {
+            if (!committed) runCatching { tmp.delete() }
         }
     }
 

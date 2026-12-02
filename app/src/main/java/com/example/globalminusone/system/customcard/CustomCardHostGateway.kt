@@ -18,8 +18,7 @@ import com.example.globalminusone.system.readPrimaryClipTextSafely
 import com.example.globalminusone.system.startActivitySafely
 import java.net.InetAddress
 import java.net.URL
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.util.Calendar
 import java.util.Locale
 import kotlin.math.abs
 import kotlinx.coroutines.CoroutineDispatcher
@@ -42,6 +41,12 @@ internal data class CustomCardHttpResponse(
 
 internal object CustomCardHostGateway {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val metricsLock = Any()
+    @Volatile
+    private var cachedSnapshotAtMs: Long = -1L
+    private var cachedSnapshot: com.example.globalminusone.system.HardwareStatus? = null
+    private var cachedExtras: Map<String, String> = emptyMap()
+    private const val METRICS_CACHE_TTL_MS = 1_000L
 
     fun isDisallowedAddress(address: InetAddress): Boolean =
         CustomCardNetworkSecurity.isDisallowedAddress(address)
@@ -104,21 +109,26 @@ internal object CustomCardHostGateway {
         manifest: CustomCardManifest,
         activePackageProvider: () -> String
     ): Map<String, String> {
-        val now = Date()
-        val cal = java.util.Calendar.getInstance().apply { time = now }
+        val cal = Calendar.getInstance()
+        val year = cal.get(Calendar.YEAR)
+        val month = cal.get(Calendar.MONTH) + 1
+        val day = cal.get(Calendar.DAY_OF_MONTH)
+        val hour = cal.get(Calendar.HOUR_OF_DAY)
+        val minute = cal.get(Calendar.MINUTE)
+        val second = cal.get(Calendar.SECOND)
         val weekdays = arrayOf("周日", "周一", "周二", "周三", "周四", "周五", "周六")
         val metrics = linkedMapOf(
-            "time" to SimpleDateFormat("HH:mm", Locale.getDefault()).format(now),
-            "timeSec" to SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(now),
-            "date" to SimpleDateFormat("MM-dd", Locale.getDefault()).format(now),
-            "fullDate" to SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(now),
-            "weekday" to weekdays[(cal.get(java.util.Calendar.DAY_OF_WEEK) - 1).coerceIn(0, 6)],
-            "timestampMs" to now.time.toString(),
-            "deviceModel" to android.os.Build.MODEL.orEmpty()
+            "time" to String.format(Locale.ROOT, "%02d:%02d", hour, minute),
+            "timeSec" to String.format(Locale.ROOT, "%02d:%02d:%02d", hour, minute, second),
+            "date" to String.format(Locale.ROOT, "%02d-%02d", month, day),
+            "fullDate" to String.format(Locale.ROOT, "%04d-%02d-%02d", year, month, day),
+            "weekday" to weekdays[(cal.get(Calendar.DAY_OF_WEEK) - 1).coerceIn(0, 6)],
+            "timestampMs" to cal.timeInMillis.toString()
         )
         if (CustomCardPermission.SYSTEM_METRICS !in manifest.parsedPermissions()) return metrics
-        val status = SystemMonitor.snapshot(context)
+        val (status, extras) = readCachedSystemSnapshot(context)
         val activePkg = activePackageProvider().ifBlank { "未知" }
+        metrics["deviceModel"] = android.os.Build.MODEL.orEmpty()
         metrics["battery"] = status.batteryLevel.toString()
         metrics["charging"] = if (status.isCharging) "充电中" else "未充电"
         metrics["isCharging"] = status.isCharging.toString()
@@ -138,8 +148,54 @@ internal object CustomCardHostGateway {
         metrics["txBytesPerSec"] = status.txBytesPerSec.toString()
         metrics["activeApp"] = activePkg
         metrics["activeAppName"] = if (activePkg == "未知") "未知" else CustomCardHostDataProviders.resolveAppLabel(context, activePkg)
-        metrics.putAll(CustomCardHostDataProviders.readSystemExtras(context))
+        metrics.putAll(extras)
         return metrics
+    }
+
+    private fun readCachedSystemSnapshot(
+        context: Context
+    ): Pair<com.example.globalminusone.system.HardwareStatus, Map<String, String>> = synchronized(metricsLock) {
+        val nowMs = runCatching { android.os.SystemClock.elapsedRealtime() }.getOrDefault(System.currentTimeMillis())
+        val cached = cachedSnapshot
+        if (cached != null && cachedSnapshotAtMs >= 0L && nowMs - cachedSnapshotAtMs in 0L..METRICS_CACHE_TTL_MS) {
+            return@synchronized cached to cachedExtras
+        }
+        val fresh = SystemMonitor.snapshot(context)
+        val extras = CustomCardHostDataProviders.readSystemExtras(context)
+        cachedSnapshot = fresh
+        cachedExtras = extras
+        cachedSnapshotAtMs = nowMs
+        fresh to extras
+    }
+
+    suspend fun executeActionAsync(
+        context: Context,
+        store: CustomCardPackageStore,
+        manifest: CustomCardManifest,
+        action: DeclarativeAction,
+        evalCtx: DeclarativeEvalContext,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    ): Result<CustomCardActionOutcome> {
+        val perms = manifest.parsedPermissions()
+        val type = action.type.trim().lowercase(Locale.ROOT)
+        if (type == "clipboard_to_storage") {
+            return runCatching {
+                require(CustomCardPermission.CLIPBOARD_READ in perms) { "缺少 clipboard.read 权限" }
+                require(CustomCardPermission.STORAGE in perms) { "缺少 storage 权限" }
+                val key = action.key.trim().ifEmpty { "clip" }
+                val clip = readPrimaryClipTextSafely(context)
+                val updated = withContext(ioDispatcher) {
+                    val merged = store.readStorage(manifest.id).toMutableMap().apply { this[key] = clip }
+                    store.writeStorage(manifest.id, merged).getOrThrow()
+                    merged
+                }
+                CustomCardActionOutcome(message = "已读取剪贴板", updatedStorage = updated)
+            }
+        }
+        if (type == "storage_set" || type == "storage_inc" || type == "stash") {
+            return withContext(ioDispatcher) { executeAction(context, store, manifest, action, evalCtx) }
+        }
+        return executeAction(context, store, manifest, action, evalCtx)
     }
 
     fun executeAction(
@@ -190,7 +246,6 @@ internal object CustomCardHostGateway {
         val payload = DeclarativeTemplateEvaluator.renderText(action.value, evalCtx).trim()
         require(payload.isNotEmpty()) { "写入中转站的内容为空" }
         TransferStashStore.addText(context, payload)
-        Toast.makeText(context, "已存入临时中转站", Toast.LENGTH_SHORT).show()
         return CustomCardActionOutcome(message = "已存入中转站")
     }
 
@@ -248,22 +303,22 @@ internal object CustomCardHostGateway {
         store.writeStorage(cardId, current).getOrThrow()
         return CustomCardActionOutcome(message = "已读取剪贴板", updatedStorage = current)
     }
+}
 
-    private fun formatOneDecimal(value: Float): String =
-        String.format(Locale.US, "%.1f", value)
+private fun formatOneDecimal(value: Float): String =
+    String.format(Locale.US, "%.1f", value)
 
-    private fun formatRate(bytesPerSec: Long): String = when {
-        bytesPerSec >= 1024L * 1024L -> String.format(Locale.US, "%.1f MB/s", bytesPerSec / (1024f * 1024f))
-        bytesPerSec >= 1024L -> "${bytesPerSec / 1024L} KB/s"
-        else -> "$bytesPerSec B/s"
-    }
+private fun formatRate(bytesPerSec: Long): String = when {
+    bytesPerSec >= 1024L * 1024L -> String.format(Locale.US, "%.1f MB/s", bytesPerSec / (1024f * 1024f))
+    bytesPerSec >= 1024L -> "${bytesPerSec / 1024L} KB/s"
+    else -> "$bytesPerSec B/s"
+}
 
-    private fun formatNumericString(value: Double): String {
-        val rounded = value.toLong()
-        return if (abs(value - rounded.toDouble()) < 1e-9) {
-            rounded.toString()
-        } else {
-            String.format(Locale.US, "%.2f", value).trimEnd('0').trimEnd('.')
-        }
+private fun formatNumericString(value: Double): String {
+    val rounded = value.toLong()
+    return if (abs(value - rounded.toDouble()) < 1e-9) {
+        rounded.toString()
+    } else {
+        String.format(Locale.US, "%.2f", value).trimEnd('0').trimEnd('.')
     }
 }

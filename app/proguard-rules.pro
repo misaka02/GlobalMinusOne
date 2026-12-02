@@ -34,3 +34,9 @@
 # Optimization flags
 -allowaccessmodification
 -repackageclasses 'com.example.globalminusone.internal'
+
+# Explicit WebView @JavascriptInterface protection under aggressive R8 optimization
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+-keep class com.example.globalminusone.ui.panel.customcard.WebCardRuntimeBridge { *; }

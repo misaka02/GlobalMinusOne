@@ -24,7 +24,9 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,7 +61,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.serialization.json.JsonElement
 
 private data class CustomCardRuntimeViewState(
@@ -72,6 +78,21 @@ private data class CustomCardRuntimeViewState(
 @Stable
 private class CustomCardSlotState(initialStorage: Map<String, String>) {
     var viewState by mutableStateOf(CustomCardRuntimeViewState(storageValues = initialStorage))
+    val actionMutex = Mutex()
+}
+
+private object CustomCardPanelMemoryCache {
+    private val cache = ConcurrentHashMap<String, Triple<Long, LoadedCustomCard?, Map<String, String>>>()
+
+    fun getIfCurrent(cardId: String, revision: Long): Pair<LoadedCustomCard?, Map<String, String>>? {
+        val entry = cache[cardId] ?: return null
+        return if (entry.first == revision) entry.second to entry.third else null
+    }
+
+    fun put(cardId: String, revision: Long, loaded: LoadedCustomCard?, storage: Map<String, String>) {
+        if (cache.size > 64) cache.clear()
+        cache[cardId] = Triple(revision, loaded, storage)
+    }
 }
 
 @Composable
@@ -81,18 +102,18 @@ internal fun CustomCardPanelSlot(
     repository: MinusOneRepository
 ) {
     val context = LocalContext.current
+    val actionScope = rememberCoroutineScope()
     val overlayHost = LocalKeyboardCandidateOverlayHost.current
     val store = remember(context) { CustomCardPackageStore.forAppFilesDir(context.filesDir) }
     val storeRevision by CustomCardStoreRegistry.revision.collectAsState()
     val panelExpanded by repository.isPanelExpanded.collectAsState()
-    val loaded = remember(item.customCardId, storeRevision) {
-        item.customCardId.takeIf { it.isNotBlank() }?.let { store.loadCard(it) }
-    }
-    val hasStoragePerm = loaded?.record?.manifest?.parsedPermissions()
-        ?.contains(CustomCardPermission.STORAGE) == true
-    val slotState = remember(item.customCardId, storeRevision, hasStoragePerm) {
-        val initial = if (hasStoragePerm && item.customCardId.isNotBlank()) store.readStorage(item.customCardId) else emptyMap()
-        CustomCardSlotState(initial)
+    val loadedState = rememberAsyncLoadedCustomCard(item.customCardId, storeRevision, store)
+    val loaded = loadedState.first
+    val slotState = remember(item.customCardId, storeRevision) { CustomCardSlotState(loadedState.second) }
+    LaunchedEffect(loadedState.second) {
+        if (slotState.viewState.storageValues.isEmpty() && loadedState.second.isNotEmpty()) {
+            slotState.viewState = slotState.viewState.copy(storageValues = loadedState.second)
+        }
     }
     var refreshTrigger by remember { mutableIntStateOf(0) }
     val isWebReady = loaded?.record?.manifest?.runtime == CustomCardRuntime.WEBVIEW && loaded.record.meta.enabled
@@ -100,34 +121,92 @@ internal fun CustomCardPanelSlot(
 
     BindCustomCardDataEffect(
         active = panelActive && loaded?.record?.manifest?.runtime != CustomCardRuntime.WEBVIEW,
-        loaded = loaded,
-        propsJson = item.customCardPropsJson,
-        refreshTrigger = refreshTrigger,
-        store = store,
-        repository = repository,
-        slotState = slotState
+        loaded = loaded, propsJson = item.customCardPropsJson, refreshTrigger = refreshTrigger,
+        store = store, repository = repository, slotState = slotState
     )
-
-    val onAction: (DeclarativeAction, DeclarativeEvalContext) -> Unit = { action, evalCtx ->
-        loaded?.let { card ->
-            CustomCardHostGateway.executeAction(context, store, card.record.manifest, action, evalCtx)
-                .onSuccess { out ->
-                    out.updatedStorage?.let { slotState.viewState = slotState.viewState.copy(storageValues = it) }
-                    if (out.requestRefresh) refreshTrigger++
-                    if (out.requestExpandPod) overlayHost?.requestAutoOpenPod(item.id)
-                }
-                .onFailure { Toast.makeText(context, it.message ?: "动作执行失败", Toast.LENGTH_SHORT).show() }
-        }
-    }
 
     CustomCardPopOutFrame(
         args = CustomCardHostArgs(
             item = item, loaded = loaded, isWebReady = isWebReady, panelActive = panelActive,
             isEditMode = isEditMode, store = store, repository = repository, slotState = slotState,
             onRefresh = { refreshTrigger++ }, onExpandPod = { overlayHost?.requestAutoOpenPod(item.id) },
-            onAction = onAction
+            onAction = { action, evalCtx ->
+                val card = loaded ?: return@CustomCardHostArgs
+                actionScope.launch {
+                    handleDeclarativeCardAction(
+                        context = context, store = store, card = card, action = action, evalCtx = evalCtx,
+                        cardId = item.customCardId, storeRevision = storeRevision, slotState = slotState,
+                        onRequestRefresh = { refreshTrigger++ },
+                        onRequestExpandPod = { overlayHost?.requestAutoOpenPod(item.id) }
+                    )
+                }
+            }
         )
     )
+}
+
+@Composable
+private fun rememberAsyncLoadedCustomCard(
+    cardId: String,
+    storeRevision: Long,
+    store: CustomCardPackageStore
+): Pair<LoadedCustomCard?, Map<String, String>> {
+    val cachedEntry = remember(cardId, storeRevision) {
+        if (cardId.isBlank()) null to emptyMap() else CustomCardPanelMemoryCache.getIfCurrent(cardId, storeRevision)
+    }
+    val state by produceState(
+        initialValue = cachedEntry ?: (null to emptyMap()),
+        key1 = cardId,
+        key2 = storeRevision
+    ) {
+        if (cardId.isBlank()) {
+            value = null to emptyMap()
+        } else if (cachedEntry == null) {
+            val fresh = withContext(Dispatchers.IO) {
+                val card = store.loadCard(cardId)
+                val hasStorage = card?.record?.manifest?.parsedPermissions()
+                    ?.contains(CustomCardPermission.STORAGE) == true
+                card to (if (hasStorage) store.readStorage(cardId) else emptyMap())
+            }
+            CustomCardPanelMemoryCache.put(cardId, storeRevision, fresh.first, fresh.second)
+            value = fresh
+        }
+    }
+    return state
+}
+
+@Suppress("LongParameterList")
+private suspend fun handleDeclarativeCardAction(
+    context: android.content.Context,
+    store: CustomCardPackageStore,
+    card: LoadedCustomCard,
+    action: DeclarativeAction,
+    evalCtx: DeclarativeEvalContext,
+    cardId: String,
+    storeRevision: Long,
+    slotState: CustomCardSlotState,
+    onRequestRefresh: () -> Unit,
+    onRequestExpandPod: () -> Unit
+) {
+    slotState.actionMutex.withLock {
+        val latestCtx = evalCtx.copy(storage = slotState.viewState.storageValues)
+        CustomCardHostGateway.executeActionAsync(context, store, card.record.manifest, action, latestCtx)
+            .onSuccess { out ->
+                if (action.type.trim().equals("stash", ignoreCase = true) && out.message.isNotEmpty()) {
+                    Toast.makeText(context, "已存入临时中转站", Toast.LENGTH_SHORT).show()
+                }
+                out.updatedStorage?.let { updated ->
+                    slotState.viewState = slotState.viewState.copy(storageValues = updated)
+                    CustomCardPanelMemoryCache.put(cardId, storeRevision, card, updated)
+                }
+                if (out.requestRefresh) onRequestRefresh()
+                if (out.requestExpandPod) onRequestExpandPod()
+            }
+            .onFailure {
+                if (it is CancellationException) throw it
+                Toast.makeText(context, it.message ?: "动作执行失败", Toast.LENGTH_SHORT).show()
+            }
+    }
 }
 
 private data class CustomCardHostArgs(

@@ -1,0 +1,151 @@
+package com.example.globalminusone.system
+
+import android.app.AppOpsManager
+import android.app.usage.UsageEvents
+import android.app.usage.UsageStatsManager
+import android.content.Context
+import android.os.Build
+import android.os.Process
+import android.os.SystemClock
+import java.util.Calendar
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+internal data class TodayUsageTransition(
+    val packageName: String?,
+    val time: Long,
+    val foreground: Boolean,
+    val className: String? = null
+)
+
+internal data class TodayAppUsageSummary(
+    val packageName: String,
+    val foregroundMillis: Long
+)
+
+internal data class TodayUsageSnapshot(
+    val granted: Boolean = false,
+    val totalMinutes: Int = 0,
+    val topApps: List<TodayAppUsageSummary> = emptyList()
+)
+
+internal object UsageTodayStatsProvider {
+    private val cacheMutex = Mutex()
+    private var cached: TodayUsageSnapshot? = null
+    private var cachedAtMs: Long = 0L
+    private var cachedPerm: Boolean = false
+    private const val CACHE_TTL_MS = 30_000L
+
+    suspend fun readTodayUsageSummary(
+        context: Context,
+        forceRefresh: Boolean = false
+    ): TodayUsageSnapshot = withContext(Dispatchers.IO) {
+        cacheMutex.withLock {
+            val granted = hasUsagePermission(context)
+            val now = SystemClock.elapsedRealtime()
+            val prev = cached
+            if (!forceRefresh && prev != null && granted == cachedPerm && now - cachedAtMs in 0L..CACHE_TTL_MS) {
+                return@withContext prev
+            }
+            val fresh = computeSnapshot(context, granted)
+            cached = fresh
+            cachedPerm = granted
+            cachedAtMs = SystemClock.elapsedRealtime()
+            fresh
+        }
+    }
+
+    private fun computeSnapshot(context: Context, granted: Boolean): TodayUsageSnapshot {
+        if (!granted) return TodayUsageSnapshot(granted = false)
+        val manager = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
+            ?: return TodayUsageSnapshot(granted = true)
+        val now = System.currentTimeMillis()
+        val midnight = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val query = runCatching { manager.queryEvents(midnight - 24L * 3_600_000L, now) }.getOrNull()
+            ?: return TodayUsageSnapshot(granted = true)
+        val event = UsageEvents.Event()
+        val transitions = mutableListOf<TodayUsageTransition>()
+        while (query.hasNextEvent()) {
+            query.getNextEvent(event)
+            when (event.eventType) {
+                UsageEvents.Event.ACTIVITY_RESUMED ->
+                    transitions += TodayUsageTransition(event.packageName, event.timeStamp, true, event.className)
+                UsageEvents.Event.ACTIVITY_PAUSED, UsageEvents.Event.ACTIVITY_STOPPED ->
+                    transitions += TodayUsageTransition(event.packageName, event.timeStamp, false, event.className)
+                16, 17, 26 -> transitions += TodayUsageTransition(null, event.timeStamp, false)
+            }
+        }
+        return summarizeTransitions(transitions, midnight, now)
+    }
+
+    internal fun summarizeTransitions(
+        events: List<TodayUsageTransition>,
+        startMs: Long,
+        endMs: Long
+    ): TodayUsageSnapshot {
+        val activeClasses = mutableMapOf<String, MutableSet<String>>()
+        val activeStartedAt = mutableMapOf<String, Long>()
+        val totals = mutableMapOf<String, Long>()
+        var totalMs = 0L
+
+        fun record(pkg: String, from: Long, to: Long) {
+            val delta = (minOf(to, endMs) - maxOf(from, startMs)).coerceAtLeast(0L)
+            if (delta > 0L) {
+                totals[pkg] = (totals[pkg] ?: 0L) + delta
+                totalMs += delta
+            }
+        }
+
+        fun closePkg(pkg: String, atTime: Long) {
+            activeClasses.remove(pkg)
+            activeStartedAt.remove(pkg)?.let { record(pkg, it, atTime) }
+        }
+
+        events.asSequence().filter { it.time <= endMs }.sortedBy { it.time }.forEach { ev ->
+            val pkg = ev.packageName
+            when {
+                pkg == null -> {
+                    activeStartedAt.forEach { (p, from) -> record(p, from, ev.time) }
+                    activeClasses.clear(); activeStartedAt.clear()
+                }
+                ev.foreground -> {
+                    activeClasses.getOrPut(pkg) { mutableSetOf() }.add(ev.className.orEmpty())
+                    activeStartedAt.putIfAbsent(pkg, ev.time)
+                }
+                ev.className == null -> closePkg(pkg, ev.time)
+                else -> {
+                    val classes = activeClasses[pkg]
+                    if (classes != null) {
+                        classes.remove(ev.className)
+                        if (classes.isEmpty()) closePkg(pkg, ev.time)
+                    }
+                }
+            }
+        }
+        activeStartedAt.forEach { (p, from) -> record(p, from, endMs) }
+        val sorted = totals.entries.filter { it.value > 0L }
+            .sortedByDescending { it.value }
+            .map { TodayAppUsageSummary(it.key, it.value) }
+        return TodayUsageSnapshot(
+            granted = true,
+            totalMinutes = (totalMs / 60_000L).toInt(),
+            topApps = sorted
+        )
+    }
+
+    private fun hasUsagePermission(context: Context): Boolean {
+        val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager
+        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            appOps?.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), context.packageName)
+        } else {
+            @Suppress("DEPRECATION")
+            appOps?.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), context.packageName)
+        }
+        return mode == AppOpsManager.MODE_ALLOWED
+    }
+}
