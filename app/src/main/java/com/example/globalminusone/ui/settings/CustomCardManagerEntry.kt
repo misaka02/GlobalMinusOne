@@ -42,20 +42,19 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.platform.LocalContext
 import com.example.globalminusone.data.customcard.CustomCardInstallRecord
-import com.example.globalminusone.data.customcard.CustomCardManifest
 import com.example.globalminusone.data.customcard.CustomCardPackageStore
-import com.example.globalminusone.data.customcard.CustomCardPermission
 import com.example.globalminusone.data.customcard.CustomCardRuntime
 import com.example.globalminusone.data.customcard.CustomCardStoreRegistry
 import com.example.globalminusone.data.customcard.StagedCustomCardPackage
 import com.example.globalminusone.ui.panel.customcard.CustomCardSettingsGuideDialog
 import com.example.globalminusone.ui.panel.customcard.installBuiltInTemplates
+import com.example.globalminusone.ui.panel.customcard.stageLoadedCardForPreview
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
@@ -67,6 +66,7 @@ private class CustomCardManagerUiState {
     var busy by mutableStateOf(false)
     var statusMessage by mutableStateOf<String?>(null)
     var pendingStage by mutableStateOf<StagedCustomCardPackage?>(null)
+    var previewInstalled by mutableStateOf<StagedCustomCardPackage?>(null)
     var showManagerDialog by mutableStateOf(false)
     var showPasteDialog by mutableStateOf(false)
     var showGuideDialog by mutableStateOf(false)
@@ -110,7 +110,7 @@ internal fun CustomCardSettingsEntry(
             modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
         ) {
             Text(
-                "已安装 ${cards.size} 张（启用 ${cards.count { it.meta.enabled }} 张），支持导入 `.gmocard.json` / `.html` / `.gmocard.zip` 或直接粘贴代码。",
+                "已安装 ${cards.size} 张（启用 ${cards.count { it.meta.enabled }} 张），导入或粘贴代码时可直接实时预览与排错。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -145,9 +145,9 @@ private fun CustomCardEntryButtons(
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         FilledTonalButton(enabled = !busy, onClick = onImportFileClick) { Text("导入文件") }
-        OutlinedButton(enabled = !busy, onClick = onPasteCodeClick) { Text("粘贴代码") }
+        OutlinedButton(enabled = !busy, onClick = onPasteCodeClick) { Text("粘贴并预览") }
         OutlinedButton(onClick = onManageClick) { Text("管理 ($cardCount)") }
-        OutlinedButton(onClick = onGuideClick) { Text("开发指南") }
+        OutlinedButton(onClick = onGuideClick) { Text("指南/提示词") }
     }
 }
 
@@ -158,22 +158,33 @@ private fun CustomCardEntryDialogs(
     uiState: CustomCardManagerUiState
 ) {
     val scope = rememberCoroutineScope()
+    fun commitStaged(staged: StagedCustomCardPackage) {
+        if (uiState.busy) return
+        uiState.busy = true
+        uiState.pendingStage = null
+        uiState.showPasteDialog = false
+        scope.launch {
+            withContext(Dispatchers.IO) { store.commitImport(staged) }
+                .onSuccess { rec -> uiState.statusMessage = "已安装「${rec.manifest.name}」(${rec.manifest.id})" }
+                .onFailure { err -> uiState.statusMessage = "安装失败：${err.message}" }
+            uiState.busy = false
+        }
+    }
     uiState.pendingStage?.let { staged ->
-        CustomCardImportReviewDialog(
-            staged = staged,
-            confirmEnabled = !uiState.busy,
-            onConfirm = {
-                if (uiState.busy) return@CustomCardImportReviewDialog
-                uiState.busy = true
-                uiState.pendingStage = null
-                scope.launch {
-                    withContext(Dispatchers.IO) { store.commitImport(staged) }
-                        .onSuccess { rec -> uiState.statusMessage = "已安装「${rec.manifest.name}」(${rec.manifest.id})" }
-                        .onFailure { err -> uiState.statusMessage = "安装失败：${err.message}" }
-                    uiState.busy = false
-                }
-            },
+        CustomCardImportStudioDialog(
+            store = store,
+            confirmLabel = "确认导入",
+            initialStaged = staged,
+            onConfirm = ::commitStaged,
             onDismiss = { uiState.pendingStage = null }
+        )
+    }
+    if (uiState.showPasteDialog) {
+        CustomCardImportStudioDialog(
+            store = store,
+            confirmLabel = "确认导入",
+            onConfirm = ::commitStaged,
+            onDismiss = { uiState.showPasteDialog = false }
         )
     }
     CustomCardSecondaryDialogs(store = store, cards = cards, uiState = uiState)
@@ -186,23 +197,6 @@ private fun CustomCardSecondaryDialogs(
     uiState: CustomCardManagerUiState
 ) {
     val scope = rememberCoroutineScope()
-    if (uiState.showPasteDialog) {
-        CustomCardPasteImportDialog(
-            busy = uiState.busy,
-            onInspectCode = { rawText, hint ->
-                if (uiState.busy) return@CustomCardPasteImportDialog
-                uiState.busy = true
-                uiState.showPasteDialog = false
-                scope.launch {
-                    withContext(Dispatchers.IO) { store.inspectPackage(rawText.toByteArray(Charsets.UTF_8), hint) }
-                        .onSuccess { uiState.pendingStage = it; uiState.statusMessage = null }
-                        .onFailure { uiState.statusMessage = "代码检查失败：${it.message ?: "格式有误"}" }
-                    uiState.busy = false
-                }
-            },
-            onDismiss = { uiState.showPasteDialog = false }
-        )
-    }
     if (uiState.showGuideDialog) {
         CustomCardSettingsGuideDialog(
             onInstallSamples = { uiState.statusMessage = "已安装 ${installBuiltInTemplates(store)} 个官方示例卡片" },
@@ -213,10 +207,19 @@ private fun CustomCardSecondaryDialogs(
         CustomCardManagerDialog(
             cards = cards,
             onToggle = { id, enabled -> store.setEnabled(id, enabled) },
+            onPreview = { id ->
+                scope.launch {
+                    val loaded = withContext(Dispatchers.IO) { store.loadCard(id) }
+                    uiState.previewInstalled = loaded?.let(::stageLoadedCardForPreview)
+                }
+            },
             onRequestDelete = { uiState.pendingDeleteId = it },
             onInstallSamples = { uiState.statusMessage = "已安装 ${installBuiltInTemplates(store)} 个官方示例卡片" },
             onDismiss = { uiState.showManagerDialog = false }
         )
+    }
+    uiState.previewInstalled?.let { staged ->
+        CustomCardInstalledPreviewDialog(staged = staged, onDismiss = { uiState.previewInstalled = null })
     }
     uiState.pendingDeleteId?.let { cardId ->
         AlertDialog(
@@ -236,71 +239,10 @@ private fun CustomCardSecondaryDialogs(
 }
 
 @Composable
-private fun CustomCardImportReviewDialog(
-    staged: StagedCustomCardPackage,
-    confirmEnabled: Boolean,
-    onConfirm: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    val m = staged.manifest
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("审查自定义卡片权限") },
-        text = {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())
-            ) {
-                CustomCardReviewMeta(m)
-                CustomCardReviewPermissions(m)
-            }
-        },
-        confirmButton = { Button(enabled = confirmEnabled, onClick = onConfirm) { Text("确认导入") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
-    )
-}
-
-@Composable
-private fun CustomCardReviewMeta(manifest: CustomCardManifest) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("${manifest.name} · v${manifest.version}", fontWeight = FontWeight.SemiBold)
-        val authorSuffix = if (manifest.author.isNotBlank()) "\n作者: ${manifest.author}" else ""
-        Text(
-            "ID: ${manifest.id}\n运行时: ${manifest.runtime.label}$authorSuffix",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        if (manifest.description.isNotBlank()) {
-            Text(manifest.description, style = MaterialTheme.typography.bodySmall)
-        }
-    }
-}
-
-@Composable
-private fun CustomCardReviewPermissions(manifest: CustomCardManifest) {
-    val perms = manifest.parsedPermissions()
-    val domains = manifest.normalizedDomains()
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("申请权限：", style = MaterialTheme.typography.labelLarge)
-        if (perms.isEmpty()) {
-            Text("• 无特殊宿主权限（纯本地静态渲染）", style = MaterialTheme.typography.bodySmall)
-        } else {
-            perms.forEach { perm ->
-                val color = if (perm.sensitive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
-                Text("• [${perm.key}] ${perm.label}：${perm.description}", style = MaterialTheme.typography.bodySmall, color = color)
-            }
-        }
-        if (CustomCardPermission.NETWORK in perms || domains.isNotEmpty()) {
-            Text("允许访问的 HTTPS 域名白名单：", style = MaterialTheme.typography.labelLarge)
-            domains.forEach { domain -> Text("• $domain", style = MaterialTheme.typography.bodySmall) }
-        }
-    }
-}
-
-@Composable
 private fun CustomCardManagerDialog(
     cards: List<CustomCardInstallRecord>,
     onToggle: (String, Boolean) -> Unit,
+    onPreview: (String) -> Unit,
     onRequestDelete: (String) -> Unit,
     onInstallSamples: () -> Unit,
     onDismiss: () -> Unit
@@ -320,7 +262,7 @@ private fun CustomCardManagerDialog(
                     if (cards.isEmpty()) {
                         Text("暂无已安装的自定义卡片。", style = MaterialTheme.typography.bodySmall)
                     } else {
-                        cards.forEach { rec -> InstalledCardManageRow(rec, onToggle, onRequestDelete) }
+                        cards.forEach { rec -> InstalledCardManageRow(rec, onToggle, onPreview, onRequestDelete) }
                     }
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -337,6 +279,7 @@ private fun CustomCardManagerDialog(
 private fun InstalledCardManageRow(
     rec: CustomCardInstallRecord,
     onToggle: (String, Boolean) -> Unit,
+    onPreview: (String) -> Unit,
     onRequestDelete: (String) -> Unit
 ) {
     val tag = if (rec.manifest.runtime == CustomCardRuntime.WEBVIEW) "HTML/JS" else "JSON"
@@ -372,6 +315,7 @@ private fun InstalledCardManageRow(
                 )
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = { onPreview(rec.manifest.id) }) { Text("预览") }
                 TextButton(onClick = { onRequestDelete(rec.manifest.id) }) {
                     Text("删除", color = MaterialTheme.colorScheme.error)
                 }

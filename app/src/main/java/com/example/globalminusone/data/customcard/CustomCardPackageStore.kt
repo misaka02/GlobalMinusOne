@@ -48,11 +48,19 @@ internal class CustomCardPackageStore(private val rootDir: File) {
         val isZip = CustomCardFileOps.hasZipMagic(rawBytes) ||
             fileName.endsWith(".zip", ignoreCase = true) ||
             fileName.endsWith(".gmocard", ignoreCase = true)
-        when {
-            isZip -> inspectZipBundle(rawBytes)
-            CustomCardHtmlParser.looksLikeHtml(rawBytes, fileName) ->
-                CustomCardHtmlParser.parseSingleHtml(rawBytes, fileName, json)
-            else -> inspectSingleJson(rawBytes)
+        if (isZip) return@runCatching inspectZipBundle(rawBytes)
+        val cleanedBytes = CustomCardInputNormalizer.stripMarkdownAndProse(rawBytes.toString(Charsets.UTF_8))
+            .toByteArray(Charsets.UTF_8)
+        require(cleanedBytes.isNotEmpty()) { "卡片代码内容为空" }
+        val existingIds = if (rootDir.isDirectory) {
+            rootDir.listFiles()?.filter { it.isDirectory }?.map { it.name }?.toSet().orEmpty()
+        } else {
+            emptySet()
+        }
+        if (CustomCardHtmlParser.looksLikeHtml(cleanedBytes, fileName)) {
+            CustomCardHtmlParser.parseSingleHtml(cleanedBytes, fileName, json, existingIds)
+        } else {
+            inspectSingleJson(cleanedBytes, existingIds)
         }
     }
 
@@ -204,8 +212,14 @@ internal class CustomCardPackageStore(private val rootDir: File) {
         }.toMap()
     }
 
-    private fun inspectSingleJson(rawBytes: ByteArray): StagedCustomCardPackage {
-        val bundle = json.decodeFromString(SingleFileCustomCardBundle.serializer(), rawBytes.toString(Charsets.UTF_8))
+    private fun inspectSingleJson(rawBytes: ByteArray, existingIds: Set<String>): StagedCustomCardPackage {
+        val normalizedText = CustomCardInputNormalizer.normalizeDeclarativeBundleJson(
+            rawBytes.toString(Charsets.UTF_8),
+            json,
+            rawBytes,
+            existingIds
+        )
+        val bundle = json.decodeFromString(SingleFileCustomCardBundle.serializer(), normalizedText)
         val errors = CustomCardManifestValidator.validate(bundle.manifest)
         require(errors.isEmpty()) { errors.joinToString("\n") }
         require(bundle.manifest.runtime == CustomCardRuntime.DECLARATIVE) {

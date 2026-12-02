@@ -54,6 +54,43 @@ enum class CustomCardPermission(
         key = "storage",
         label = "卡片私有存储",
         description = "读写该卡片独立的本地键值存储（上限 256 KB）"
+    ),
+    STASH_READ(
+        key = "stash.read",
+        label = "读取临时中转站",
+        description = "读取负一屏临时中转站中的文本与条目列表",
+        sensitive = true
+    ),
+    NOTES_READ(
+        key = "notes.read",
+        label = "读取便签与待办",
+        description = "读取负一屏随手便签与待办事项列表"
+    ),
+    NOTES_WRITE(
+        key = "notes.write",
+        label = "更新便签与待办",
+        description = "新增、勾选待办事项或更新随手便签内容"
+    ),
+    APPS_READ(
+        key = "apps.read",
+        label = "读取已安装应用",
+        description = "获取本机应用名称与包名列表"
+    ),
+    APPS_LAUNCH(
+        key = "apps.launch",
+        label = "启动本机应用",
+        description = "交互时按包名打开指定已安装应用"
+    ),
+    USAGE_READ(
+        key = "usage.read",
+        label = "读取今日使用统计",
+        description = "在已授使用情况权限时读取今日屏幕时长与应用排行",
+        sensitive = true
+    ),
+    MEDIA_CONTROL(
+        key = "media.control",
+        label = "读取与控制媒体播放",
+        description = "读取播放状态与媒体音量，发送播放/暂停/切歌控制"
     );
 
     companion object {

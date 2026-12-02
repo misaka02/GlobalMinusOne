@@ -291,6 +291,7 @@ fun AddComponentModal(
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     when (activeSubPage) {
                         "CUSTOM_CARD" -> com.example.globalminusone.ui.panel.customcard.AddComponentCustomCardSubPage(
+                            repository = repository,
                             accent = palette.accent,
                             primaryText = primaryText,
                             secondaryText = secondaryText,

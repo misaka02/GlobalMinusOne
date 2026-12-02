@@ -22,6 +22,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
@@ -55,6 +56,8 @@ import com.example.globalminusone.ui.panel.editor.CardDestructiveRequest
 import com.example.globalminusone.ui.panel.editor.CardResizeGripMark
 import com.example.globalminusone.ui.panel.editor.ContainerDragHint
 import com.example.globalminusone.ui.panel.editor.ExactNumberInput
+import com.example.globalminusone.ui.panel.editor.LocalCardDragTrashState
+import com.example.globalminusone.ui.panel.editor.removeDraggedCardWithToast
 import com.example.globalminusone.ui.panel.gesture.LocalPanelGestureOwnership
 import com.example.globalminusone.ui.panel.LocalPanelPalette
 import com.example.globalminusone.ui.panel.gesture.LocalPanelScrollTarget
@@ -75,6 +78,8 @@ internal fun EditableLinearPage(page: PageConfig, pageIndex: Int, state: GlobalM
     repository: MinusOneRepository, onProperties: (ComponentItem) -> Unit, viewportAnchor: LinearViewportAnchor?,
     onViewportAnchorChanged: (LinearViewportAnchor) -> Unit, content: @Composable (ComponentItem) -> Unit) {
     val palette = LocalPanelPalette.current
+    val context = LocalContext.current
+    val dragTrash = LocalCardDragTrashState.current
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
     val ownership = LocalPanelGestureOwnership.current
@@ -120,10 +125,10 @@ internal fun EditableLinearPage(page: PageConfig, pageIndex: Int, state: GlobalM
             repository
         ) { deleting = null }
     }
-    DisposableEffect(page.id) { onDispose { viewport.end() } }
+    DisposableEffect(page.id) { onDispose { viewport.end(); dragTrash?.cancelDrag() } }
     LaunchedEffect(pageActive) {
         if (!pageActive) {
-            moving = null; previewOrder = null; reorderSession = null; viewport.end()
+            moving = null; previewOrder = null; reorderSession = null; viewport.end(); dragTrash?.cancelDrag()
         }
     }
     Box(Modifier.fillMaxSize()) {
@@ -315,13 +320,18 @@ internal fun EditableLinearPage(page: PageConfig, pageIndex: Int, state: GlobalM
                                             ?: (viewport.bounds.top + origin - scroll.value + point.y)
                                         scrollOrigin = viewport.consumedScroll; previewOrder = latestOrder
                                         repository.selectComponent(item.id); moving = item.id; viewport.begin(Offset(0f, pointerOrigin))
+                                        dragTrash?.beginCardDrag(item.title.ifBlank { item.type.label }, dragTargetCoordinates, point)
                                     }, onDrag = { change, amount ->
-                                        if (moving == item.id) { change.consume(); viewport.moveBy(amount) }
+                                        if (moving == item.id) { change.consume(); viewport.moveBy(amount); dragTrash?.moveBy(amount) }
                                     }, onDragEnd = {
-                                        reorderSession?.let { repository.commitLinearReorder(it, previewOrder) }
+                                        if (dragTrash?.consumeDropOnTrash() == true) {
+                                            removeDraggedCardWithToast(context, repository, page.id, item)
+                                        } else {
+                                            reorderSession?.let { repository.commitLinearReorder(it, previewOrder) }
+                                        }
                                         moving = null; previewOrder = null; reorderSession = null; viewport.end()
                                     }, onDragCancel = {
-                                        moving = null; previewOrder = null; reorderSession = null; viewport.end()
+                                        moving = null; previewOrder = null; reorderSession = null; viewport.end(); dragTrash?.cancelDrag()
                                     }, positionInStableSpace = { point ->
                                         dragTargetCoordinates?.takeIf { it.isAttached }?.localToRoot(point) ?: point
                                     })

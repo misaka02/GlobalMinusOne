@@ -39,22 +39,29 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 internal class WebCardMountConfig(
     val cardId: String,
     val entry: String,
-    val cardDir: File,
+    val cardDir: File? = null,
     val manifest: CustomCardManifest,
     val props: Map<String, String>,
-    val store: CustomCardPackageStore,
-    val repository: MinusOneRepository,
+    val store: CustomCardPackageStore? = null,
+    val repository: MinusOneRepository? = null,
     val isPodView: Boolean,
     val scope: CoroutineScope,
     val themeProvider: () -> WebCardThemeTokens,
-    val onExpandPod: () -> Unit,
-    val onRenderCrashed: () -> Unit
+    val onExpandPod: () -> Unit = {},
+    val onRenderCrashed: () -> Unit = {},
+    val inMemoryFiles: Map<String, ByteArray>? = null,
+    val previewStorage: MutableMap<String, String>? = null,
+    val onDiagnostic: (String) -> Unit = {}
 )
 
 internal class WebCardRuntimeBridge(
@@ -82,11 +89,28 @@ internal class WebCardRuntimeBridge(
                     props = config.props,
                     store = config.store,
                     callbacks = buildHostCallbacks(),
-                    context = appContext
+                    context = appContext,
+                    previewStorage = config.previewStorage
                 )
+                res.onFailure { err ->
+                    if (!disposed) config.onDiagnostic("桥接[$method]: ${err.message ?: "调用失败"}")
+                }
                 if (!disposed && CustomCardWebSecurity.isAllowedCardDocumentUrl(webView.url, config.cardId)) {
                     sendBridgeResult(requestId, res)
                 }
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun reportDiagnostic(message: String) {
+        val clean = message.trim().take(240)
+        if (clean.isEmpty()) return
+        webView.post {
+            if (disposed) return@post
+            config.onDiagnostic(clean)
+            config.store?.let { store ->
+                config.scope.launch(Dispatchers.IO) { store.recordError(config.cardId, clean) }
             }
         }
     }
@@ -96,7 +120,7 @@ internal class WebCardRuntimeBridge(
     }
 
     private fun buildHostCallbacks(): WebCardHostCallbacks = object : WebCardHostCallbacks {
-        override fun readActivePackage(): String = config.repository.currentForegroundPackage.value
+        override fun readActivePackage(): String = config.repository?.currentForegroundPackage?.value.orEmpty()
         override fun readThemeJson(): JsonObject = config.themeProvider().toJsonObject()
         override fun showToast(message: String) {
             Toast.makeText(appContext, message, Toast.LENGTH_SHORT).show()
@@ -112,6 +136,27 @@ internal class WebCardRuntimeBridge(
         override fun openUri(url: String): Boolean =
             startActivitySafely(appContext, Intent(Intent.ACTION_VIEW, Uri.parse(url)))
         override fun requestExpandPod() = config.onExpandPod()
+        override fun readClipboardHistory(limit: Int): JsonArray = buildJsonArray {
+            config.repository?.state?.value?.clipboardHistory.orEmpty().take(limit.coerceIn(1, 50)).forEach { rec ->
+                add(buildJsonObject {
+                    put("id", rec.id); put("text", rec.text); put("pinned", rec.pinned); put("timestamp", rec.timestamp)
+                })
+            }
+        }
+        override fun readNoteText(): String = config.repository?.state?.value?.noteText.orEmpty()
+        override fun writeNoteText(text: String): Boolean =
+            config.repository?.let { it.updateNoteText(text); true } == true
+        override fun readTodos(): JsonArray = buildJsonArray {
+            config.repository?.state?.value?.todos.orEmpty().forEach { todo ->
+                add(buildJsonObject {
+                    put("id", todo.id); put("content", todo.content); put("done", todo.done); put("createdAt", todo.createdAt)
+                })
+            }
+        }
+        override fun addTodo(content: String): Boolean =
+            config.repository?.let { it.addTodo(content); true } == true
+        override fun toggleTodo(id: String): Boolean =
+            config.repository?.let { it.toggleTodo(id); true } == true
     }
 
     private fun sendBridgeResult(requestId: String, result: Result<JsonElement>) {
@@ -216,18 +261,16 @@ internal object WebCustomCardViewFactory {
             clean.contains("..") ||
             lower in CustomCardManifestValidator.RESERVED_STORE_FILES ||
             lower.endsWith(".tmp")
-        val target = if (blocked) null else CustomCardFileOps.resolveContainedFile(config.cardDir, clean)
-        if (target == null || !target.isFile) {
-            return emptyStatusResponse(404, "Not Found")
-        }
+        if (blocked) return emptyStatusResponse(404, "Not Found")
+        val rawBytes = readAssetBytes(clean, config) ?: return emptyStatusResponse(404, "Not Found")
         val mime = CustomCardWebSecurity.guessMimeType(clean)
         val bodyBytes = if (mime == "text/html") {
             CustomCardWebSecurity.injectBootstrapIntoHtml(
-                target.readText(Charsets.UTF_8),
+                rawBytes.toString(Charsets.UTF_8),
                 config.themeProvider()
             ).toByteArray(Charsets.UTF_8)
         } else {
-            target.readBytes()
+            rawBytes
         }
         val headers = mapOf(
             "Content-Security-Policy" to CustomCardWebSecurity.buildCspHeader(),
@@ -235,6 +278,15 @@ internal object WebCustomCardViewFactory {
             "Cache-Control" to "no-store"
         )
         return WebResourceResponse(mime, "utf-8", 200, "OK", headers, ByteArrayInputStream(bodyBytes))
+    }
+
+    private fun readAssetBytes(cleanPath: String, config: WebCardMountConfig): ByteArray? {
+        config.inMemoryFiles?.let { mem ->
+            return mem[cleanPath] ?: mem.entries.firstOrNull { it.key.equals(cleanPath, ignoreCase = true) }?.value
+        }
+        val dir = config.cardDir ?: return null
+        val target = CustomCardFileOps.resolveContainedFile(dir, cleanPath) ?: return null
+        return if (target.isFile) target.readBytes() else null
     }
 
     private fun createWebViewClient(
@@ -253,7 +305,10 @@ internal object WebCustomCardViewFactory {
         override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = true
 
         override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
-            config.scope.launch(Dispatchers.IO) { config.store.recordError(config.cardId, "网页渲染进程被系统回收") }
+            config.store?.let { store ->
+                config.scope.launch(Dispatchers.IO) { store.recordError(config.cardId, "网页渲染进程被系统回收") }
+            }
+            config.onDiagnostic("网页渲染进程被系统回收")
             config.onRenderCrashed()
             return true
         }
@@ -281,7 +336,10 @@ internal object WebCustomCardViewFactory {
         override fun onConsoleMessage(msg: ConsoleMessage?): Boolean {
             if (msg?.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
                 val text = "JS: ${msg.message().orEmpty().take(240)}"
-                config.scope.launch(Dispatchers.IO) { config.store.recordError(config.cardId, text) }
+                config.onDiagnostic(text)
+                config.store?.let { store ->
+                    config.scope.launch(Dispatchers.IO) { store.recordError(config.cardId, text) }
+                }
             }
             return true
         }

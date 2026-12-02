@@ -16,6 +16,7 @@ import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.HttpsURLConnection
 
 internal object CustomCardNetworkSecurity {
+    const val MAX_HTTP_REQUEST_BYTES = 64 * 1024
     const val MAX_HTTP_RESPONSE_BYTES = 512 * 1024
     const val MAX_REDIRECT_HOPS = 2
     private val blockedHeaders = setOf("host", "connection", "content-length", "transfer-encoding")
@@ -68,12 +69,19 @@ internal object CustomCardNetworkSecurity {
         originalUrl: URL,
         addresses: List<InetAddress>,
         source: DeclarativeHttpSource
+    ): HttpsURLConnection = openPinnedRequestWithFallback(originalUrl, addresses, source)
+
+    fun openPinnedRequestWithFallback(
+        originalUrl: URL,
+        addresses: List<InetAddress>,
+        source: DeclarativeHttpSource
     ): HttpsURLConnection {
         var lastError: IOException? = null
         for (addr in addresses) {
             val conn = openPinnedConnection(originalUrl, addr, source)
             try {
                 conn.connect()
+                writePostBodyIfNeeded(conn, source)
                 return conn
             } catch (ex: IOException) {
                 conn.disconnect()
@@ -81,6 +89,16 @@ internal object CustomCardNetworkSecurity {
             }
         }
         throw (lastError ?: IOException("无法连接目标服务器"))
+    }
+
+    private fun writePostBodyIfNeeded(conn: HttpsURLConnection, source: DeclarativeHttpSource) {
+        if (!source.method.trim().equals("POST", ignoreCase = true) || source.body.isEmpty()) return
+        val bytes = source.body.toByteArray(Charsets.UTF_8)
+        require(bytes.size <= MAX_HTTP_REQUEST_BYTES) { "POST 请求体超过 64 KB 上限" }
+        conn.outputStream.use { os ->
+            os.write(bytes)
+            os.flush()
+        }
     }
 
     fun buildPinnedIpUrl(originalUrl: URL, pinned: InetAddress): URL {
@@ -99,8 +117,11 @@ internal object CustomCardNetworkSecurity {
         val pinnedUrl = buildPinnedIpUrl(originalUrl, pinnedAddress)
         val originalHost = originalUrl.host
         val hostHeader = if (originalUrl.port > 0) "$originalHost:${originalUrl.port}" else originalHost
+        val methodName = if (source.method.trim().equals("POST", ignoreCase = true)) "POST" else "GET"
+        val hasContentType = source.headers.keys.any { it.trim().equals("Content-Type", ignoreCase = true) }
         return (pinnedUrl.openConnection() as HttpsURLConnection).apply {
-            requestMethod = "GET"
+            requestMethod = methodName
+            doOutput = methodName == "POST"
             instanceFollowRedirects = false
             useCaches = false
             connectTimeout = timeoutMs
@@ -111,6 +132,9 @@ internal object CustomCardNetworkSecurity {
             }
             setRequestProperty("Host", hostHeader)
             setRequestProperty("User-Agent", "GlobalMinusOne-CustomCard/1.0")
+            if (methodName == "POST" && !hasContentType) {
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            }
             for ((k, v) in source.headers) {
                 val cleanKey = k.replace("\r", "").replace("\n", "").trim()
                 val cleanVal = v.replace("\r", "").replace("\n", "").trim()
@@ -150,7 +174,7 @@ internal object CustomCardNetworkSecurity {
         val b0 = bytes[0].toInt() and 0xFF
         val b1 = bytes[1].toInt() and 0xFF
         val isCgnat = b0 == 100 && b1 in 64..127
-        val isBenchmark = b0 == 198 && (b1 == 18 || b1 == 19)
+        // Keep 198.18.0.0/15 allowed so TUN Fake-IP proxies (Clash/Mihomo/Sing-box) can route HTTPS normally.
         return b0 == 0 ||
             b0 == 10 ||
             b0 == 127 ||
@@ -158,7 +182,6 @@ internal object CustomCardNetworkSecurity {
             (b0 == 172 && b1 in 16..31) ||
             (b0 == 192 && b1 == 168) ||
             b0 >= 224 ||
-            isCgnat ||
-            isBenchmark
+            isCgnat
     }
 }

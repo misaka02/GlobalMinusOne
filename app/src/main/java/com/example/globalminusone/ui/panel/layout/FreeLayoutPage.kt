@@ -48,6 +48,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
@@ -71,7 +72,9 @@ import com.example.globalminusone.ui.panel.editor.CardResizeGripMark
 import com.example.globalminusone.ui.panel.editor.CardSlotBodyLayer
 import com.example.globalminusone.ui.panel.editor.ContainerDragHint
 import com.example.globalminusone.ui.panel.editor.FreeCardResizeHandle
+import com.example.globalminusone.ui.panel.editor.LocalCardDragTrashState
 import com.example.globalminusone.ui.panel.editor.LocalEditDragViewport
+import com.example.globalminusone.ui.panel.editor.removeDraggedCardWithToast
 import com.example.globalminusone.ui.panel.container.LocalFolderReturnState
 import com.example.globalminusone.ui.panel.container.LocalInContainerChild
 import com.example.globalminusone.ui.panel.cards.LocalLayoutLocked
@@ -110,6 +113,7 @@ fun FreeLayoutPage(
     onOpenAddComponent: () -> Unit
 ) {
     val density = LocalDensity.current
+    val pageContext = LocalContext.current
     val isEditMode = state.editMode && !state.advancedConfig.layoutLocked
     val gestureOwnership = LocalPanelGestureOwnership.current
 
@@ -334,6 +338,7 @@ fun FreeLayoutPage(
                         repository.setEditMode(true)
                         repository.selectComponent(item.id)
                     },
+                    onRemoveByTrash = { removeDraggedCardWithToast(pageContext, repository, page.id, item) },
                     content = {
                         RenderComponentItem(
                             item = item,
@@ -393,6 +398,7 @@ fun FreeLayoutComponentSlot(
     onDragPreview: ((Int, Int) -> Unit)? = null,
     displayBoundsPx: androidx.compose.ui.geometry.Rect? = null,
     onDragPreviewPx: ((Float, Float) -> Unit)? = null,
+    onRemoveByTrash: (() -> Unit)? = null,
     content: @Composable () -> Unit
 ) {
     val layoutLocked = LocalLayoutLocked.current
@@ -418,6 +424,8 @@ fun FreeLayoutComponentSlot(
     val currentEditMode by rememberUpdatedState(effectiveEditMode)
     val currentOnDragPreview by rememberUpdatedState(onDragPreview)
     val currentOnDragPreviewPx by rememberUpdatedState(onDragPreviewPx)
+    val currentOnRemoveByTrash by rememberUpdatedState(onRemoveByTrash)
+    val dragTrash = LocalCardDragTrashState.current
     val currentDisplayBounds by rememberUpdatedState(displayBoundsPx)
     val dragViewport = LocalEditDragViewport.current
     val currentViewport by rememberUpdatedState(dragViewport)
@@ -440,7 +448,7 @@ fun FreeLayoutComponentSlot(
     val pageActive = if (isDragging || isResizing) LocalPageViewportActive.current else true
     LaunchedEffect(effectiveEditMode, dragOutsideEdit, pageActive, layoutLocked) {
         if (!pageActive || layoutLocked || (!effectiveEditMode && !dragOutsideEdit)) {
-            if (isDragging) currentViewport?.end()
+            if (isDragging) { currentViewport?.end(); dragTrash?.cancelDrag() }
             isDragging = false; dragDx = 0f; dragDy = 0f
             currentOnInteracting(false)
         }
@@ -451,7 +459,7 @@ fun FreeLayoutComponentSlot(
         }
     }
     DisposableEffect(item.id) { onDispose {
-        if (isDragging) currentViewport?.end()
+        if (isDragging) { currentViewport?.end(); dragTrash?.cancelDrag() }
         currentOnInteracting(false)
     } }
 
@@ -617,10 +625,20 @@ fun FreeLayoutComponentSlot(
                                 dragOrigin = currentDisplayBounds?.let { Offset(it.left, it.top) }
                                     ?: Offset(currentItem.x * currentStepX, currentItem.y * currentStepY)
                                 dragTargetCoordinates[0]?.takeIf { it.isAttached }?.localToRoot(point)?.let { currentViewport?.begin(it) }
+                                if (currentOnRemoveByTrash != null) {
+                                    val label = currentItem.title.ifBlank { currentItem.type.label }
+                                    dragTrash?.beginCardDrag(label, dragTargetCoordinates[0], point)
+                                }
                                 isDragging = true
                                 currentOnInteracting(true)
                             },
                             onDragEnd = {
+                                val removeCallback = currentOnRemoveByTrash
+                                if (removeCallback != null && dragTrash?.consumeDropOnTrash() == true) {
+                                    currentViewport?.end(); isDragging = false; dragDx = 0f; dragDy = 0f
+                                    currentOnInteracting(false); removeCallback()
+                                    return@detectStationaryDragGestures
+                                }
                                 // UP may carry the final movement before a composition/frame can
                                 // publish its preview. Commit that destination synchronously.
                                 currentOnDragPreview?.invoke(computeDraggedX(), computeDraggedY())
@@ -637,7 +655,7 @@ fun FreeLayoutComponentSlot(
                             },
                             onDragCancel = {
                                 motionController.seedDragOffset(draggedPixels())
-                                currentViewport?.end()
+                                currentViewport?.end(); dragTrash?.cancelDrag()
                                 isDragging = false
                                 dragDx = 0f
                                 dragDy = 0f
@@ -648,6 +666,7 @@ fun FreeLayoutComponentSlot(
                                 dragDx += dragAmount.x
                                 dragDy += dragAmount.y
                                 currentViewport?.moveBy(dragAmount)
+                                if (currentOnRemoveByTrash != null) dragTrash?.moveBy(dragAmount)
                             }
                         )
                     }

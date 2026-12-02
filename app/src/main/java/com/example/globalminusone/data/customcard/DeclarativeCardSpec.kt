@@ -16,7 +16,8 @@ data class DeclarativeHttpSource(
     val url: String,
     val method: String = "GET",
     val headers: Map<String, String> = emptyMap(),
-    val timeoutSec: Int = 8
+    val timeoutSec: Int = 8,
+    val body: String = ""
 )
 
 @Immutable

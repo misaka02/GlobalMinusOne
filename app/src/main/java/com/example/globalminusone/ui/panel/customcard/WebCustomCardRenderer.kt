@@ -3,14 +3,20 @@ package com.example.globalminusone.ui.panel.customcard
 import android.view.ViewGroup
 import android.webkit.WebView
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.Color
+import com.example.globalminusone.system.copyTextWithToast
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -82,6 +88,7 @@ internal fun WebCustomCardSurface(
     val manifest = loaded.record.manifest
     var crashCounter by remember(item.id, manifest.id) { mutableIntStateOf(0) }
     var renderCrashed by remember(item.id, manifest.id, reloadTrigger) { mutableStateOf(false) }
+    var latestDiagnostic by remember(item.id, manifest.id, reloadTrigger) { mutableStateOf<String?>(null) }
 
     Box(modifier = modifier.fillMaxSize()) {
         when {
@@ -102,10 +109,18 @@ internal fun WebCustomCardSurface(
                     SandboxedWebViewHost(
                         cardDir = cardDir, loaded = loaded, props = props, active = webActive,
                         isPodView = isPodView, store = store, repository = repository,
-                        onExpandPod = onExpandPod, onCrash = { renderCrashed = true }
+                        onExpandPod = onExpandPod, onCrash = { renderCrashed = true },
+                        onDiagnostic = { latestDiagnostic = it }
                     )
                 }
             }
+        }
+        latestDiagnostic?.let { diag ->
+            WebCardDiagnosticPill(
+                message = diag,
+                onDismiss = { latestDiagnostic = null },
+                modifier = Modifier.align(Alignment.BottomCenter).padding(4.dp)
+            )
         }
     }
 }
@@ -120,7 +135,8 @@ private fun SandboxedWebViewHost(
     store: CustomCardPackageStore,
     repository: MinusOneRepository,
     onExpandPod: () -> Unit,
-    onCrash: () -> Unit
+    onCrash: () -> Unit,
+    onDiagnostic: (String) -> Unit
 ) {
     val context = LocalContext.current
     val panelPalette = LocalPanelPalette.current
@@ -132,6 +148,7 @@ private fun SandboxedWebViewHost(
     val latestTheme by rememberUpdatedState(themeTokens)
     val latestExpand by rememberUpdatedState(onExpandPod)
     val latestCrash by rememberUpdatedState(onCrash)
+    val latestDiag by rememberUpdatedState(onDiagnostic)
     val holder = remember { WebCardViewHolder() }
     val manifest = loaded.record.manifest
 
@@ -144,7 +161,8 @@ private fun SandboxedWebViewHost(
                 cardId = manifest.id, entry = manifest.entry, cardDir = cardDir,
                 manifest = manifest, props = props, store = store, repository = repository,
                 isPodView = isPodView, scope = scope, themeProvider = { latestTheme },
-                onExpandPod = { latestExpand() }, onRenderCrashed = { latestCrash() }
+                onExpandPod = { latestExpand() }, onRenderCrashed = { latestCrash() },
+                onDiagnostic = { latestDiag(it) }
             )
             mountWebCardIntoHolder(viewCtx, context.applicationContext, mountConfig, holder, active)
         }
@@ -244,5 +262,36 @@ private fun WebCardCrashFallbackBox(title: String, onReload: () -> Unit) {
             Text("网页渲染进程已回收", color = colors.textSecondary, fontSize = 10.sp)
             TextButton(onClick = onReload) { Text("重新加载", color = colors.accent, fontSize = 11.sp) }
         }
+    }
+}
+
+@Composable
+private fun WebCardDiagnosticPill(
+    message: String,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(Color(0xE67F1D1D), RoundedCornerShape(8.dp))
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text(
+            text = message,
+            color = Color.White,
+            fontSize = 10.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).clickable {
+                copyTextWithToast(context, "gmo_card_err", message, "已复制报错信息")
+            }
+        )
+        Text("复制", color = Color(0xFFFCA5A5), fontSize = 10.sp, fontWeight = FontWeight.Bold,
+            modifier = Modifier.clickable { copyTextWithToast(context, "gmo_card_err", message, "已复制报错信息") })
+        Text("✕", color = Color.White, fontSize = 11.sp, modifier = Modifier.clickable(onClick = onDismiss))
     }
 }

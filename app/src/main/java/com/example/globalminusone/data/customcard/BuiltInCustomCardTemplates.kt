@@ -227,11 +227,16 @@ internal object BuiltInCustomCardTemplates {
                   </div>
                 </div>
                 <script>
-                  let s={total:1500,left:1500,running:false,endAt:0,done:0}, timer=null;
+                  let s={total:1500,left:1500,running:false,endAt:0,done:0}, timer=null, stateGen=0, saveChain=Promise.resolve();
                   const C=207.3, disp=document.getElementById('disp'), arc=document.getElementById('arc'),
                         doneEl=document.getElementById('done'), st=document.getElementById('st'), tgl=document.getElementById('toggle');
                   function stopTimer(){ if(timer){clearInterval(timer);timer=null;} }
-                  function saveState(){ return GMO.storage.set('state', JSON.stringify(s)).catch(()=>{}); }
+                  function saveState(){
+                    stateGen++;
+                    const snap=JSON.stringify(s);
+                    saveChain=saveChain.then(()=>GMO.storage.set('state', snap)).catch(()=>{});
+                    return saveChain;
+                  }
                   function currentLeft(){
                     return s.running && s.endAt>0 ? Math.max(0, Math.ceil((s.endAt-Date.now())/1000)) : s.left;
                   }
@@ -251,7 +256,9 @@ internal object BuiltInCustomCardTemplates {
                     draw();
                   }
                   function loadState(){
+                    const gen=stateGen;
                     GMO.storage.get('state').then(raw=>{
+                      if(gen!==stateGen) return;
                       if(raw){
                         try{ s=Object.assign({total:1500,left:1500,running:false,endAt:0,done:0}, JSON.parse(raw)); }catch(_){}
                       }

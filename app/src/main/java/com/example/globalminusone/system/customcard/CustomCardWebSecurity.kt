@@ -153,13 +153,13 @@ internal object CustomCardWebSecurity {
         """.trimIndent()
     }
 
-    fun buildGmoSdkInitScript(theme: WebCardThemeTokens): String {
-        val themeApply = buildThemeCssScript(theme)
-        return """
-            (function(){
+    private val GMO_SDK_PRELUDE_JS = """
               if(window.GMO)return;
               var seq=0, pending=new Map(), listeners=[];
               window.__gmoThemeListeners=listeners;
+              function diag(msg){
+                try{if(window._gmoNative&&window._gmoNative.reportDiagnostic)window._gmoNative.reportDiagnostic(String(msg||''));}catch(_){}
+              }
               function call(method,payload){
                 var id=++seq;
                 return new Promise(function(resolve,reject){
@@ -172,17 +172,56 @@ internal object CustomCardWebSecurity {
                   }
                 });
               }
+              function wrapHttp(res){
+                var raw=res&&typeof res.text==='string'?res.text:'';
+                return {
+                  ok:Boolean(res&&res.ok),
+                  status:Number(res&&res.status||0),
+                  text:raw,
+                  body:raw,
+                  json:function(){
+                    try{return Promise.resolve(JSON.parse(raw));}
+                    catch(err){diag('JSON 解析失败: '+(err&&err.message?err.message:err));return Promise.reject(err);}
+                  }
+                };
+              }
+              function installMemStorage(prop){
+                try{ if(window[prop])return; }catch(_){}
+                var mem=Object.create(null);
+                var shim={
+                  getItem:function(k){k=String(k);return Object.prototype.hasOwnProperty.call(mem,k)?mem[k]:null;},
+                  setItem:function(k,v){mem[String(k)]=String(v);},
+                  removeItem:function(k){delete mem[String(k)];},
+                  clear:function(){mem=Object.create(null);},
+                  key:function(i){return Object.keys(mem)[i]||null;},
+                  get length(){return Object.keys(mem).length;}
+                };
+                try{Object.defineProperty(window,prop,{value:shim,configurable:true});}catch(_){}
+              }
+              installMemStorage('localStorage');
+              installMemStorage('sessionStorage');
+              window.addEventListener('error',function(e){diag('JS Error: '+(e&&e.message?e.message:'script error'));});
+              window.addEventListener('unhandledrejection',function(e){
+                var r=e&&e.reason;
+                diag('Promise 未捕获: '+(r&&r.message?r.message:String(r||'error')));
+              });
+              window.fetch=function(u){
+                var msg='安全沙箱禁止原生 fetch('+(u||'')+')，请改用 await GMO.fetch(url) 并在 allowedDomains 声明域名';
+                diag(msg);
+                return Promise.reject(new Error(msg));
+              };
               window.__gmoResolve=function(id,ok,resJson,errMsg){
                 var entry=pending.get(id);
                 if(!entry)return;
                 pending.delete(id);
-                if(ok){
-                  try{entry.resolve(JSON.parse(resJson));}catch(_){entry.resolve(resJson);}
-                }else{
-                  entry.reject(new Error(errMsg||'GMO bridge error'));
-                }
+                if(ok){ try{entry.resolve(JSON.parse(resJson));}catch(_){entry.resolve(resJson);} }
+                else{ entry.reject(new Error(errMsg||'GMO bridge error')); }
               };
+    """.trimIndent()
+
+    private val GMO_SDK_API_JS = """
               window.GMO={
+                capabilities:function(){return call('capabilities',{});},
                 getProps:function(){return call('getProps',{});},
                 getTheme:function(){return call('getTheme',{});},
                 metrics:function(){return call('metrics',{});},
@@ -193,19 +232,48 @@ internal object CustomCardWebSecurity {
                 },
                 fetch:function(url,opts){
                   var o=opts||{};
-                  return call('fetch',{url:String(url),headers:o.headers||{},timeoutSec:o.timeoutSec||8});
+                  return call('fetch',{
+                    url:String(url),
+                    method:o.method?String(o.method):'GET',
+                    headers:o.headers||{},
+                    body:o.body==null?'':(typeof o.body==='string'?o.body:JSON.stringify(o.body)),
+                    timeoutSec:o.timeoutSec||8
+                  }).then(wrapHttp);
                 },
+                fetchJson:function(url,opts){return window.GMO.fetch(url,opts).then(function(r){return r.json();});},
                 copy:function(text){return call('copy',{text:String(text==null?'':text)});},
                 readClipboard:function(){return call('readClipboard',{});},
+                clipboardHistory:function(limit){return call('clipboardHistory',{limit:limit||20});},
                 stash:function(text){return call('stash',{text:String(text==null?'':text)});},
+                stashList:function(limit){return call('stashList',{limit:limit||20});},
+                notes:{
+                  get:function(){return call('notes.get',{});},
+                  set:function(text){return call('notes.set',{text:String(text==null?'':text)});}
+                },
+                todos:{
+                  list:function(){return call('todos.list',{});},
+                  add:function(text){return call('todos.add',{text:String(text==null?'':text)});},
+                  toggle:function(id){return call('todos.toggle',{id:String(id==null?'':id)});}
+                },
+                apps:{
+                  list:function(query,limit){return call('apps.list',{query:query?String(query):'',limit:limit||60});},
+                  launch:function(pkg){return call('apps.launch',{packageName:String(pkg==null?'':pkg)});}
+                },
+                usage:{today:function(limit){return call('usage.today',{limit:limit||10});}},
+                media:{
+                  status:function(){return call('media.status',{});},
+                  command:function(cmd){return call('media.command',{command:String(cmd==null?'':cmd)});}
+                },
                 openUri:function(url){return call('openUri',{url:String(url==null?'':url)});},
                 toast:function(msg){return call('toast',{message:String(msg==null?'':msg)});},
                 expandPod:function(){return call('expandPod',{});},
                 onThemeChange:function(fn){if(typeof fn==='function')listeners.push(fn);}
               };
-              $themeApply
-            })();
-        """.trimIndent()
+    """.trimIndent()
+
+    fun buildGmoSdkInitScript(theme: WebCardThemeTokens): String {
+        val themeApply = buildThemeCssScript(theme)
+        return "(function(){\n$GMO_SDK_PRELUDE_JS\n$GMO_SDK_API_JS\n$themeApply\n})();"
     }
 
     fun injectBootstrapIntoHtml(rawHtml: String, theme: WebCardThemeTokens): String {

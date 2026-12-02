@@ -75,7 +75,9 @@ import com.example.globalminusone.ui.panel.container.FolderItemInteraction
 import com.example.globalminusone.ui.panel.editor.GridDimensionControls
 import com.example.globalminusone.ui.panel.gesture.LocalAddAboveComponent
 import com.example.globalminusone.ui.panel.cards.LocalContainerGridIconCell
+import com.example.globalminusone.ui.panel.editor.LocalCardDragTrashState
 import com.example.globalminusone.ui.panel.editor.LocalEditDragViewport
+import com.example.globalminusone.ui.panel.editor.removeDraggedCardWithToast
 import com.example.globalminusone.ui.panel.container.LocalFolderIconSizeDp
 import com.example.globalminusone.ui.panel.container.LocalFolderItemInteraction
 import com.example.globalminusone.ui.panel.container.LocalFolderReturnState
@@ -490,6 +492,14 @@ fun GridLayoutPage(
                                         onCancelSpan = {
                                             activeInteractingId = null
                                             liveSpanOverride = null
+                                        },
+                                        onRemoveByTrash = {
+                                            activeInteractingId = null
+                                            previewDropCell = null
+                                            dropCellRef[0] = null
+                                            val direct = !repository.state.value.editMode &&
+                                                (appTarget || savedItem.type == ComponentType.FOLDER)
+                                            removeDraggedCardWithToast(commandContext, repository, page.id, savedItem, direct)
                                         }
                                     ) {
                                         CompositionLocalProvider(
@@ -928,6 +938,7 @@ private fun PageGridComponentSlot(
     onPreviewSpan: (Int, Int) -> Unit,
     onCommitSpan: (Int, Int) -> Unit,
     onCancelSpan: () -> Unit,
+    onRemoveByTrash: (() -> Unit)? = null,
     content: @Composable () -> Unit
 ) {
     val density = LocalDensity.current
@@ -937,6 +948,7 @@ private fun PageGridComponentSlot(
     val dragEnabled = effectiveEditMode || (dragOutsideEdit && !layoutLocked)
     val holdOwnership = LocalPanelGestureOwnership.current
     val dragViewport = LocalEditDragViewport.current
+    val dragTrash = LocalCardDragTrashState.current
     val dragHostView = LocalView.current
     val haptics = LocalHapticFeedback.current
 
@@ -956,6 +968,7 @@ private fun PageGridComponentSlot(
     val currentOnPreviewSpan by rememberUpdatedState(onPreviewSpan)
     val currentOnCommitSpan by rememberUpdatedState(onCommitSpan)
     val currentOnCancelSpan by rememberUpdatedState(onCancelSpan)
+    val currentOnRemoveByTrash by rememberUpdatedState(onRemoveByTrash)
     val currentViewport by rememberUpdatedState(dragViewport)
 
     var isDragging by remember(placement.id) { mutableStateOf(false) }
@@ -970,7 +983,7 @@ private fun PageGridComponentSlot(
     val pageActive = if (isDragging || isResizing) LocalPageViewportActive.current else true
     LaunchedEffect(pageActive, isEditMode, dragOutsideEdit, layoutLocked) {
         if (!pageActive || layoutLocked || (!isEditMode && !dragOutsideEdit)) {
-            if (isDragging) currentOnFinishReorder(false)
+            if (isDragging) { currentOnFinishReorder(false); dragTrash?.cancelDrag() }
             currentViewport?.end()
             isDragging = false
             dragDeltaPx = Offset.Zero
@@ -982,7 +995,7 @@ private fun PageGridComponentSlot(
             isResizing = false; resizeAccumPx = Offset.Zero
         }
     }
-    DisposableEffect(placement.id) { onDispose { if (isDragging) currentViewport?.end() } }
+    DisposableEffect(placement.id) { onDispose { if (isDragging) { currentViewport?.end(); dragTrash?.cancelDrag() } } }
     val dragTargetCoords = remember(placement.id) { arrayOfNulls<LayoutCoordinates>(1) }
 
     val reorderAnimMs = palette.themeConfig.resolvedCardReorderMs()
@@ -1098,9 +1111,18 @@ private fun PageGridComponentSlot(
                                 dragTargetCoords[0]?.takeIf { it.isAttached }?.localToRoot(point)?.let {
                                     currentViewport?.begin(it)
                                 }
+                                if (currentOnRemoveByTrash != null) {
+                                    val label = currentPlacement.item.title.ifBlank { currentPlacement.item.type.label }
+                                    dragTrash?.beginCardDrag(label, dragTargetCoords[0], point)
+                                }
                                 currentOnStartReorder()
                             },
                             onDragEnd = {
+                                val removeCb = currentOnRemoveByTrash
+                                if (removeCb != null && dragTrash?.consumeDropOnTrash() == true) {
+                                    currentViewport?.end(); isDragging = false; dragDeltaPx = Offset.Zero
+                                    removeCb(); return@detectStationaryDragGestures
+                                }
                                 val fingerOffset = Offset(
                                     (dragOriginPx.x + dragDeltaPx.x).coerceIn(0f, maxCanvasXPx),
                                     (dragOriginPx.y + dragDeltaPx.y + ((currentViewport?.consumedScroll ?: 0f) - dragScrollStart)).coerceAtLeast(0f)
@@ -1123,7 +1145,7 @@ private fun PageGridComponentSlot(
                                     (dragOriginPx.y + dragDeltaPx.y + ((currentViewport?.consumedScroll ?: 0f) - dragScrollStart)).coerceAtLeast(0f)
                                 )
                                 motionController.seedDragOffset(fingerOffset)
-                                currentViewport?.end()
+                                currentViewport?.end(); dragTrash?.cancelDrag()
                                 isDragging = false
                                 dragDeltaPx = Offset.Zero
                                 currentOnFinishReorder(false)
@@ -1131,6 +1153,7 @@ private fun PageGridComponentSlot(
                             onDrag = { _, dragAmount ->
                                 if (!isDragging) return@detectStationaryDragGestures
                                 currentViewport?.moveBy(dragAmount)
+                                if (currentOnRemoveByTrash != null) dragTrash?.moveBy(dragAmount)
                                 dragDeltaPx += dragAmount
                                 val curX = (dragOriginPx.x + dragDeltaPx.x).coerceIn(0f, maxCanvasXPx)
                                 val curY = (dragOriginPx.y + dragDeltaPx.y +

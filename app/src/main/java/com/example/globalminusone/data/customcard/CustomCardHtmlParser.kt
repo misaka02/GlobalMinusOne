@@ -4,12 +4,15 @@ import java.security.MessageDigest
 import java.util.Locale
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 
 internal object CustomCardHtmlParser {
     private val SCRIPT_MANIFEST_REGEX = Regex(
         """<script\b[^>]*type\s*=\s*["']application/gmo-manifest\+json["'][^>]*>(.*?)</script>""",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+    )
+    private val ID_SCRIPT_MANIFEST_REGEX = Regex(
+        """<script\b[^>]*id\s*=\s*["']gmo-manifest["'][^>]*>(.*?)</script>""",
         setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
     )
     private val COMMENT_MANIFEST_REGEX = Regex(
@@ -42,13 +45,17 @@ internal object CustomCardHtmlParser {
     fun parseSingleHtml(
         rawBytes: ByteArray,
         fileName: String,
-        json: Json
+        json: Json,
+        existingIds: Set<String> = emptySet()
     ): StagedCustomCardPackage {
         val html = rawBytes.toString(Charsets.UTF_8).removePrefix("\uFEFF")
         require(html.isNotBlank()) { "HTML 卡片文件为空" }
         val embeddedRaw = extractEmbeddedManifestJson(html)
+        val titleHint = extractTitleOrFileName(html, fileName)
         val manifest = if (embeddedRaw != null) {
-            val normalized = normalizeManifestDefaults(embeddedRaw, json)
+            val obj = json.parseToJsonElement(embeddedRaw).jsonObject
+            val normObj = CustomCardInputNormalizer.normalizeManifestJsonObject(obj, true, titleHint, rawBytes, existingIds)
+            val normalized = json.encodeToString(JsonObject.serializer(), normObj)
             json.decodeFromString(CustomCardManifest.serializer(), normalized).also {
                 require(it.runtime == CustomCardRuntime.WEBVIEW) {
                     "单文件 HTML 仅支持 WEBVIEW 运行时"
@@ -74,6 +81,10 @@ internal object CustomCardHtmlParser {
             val candidate = match.groupValues[1].trim()
             if (candidate.isNotEmpty()) return candidate
         }
+        ID_SCRIPT_MANIFEST_REGEX.find(html)?.let { match ->
+            val candidate = match.groupValues[1].trim()
+            if (candidate.isNotEmpty()) return candidate
+        }
         COMMENT_MANIFEST_REGEX.find(html)?.let { match ->
             val candidate = match.groupValues[1].trim()
             if (candidate.isNotEmpty()) return candidate
@@ -81,14 +92,13 @@ internal object CustomCardHtmlParser {
         return null
     }
 
-    private fun normalizeManifestDefaults(rawManifestJson: String, json: Json): String {
-        val obj = json.parseToJsonElement(rawManifestJson).jsonObject
-        val merged = obj.toMutableMap()
-        if ("schemaVersion" !in merged) merged["schemaVersion"] = JsonPrimitive(CUSTOM_CARD_SCHEMA_VERSION)
-        if ("runtime" !in merged) merged["runtime"] = JsonPrimitive(CustomCardRuntime.WEBVIEW.name)
-        val rawEntry = (merged["entry"] as? JsonPrimitive)?.content.orEmpty().trim()
-        if (rawEntry.isEmpty()) merged["entry"] = JsonPrimitive("index.html")
-        return json.encodeToString(JsonObject.serializer(), JsonObject(merged))
+    private fun extractTitleOrFileName(html: String, fileName: String): String {
+        val rawStem = fileName.substringAfterLast('/').substringAfterLast('\\').substringBeforeLast('.')
+        val htmlTitle = TITLE_REGEX.find(html)?.groupValues?.getOrNull(1)
+            ?.replace(Regex("\\s+"), " ")
+            ?.trim()
+            .orEmpty()
+        return htmlTitle.ifBlank { rawStem.trim() }.ifBlank { "自定义网页卡片" }.take(48)
     }
 
     private fun synthesizeDefaultManifest(

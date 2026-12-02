@@ -67,6 +67,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.ComponentType
 import com.example.globalminusone.data.MinusOneRepository
@@ -91,7 +92,10 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 import com.example.globalminusone.ui.panel.editor.AddComponentModal
+import com.example.globalminusone.ui.panel.editor.CardDragTrashBinOverlay
+import com.example.globalminusone.ui.panel.editor.CardDragTrashState
 import com.example.globalminusone.ui.panel.editor.ComponentEditModal
+import com.example.globalminusone.ui.panel.editor.LocalCardDragTrashState
 import com.example.globalminusone.ui.panel.container.ContainerPresentation
 import com.example.globalminusone.ui.panel.editor.DeletePageConfirmModal
 import com.example.globalminusone.ui.panel.file.FloatingFileBrowser
@@ -223,6 +227,7 @@ internal fun MinusOneOverlayContainer(
     var isDraggingPanelGeometry by remember(isEditMode) { mutableStateOf(false) }
     val modalHost = remember { PanelModalHostState() }
     val folderReturnState = remember { FolderReturnState() }
+    val cardDragTrashState = remember { CardDragTrashState() }
     val subPanelPortalProgress = rememberSubPanelPortalProgress(subPanelNav, themeConfig.resolvedSubPanelMs())
     val corruptStateNotice by repository.corruptStateRecoveredNotice.collectAsState()
     com.example.globalminusone.ui.RepositoryPersistenceFeedback(repository, enabled = isPanelOpen)
@@ -267,6 +272,7 @@ internal fun MinusOneOverlayContainer(
             keyboardCandidateHost.dismiss()
             keyboardCandidateHost.clearAutoOpenPod()
             folderReturnState.clear()
+            cardDragTrashState.cancelDrag()
             showQuickToolsPopup = false
             subPanelNav.onPanelClosed()
         }
@@ -415,6 +421,7 @@ internal fun MinusOneOverlayContainer(
             showNewPageTypeDialog = false
             editingComponent = null
             subPanelNav.editingSubPanelId = null
+            cardDragTrashState.cancelDrag()
         }
     }
 
@@ -602,7 +609,8 @@ internal fun MinusOneOverlayContainer(
         LocalPanelGestureOwnership provides gestureOwnership,
         LocalPanelFlingCalibration provides flingCalibration,
         LocalAddAboveComponent provides addAboveComponent,
-        LocalPanelActions provides panelActions
+        LocalPanelActions provides panelActions,
+        LocalCardDragTrashState provides cardDragTrashState
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize().observePanelReleaseVelocity(flingCalibration)) {
             // 1. 背景遮罩：支持暗色遮罩与亮色雾化遮罩 + 透明度调节（抽离到 Draw 阶段，避免动画逐帧重组）
@@ -1278,6 +1286,11 @@ internal fun MinusOneOverlayContainer(
                         }
                     // Workspace dialogs (tabs, bookmarks, copy/move, dirty editor) use this same host.
                     // It must remain composed when a floating browser or file workspace is visible.
+                    CardDragTrashBinOverlay(
+                        state = cardDragTrashState,
+                        palette = palette,
+                        modifier = Modifier.align(Alignment.TopCenter).zIndex(25f)
+                    )
                     val modalPalette = if (showBrowser) browserWindowPalette else palette
                     CompositionLocalProvider(LocalPanelPalette provides modalPalette) {
                         com.example.globalminusone.theme.SettingsTheme(darkTheme = modalPalette.isDark) {

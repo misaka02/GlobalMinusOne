@@ -64,14 +64,16 @@ internal object CustomCardHostGateway {
         ioDispatcher: CoroutineDispatcher = Dispatchers.IO
     ): Result<CustomCardHttpResponse> = withContext(ioDispatcher) {
         runCatching {
-            require(source.method.trim().equals("GET", ignoreCase = true)) {
-                "当前仅支持 GET 请求"
+            val cleanMethod = source.method.trim().uppercase(Locale.ROOT).ifEmpty { "GET" }
+            require(cleanMethod == "GET" || cleanMethod == "POST") {
+                "当前仅支持 GET / POST 请求"
             }
+            var currentSource = source.copy(method = cleanMethod)
             var currentUrl = validateHttpsUrlForCard(resolvedUrl, manifest).getOrThrow()
             var hops = 0
             while (true) {
                 val addresses = CustomCardNetworkSecurity.verifyAndListPublicAddresses(currentUrl.host)
-                val conn = CustomCardNetworkSecurity.openPinnedGetWithFallback(currentUrl, addresses, source)
+                val conn = CustomCardNetworkSecurity.openPinnedRequestWithFallback(currentUrl, addresses, currentSource)
                 try {
                     val code = conn.responseCode
                     if (code in setOf(301, 302, 303, 307, 308)) {
@@ -79,6 +81,9 @@ internal object CustomCardHostGateway {
                         require(hops <= CustomCardNetworkSecurity.MAX_REDIRECT_HOPS) { "重定向次数过多" }
                         val location = conn.getHeaderField("Location").orEmpty()
                         require(location.isNotBlank()) { "重定向缺少 Location" }
+                        if (code in setOf(301, 302, 303) && currentSource.method == "POST") {
+                            currentSource = currentSource.copy(method = "GET", body = "")
+                        }
                         val next = currentUrl.toURI().resolve(location).toString()
                         currentUrl = validateHttpsUrlForCard(next, manifest).getOrThrow()
                         continue
@@ -100,16 +105,27 @@ internal object CustomCardHostGateway {
         activePackageProvider: () -> String
     ): Map<String, String> {
         val now = Date()
-        val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
-        val dateFmt = SimpleDateFormat("MM-dd", Locale.getDefault())
+        val cal = java.util.Calendar.getInstance().apply { time = now }
+        val weekdays = arrayOf("周日", "周一", "周二", "周三", "周四", "周五", "周六")
         val metrics = linkedMapOf(
-            "time" to timeFmt.format(now),
-            "date" to dateFmt.format(now)
+            "time" to SimpleDateFormat("HH:mm", Locale.getDefault()).format(now),
+            "timeSec" to SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(now),
+            "date" to SimpleDateFormat("MM-dd", Locale.getDefault()).format(now),
+            "fullDate" to SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(now),
+            "weekday" to weekdays[(cal.get(java.util.Calendar.DAY_OF_WEEK) - 1).coerceIn(0, 6)],
+            "timestampMs" to now.time.toString(),
+            "deviceModel" to android.os.Build.MODEL.orEmpty()
         )
         if (CustomCardPermission.SYSTEM_METRICS !in manifest.parsedPermissions()) return metrics
         val status = SystemMonitor.snapshot(context)
+        val activePkg = activePackageProvider().ifBlank { "未知" }
         metrics["battery"] = status.batteryLevel.toString()
         metrics["charging"] = if (status.isCharging) "充电中" else "未充电"
+        metrics["isCharging"] = status.isCharging.toString()
+        metrics["batteryTemp"] = formatOneDecimal(status.batteryTempCelsius)
+        metrics["batteryVoltageMv"] = status.batteryVoltageMv.toString()
+        metrics["batteryCurrentMa"] = status.batteryCurrentMa.toString()
+        metrics["batteryPowerW"] = formatOneDecimal(status.batteryPowerWatts)
         metrics["ramPercent"] = status.ramPercent.toString()
         metrics["ramUsedGb"] = formatOneDecimal(status.ramUsedGb)
         metrics["ramTotalGb"] = formatOneDecimal(status.ramTotalGb)
@@ -118,7 +134,11 @@ internal object CustomCardHostGateway {
         metrics["romTotalGb"] = formatOneDecimal(status.romTotalGb)
         metrics["rxSpeed"] = formatRate(status.rxBytesPerSec)
         metrics["txSpeed"] = formatRate(status.txBytesPerSec)
-        metrics["activeApp"] = activePackageProvider().ifBlank { "未知" }
+        metrics["rxBytesPerSec"] = status.rxBytesPerSec.toString()
+        metrics["txBytesPerSec"] = status.txBytesPerSec.toString()
+        metrics["activeApp"] = activePkg
+        metrics["activeAppName"] = if (activePkg == "未知") "未知" else CustomCardHostDataProviders.resolveAppLabel(context, activePkg)
+        metrics.putAll(CustomCardHostDataProviders.readSystemExtras(context))
         return metrics
     }
 

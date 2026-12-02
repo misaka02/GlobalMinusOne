@@ -11,10 +11,12 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
@@ -31,6 +33,12 @@ internal interface WebCardHostCallbacks {
     fun writeStash(text: String)
     fun openUri(url: String): Boolean
     fun requestExpandPod()
+    fun readClipboardHistory(limit: Int): JsonArray = JsonArray(emptyList())
+    fun readNoteText(): String = ""
+    fun writeNoteText(text: String): Boolean = false
+    fun readTodos(): JsonArray = JsonArray(emptyList())
+    fun addTodo(content: String): Boolean = false
+    fun toggleTodo(id: String): Boolean = false
 }
 
 internal object CustomCardWebBridgeHandler {
@@ -41,32 +49,38 @@ internal object CustomCardWebBridgeHandler {
         payloadJson: String,
         manifest: CustomCardManifest,
         props: Map<String, String>,
-        store: CustomCardPackageStore,
+        store: CustomCardPackageStore?,
         callbacks: WebCardHostCallbacks,
         context: Context? = null,
-        ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+        previewStorage: MutableMap<String, String>? = null
     ): Result<JsonElement> = runCatching {
         require(payloadJson.toByteArray(Charsets.UTF_8).size <= CustomCardWebSecurity.MAX_BRIDGE_PAYLOAD_BYTES) {
             "桥接请求参数超过 64 KB 上限"
         }
-        val payload = if (payloadJson.isBlank()) {
-            JsonObject(emptyMap())
-        } else {
-            json.parseToJsonElement(payloadJson).jsonObject
-        }
+        val payload = if (payloadJson.isBlank()) JsonObject(emptyMap()) else json.parseToJsonElement(payloadJson).jsonObject
         val perms = manifest.parsedPermissions()
-        when (method.trim()) {
+        val op = method.trim()
+        when (op) {
+            "capabilities" -> buildCapabilities(manifest, perms)
             "getProps" -> JsonObject(props.mapValues { JsonPrimitive(it.value) })
             "getTheme" -> callbacks.readThemeJson()
             "metrics" -> withContext(ioDispatcher) { handleMetrics(context, manifest, callbacks) }
-            "storage.get" -> withContext(ioDispatcher) { handleStorageGet(store, manifest.id, perms, payload) }
-            "storage.set" -> withContext(ioDispatcher) { handleStorageSet(store, manifest.id, perms, payload) }
-            "storage.remove" -> withContext(ioDispatcher) { handleStorageRemove(store, manifest.id, perms, payload) }
+            "storage.get", "storage.set", "storage.remove" ->
+                withContext(ioDispatcher) { handleStorage(op, store, manifest.id, perms, payload, previewStorage) }
             "fetch" -> handleFetch(manifest, perms, payload)
-            "copy", "readClipboard", "stash", "openUri", "toast", "expandPod" ->
-                dispatchUiOrSystem(method.trim(), perms, payload, callbacks)
-            else -> error("不支持的桥接方法：$method")
+            "stashList", "notes.get", "notes.set", "todos.list", "todos.add", "todos.toggle" ->
+                dispatchWorkspaceData(op, perms, payload, callbacks, context, ioDispatcher)
+            "apps.list", "apps.launch", "usage.today" ->
+                dispatchAppsAndUsage(op, perms, payload, context, ioDispatcher)
+            "media.status", "media.command" -> dispatchMedia(op, perms, payload, context)
+            else -> dispatchUiOrSystem(op, perms, payload, callbacks)
         }
+    }
+
+    private fun buildCapabilities(manifest: CustomCardManifest, perms: Set<CustomCardPermission>): JsonObject = buildJsonObject {
+        put("permissions", buildJsonArray { perms.forEach { add(JsonPrimitive(it.key)) } })
+        put("allowedDomains", buildJsonArray { manifest.normalizedDomains().forEach { add(JsonPrimitive(it)) } })
     }
 
     private fun handleMetrics(
@@ -86,47 +100,36 @@ internal object CustomCardWebBridgeHandler {
         return JsonObject(map.mapValues { JsonPrimitive(it.value) })
     }
 
-    private fun handleStorageGet(
-        store: CustomCardPackageStore,
+    private fun handleStorage(
+        op: String,
+        store: CustomCardPackageStore?,
         cardId: String,
         perms: Set<CustomCardPermission>,
-        payload: JsonObject
+        payload: JsonObject,
+        previewStorage: MutableMap<String, String>?
     ): JsonElement {
         require(CustomCardPermission.STORAGE in perms) { "缺少 storage 权限" }
-        val all = store.readStorage(cardId)
-        val key = payload["key"]?.jsonPrimitive?.contentOrNull?.trim()
-        return if (key.isNullOrEmpty()) {
-            JsonObject(all.mapValues { JsonPrimitive(it.value) })
-        } else {
-            all[key]?.let { JsonPrimitive(it) } ?: JsonNull
+        val key = payload["key"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        return when (op) {
+            "storage.get" -> {
+                val all = previewStorage?.toMap() ?: store?.readStorage(cardId).orEmpty()
+                if (key.isEmpty()) JsonObject(all.mapValues { JsonPrimitive(it.value) })
+                else all[key]?.let(::JsonPrimitive) ?: JsonNull
+            }
+            "storage.set" -> {
+                require(key.isNotEmpty()) { "storage.set 缺少 key" }
+                val value = payload["value"]?.jsonPrimitive?.contentOrNull ?: ""
+                if (previewStorage != null) synchronized(previewStorage) { previewStorage[key] = value }
+                else store?.mutateStorage(cardId) { it[key] = value }?.getOrThrow()
+                JsonPrimitive(true)
+            }
+            else -> {
+                require(key.isNotEmpty()) { "storage.remove 缺少 key" }
+                if (previewStorage != null) synchronized(previewStorage) { previewStorage.remove(key) }
+                else store?.mutateStorage(cardId) { it.remove(key) }?.getOrThrow()
+                JsonPrimitive(true)
+            }
         }
-    }
-
-    private fun handleStorageSet(
-        store: CustomCardPackageStore,
-        cardId: String,
-        perms: Set<CustomCardPermission>,
-        payload: JsonObject
-    ): JsonElement {
-        require(CustomCardPermission.STORAGE in perms) { "缺少 storage 权限" }
-        val key = payload["key"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-        require(key.isNotEmpty()) { "storage.set 缺少 key" }
-        val value = payload["value"]?.jsonPrimitive?.contentOrNull ?: ""
-        store.mutateStorage(cardId) { it[key] = value }.getOrThrow()
-        return JsonPrimitive(true)
-    }
-
-    private fun handleStorageRemove(
-        store: CustomCardPackageStore,
-        cardId: String,
-        perms: Set<CustomCardPermission>,
-        payload: JsonObject
-    ): JsonElement {
-        require(CustomCardPermission.STORAGE in perms) { "缺少 storage 权限" }
-        val key = payload["key"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-        require(key.isNotEmpty()) { "storage.remove 缺少 key" }
-        store.mutateStorage(cardId) { it.remove(key) }.getOrThrow()
-        return JsonPrimitive(true)
     }
 
     private suspend fun handleFetch(
@@ -137,13 +140,15 @@ internal object CustomCardWebBridgeHandler {
         require(CustomCardPermission.NETWORK in perms) { "缺少 network 权限" }
         val url = payload["url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         require(url.isNotEmpty()) { "fetch 缺少 url" }
+        val method = payload["method"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().ifEmpty { "GET" }
+        val body = payload["body"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val timeoutSec = payload["timeoutSec"]?.jsonPrimitive?.intOrNull ?: 8
         val headersObj = payload["headers"] as? JsonObject
         val headers = headersObj?.entries?.mapNotNull { (k, v) ->
             (v as? JsonPrimitive)?.contentOrNull?.let { k to it }
         }?.toMap().orEmpty()
         val resp = CustomCardHostGateway.fetchHttpsText(
-            source = DeclarativeHttpSource(url = url, method = "GET", headers = headers, timeoutSec = timeoutSec),
+            source = DeclarativeHttpSource(url = url, method = method, headers = headers, timeoutSec = timeoutSec, body = body),
             manifest = manifest,
             resolvedUrl = url
         ).getOrThrow()
@@ -152,6 +157,87 @@ internal object CustomCardWebBridgeHandler {
             put("status", resp.statusCode)
             put("text", resp.body)
         }
+    }
+
+    private suspend fun dispatchWorkspaceData(
+        method: String,
+        perms: Set<CustomCardPermission>,
+        payload: JsonObject,
+        callbacks: WebCardHostCallbacks,
+        context: Context?,
+        ioDispatcher: CoroutineDispatcher
+    ): JsonElement = when (method) {
+        "stashList" -> {
+            require(CustomCardPermission.STASH_READ in perms) { "缺少 stash.read 权限" }
+            val limit = payload["limit"]?.jsonPrimitive?.intOrNull ?: 20
+            context?.let { withContext(ioDispatcher) { CustomCardHostDataProviders.readStashItemsJson(it, limit) } }
+                ?: JsonArray(emptyList())
+        }
+        "notes.get" -> {
+            require(CustomCardPermission.NOTES_READ in perms) { "缺少 notes.read 权限" }
+            JsonPrimitive(callbacks.readNoteText())
+        }
+        "notes.set" -> {
+            require(CustomCardPermission.NOTES_WRITE in perms) { "缺少 notes.write 权限" }
+            JsonPrimitive(callbacks.writeNoteText(payload["text"]?.jsonPrimitive?.contentOrNull.orEmpty()))
+        }
+        "todos.list" -> {
+            require(CustomCardPermission.NOTES_READ in perms) { "缺少 notes.read 权限" }
+            callbacks.readTodos()
+        }
+        "todos.add" -> {
+            require(CustomCardPermission.NOTES_WRITE in perms) { "缺少 notes.write 权限" }
+            val content = payload["text"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            require(content.isNotEmpty()) { "待办内容不能为空" }
+            JsonPrimitive(callbacks.addTodo(content))
+        }
+        else -> {
+            require(CustomCardPermission.NOTES_WRITE in perms) { "缺少 notes.write 权限" }
+            val id = payload["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            require(id.isNotEmpty()) { "todos.toggle 缺少 id" }
+            JsonPrimitive(callbacks.toggleTodo(id))
+        }
+    }
+
+    private suspend fun dispatchAppsAndUsage(
+        method: String,
+        perms: Set<CustomCardPermission>,
+        payload: JsonObject,
+        context: Context?,
+        ioDispatcher: CoroutineDispatcher
+    ): JsonElement = when (method) {
+        "apps.list" -> {
+            require(CustomCardPermission.APPS_READ in perms) { "缺少 apps.read 权限" }
+            val q = payload["query"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val limit = payload["limit"]?.jsonPrimitive?.intOrNull ?: 60
+            context?.let { withContext(ioDispatcher) { CustomCardHostDataProviders.listInstalledAppsJson(it, q, limit) } }
+                ?: JsonArray(emptyList())
+        }
+        "apps.launch" -> {
+            require(CustomCardPermission.APPS_LAUNCH in perms) { "缺少 apps.launch 权限" }
+            val pkg = payload["packageName"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            JsonPrimitive(context?.let { CustomCardHostDataProviders.launchInstalledApp(it, pkg) } == true)
+        }
+        else -> {
+            require(CustomCardPermission.USAGE_READ in perms) { "缺少 usage.read 权限" }
+            val limit = payload["limit"]?.jsonPrimitive?.intOrNull ?: 10
+            context?.let { withContext(ioDispatcher) { CustomCardHostDataProviders.readTodayUsageJson(it, limit) } }
+                ?: buildJsonObject { put("granted", false); put("totalMinutes", 0); put("topApps", JsonArray(emptyList())) }
+        }
+    }
+
+    private fun dispatchMedia(
+        method: String,
+        perms: Set<CustomCardPermission>,
+        payload: JsonObject,
+        context: Context?
+    ): JsonElement {
+        require(CustomCardPermission.MEDIA_CONTROL in perms) { "缺少 media.control 权限" }
+        if (method == "media.status") {
+            return context?.let { CustomCardHostDataProviders.readMediaStatusJson(it) } ?: JsonObject(emptyMap())
+        }
+        val cmd = payload["command"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        return JsonPrimitive(context?.let { CustomCardHostDataProviders.dispatchMediaCommand(it, cmd) } == true)
     }
 
     private fun dispatchUiOrSystem(
@@ -168,6 +254,10 @@ internal object CustomCardWebBridgeHandler {
         "readClipboard" -> {
             require(CustomCardPermission.CLIPBOARD_READ in perms) { "缺少 clipboard.read 权限" }
             JsonPrimitive(callbacks.readClipboard())
+        }
+        "clipboardHistory" -> {
+            require(CustomCardPermission.CLIPBOARD_READ in perms) { "缺少 clipboard.read 权限" }
+            callbacks.readClipboardHistory(payload["limit"]?.jsonPrimitive?.intOrNull ?: 20)
         }
         "stash" -> {
             require(CustomCardPermission.STASH_WRITE in perms) { "缺少 stash.write 权限" }
@@ -189,9 +279,10 @@ internal object CustomCardWebBridgeHandler {
             if (msg.isNotBlank()) callbacks.showToast(msg)
             JsonPrimitive(true)
         }
-        else -> {
+        "expandPod" -> {
             callbacks.requestExpandPod()
             JsonPrimitive(true)
         }
+        else -> error("不支持的桥接方法：$method")
     }
 }
