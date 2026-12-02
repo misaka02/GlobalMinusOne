@@ -124,7 +124,7 @@ class WidgetPickerActivity : ComponentActivity() {
                     color = MaterialTheme.colorScheme.background
                 ) {
                     WidgetPickerScreen(
-                        onNavigateBack = { finish() },
+                        onNavigateBack = { finishAndRemoveTask() },
                         onWidgetSelected = { info -> handleWidgetSelection(info) },
                         onUseSystemPicker = { launchSystemWidgetPicker() }
                     )
@@ -281,10 +281,10 @@ class WidgetPickerActivity : ComponentActivity() {
         if (!saved) {
             releasePendingWidgetIds()
             Toast.makeText(this, "布局已锁定或目标容器已删除，未添加小部件", Toast.LENGTH_SHORT).show()
-            finish(); return
+            finishAndRemoveTask(); return
         }
         Toast.makeText(this, "已添加小部件", Toast.LENGTH_SHORT).show()
-        pendingAppWidgetId = null; pendingProviderInfo = null; finish()
+        pendingAppWidgetId = null; pendingProviderInfo = null; finishAndRemoveTask()
     }
 
     private fun launchSystemWidgetPicker() {

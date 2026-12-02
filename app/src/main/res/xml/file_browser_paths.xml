@@ -8,4 +8,5 @@
     <cache-path name="ocr_extensions" path="ocr_extensions/" />
     <files-path name="image_clipboard" path="image_clipboard/" />
     <files-path name="transfer_stash" path="transfer_stash/" />
+    <cache-path name="custom_card_exports" path="custom_card_exports/" />
 </paths>

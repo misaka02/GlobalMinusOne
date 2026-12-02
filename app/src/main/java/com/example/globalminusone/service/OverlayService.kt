@@ -1297,7 +1297,7 @@ class OverlayService : Service() {
                 putExtra("container_id", containerId)
                 putExtra("before_component_id", beforeId)
                 targetGridCell?.let { putExtra("target_grid_col", it.first); putExtra("target_grid_row", it.second) }
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
             }
             startActivity(intent)
         } catch (e: Exception) {

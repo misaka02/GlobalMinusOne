@@ -36,7 +36,22 @@ internal object UsageTodayStatsProvider {
     private var cached: TodayUsageSnapshot? = null
     private var cachedAtMs: Long = 0L
     private var cachedPerm: Boolean = false
+    private var cachedDayKey: Int = -1
     private const val CACHE_TTL_MS = 30_000L
+
+    internal fun localDayKey(cal: Calendar = Calendar.getInstance()): Int =
+        cal.get(Calendar.YEAR) * 1000 + cal.get(Calendar.DAY_OF_YEAR)
+
+    private fun canUseCachedSnapshot(
+        forceRefresh: Boolean,
+        prev: TodayUsageSnapshot?,
+        granted: Boolean,
+        todayKey: Int,
+        nowMs: Long
+    ): Boolean {
+        if (forceRefresh || prev == null) return false
+        return granted == cachedPerm && todayKey == cachedDayKey && nowMs - cachedAtMs in 0L..CACHE_TTL_MS
+    }
 
     suspend fun readTodayUsageSummary(
         context: Context,
@@ -45,13 +60,15 @@ internal object UsageTodayStatsProvider {
         cacheMutex.withLock {
             val granted = hasUsagePermission(context)
             val now = SystemClock.elapsedRealtime()
+            val todayKey = localDayKey()
             val prev = cached
-            if (!forceRefresh && prev != null && granted == cachedPerm && now - cachedAtMs in 0L..CACHE_TTL_MS) {
-                return@withContext prev
+            if (canUseCachedSnapshot(forceRefresh, prev, granted, todayKey, now)) {
+                return@withContext prev!!
             }
             val fresh = computeSnapshot(context, granted)
             cached = fresh
             cachedPerm = granted
+            cachedDayKey = todayKey
             cachedAtMs = SystemClock.elapsedRealtime()
             fresh
         }
@@ -66,7 +83,7 @@ internal object UsageTodayStatsProvider {
             set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0)
             set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
         }.timeInMillis
-        val query = runCatching { manager.queryEvents(midnight - 24L * 3_600_000L, now) }.getOrNull()
+        val query = runCatching { manager.queryEvents(midnight - 48L * 3_600_000L, now) }.getOrNull()
             ?: return TodayUsageSnapshot(granted = true)
         val event = UsageEvents.Event()
         val transitions = mutableListOf<TodayUsageTransition>()

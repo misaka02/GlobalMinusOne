@@ -104,15 +104,22 @@ class PhotoCubePickerActivity : ComponentActivity() {
         if (completed || isDestroyed) return
         completed = true
         message?.let { Toast.makeText(this, it, Toast.LENGTH_LONG).show() }
-        finish()
+        finishAndRemoveTask()
         PanelFileBrowser.completeAccess(this, message.orEmpty(), returnToBrowser = false)
     }
     companion object {
         fun start(context: Context, pageId: String, componentId: String? = null, containerId: String? = null, beforeId: String? = null, targetGridCell: Pair<Int, Int>? = null) {
-            context.startActivity(Intent(context, PhotoCubePickerActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                .putExtra("page_id", pageId).putExtra("component_id", componentId)
-                .putExtra("container_id", containerId).putExtra("before_component_id", beforeId)
-                .apply { targetGridCell?.let { putExtra("target_grid_col", it.first); putExtra("target_grid_row", it.second) } })
+            context.startActivity(
+                Intent(context, PhotoCubePickerActivity::class.java)
+                    .addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS or
+                            Intent.FLAG_ACTIVITY_NO_ANIMATION
+                    )
+                    .putExtra("page_id", pageId).putExtra("component_id", componentId)
+                    .putExtra("container_id", containerId).putExtra("before_component_id", beforeId)
+                    .apply { targetGridCell?.let { putExtra("target_grid_col", it.first); putExtra("target_grid_row", it.second) } }
+            )
         }
     }
 }

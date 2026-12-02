@@ -30,6 +30,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,9 +53,9 @@ import com.example.globalminusone.data.customcard.CustomCardPackageStore
 import com.example.globalminusone.data.customcard.CustomCardRuntime
 import com.example.globalminusone.data.customcard.CustomCardStoreRegistry
 import com.example.globalminusone.data.customcard.DeclarativeTemplateEvaluator
+import com.example.globalminusone.data.customcard.PanelCustomCardImportResult
 import com.example.globalminusone.data.customcard.StagedCustomCardPackage
-import com.example.globalminusone.service.OverlayService
-import com.example.globalminusone.system.AppAndIntentLauncher
+import com.example.globalminusone.system.file.launchCustomCardFileImportPicker
 import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.panel.LocalPanelPalette
 import com.example.globalminusone.ui.panel.editor.ComponentEditDraft
@@ -62,6 +63,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+@Suppress("LongParameterList")
 @Composable
 internal fun AddComponentCustomCardSubPage(
     repository: MinusOneRepository,
@@ -71,20 +73,38 @@ internal fun AddComponentCustomCardSubPage(
     itemBg: Color,
     itemBorderColor: Color,
     onAdd: (ComponentItem, String) -> Boolean,
-    onDismissModal: () -> Unit = {}
+    onDismissModal: () -> Unit = {},
+    targetPageId: String? = null,
+    targetContainerId: String? = null,
+    beforeComponentId: String? = null,
+    targetGridCell: Pair<Int, Int>? = null,
+    initialImport: PanelCustomCardImportResult? = null,
+    onConsumeInitialImport: () -> Unit = {}
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val palette = LocalPanelPalette.current
     val store = remember(context) { CustomCardPackageStore.forAppFilesDir(context.filesDir) }
     val storeRevision by CustomCardStoreRegistry.revision.collectAsState()
     val cards = remember(storeRevision) { store.listInstalled().filter { it.meta.enabled } }
     var showGuide by remember { mutableStateOf(false) }
     var pasteMode by remember { mutableStateOf(false) }
+    var importedResult by remember { mutableStateOf<PanelCustomCardImportResult?>(null) }
     var previewCardId by remember { mutableStateOf<String?>(null) }
     var previewStaged by remember { mutableStateOf<StagedCustomCardPackage?>(null) }
     val previewColors = remember(palette.isDark, accent) { previewCardColors(palette.isDark, accent) }
     val previewWeb = remember(palette.isDark, accent) { previewWebTokens(palette.isDark, accent) }
+
+    val latestConsumeImport by rememberUpdatedState(onConsumeInitialImport)
+    LaunchedEffect(initialImport) {
+        val incoming = initialImport ?: return@LaunchedEffect
+        latestConsumeImport()
+        if (incoming.cancelled) {
+            Toast.makeText(context, "已取消导入卡片文件", Toast.LENGTH_SHORT).show()
+        } else {
+            importedResult = incoming
+            pasteMode = true
+        }
+    }
 
     LaunchedEffect(previewCardId, storeRevision) {
         val targetId = previewCardId
@@ -96,22 +116,36 @@ internal fun AddComponentCustomCardSubPage(
         val count = installBuiltInTemplates(store)
         Toast.makeText(context, "已安装 $count 个官方示例卡片", Toast.LENGTH_SHORT).show()
     }
-    fun jumpToImportFile() {
+    fun requestImportFile() {
         onDismissModal()
-        OverlayService.start(context, OverlayService.ACTION_CLOSE_PANEL)
-        AppAndIntentLauncher.launchMainSettings(context, "CUSTOM_CARDS_IMPORT")
+        launchCustomCardFileImportPicker(
+            context = context,
+            pageId = targetPageId,
+            targetContainerId = targetContainerId,
+            beforeId = beforeComponentId,
+            targetGridCell = targetGridCell
+        )
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            CustomCardModalTopToolbar(pasteMode, { pasteMode = !pasteMode }, ::jumpToImportFile) { showGuide = true }
+            CustomCardModalTopToolbar(
+                pasteMode = pasteMode,
+                onTogglePaste = {
+                    if (pasteMode) importedResult = null
+                    pasteMode = !pasteMode
+                },
+                onImportFile = ::requestImportFile,
+                onGuideClick = { showGuide = true }
+            )
             CustomCardSubPageBody(
                 pasteMode = pasteMode, cards = cards, store = store, repository = repository,
                 listColors = CustomCardListColors(accent, primaryText, secondaryText, itemBg, itemBorderColor),
                 previewCardId = previewCardId, previewStaged = previewStaged, previewPalette = previewColors,
-                previewWebTokens = previewWeb, onTogglePreview = { id -> previewCardId = if (previewCardId == id) null else id },
-                onExitPaste = { pasteMode = false }, onAdd = onAdd, onInstallSamples = ::installSamplesWithToast,
-                modifier = Modifier.weight(1f)
+                previewWebTokens = previewWeb, importedResult = importedResult,
+                onTogglePreview = { id -> previewCardId = if (previewCardId == id) null else id },
+                onExitPaste = { pasteMode = false; importedResult = null },
+                onAdd = onAdd, onInstallSamples = ::installSamplesWithToast, modifier = Modifier.weight(1f)
             )
         }
         if (showGuide) {
@@ -120,6 +154,7 @@ internal fun AddComponentCustomCardSubPage(
     }
 }
 
+@Suppress("LongParameterList")
 @Composable
 private fun CustomCardSubPageBody(
     pasteMode: Boolean,
@@ -131,6 +166,7 @@ private fun CustomCardSubPageBody(
     previewStaged: StagedCustomCardPackage?,
     previewPalette: com.example.globalminusone.ui.panel.cards.CardColorPalette,
     previewWebTokens: com.example.globalminusone.system.customcard.WebCardThemeTokens,
+    importedResult: PanelCustomCardImportResult?,
     onTogglePreview: (String) -> Unit,
     onExitPaste: () -> Unit,
     onAdd: (ComponentItem, String) -> Boolean,
@@ -143,6 +179,10 @@ private fun CustomCardSubPageBody(
         pasteMode -> CustomCardInspectAndPreviewPanel(
             store = store, colors = previewPalette, webTokens = previewWebTokens,
             confirmLabel = "导入并添加到面板", onCancel = onExitPaste,
+            initialStaged = importedResult?.staged,
+            initialRawCode = importedResult?.rawText.orEmpty(),
+            initialError = importedResult?.errorMessage,
+            initialFileName = importedResult?.fileName.orEmpty(),
             onConfirm = { staged ->
                 scope.launch {
                     withContext(Dispatchers.IO) { store.commitImport(staged) }

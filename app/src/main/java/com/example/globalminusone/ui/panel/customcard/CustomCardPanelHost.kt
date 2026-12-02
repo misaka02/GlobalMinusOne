@@ -164,7 +164,7 @@ private fun rememberAsyncLoadedCustomCard(
         } else if (cachedEntry == null) {
             val fresh = withContext(Dispatchers.IO) {
                 val card = store.loadCard(cardId)
-                val hasStorage = card?.record?.manifest?.parsedPermissions()
+                val hasStorage = card?.record?.effectivePermissions()
                     ?.contains(CustomCardPermission.STORAGE) == true
                 card to (if (hasStorage) store.readStorage(cardId) else emptyMap())
             }
@@ -190,7 +190,7 @@ private suspend fun handleDeclarativeCardAction(
 ) {
     slotState.actionMutex.withLock {
         val latestCtx = evalCtx.copy(storage = slotState.viewState.storageValues)
-        CustomCardHostGateway.executeActionAsync(context, store, card.record.manifest, action, latestCtx)
+        CustomCardHostGateway.executeActionAsync(context, store, card.record.effectiveManifest(), action, latestCtx)
             .onSuccess { out ->
                 if (action.type.trim().equals("stash", ignoreCase = true) && out.message.isNotEmpty()) {
                     Toast.makeText(context, "已存入临时中转站", Toast.LENGTH_SHORT).show()
@@ -329,7 +329,7 @@ private fun BindCustomCardDataEffect(
     val context = LocalContext.current
     LaunchedEffect(active, loaded, propsJson, refreshTrigger) {
         if (!active || loaded == null || !loaded.record.meta.enabled) return@LaunchedEffect
-        val manifest = loaded.record.manifest
+        val manifest = loaded.record.effectiveManifest()
         val spec = loaded.spec ?: return@LaunchedEffect
         val props = DeclarativeTemplateEvaluator.mergeProps(manifest, propsJson)
         val intervalSec = resolveRefreshIntervalSec(manifest.minRefreshSec, spec.refreshSec)
@@ -341,7 +341,7 @@ private fun BindCustomCardDataEffect(
             }
             slotState.viewState = slotState.viewState.copy(hostMetrics = metrics)
             spec.dataSource?.let { source ->
-                refreshRemoteDataIfNeeded(source, loaded.record.manifest, props, metrics, slotState, store)
+                refreshRemoteDataIfNeeded(source, manifest, props, metrics, slotState, store)
             }
             if (intervalSec <= 0) break
             delay(intervalSec * 1_000L)
@@ -394,7 +394,7 @@ private fun CustomCardSlotBody(
     }
     val card = loaded ?: return
     val spec = card.spec ?: return
-    val hasStoragePerm = CustomCardPermission.STORAGE in card.record.manifest.parsedPermissions()
+    val hasStoragePerm = CustomCardPermission.STORAGE in card.record.effectivePermissions()
     val safeStorage = if (hasStoragePerm) viewState.storageValues else emptyMap()
     val props = DeclarativeTemplateEvaluator.mergeProps(card.record.manifest, item.customCardPropsJson)
     val evalCtx = DeclarativeEvalContext(props, safeStorage, viewState.hostMetrics, viewState.remoteData)

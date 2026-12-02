@@ -226,7 +226,7 @@ internal fun launchNoteMarkdownPicker(
         action = if (pickDirectory) FileAccessActivity.ACTION_PICK_NOTE_MARKDOWN_TREE else FileAccessActivity.ACTION_PICK_NOTE_MARKDOWN
         putExtra(FileAccessActivity.EXTRA_PAGE_ID, pageId)
         putExtra(FileAccessActivity.EXTRA_COMPONENT_ID, componentId)
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS or Intent.FLAG_ACTIVITY_NO_ANIMATION)
     }
     startActivitySafely(context, intent, failureMessage = "无法打开文件选择器")
 }

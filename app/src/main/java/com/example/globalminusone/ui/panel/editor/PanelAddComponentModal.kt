@@ -38,6 +38,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -86,9 +87,25 @@ fun AddComponentModal(
 ) {
     val context = LocalContext.current
     val folderReturn = LocalFolderReturnState.current
+    val pendingCustomCardImport by com.example.globalminusone.data.customcard.CustomCardPanelImportBridge
+        .pending
+        .collectAsState()
     // Keep the destination for this modal's lifetime even if the pager moves or pages change.
-    val targetPageId = remember(repository) { repository.state.value.pages.getOrNull(currentPageIndex)?.id }
-    var activeSubPage by remember { mutableStateOf<String?>(null) }
+    val targetPageId = remember(repository) {
+        val pendingPageId = pendingCustomCardImport?.target?.pageId
+        val pages = repository.state.value.pages
+        if (pendingPageId != null && pages.any { it.id == pendingPageId }) {
+            pendingPageId
+        } else {
+            pages.getOrNull(currentPageIndex)?.id
+        }
+    }
+    var activeSubPage by remember {
+        mutableStateOf(if (pendingCustomCardImport != null) "CUSTOM_CARD" else null)
+    }
+    LaunchedEffect(pendingCustomCardImport) {
+        if (pendingCustomCardImport != null) activeSubPage = "CUSTOM_CARD"
+    }
     var categoryQuery by remember { mutableStateOf("") }
     var shortcutSnapshot by remember { mutableStateOf<DeviceShortcutsSnapshot?>(null) }
     var loadingShortcuts by remember { mutableStateOf(false) }
@@ -298,7 +315,17 @@ fun AddComponentModal(
                             itemBg = itemBg,
                             itemBorderColor = itemBorderColor,
                             onAdd = ::addAndDismiss,
-                            onDismissModal = onDismiss
+                            onDismissModal = onDismiss,
+                            targetPageId = targetPageId,
+                            targetContainerId = targetContainerId,
+                            beforeComponentId = beforeComponentId,
+                            targetGridCell = targetGridCell,
+                            initialImport = pendingCustomCardImport,
+                            onConsumeInitialImport = {
+                                pendingCustomCardImport?.let {
+                                    com.example.globalminusone.data.customcard.CustomCardPanelImportBridge.consume(it.sequence)
+                                }
+                            }
                         )
                         "SHELL" -> AddComponentShellSubPage(
                             accent = palette.accent,

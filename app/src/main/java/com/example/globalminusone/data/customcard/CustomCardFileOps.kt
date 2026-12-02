@@ -7,7 +7,10 @@ import java.io.FileOutputStream
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.util.Locale
+import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 internal object CustomCardFileOps {
     fun hasZipMagic(raw: ByteArray): Boolean =
@@ -15,6 +18,7 @@ internal object CustomCardFileOps {
 
     fun extractZipEntriesSafely(rawBytes: ByteArray): Map<String, ByteArray> {
         val files = linkedMapOf<String, ByteArray>()
+        val seenLower = mutableSetOf<String>()
         var totalSize = 0L
         ZipInputStream(ByteArrayInputStream(rawBytes)).use { zis ->
             var entry = zis.nextEntry
@@ -26,6 +30,9 @@ internal object CustomCardFileOps {
                         "压缩包内文件数量超过 ${CustomCardPackageStore.MAX_ZIP_ENTRIES} 个上限"
                     }
                     val cleanName = sanitizeZipEntryPath(entry.name)
+                    require(seenLower.add(cleanName.lowercase(Locale.ROOT))) {
+                        "压缩包包含重复或大小写冲突路径：$cleanName"
+                    }
                     val entryBytes = readBoundedEntry(zis, totalSize)
                     totalSize += entryBytes.size
                     files[cleanName] = entryBytes
@@ -55,11 +62,13 @@ internal object CustomCardFileOps {
 
     private fun sanitizeZipEntryPath(rawName: String): String {
         require(!rawName.startsWith("/") && !rawName.startsWith("\\")) { "压缩包包含非法绝对路径：$rawName" }
+        require(':' !in rawName && rawName.none { it.code < 0x20 }) { "压缩包路径不安全：$rawName" }
         val normalized = rawName.replace('\\', '/')
-        require(normalized.isNotEmpty() && !normalized.contains("..") && !normalized.contains(':')) {
+        val segments = normalized.split('/')
+        require(segments.isNotEmpty() && segments.all { it.isNotEmpty() && it != "." && it != ".." }) {
             "压缩包路径不安全：$rawName"
         }
-        return normalized
+        return segments.joinToString("/")
     }
 
     fun resolveContainedFile(dir: File, relativePath: String): File? {
@@ -168,5 +177,51 @@ internal object CustomCardFileOps {
         }
         source.deleteRecursively()
         return true
+    }
+
+    fun packCardDirectoryToZip(cardDir: File): ByteArray {
+        val collected = collectCleanCardFiles(cardDir)
+        require(CustomCardPackageStore.FILE_MANIFEST in collected) { "卡片包缺少 manifest.json" }
+        val baos = ByteArrayOutputStream()
+        ZipOutputStream(baos).use { zos ->
+            collected.forEach { (relPath, bytes) ->
+                zos.putNextEntry(ZipEntry(relPath))
+                zos.write(bytes)
+                zos.closeEntry()
+            }
+        }
+        val zipBytes = baos.toByteArray()
+        require(zipBytes.size <= CustomCardPackageStore.MAX_PACKAGE_BYTES) { "导出卡片包超过 5 MB 上限" }
+        return zipBytes
+    }
+
+    private fun collectCleanCardFiles(root: File): Map<String, ByteArray> {
+        val files = sortedMapOf<String, ByteArray>()
+        var total = 0L
+        fun walk(dir: File) {
+            dir.listFiles().orEmpty().sortedBy { it.name }.forEach { child ->
+                if (child.isDirectory) {
+                    walk(child)
+                } else if (child.isFile) {
+                    val rel = child.relativeTo(root).path.replace('\\', '/')
+                    val lower = rel.lowercase(Locale.ROOT)
+                    if (lower == CustomCardPackageStore.FILE_META ||
+                        lower == CustomCardPackageStore.FILE_STORAGE ||
+                        lower.endsWith(".tmp")
+                    ) {
+                        return@forEach
+                    }
+                    require(files.size < CustomCardPackageStore.MAX_ZIP_ENTRIES) {
+                        "卡片内文件数量超过 ${CustomCardPackageStore.MAX_ZIP_ENTRIES} 个上限"
+                    }
+                    val bytes = child.readBytes()
+                    total += bytes.size
+                    require(total <= CustomCardPackageStore.MAX_EXTRACTED_BYTES) { "卡片解压总体积超过 16 MB 上限" }
+                    files[rel] = bytes
+                }
+            }
+        }
+        walk(root)
+        return files
     }
 }

@@ -54,7 +54,7 @@ internal class CustomCardPackageStore(private val rootDir: File) {
         val isZip = CustomCardFileOps.hasZipMagic(rawBytes) ||
             fileName.endsWith(".zip", ignoreCase = true) ||
             fileName.endsWith(".gmocard", ignoreCase = true)
-        if (isZip) return@runCatching inspectZipBundle(rawBytes)
+        if (isZip) return@runCatching parseZipCardBundle(rawBytes, json)
         val cleanedBytes = CustomCardInputNormalizer.stripMarkdownAndProse(rawBytes.toString(Charsets.UTF_8))
             .toByteArray(Charsets.UTF_8)
         require(cleanedBytes.isNotEmpty()) { "卡片代码内容为空" }
@@ -66,11 +66,14 @@ internal class CustomCardPackageStore(private val rootDir: File) {
         if (CustomCardHtmlParser.looksLikeHtml(cleanedBytes, fileName)) {
             CustomCardHtmlParser.parseSingleHtml(cleanedBytes, fileName, json, existingIds)
         } else {
-            inspectSingleJson(cleanedBytes, existingIds)
+            parseSingleDeclarativeBundle(cleanedBytes, json, existingIds)
         }
     }
 
-    fun commitImport(staged: StagedCustomCardPackage): Result<CustomCardInstallRecord> = runCatching {
+    fun commitImport(
+        staged: StagedCustomCardPackage,
+        overrideMeta: CustomCardInstallMeta? = null
+    ): Result<CustomCardInstallRecord> = runCatching {
         synchronized(storeLock) {
             if (!rootDir.exists() && !rootDir.mkdirs() && !rootDir.isDirectory) {
                 error("无法创建自定义卡片目录：${rootDir.path}")
@@ -83,6 +86,12 @@ internal class CustomCardPackageStore(private val rootDir: File) {
             require(CustomCardManifestValidator.ID_REGEX.matches(cardId)) { "非法卡片 id：$cardId" }
             val targetDir = File(rootDir, cardId)
             val previousStorage = File(targetDir, FILE_STORAGE).takeIf { it.isFile }?.readBytes()
+            val previousMeta = readInstallRecordFromDir(targetDir, json)?.meta
+            val declaredPermKeys = staged.manifest.parsedPermissions().map { it.key }.toSet()
+            val preservedRevoked = (overrideMeta?.revokedPermissions ?: previousMeta?.revokedPermissions.orEmpty())
+                .filter { it in declaredPermKeys }
+                .distinct()
+                .sorted()
             val stagingDir = File(rootDir, "$cardId.staging-${UUID.randomUUID()}")
             val backupDir = File(rootDir, "$cardId.backup-${UUID.randomUUID()}")
             var swapped = false
@@ -90,9 +99,10 @@ internal class CustomCardPackageStore(private val rootDir: File) {
                 check(stagingDir.mkdirs()) { "无法创建临时安装目录" }
                 CustomCardFileOps.writeStagingContents(stagingDir, staged.files, previousStorage)
                 val meta = CustomCardInstallMeta(
-                    enabled = true,
+                    enabled = overrideMeta?.enabled ?: true,
                     installedAtMs = System.currentTimeMillis(),
-                    lastError = ""
+                    lastError = "",
+                    revokedPermissions = preservedRevoked
                 )
                 CustomCardFileOps.atomicWriteText(
                     File(stagingDir, FILE_META),
@@ -119,14 +129,14 @@ internal class CustomCardPackageStore(private val rootDir: File) {
         }
         rootDir.listFiles()
             ?.filter { it.isDirectory && CustomCardManifestValidator.ID_REGEX.matches(it.name) }
-            ?.mapNotNull { dir -> readRecord(dir) }
+            ?.mapNotNull { dir -> readInstallRecordFromDir(dir, json) }
             ?.sortedByDescending { it.meta.installedAtMs }
             .orEmpty()
     }
 
     fun loadCard(cardId: String): LoadedCustomCard? = synchronized(storeLock) {
         val dir = safeCardDir(cardId) ?: return@synchronized null
-        val record = readRecord(dir) ?: return@synchronized null
+        val record = readInstallRecordFromDir(dir, json) ?: return@synchronized null
         val entryFile = CustomCardFileOps.resolveContainedFile(dir, record.manifest.entry) ?: return@synchronized null
         if (!entryFile.isFile) return@synchronized null
         val spec = if (record.manifest.runtime == CustomCardRuntime.DECLARATIVE) {
@@ -139,10 +149,25 @@ internal class CustomCardPackageStore(private val rootDir: File) {
         LoadedCustomCard(record, spec, dir)
     }
 
-    fun setEnabled(cardId: String, enabled: Boolean): Boolean = synchronized(storeLock) {
+    fun setEnabled(cardId: String, enabled: Boolean): Boolean =
+        updateInstallMeta(cardId) { it.copy(enabled = enabled) }
+
+    fun setPermissionRevoked(cardId: String, permissionKey: String, revoked: Boolean): Boolean {
+        val perm = CustomCardPermission.fromKey(permissionKey) ?: return false
+        return updateInstallMeta(cardId) { meta ->
+            val next = meta.revokedPermissions.toMutableSet()
+            if (revoked) next.add(perm.key) else next.remove(perm.key)
+            meta.copy(revokedPermissions = next.sorted())
+        }
+    }
+
+    fun updateInstallMeta(
+        cardId: String,
+        transform: (CustomCardInstallMeta) -> CustomCardInstallMeta
+    ): Boolean = synchronized(storeLock) {
         val dir = safeCardDir(cardId) ?: return@synchronized false
-        val record = readRecord(dir) ?: return@synchronized false
-        val updated = record.meta.copy(enabled = enabled)
+        val record = readInstallRecordFromDir(dir, json) ?: return@synchronized false
+        val updated = transform(record.meta)
         CustomCardFileOps.atomicWriteText(
             File(dir, FILE_META),
             json.encodeToString(CustomCardInstallMeta.serializer(), updated)
@@ -151,10 +176,17 @@ internal class CustomCardPackageStore(private val rootDir: File) {
         true
     }
 
+    fun exportCardZipBytes(cardId: String): Result<ByteArray> = runCatching {
+        synchronized(storeLock) {
+            val dir = safeCardDir(cardId) ?: error("卡片不存在：$cardId")
+            CustomCardFileOps.packCardDirectoryToZip(dir)
+        }
+    }
+
     fun recordError(cardId: String, message: String) {
         synchronized(storeLock) {
             val dir = safeCardDir(cardId) ?: return
-            val record = readRecord(dir) ?: return
+            val record = readInstallRecordFromDir(dir, json) ?: return
             val trimmed = message.trim().take(500)
             if (record.meta.lastError == trimmed) return
             val updated = record.meta.copy(lastError = trimmed)
@@ -176,7 +208,7 @@ internal class CustomCardPackageStore(private val rootDir: File) {
     }
 
     fun readStorage(cardId: String): Map<String, String> = synchronized(storeLock) {
-        readStorageUnlocked(cardId)
+        readStorageFromCardDir(safeCardDir(cardId), json)
     }
 
     fun writeStorage(cardId: String, values: Map<String, String>): Result<Unit> =
@@ -191,7 +223,7 @@ internal class CustomCardPackageStore(private val rootDir: File) {
     ): Result<Map<String, String>> = runCatching {
         synchronized(storeLock) {
             val dir = safeCardDir(cardId) ?: error("卡片不存在：$cardId")
-            val updated = readStorageUnlocked(cardId).toMutableMap()
+            val updated = readStorageFromCardDir(dir, json).toMutableMap()
             mutator(updated)
             val encoded = json.encodeToString(
                 JsonObject.serializer(),
@@ -203,76 +235,6 @@ internal class CustomCardPackageStore(private val rootDir: File) {
             CustomCardFileOps.atomicWriteText(File(dir, FILE_STORAGE), encoded)
             updated.toMap()
         }
-    }
-
-    private fun readStorageUnlocked(cardId: String): Map<String, String> {
-        val dir = safeCardDir(cardId) ?: return emptyMap()
-        val file = File(dir, FILE_STORAGE)
-        if (!file.isFile) return emptyMap()
-        val parsed = runCatching {
-            json.parseToJsonElement(file.readText(Charsets.UTF_8)).jsonObject
-        }.getOrNull() ?: return emptyMap()
-        return parsed.entries.mapNotNull { (k, v) ->
-            val primitive = v as? JsonPrimitive ?: return@mapNotNull null
-            k to (primitive.contentOrNull ?: primitive.toString())
-        }.toMap()
-    }
-
-    private fun inspectSingleJson(rawBytes: ByteArray, existingIds: Set<String>): StagedCustomCardPackage {
-        val normalizedText = CustomCardInputNormalizer.normalizeDeclarativeBundleJson(
-            rawBytes.toString(Charsets.UTF_8),
-            json,
-            rawBytes,
-            existingIds
-        )
-        val bundle = json.decodeFromString(SingleFileCustomCardBundle.serializer(), normalizedText)
-        val errors = CustomCardManifestValidator.validate(bundle.manifest)
-        require(errors.isEmpty()) { errors.joinToString("\n") }
-        require(bundle.manifest.runtime == CustomCardRuntime.DECLARATIVE) {
-            "单文件 JSON 仅支持 DECLARATIVE 运行时"
-        }
-        val spec = bundle.spec ?: error("单文件声明式卡片缺少 spec 定义")
-        DeclarativeSpecValidator.validate(spec)
-        val entryPath = bundle.manifest.entry.trim()
-        val files = mapOf(
-            FILE_MANIFEST to json.encodeToString(CustomCardManifest.serializer(), bundle.manifest).toByteArray(Charsets.UTF_8),
-            entryPath to json.encodeToString(DeclarativeCardSpec.serializer(), spec).toByteArray(Charsets.UTF_8)
-        )
-        return StagedCustomCardPackage(bundle.manifest.copy(entry = entryPath), files, spec)
-    }
-
-    private fun inspectZipBundle(rawBytes: ByteArray): StagedCustomCardPackage {
-        val files = CustomCardFileOps.extractZipEntriesSafely(rawBytes)
-        val lowerNames = files.keys.map { it.lowercase(java.util.Locale.ROOT) }
-        require(FILE_META !in lowerNames && FILE_STORAGE !in lowerNames) {
-            "压缩包不允许包含保留文件 meta.json 或 storage.json"
-        }
-        val manifestRaw = files[FILE_MANIFEST]?.toString(Charsets.UTF_8) ?: error("压缩包缺少 $FILE_MANIFEST")
-        val manifest = json.decodeFromString(CustomCardManifest.serializer(), manifestRaw)
-        val errors = CustomCardManifestValidator.validate(manifest)
-        require(errors.isEmpty()) { errors.joinToString("\n") }
-        val entryPath = manifest.entry.trim()
-        val entryBytes = files[entryPath] ?: error("压缩包缺少入口文件：$entryPath")
-        val spec = if (manifest.runtime == CustomCardRuntime.DECLARATIVE) {
-            json.decodeFromString(DeclarativeCardSpec.serializer(), entryBytes.toString(Charsets.UTF_8)).also {
-                DeclarativeSpecValidator.validate(it)
-            }
-        } else {
-            null
-        }
-        return StagedCustomCardPackage(manifest.copy(entry = entryPath), files, spec)
-    }
-
-    private fun readRecord(dir: File): CustomCardInstallRecord? {
-        val manifestFile = File(dir, FILE_MANIFEST)
-        if (!manifestFile.isFile) return null
-        val manifest = runCatching {
-            json.decodeFromString(CustomCardManifest.serializer(), manifestFile.readText(Charsets.UTF_8))
-        }.getOrNull() ?: return null
-        val meta = File(dir, FILE_META).takeIf { it.isFile }?.let { f ->
-            runCatching { json.decodeFromString(CustomCardInstallMeta.serializer(), f.readText(Charsets.UTF_8)) }.getOrNull()
-        } ?: CustomCardInstallMeta(enabled = true)
-        return CustomCardInstallRecord(manifest, meta)
     }
 
     private fun safeCardDir(cardId: String): File? {
@@ -298,4 +260,83 @@ internal class CustomCardPackageStore(private val rootDir: File) {
         fun forAppFilesDir(filesDir: File): CustomCardPackageStore =
             CustomCardPackageStore(File(filesDir, "custom_cards"))
     }
+}
+
+private fun readStorageFromCardDir(dir: File?, json: Json): Map<String, String> {
+    val safeDir = dir ?: return emptyMap()
+    val file = File(safeDir, CustomCardPackageStore.FILE_STORAGE)
+    if (!file.isFile) return emptyMap()
+    val parsed = runCatching {
+        json.parseToJsonElement(file.readText(Charsets.UTF_8)).jsonObject
+    }.getOrNull() ?: return emptyMap()
+    return parsed.entries.mapNotNull { (k, v) ->
+        val primitive = v as? JsonPrimitive ?: return@mapNotNull null
+        k to (primitive.contentOrNull ?: primitive.toString())
+    }.toMap()
+}
+
+private fun parseSingleDeclarativeBundle(
+    rawBytes: ByteArray,
+    json: Json,
+    existingIds: Set<String>
+): StagedCustomCardPackage {
+    val normalizedText = CustomCardInputNormalizer.normalizeDeclarativeBundleJson(
+        rawBytes.toString(Charsets.UTF_8),
+        json,
+        rawBytes,
+        existingIds
+    )
+    val bundle = json.decodeFromString(SingleFileCustomCardBundle.serializer(), normalizedText)
+    val errors = CustomCardManifestValidator.validate(bundle.manifest)
+    require(errors.isEmpty()) { errors.joinToString("\n") }
+    require(bundle.manifest.runtime == CustomCardRuntime.DECLARATIVE) {
+        "单文件 JSON 仅支持 DECLARATIVE 运行时"
+    }
+    val spec = bundle.spec ?: error("单文件声明式卡片缺少 spec 定义")
+    DeclarativeSpecValidator.validate(spec)
+    val entryPath = bundle.manifest.entry.trim()
+    val files = mapOf(
+        CustomCardPackageStore.FILE_MANIFEST to json.encodeToString(CustomCardManifest.serializer(), bundle.manifest)
+            .toByteArray(Charsets.UTF_8),
+        entryPath to json.encodeToString(DeclarativeCardSpec.serializer(), spec).toByteArray(Charsets.UTF_8)
+    )
+    return StagedCustomCardPackage(bundle.manifest.copy(entry = entryPath), files, spec)
+}
+
+private fun parseZipCardBundle(rawBytes: ByteArray, json: Json): StagedCustomCardPackage {
+    val files = CustomCardFileOps.extractZipEntriesSafely(rawBytes)
+    val lowerNames = files.keys.map { it.lowercase(java.util.Locale.ROOT) }
+    require(
+        CustomCardPackageStore.FILE_META !in lowerNames &&
+            CustomCardPackageStore.FILE_STORAGE !in lowerNames
+    ) {
+        "压缩包不允许包含保留文件 meta.json 或 storage.json"
+    }
+    val manifestRaw = files[CustomCardPackageStore.FILE_MANIFEST]?.toString(Charsets.UTF_8)
+        ?: error("压缩包缺少 ${CustomCardPackageStore.FILE_MANIFEST}")
+    val manifest = json.decodeFromString(CustomCardManifest.serializer(), manifestRaw)
+    val errors = CustomCardManifestValidator.validate(manifest)
+    require(errors.isEmpty()) { errors.joinToString("\n") }
+    val entryPath = manifest.entry.trim()
+    val entryBytes = files[entryPath] ?: error("压缩包缺少入口文件：$entryPath")
+    val spec = if (manifest.runtime == CustomCardRuntime.DECLARATIVE) {
+        json.decodeFromString(DeclarativeCardSpec.serializer(), entryBytes.toString(Charsets.UTF_8)).also {
+            DeclarativeSpecValidator.validate(it)
+        }
+    } else {
+        null
+    }
+    return StagedCustomCardPackage(manifest.copy(entry = entryPath), files, spec)
+}
+
+private fun readInstallRecordFromDir(dir: File, json: Json): CustomCardInstallRecord? {
+    val manifestFile = File(dir, CustomCardPackageStore.FILE_MANIFEST)
+    if (!manifestFile.isFile) return null
+    val manifest = runCatching {
+        json.decodeFromString(CustomCardManifest.serializer(), manifestFile.readText(Charsets.UTF_8))
+    }.getOrNull() ?: return null
+    val meta = File(dir, CustomCardPackageStore.FILE_META).takeIf { it.isFile }?.let { f ->
+        runCatching { json.decodeFromString(CustomCardInstallMeta.serializer(), f.readText(Charsets.UTF_8)) }.getOrNull()
+    } ?: CustomCardInstallMeta(enabled = true)
+    return CustomCardInstallRecord(manifest, meta)
 }

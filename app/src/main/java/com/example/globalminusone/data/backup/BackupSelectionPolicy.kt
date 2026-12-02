@@ -43,8 +43,11 @@ data class BackupImportSelection(
     val importTriggersAndBall: Boolean = true,
     val importBrowserData: Boolean = true,
     val importProfiles: Boolean = true,
+    val importCustomCards: Boolean = true,
+    val includeCustomCardStorage: Boolean = true,
     val selectedPageIds: Set<String> = emptySet(),
     val pageImportMode: PageImportMode = PageImportMode.REPLACE_ALL,
+    val customCardIdsFilter: Set<String>? = null,
     val applySourcePanelGeometry: Boolean = false,
     val restoreFullUserData: Boolean = false
 )

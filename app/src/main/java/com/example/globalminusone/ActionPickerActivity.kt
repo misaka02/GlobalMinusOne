@@ -339,7 +339,7 @@ class ActionPickerActivity : ComponentActivity() {
         if (request != null && android.provider.Settings.canDrawOverlays(this) && repository.state.value.triggerConfig.serviceEnabled) {
             OverlayService.start(this, OverlayService.ACTION_OPEN_PANEL)
         }
-        finish()
+        finishAndRemoveTask()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {

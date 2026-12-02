@@ -71,6 +71,7 @@ private class CustomCardManagerUiState {
     var showManagerDialog by mutableStateOf(false)
     var showPasteDialog by mutableStateOf(false)
     var showGuideDialog by mutableStateOf(false)
+    var permissionCardId by mutableStateOf<String?>(null)
     var pendingDeleteId by mutableStateOf<String?>(null)
 }
 
@@ -205,6 +206,7 @@ private fun CustomCardSecondaryDialogs(
     cards: List<CustomCardInstallRecord>,
     uiState: CustomCardManagerUiState
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     if (uiState.showGuideDialog) {
         CustomCardSettingsGuideDialog(
@@ -216,10 +218,18 @@ private fun CustomCardSecondaryDialogs(
         CustomCardManagerDialog(
             cards = cards,
             onToggle = { id, enabled -> store.setEnabled(id, enabled) },
+            onOpenPermissions = { id -> uiState.permissionCardId = id },
             onPreview = { id ->
                 scope.launch {
                     val loaded = withContext(Dispatchers.IO) { store.loadCard(id) }
                     uiState.previewInstalled = loaded?.let(::stageLoadedCardForPreview)
+                }
+            },
+            onShare = { rec ->
+                scope.launch {
+                    exportAndShareCustomCardZip(context, store, rec)
+                        .onSuccess { uiState.statusMessage = "已导出干净卡片包「${rec.manifest.name}」（不含私有存储数据）" }
+                        .onFailure { uiState.statusMessage = "分享失败：${it.message ?: "导出异常"}" }
                 }
             },
             onRequestDelete = { uiState.pendingDeleteId = it },
@@ -227,31 +237,56 @@ private fun CustomCardSecondaryDialogs(
             onDismiss = { uiState.showManagerDialog = false }
         )
     }
+    uiState.permissionCardId?.let { cardId ->
+        val record = cards.firstOrNull { it.manifest.id == cardId }
+        if (record == null) {
+            uiState.permissionCardId = null
+        } else {
+            CustomCardPermissionsDialog(
+                record = record,
+                onTogglePermission = { key, revoked -> store.setPermissionRevoked(cardId, key, revoked) },
+                onDismiss = { uiState.permissionCardId = null }
+            )
+        }
+    }
     uiState.previewInstalled?.let { staged ->
         CustomCardInstalledPreviewDialog(staged = staged, onDismiss = { uiState.previewInstalled = null })
     }
     uiState.pendingDeleteId?.let { cardId ->
-        AlertDialog(
-            onDismissRequest = { uiState.pendingDeleteId = null },
-            title = { Text("删除自定义卡片") },
-            text = { Text("确认卸载卡片 `$cardId` 及其私有存储数据？面板中引用它的组件将显示占位提示。") },
-            confirmButton = {
-                Button(onClick = {
-                    store.deleteCard(cardId)
-                    uiState.pendingDeleteId = null
-                    uiState.statusMessage = "已删除卡片 $cardId"
-                }) { Text("删除") }
+        CustomCardDeleteConfirmDialog(
+            cardId = cardId,
+            onConfirm = {
+                store.deleteCard(cardId)
+                uiState.pendingDeleteId = null
+                uiState.statusMessage = "已删除卡片 $cardId"
             },
-            dismissButton = { TextButton(onClick = { uiState.pendingDeleteId = null }) { Text("取消") } }
+            onDismiss = { uiState.pendingDeleteId = null }
         )
     }
+}
+
+@Composable
+private fun CustomCardDeleteConfirmDialog(
+    cardId: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("删除自定义卡片") },
+        text = { Text("确认卸载卡片 `$cardId` 及其私有存储数据？面板中引用它的组件将显示占位提示。") },
+        confirmButton = { Button(onClick = onConfirm) { Text("删除") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+    )
 }
 
 @Composable
 private fun CustomCardManagerDialog(
     cards: List<CustomCardInstallRecord>,
     onToggle: (String, Boolean) -> Unit,
+    onOpenPermissions: (String) -> Unit,
     onPreview: (String) -> Unit,
+    onShare: (CustomCardInstallRecord) -> Unit,
     onRequestDelete: (String) -> Unit,
     onInstallSamples: () -> Unit,
     onDismiss: () -> Unit
@@ -271,7 +306,9 @@ private fun CustomCardManagerDialog(
                     if (cards.isEmpty()) {
                         Text("暂无已安装的自定义卡片。", style = MaterialTheme.typography.bodySmall)
                     } else {
-                        cards.forEach { rec -> InstalledCardManageRow(rec, onToggle, onPreview, onRequestDelete) }
+                        cards.forEach { rec ->
+                            InstalledCardManageRow(rec, onToggle, onOpenPermissions, onPreview, onShare, onRequestDelete)
+                        }
                     }
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -284,14 +321,20 @@ private fun CustomCardManagerDialog(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun InstalledCardManageRow(
     rec: CustomCardInstallRecord,
     onToggle: (String, Boolean) -> Unit,
+    onOpenPermissions: (String) -> Unit,
     onPreview: (String) -> Unit,
+    onShare: (CustomCardInstallRecord) -> Unit,
     onRequestDelete: (String) -> Unit
 ) {
     val tag = if (rec.manifest.runtime == CustomCardRuntime.WEBVIEW) "HTML/JS" else "JSON"
+    val totalPerms = rec.manifest.parsedPermissions().size
+    val activePerms = rec.effectivePermissions().size
+    val permLabel = if (totalPerms == 0) "权限(无)" else "权限($activePerms/$totalPerms)"
     Surface(
         shape = RoundedCornerShape(12.dp),
         border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -323,8 +366,14 @@ private fun InstalledCardManageRow(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                TextButton(onClick = { onOpenPermissions(rec.manifest.id) }) { Text(permLabel) }
                 TextButton(onClick = { onPreview(rec.manifest.id) }) { Text("预览") }
+                TextButton(onClick = { onShare(rec) }) { Text("分享") }
                 TextButton(onClick = { onRequestDelete(rec.manifest.id) }) {
                     Text("删除", color = MaterialTheme.colorScheme.error)
                 }

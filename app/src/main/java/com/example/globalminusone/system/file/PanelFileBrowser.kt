@@ -144,7 +144,7 @@ object PanelFileBrowser {
         try {
             context.startActivity(Intent(context, FileAccessActivity::class.java).apply {
                 action = if (packageName == null) FileAccessActivity.ACTION_PICK_COMPONENT_ICON else FileAccessActivity.ACTION_PICK_APP_ICON
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                addFlags(fileAccessPickerFlags())
                 putExtra(FileAccessActivity.EXTRA_PAGE_ID, pageId)
                 putExtra(FileAccessActivity.EXTRA_COMPONENT_ID, componentId)
                 putExtra(FileAccessActivity.EXTRA_ICON_PACKAGE, packageName)
@@ -162,7 +162,7 @@ object PanelFileBrowser {
         try {
             context.startActivity(Intent(context, FileAccessActivity::class.java).apply {
                 action = if (image) FileAccessActivity.ACTION_PICK_IMAGE else FileAccessActivity.ACTION_PICK_FILE
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                addFlags(fileAccessPickerFlags())
                 putExtra(FileAccessActivity.EXTRA_PAGE_ID, pageId)
                 putExtra(FileAccessActivity.EXTRA_COMPONENT_ID, componentId)
                 putExtra("container_id", targetContainerId)
@@ -184,7 +184,7 @@ object PanelFileBrowser {
         try {
             context.startActivity(Intent(context, FileAccessActivity::class.java).apply {
                 this.action = action
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                addFlags(fileAccessPickerFlags())
                 putExtra(FileAccessActivity.EXTRA_REPLACE_URI, replaceUri)
             })
         } catch (_: Exception) {

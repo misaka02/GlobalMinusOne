@@ -139,14 +139,32 @@ data class CustomCardManifest(
 data class CustomCardInstallMeta(
     val enabled: Boolean = true,
     val installedAtMs: Long = 0L,
-    val lastError: String = ""
+    val lastError: String = "",
+    val revokedPermissions: List<String> = emptyList()
 )
 
 @Immutable
 data class CustomCardInstallRecord(
     val manifest: CustomCardManifest,
     val meta: CustomCardInstallMeta
-)
+) {
+    fun revokedPermissionSet(): Set<CustomCardPermission> =
+        meta.revokedPermissions.mapNotNullTo(linkedSetOf()) { CustomCardPermission.fromKey(it) }
+
+    fun effectivePermissions(): Set<CustomCardPermission> =
+        manifest.parsedPermissions() - revokedPermissionSet()
+
+    fun effectiveManifest(): CustomCardManifest {
+        val revoked = revokedPermissionSet()
+        if (revoked.isEmpty()) return manifest
+        val remainingPerms = manifest.parsedPermissions().filter { it !in revoked }
+        val networkAllowed = CustomCardPermission.NETWORK in remainingPerms
+        return manifest.copy(
+            permissions = remainingPerms.map { it.key },
+            allowedDomains = if (networkAllowed) manifest.allowedDomains else emptyList()
+        )
+    }
+}
 
 internal object CustomCardManifestValidator {
     internal val ID_REGEX = Regex("^[a-z0-9][a-z0-9._-]{1,63}$")

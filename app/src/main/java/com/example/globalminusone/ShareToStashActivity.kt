@@ -58,7 +58,7 @@ class ShareToStashActivity : ComponentActivity() {
                 val outcome = ingestOnIo(incomingIntent)
                 Toast.makeText(this@ShareToStashActivity, formatStashIngestToast(outcome), Toast.LENGTH_SHORT).show()
             } finally {
-                if (!isFinishing) finish()
+                if (!isFinishing) finishAndRemoveTask()
             }
         }
     }

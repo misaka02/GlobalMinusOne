@@ -24,7 +24,7 @@ internal data class ActionPickerRequest(
         .putExtra(SHORTCUT_COMPONENT, shortcutComponent)
         .putExtra(GRID_COL, targetGridCol)
         .putExtra(GRID_ROW, targetGridRow)
-        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
 
     companion object {
         const val KIND = "kind"

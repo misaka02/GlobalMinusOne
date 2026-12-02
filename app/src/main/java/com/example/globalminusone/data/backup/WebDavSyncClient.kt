@@ -111,7 +111,8 @@ internal object WebDavSyncClient {
         require(attempt.code in 200..299) { formatHttpError("上传失败", attempt.code) }
         val resolvedValidator = attempt.validator.ifBlank { probeRemoteValidator(effectiveTarget, config).validator }
         val stamp = SimpleDateFormat("MM-dd HH:mm", Locale.ROOT).format(Date())
-        val summary = "$stamp 已上传（${payload.state.pages.size} 页 · ${encrypted.size / 1024} KB）"
+        val cardSuffix = if (payload.customCardPackages.isNotEmpty()) " · ${payload.customCardPackages.size} 张自定义卡片" else ""
+        val summary = "$stamp 已上传（${payload.state.pages.size} 页$cardSuffix · ${encrypted.size / 1024} KB）"
         WebDavSyncCredentialsStore.updateLastSyncMetadata(context, summary, resolvedValidator)
         return WebDavUploadOutcome.Success(summary)
     }

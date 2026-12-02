@@ -102,23 +102,37 @@
         </activity>
 
         <!-- 系统小部件绑定与配置辅助页 -->
-        <activity android:name=".PhotoCubePickerActivity" android:exported="false"
-            android:theme="@style/Theme.GlobalMinusOne" />
-        <activity android:name=".ActionPickerActivity" android:exported="false"
+        <activity
+            android:name=".PhotoCubePickerActivity"
+            android:exported="false"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity
+            android:name=".ActionPickerActivity"
+            android:exported="false"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
             android:theme="@style/Theme.GlobalMinusOne" />
         <activity
             android:name=".WidgetPickerActivity"
             android:exported="false"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
             android:theme="@style/Theme.GlobalMinusOne" />
 
         <activity
             android:name=".FileAccessActivity"
             android:exported="false"
-            android:theme="@style/Theme.GlobalMinusOne" />
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <activity
             android:name=".ShareToStashActivity"
             android:exported="true"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
             android:label="暂存到负一屏中转站"
             android:theme="@android:style/Theme.Translucent.NoTitleBar">
             <intent-filter>

@@ -105,7 +105,15 @@ internal fun WebCustomCardSurface(
                 val props = remember(manifest, item.customCardPropsJson) {
                     DeclarativeTemplateEvaluator.mergeProps(manifest, item.customCardPropsJson)
                 }
-                key(item.id, manifest.id, loaded.record.meta.installedAtMs, reloadTrigger, crashCounter, isPodView) {
+                key(
+                    item.id,
+                    manifest.id,
+                    loaded.record.meta.installedAtMs,
+                    loaded.record.meta.revokedPermissions,
+                    reloadTrigger,
+                    crashCounter,
+                    isPodView
+                ) {
                     SandboxedWebViewHost(
                         cardDir = cardDir, loaded = loaded, props = props, active = webActive,
                         isPodView = isPodView, store = store, repository = repository,
@@ -150,7 +158,7 @@ private fun SandboxedWebViewHost(
     val latestCrash by rememberUpdatedState(onCrash)
     val latestDiag by rememberUpdatedState(onDiagnostic)
     val holder = remember { WebCardViewHolder() }
-    val manifest = loaded.record.manifest
+    val manifest = loaded.record.effectiveManifest()
 
     BindWebCardEffects(active = active, themeTokens = themeTokens, holder = holder)
 

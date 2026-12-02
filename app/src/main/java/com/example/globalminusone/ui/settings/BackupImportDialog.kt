@@ -22,7 +22,8 @@ import com.example.globalminusone.data.backup.*
 internal fun BackupExportOptionsDialog(
     state: GlobalMinusOneState,
     onDismiss: () -> Unit,
-    onConfirm: (BackupExportMode, Set<String>) -> Unit
+    installedCustomCardCount: Int = 0,
+    onConfirm: (BackupExportMode, Set<String>, Boolean, Boolean) -> Unit
 ) {
     var mode by remember { mutableStateOf(BackupExportMode.FULL) }
     var selectedPages by remember(state.pages) {
@@ -30,6 +31,8 @@ internal fun BackupExportOptionsDialog(
             setOfNotNull(state.pages.getOrNull(state.currentPageIndex)?.id ?: state.pages.firstOrNull()?.id)
         )
     }
+    var includeCustomCards by remember { mutableStateOf(true) }
+    var includeCustomCardStorage by remember { mutableStateOf(false) }
     WorkspaceDialogFrame(
         title = "选择导出范围",
         subtitle = "支持全量备份或按页面增量导出",
@@ -37,7 +40,11 @@ internal fun BackupExportOptionsDialog(
         confirmButton = {
             FilledTonalButton(
                 enabled = mode != BackupExportMode.SELECTED_PAGES || selectedPages.isNotEmpty(),
-                onClick = { onConfirm(mode, selectedPages) }
+                onClick = {
+                    val exportCards = mode != BackupExportMode.SETTINGS_ONLY && includeCustomCards
+                    val exportStorage = exportCards && includeCustomCardStorage
+                    onConfirm(mode, selectedPages, exportCards, exportStorage)
+                }
             ) { Text("导出为 ZIP") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
@@ -52,6 +59,17 @@ internal fun BackupExportOptionsDialog(
                     selected = mode == candidate,
                     onClick = { mode = candidate }
                 )
+            }
+            if (mode != BackupExportMode.SETTINGS_ONLY && installedCustomCardCount > 0) {
+                HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                ModuleCheckbox("包含自定义卡片包（$installedCustomCardCount 张）", includeCustomCards) {
+                    includeCustomCards = it
+                }
+                if (includeCustomCards) {
+                    ModuleCheckbox("同时包含卡片私有存储数据（含设置/计数，默认不含）", includeCustomCardStorage) {
+                        includeCustomCardStorage = it
+                    }
+                }
             }
             if (mode == BackupExportMode.SELECTED_PAGES) {
                 HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
@@ -100,11 +118,15 @@ internal fun BackupRestoreOptionsDialog(
 ) {
     val incoming = backup.payload.state
     val isSettingsOnly = backup.payload.isSettingsOnlyExport()
+    val hasCustomCards = backup.payload.customCardPackages.isNotEmpty()
+    val hasCustomCardStorage = remember(backup) { backup.payload.customCardStates.values.any { it.storage.isNotEmpty() } }
     var fullReplace by remember(backup, defaultPageAppendOnly) { mutableStateOf(!defaultPageAppendOnly) }
     var importTheme by remember(backup, defaultPageAppendOnly) { mutableStateOf(!defaultPageAppendOnly) }
     var importTriggers by remember(backup, defaultPageAppendOnly) { mutableStateOf(!defaultPageAppendOnly) }
     var importBrowser by remember(backup, defaultPageAppendOnly) { mutableStateOf(!defaultPageAppendOnly && !backup.payload.configurationOnly) }
     var importProfiles by remember(backup, defaultPageAppendOnly) { mutableStateOf(!defaultPageAppendOnly) }
+    var importCustomCards by remember(backup) { mutableStateOf(hasCustomCards) }
+    var includeCustomCardStorage by remember(backup) { mutableStateOf(hasCustomCardStorage) }
     var selectedPages by remember(backup, isSettingsOnly) {
         mutableStateOf(if (isSettingsOnly) emptySet() else incoming.pages.map { it.id }.toSet())
     }
@@ -139,7 +161,8 @@ internal fun BackupRestoreOptionsDialog(
         dismissOnClickOutside = !busy,
         confirmButton = {
             val hasSelectedModules = fullReplace || importTheme || importTriggers ||
-                importBrowser || importProfiles || (!isSettingsOnly && selectedPages.isNotEmpty())
+                importBrowser || importProfiles || (hasCustomCards && importCustomCards) ||
+                (!isSettingsOnly && selectedPages.isNotEmpty())
             FilledTonalButton(
                 enabled = !busy && restoreAllowed && hasSelectedModules,
                 onClick = {
@@ -149,6 +172,8 @@ internal fun BackupRestoreOptionsDialog(
                             importTriggersAndBall = true,
                             importBrowserData = !backup.payload.configurationOnly,
                             importProfiles = true,
+                            importCustomCards = hasCustomCards,
+                            includeCustomCardStorage = hasCustomCards && hasCustomCardStorage,
                             selectedPageIds = if (isSettingsOnly) emptySet() else incoming.pages.map { it.id }.toSet(),
                             pageImportMode = if (isSettingsOnly) PageImportMode.APPEND else PageImportMode.REPLACE_ALL,
                             applySourcePanelGeometry = applySourceGeometry,
@@ -160,6 +185,8 @@ internal fun BackupRestoreOptionsDialog(
                             importTriggersAndBall = importTriggers,
                             importBrowserData = importBrowser && !backup.payload.configurationOnly,
                             importProfiles = importProfiles,
+                            importCustomCards = hasCustomCards && importCustomCards,
+                            includeCustomCardStorage = hasCustomCards && importCustomCards && includeCustomCardStorage,
                             selectedPageIds = if (isSettingsOnly) emptySet() else selectedPages,
                             pageImportMode = if (isSettingsOnly) PageImportMode.APPEND else pageImportMode,
                             applySourcePanelGeometry = applySourceGeometry,
@@ -187,11 +214,12 @@ internal fun BackupRestoreOptionsDialog(
                     }
                 }
 
+                val customCardSummary = if (hasCustomCards) "、${backup.payload.customCardPackages.size} 张自定义卡片" else ""
                 Text(
                     if (isSettingsOnly) {
                         "此备份仅包含主题外观、手势与方案设置；导入时将完整保留您现有的全部页面与子面板。"
                     } else {
-                        "备份内容：${incoming.pages.size} 页、${incoming.profiles.size} 个方案、${backup.assets.size} 个图片文件；备份面板尺寸 ${incoming.themeConfig.panelWidthPercent}%×${incoming.themeConfig.panelHeightPercent}%。"
+                        "备份内容：${incoming.pages.size} 页、${incoming.profiles.size} 个方案、${backup.assets.size} 个图片文件$customCardSummary；备份面板尺寸 ${incoming.themeConfig.panelWidthPercent}%×${incoming.themeConfig.panelHeightPercent}%。"
                     },
                     style = MaterialTheme.typography.bodySmall
                 )
@@ -236,6 +264,16 @@ internal fun BackupRestoreOptionsDialog(
                         ModuleCheckbox("浏览器书签 / 历史 / 设置", importBrowser) { importBrowser = it }
                     }
                     ModuleCheckbox("配置方案库", importProfiles) { importProfiles = it }
+                    if (hasCustomCards) {
+                        ModuleCheckbox("自定义卡片包（${backup.payload.customCardPackages.size} 张）", importCustomCards) {
+                            importCustomCards = it
+                        }
+                        if (importCustomCards && hasCustomCardStorage) {
+                            ModuleCheckbox("恢复自定义卡片私有存储数据", includeCustomCardStorage) {
+                                includeCustomCardStorage = it
+                            }
+                        }
+                    }
 
                     if (!isSettingsOnly) {
                         HorizontalDivider()

@@ -26,6 +26,8 @@ import com.example.globalminusone.data.backup.BackupExportMode
 import com.example.globalminusone.data.backup.DecodedNativeBackup
 import com.example.globalminusone.data.backup.NativeBackupCodec
 import com.example.globalminusone.data.backup.NativeBackupStore
+import com.example.globalminusone.data.customcard.CustomCardPackageStore
+import com.example.globalminusone.data.customcard.CustomCardStoreRegistry
 import com.example.globalminusone.data.panels.PanelsBackupImporter
 import com.example.globalminusone.data.panels.PanelsImportArchive
 import com.example.globalminusone.data.panels.SafeZipReader
@@ -55,6 +57,11 @@ fun NativeBackupEntry(
     var showExportDialog by remember { mutableStateOf(false) }
     var exportMode by remember { mutableStateOf(BackupExportMode.FULL) }
     var exportSelectedPageIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var exportIncludeCustomCards by remember { mutableStateOf(true) }
+    var exportIncludeCustomCardStorage by remember { mutableStateOf(false) }
+    val customCardStore = remember(context) { CustomCardPackageStore.forAppFilesDir(context.filesDir) }
+    val customCardRevision by CustomCardStoreRegistry.revision.collectAsState()
+    val installedCustomCardCount = remember(customCardRevision) { customCardStore.listInstalled().size }
     var detectedPanelsArchive by remember { mutableStateOf<PanelsImportArchive?>(null) }
     var recovery by remember { mutableStateOf<File?>(null) }
     var lastAutoLaunchToken by rememberSaveable { mutableLongStateOf(0L) }
@@ -83,8 +90,18 @@ fun NativeBackupEntry(
         if (uri != null) work {
             message = runCatching { withContext(Dispatchers.IO) {
                 val payload = requireNotNull(context.contentResolver.openOutputStream(uri, "wt")) { "不能写入所选文件" }
-                    .use { out -> store.exportScoped(out, exportMode, exportSelectedPageIds) }
-                "备份已写入：${payload.state.pages.size} 页、${payload.state.profiles.size} 个方案、${payload.assets.size} 个图片引用。\n" + payload.warnings.joinToString("\n")
+                    .use { out ->
+                        store.exportScoped(
+                            output = out,
+                            mode = exportMode,
+                            selectedPageIds = exportSelectedPageIds,
+                            includeCustomCards = exportIncludeCustomCards,
+                            includeCustomCardStorage = exportIncludeCustomCardStorage
+                        )
+                    }
+                val cardPart = if (payload.customCardPackages.isNotEmpty()) "、${payload.customCardPackages.size} 张自定义卡片" else ""
+                "备份已写入：${payload.state.pages.size} 页、${payload.state.profiles.size} 个方案、${payload.assets.size} 个图片引用$cardPart。\n" +
+                    payload.warnings.joinToString("\n")
             } }.getOrElse { if (it is CancellationException) throw it; "备份失败：${it.message}" }
         }
     }
@@ -149,9 +166,12 @@ fun NativeBackupEntry(
         BackupExportOptionsDialog(
             state = exportState,
             onDismiss = { showExportDialog = false },
-            onConfirm = { mode, pageIds ->
+            installedCustomCardCount = installedCustomCardCount,
+            onConfirm = { mode, pageIds, includeCards, includeStorage ->
                 exportMode = mode
                 exportSelectedPageIds = pageIds
+                exportIncludeCustomCards = includeCards
+                exportIncludeCustomCardStorage = includeStorage
                 showExportDialog = false
                 val fileName = when (mode) {
                     BackupExportMode.FULL -> "GlobalMinusOne-full-backup.zip"

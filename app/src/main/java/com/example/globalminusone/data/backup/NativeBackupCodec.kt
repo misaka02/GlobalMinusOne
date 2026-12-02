@@ -1,6 +1,7 @@
 package com.example.globalminusone.data.backup
 
 import com.example.globalminusone.data.*
+import com.example.globalminusone.data.customcard.CustomCardFileOps
 import com.example.globalminusone.data.panels.SafeZipReader
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -43,20 +44,26 @@ data class NativeBackupPayload(
     val warnings: List<String> = emptyList(),
     val installationId: String = "",
     val configurationOnly: Boolean = false,
-    val exportSummary: BackupSourceSummary? = null
+    val exportSummary: BackupSourceSummary? = null,
+    val customCardPackages: Map<String, String> = emptyMap(),
+    val customCardStates: Map<String, CustomCardBackupState> = emptyMap()
 )
 
 @Serializable
 private data class BackupManifest(val format: String = "GlobalMinusOne", val version: Int = 1,
     val hashes: Map<String, String>)
 
-data class DecodedNativeBackup(val payload: NativeBackupPayload, val assets: Map<String, ByteArray>)
+data class DecodedNativeBackup(
+    val payload: NativeBackupPayload,
+    val assets: Map<String, ByteArray>,
+    val customCardArchives: Map<String, ByteArray> = emptyMap()
+)
 
 /** No Android calls: archive validation always finishes before the caller touches live preferences. */
 object NativeBackupCodec {
     const val MAX_ARCHIVE_BYTES = 48 * 1024 * 1024
     const val MAX_ASSET_BYTES = 4 * 1024 * 1024
-    const val MAX_ENTRIES = 260
+    const val MAX_ENTRIES = 325
     val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private const val PAYLOAD = "configuration.json"
     private const val MANIFEST = "manifest.json"
@@ -80,10 +87,19 @@ object NativeBackupCodec {
     fun write(output: OutputStream, backup: DecodedNativeBackup) {
         validatePayload(backup.payload)
         require(backup.assets.keys == backup.payload.assets.values.toSet()) { "资源清单不匹配" }
+        require(backup.customCardArchives.keys == backup.payload.customCardPackages.values.toSet()) { "自定义卡片清单不匹配" }
         val entries = linkedMapOf(PAYLOAD to json.encodeToString(backup.payload).toByteArray(Charsets.UTF_8))
         require(entries.getValue(PAYLOAD).size <= 8_000_000) { "配置文件过大" }
         backup.assets.forEach { (name, bytes) ->
             require(assetPath.matches(name) && bytes.size <= MAX_ASSET_BYTES && name == "assets/${sha256(bytes)}.bin") { "资源无效" }
+            entries[name] = bytes
+        }
+        backup.customCardArchives.forEach { (name, bytes) ->
+            require(
+                CustomCardBackupCodec.ENTRY_PATH_REGEX.matches(name) &&
+                    bytes.size <= CustomCardBackupCodec.MAX_CUSTOM_CARD_ARCHIVE_BYTES &&
+                    CustomCardFileOps.hasZipMagic(bytes)
+            ) { "自定义卡片归档无效" }
             entries[name] = bytes
         }
         require(entries.size + 1 <= MAX_ENTRIES && entries.values.sumOf { it.size.toLong() } <= MAX_ARCHIVE_BYTES - 128_000) { "备份过大" }
@@ -116,10 +132,17 @@ object NativeBackupCodec {
             maxTotalUncompressedBytes = MAX_ARCHIVE_BYTES
         ) { entry ->
             val name = entry.name
-            require(!entry.isDirectory && (name == MANIFEST || name == PAYLOAD || assetPath.matches(name))) {
+            val allowed = name == MANIFEST || name == PAYLOAD ||
+                assetPath.matches(name) || CustomCardBackupCodec.ENTRY_PATH_REGEX.matches(name)
+            require(!entry.isDirectory && allowed) {
                 "备份含有不支持的路径"
             }
-            val limit = when (name) { MANIFEST -> 128_000; PAYLOAD -> 8_000_000; else -> MAX_ASSET_BYTES }
+            val limit = when {
+                name == MANIFEST -> 128_000
+                name == PAYLOAD -> 8_000_000
+                CustomCardBackupCodec.ENTRY_PATH_REGEX.matches(name) -> CustomCardBackupCodec.MAX_CUSTOM_CARD_ARCHIVE_BYTES
+                else -> MAX_ASSET_BYTES
+            }
             require(entry.uncompressedSize in 0..limit.toLong()) { "备份内容超过安全大小限制" }
         }
         val manifestRaw = decodeStrictUtf8(requireNotNull(entries.remove(MANIFEST)) { "缺少备份清单" })
@@ -136,9 +159,13 @@ object NativeBackupCodec {
         }.getOrDefault(true)
         val payload = if (hasSchemaVersion) decodedPayload else decodedPayload.copy(state = decodedPayload.state.migrateLegacyRowGapSentinels())
         validatePayload(payload)
-        require(entries.keys == payload.assets.values.toSet()) { "资源清单不匹配" }
-        entries.forEach { (name, bytes) -> require(name == "assets/${sha256(bytes)}.bin") { "资源摘要不符" } }
-        return DecodedNativeBackup(payload, entries)
+        val assets = entries.filterKeys { assetPath.matches(it) }
+        val customCards = entries.filterKeys { CustomCardBackupCodec.ENTRY_PATH_REGEX.matches(it) }
+        require(assets.keys == payload.assets.values.toSet()) { "资源清单不匹配" }
+        assets.forEach { (name, bytes) -> require(name == "assets/${sha256(bytes)}.bin") { "资源摘要不符" } }
+        require(customCards.keys == payload.customCardPackages.values.toSet()) { "自定义卡片清单不匹配" }
+        customCards.forEach { (_, bytes) -> require(CustomCardFileOps.hasZipMagic(bytes)) { "自定义卡片归档无效" } }
+        return DecodedNativeBackup(payload, assets, customCards)
     }
 
     /** Old JSON files replace configuration only; absent browser data must never mean clear it. */
@@ -207,8 +234,14 @@ object NativeBackupCodec {
         require(payload.assets.size <= 256 && payload.assets.all { it.key.length <= 8192 && assetPath.matches(it.value) }) { "资源引用无效" }
         require(payload.warnings.size <= 512 && payload.warnings.all { it.length <= 1000 }) { "警告清单过大" }
         require(payload.installationId.length <= 128) { "安装标识无效" }
-        require(!payload.configurationOnly || payload.assets.isEmpty()) { "旧配置不能携带备份资源" }
+        require(
+            !payload.configurationOnly ||
+                (payload.assets.isEmpty() && payload.customCardPackages.isEmpty() && payload.customCardStates.isEmpty())
+        ) {
+            "旧配置不能携带备份资源"
+        }
         require(payload.assets.keys.all { it in collectImageReferences(payload.state) }) { "资源不是配置引用的图片" }
+        CustomCardBackupCodec.validatePayloadSection(payload)
     }
 
     fun validatePreferences(values: Map<String, BackupPreference>, library: Boolean) {

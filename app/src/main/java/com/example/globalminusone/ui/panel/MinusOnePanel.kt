@@ -74,6 +74,9 @@ import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.PageLayoutType
 import com.example.globalminusone.data.ThemeConfig
 import com.example.globalminusone.data.TriggerSide
+import com.example.globalminusone.data.backup.PanelBackupPageImportBridge
+import com.example.globalminusone.data.backup.PanelBackupPageImportResult
+import com.example.globalminusone.data.customcard.CustomCardPanelImportBridge
 import com.example.globalminusone.data.policy.panelBounds
 import com.example.globalminusone.data.resolvedContainerPopupMs
 import com.example.globalminusone.data.resolvedModalMenuMs
@@ -87,6 +90,7 @@ import com.example.globalminusone.service.WidgetHostManager
 import com.example.globalminusone.system.AppAndIntentLauncher
 import com.example.globalminusone.system.SystemController
 import com.example.globalminusone.system.file.PanelFileBrowser
+import com.example.globalminusone.system.file.launchBackupPageFileImportPicker
 import com.example.globalminusone.system.SystemMonitor
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -322,6 +326,7 @@ internal fun MinusOneOverlayContainer(
     // 内部弹窗状态管理
     var showNineKeyMenu by remember { mutableStateOf(false) }
     var showAddComponent by remember { mutableStateOf(false) }
+    var pendingBackupPageImport by remember { mutableStateOf<PanelBackupPageImportResult?>(null) }
     var addTargetContainerId by remember { mutableStateOf<String?>(null) }
     var addBeforeComponentId by remember { mutableStateOf<String?>(null) }
     var addTargetGridCell by remember { mutableStateOf<Pair<Int, Int>?>(null) }
@@ -347,6 +352,7 @@ internal fun MinusOneOverlayContainer(
         when {
             showDeletePageConfirm -> { showDeletePageConfirm = false; true }
             showNewPageTypeDialog -> { showNewPageTypeDialog = false; true }
+            pendingBackupPageImport != null -> { pendingBackupPageImport = null; true }
             showEditExitConfirmation -> { showEditExitConfirmation = false; afterEditExit = null; true }
             editingComponent != null -> { editingComponent = null; true }
             subPanelNav.editingSubPanelId != null -> { subPanelNav.editingSubPanelId = null; true }
@@ -406,6 +412,25 @@ internal fun MinusOneOverlayContainer(
         if (returnToBrowser) {
             showBrowser = false; showFileBrowser = true
             PanelFileBrowser.consumeReturnToBrowser()
+        }
+    }
+    val incomingCustomCardImport by CustomCardPanelImportBridge.pending.collectAsState()
+    LaunchedEffect(isPanelOpen, layoutLocked, incomingCustomCardImport) {
+        val incoming = incomingCustomCardImport ?: return@LaunchedEffect
+        if (!isPanelOpen || layoutLocked) return@LaunchedEffect
+        addTargetContainerId = incoming.target.containerId
+        addBeforeComponentId = incoming.target.beforeComponentId
+        addTargetGridCell = incoming.target.targetGridCell
+        showAddComponent = true
+    }
+    val incomingBackupPageImport by PanelBackupPageImportBridge.pending.collectAsState()
+    LaunchedEffect(isPanelOpen, layoutLocked, incomingBackupPageImport) {
+        val incoming = incomingBackupPageImport ?: return@LaunchedEffect
+        if (!isPanelOpen || layoutLocked || !PanelBackupPageImportBridge.consume(incoming.sequence)) return@LaunchedEffect
+        when {
+            incoming.cancelled -> Toast.makeText(context, "已取消导入备份页面", Toast.LENGTH_SHORT).show()
+            incoming.errorMessage != null -> Toast.makeText(context, "备份读取失败：${incoming.errorMessage}", Toast.LENGTH_LONG).show()
+            else -> pendingBackupPageImport = incoming
         }
     }
     LaunchedEffect(isEditMode, !isPanelOpen) {
@@ -1194,14 +1219,15 @@ internal fun MinusOneOverlayContainer(
                                 beforeComponentId = addBeforeComponentId,
                                 targetGridCell = addTargetGridCell,
                                 onRequestBindWidget = { pageId ->
-                                    showAddComponent = false; folderReturnState.clear()
+                                    showAddComponent = false; CustomCardPanelImportBridge.clear(); folderReturnState.clear()
                                     if (allowLayoutEdit()) {
                                         onRequestBindWidget(pageId, addTargetContainerId, addBeforeComponentId, addTargetGridCell)
                                     }
                                     addTargetContainerId = null; addBeforeComponentId = null; addTargetGridCell = null
                                 },
                                 onDismiss = {
-                                    showAddComponent = false; addTargetContainerId = null; addBeforeComponentId = null; addTargetGridCell = null
+                                    showAddComponent = false; CustomCardPanelImportBridge.clear()
+                                    addTargetContainerId = null; addBeforeComponentId = null; addTargetGridCell = null
                                     folderReturnState.triggerPendingReopen()
                                 }
                             )
@@ -1248,10 +1274,7 @@ internal fun MinusOneOverlayContainer(
                                 },
                                 onImportFromBackup = {
                                     showNewPageTypeDialog = false
-                                    val launchImport: () -> Unit = {
-                                        onRequestClose()
-                                        com.example.globalminusone.system.AppAndIntentLauncher.launchMainSettings(context, "CONFIG_IMPORT_PAGE")
-                                    }
+                                    val launchImport: () -> Unit = { launchBackupPageFileImportPicker(context) }
                                     if (repository.state.value.editMode) {
                                         afterEditExit = launchImport
                                         requestFinishEditing()
@@ -1260,6 +1283,18 @@ internal fun MinusOneOverlayContainer(
                                     }
                                 },
                                 onDismiss = { showNewPageTypeDialog = false }
+                            )
+                        }
+
+                        AnimatedOverlayTarget(
+                            targetState = pendingBackupPageImport?.takeUnless { layoutLocked },
+                            animMs = overlayAnimMs,
+                            keyOf = { it.sequence }
+                        ) { backupResult ->
+                            com.example.globalminusone.ui.panel.editor.PanelBackupPageImportModal(
+                                importResult = backupResult,
+                                repository = repository,
+                                onDismiss = { pendingBackupPageImport = null }
                             )
                         }
 
