@@ -1,6 +1,7 @@
 package com.example.globalminusone.ui.settings
 
 import android.content.Context
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -18,6 +20,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -29,13 +32,17 @@ import androidx.compose.ui.unit.dp
 import com.example.globalminusone.data.GlobalMinusOneState
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.backup.BackupImportSelection
+import com.example.globalminusone.data.backup.DEFAULT_WEB_DAV_REMOTE_PATH
 import com.example.globalminusone.data.backup.DecodedNativeBackup
 import com.example.globalminusone.data.backup.NativeBackupStore
+import com.example.globalminusone.data.backup.WEB_DAV_PROVIDER_PRESETS
+import com.example.globalminusone.data.backup.WEB_DAV_RETENTION_OPTIONS
 import com.example.globalminusone.data.backup.WebDavDownloadPreview
 import com.example.globalminusone.data.backup.WebDavSyncClient
 import com.example.globalminusone.data.backup.WebDavSyncConfig
 import com.example.globalminusone.data.backup.WebDavSyncCredentialsStore
 import com.example.globalminusone.data.backup.WebDavUploadOutcome
+import com.example.globalminusone.data.backup.sanitizeHistoryRetentionCount
 import com.example.globalminusone.data.state.RestoreGuardSlice
 import com.example.globalminusone.ui.collectStateSlice
 import kotlinx.coroutines.CancellationException
@@ -54,6 +61,7 @@ internal fun WebDavSyncEntry(repository: MinusOneRepository) {
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var showConfigDialog by remember { mutableStateOf(false) }
+    var showSnapshotPicker by remember { mutableStateOf(false) }
     var conflictValidator by remember { mutableStateOf<String?>(null) }
     var pendingPreview by remember { mutableStateOf<WebDavDownloadPreview?>(null) }
 
@@ -89,9 +97,9 @@ internal fun WebDavSyncEntry(repository: MinusOneRepository) {
         }
     }
 
-    fun triggerDownload() {
+    fun triggerDownload(targetPath: String = config.remotePath) {
         runTask {
-            WebDavSyncClient.downloadAndPreviewSnapshot(context, repository, config)
+            WebDavSyncClient.downloadAndPreviewSnapshot(context, repository, config, targetPath)
                 .onSuccess { pendingPreview = it }
                 .onFailure { message = it.message ?: "WebDAV 拉取失败" }
         }
@@ -103,21 +111,21 @@ internal fun WebDavSyncEntry(repository: MinusOneRepository) {
         restoreAllowed = restoreAllowed,
         onOpenConfig = { showConfigDialog = true },
         onUpload = { triggerUpload(forceOverwrite = false) },
-        onDownload = { triggerDownload() }
+        onDownload = { if (config.historySnapshotPaths.isEmpty()) triggerDownload() else showSnapshotPicker = true }
     )
-
+    if (showSnapshotPicker) {
+        WebDavSnapshotPickerDialog(config, onDismiss = { showSnapshotPicker = false }) { path ->
+            showSnapshotPicker = false; triggerDownload(path)
+        }
+    }
     WebDavSyncDialogs(
-        repository = repository,
-        config = config,
-        busy = busy,
-        restoreAllowed = restoreAllowed,
-        showConfigDialog = showConfigDialog,
-        pendingBackup = pendingPreview?.backup,
-        conflictValidator = conflictValidator,
-        message = message,
+        repository = repository, config = config, busy = busy, restoreAllowed = restoreAllowed,
+        showConfigDialog = showConfigDialog, pendingBackup = pendingPreview?.backup,
+        conflictValidator = conflictValidator, message = message,
         onDismissConfig = { showConfigDialog = false },
         onSaveConfig = { updated ->
-            config = updated; showConfigDialog = false; message = "WebDAV 凭据已加密保存至本机密钥库"
+            config = resolveSavedWebDavConfig(config, updated)
+            showConfigDialog = false; message = "WebDAV 凭据已加密保存至本机密钥库"
         },
         onSaveError = { message = "WebDAV 凭据加密存储失败，请检查系统密钥库状态" },
         onDismissPending = { if (!busy) pendingPreview = null },
@@ -135,6 +143,12 @@ internal fun WebDavSyncEntry(repository: MinusOneRepository) {
     )
 }
 
+private fun resolveSavedWebDavConfig(prev: WebDavSyncConfig, updated: WebDavSyncConfig): WebDavSyncConfig {
+    val changed = !updated.serverUrl.trim().equals(prev.serverUrl.trim(), ignoreCase = true) ||
+        updated.remotePath.trim() != prev.remotePath.trim()
+    return if (changed) updated.copy(historySnapshotPaths = emptyList()) else updated
+}
+
 private suspend fun executeWebDavRestore(
     context: Context,
     repository: MinusOneRepository,
@@ -146,7 +160,7 @@ private suspend fun executeWebDavRestore(
     val result = runCatching {
         withContext(Dispatchers.IO) {
             store.restoreSelective(preview.backup, selection)
-            if (preview.remoteValidator.isNotBlank()) {
+            if (preview.isPrimarySnapshot && preview.remoteValidator.isNotBlank()) {
                 WebDavSyncCredentialsStore.updateLastSyncMetadata(context, remoteValidator = preview.remoteValidator)
             }
         }
@@ -277,16 +291,19 @@ private fun WebDavConfigDialog(
     var serverUrl by remember(initial) { mutableStateOf(initial.serverUrl) }
     var username by remember(initial) { mutableStateOf(initial.username) }
     var password by remember(initial) { mutableStateOf(initial.password) }
-    var remotePath by remember(initial) { mutableStateOf(initial.remotePath.ifBlank { "GlobalMinusOne/snapshot-v1.gmo.enc" }) }
+    var remotePath by remember(initial) { mutableStateOf(initial.remotePath.ifBlank { DEFAULT_WEB_DAV_REMOTE_PATH }) }
     var passphrase by remember(initial) { mutableStateOf(initial.encryptionPassphrase) }
+    var historyRetention by remember(initial) { mutableIntStateOf(sanitizeHistoryRetentionCount(initial.historyRetentionCount)) }
+    var selectedPresetHint by remember { mutableStateOf<String?>(null) }
     var testStatus by remember { mutableStateOf<String?>(null) }
     var testing by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
 
     fun buildDraft() = initial.copy(
         serverUrl = serverUrl.trim(), username = username.trim(), password = password,
-        remotePath = remotePath.trim().ifBlank { "GlobalMinusOne/snapshot-v1.gmo.enc" },
-        encryptionPassphrase = passphrase
+        remotePath = remotePath.trim().ifBlank { DEFAULT_WEB_DAV_REMOTE_PATH },
+        encryptionPassphrase = passphrase,
+        historyRetentionCount = historyRetention
     )
 
     WorkspaceDialogFrame(
@@ -295,27 +312,25 @@ private fun WebDavConfigDialog(
         onDismiss = { if (!saving) onDismiss() },
         dismissButton = { TextButton(enabled = !saving, onClick = onDismiss) { Text("取消") } },
         confirmButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(enabled = !testing && !saving, onClick = {
+            WebDavConfigConfirmRow(
+                testing = testing, saving = saving, canSave = passphrase.length >= 6 && serverUrl.isNotBlank(),
+                onTest = {
                     testing = true; testStatus = "正在测试连接…"
                     scope.launch {
                         testStatus = WebDavSyncClient.testConnection(buildDraft()).getOrElse { it.message ?: "连接失败" }
                         testing = false
                     }
-                }) { Text("测试连接") }
-                FilledTonalButton(
-                    enabled = !saving && passphrase.length >= 6 && serverUrl.isNotBlank(),
-                    onClick = {
-                        saving = true
-                        val updated = buildDraft()
-                        scope.launch {
-                            val ok = withContext(Dispatchers.IO) { WebDavSyncCredentialsStore.save(context, updated) }
-                            saving = false
-                            if (ok) onSave(updated) else onSaveError()
-                        }
+                },
+                onSave = {
+                    saving = true
+                    val updated = buildDraft()
+                    scope.launch {
+                        val ok = withContext(Dispatchers.IO) { WebDavSyncCredentialsStore.save(context, updated) }
+                        saving = false
+                        if (ok) onSave(updated) else onSaveError()
                     }
-                ) { Text(if (saving) "保存中…" else "保存") }
-            }
+                }
+            )
         }
     ) {
         WebDavConfigFormFields(
@@ -324,7 +339,79 @@ private fun WebDavConfigDialog(
             password = password, onPasswordChange = { password = it },
             remotePath = remotePath, onRemotePathChange = { remotePath = it },
             passphrase = passphrase, onPassphraseChange = { passphrase = it },
-            testStatus = testStatus
+            testStatus = testStatus,
+            headerContent = {
+                WebDavPresetSelectorRow(serverUrl, selectedPresetHint) { preset ->
+                    serverUrl = preset.serverUrl; remotePath = preset.remotePath; selectedPresetHint = preset.hint
+                }
+            },
+            footerContent = { WebDavHistoryRetentionRow(historyRetention) { historyRetention = it } }
+        )
+    }
+}
+
+@Composable
+private fun WebDavConfigConfirmRow(
+    testing: Boolean,
+    saving: Boolean,
+    canSave: Boolean,
+    onTest: () -> Unit,
+    onSave: () -> Unit
+) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        TextButton(enabled = !testing && !saving, onClick = onTest) { Text("测试连接") }
+        FilledTonalButton(enabled = !saving && canSave, onClick = onSave) {
+            Text(if (saving) "保存中…" else "保存")
+        }
+    }
+}
+
+@Composable
+private fun WebDavPresetSelectorRow(
+    currentUrl: String,
+    presetHint: String?,
+    onSelectPreset: (com.example.globalminusone.data.backup.WebDavProviderPreset) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("常用服务商预设", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            WEB_DAV_PROVIDER_PRESETS.forEach { preset ->
+                FilterChip(
+                    selected = currentUrl.trim().equals(preset.serverUrl, ignoreCase = true),
+                    onClick = { onSelectPreset(preset) },
+                    label = { Text(preset.label) }
+                )
+            }
+        }
+        presetHint?.let { hint ->
+            Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun WebDavHistoryRetentionRow(
+    retentionCount: Int,
+    onSelectCount: (Int) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("远端历史快照保留", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            WEB_DAV_RETENTION_OPTIONS.forEach { option ->
+                FilterChip(
+                    selected = retentionCount == option,
+                    onClick = { onSelectCount(option) },
+                    label = { Text(if (option == 0) "关闭" else "保留 $option 份") }
+                )
+            }
+        }
+        Text(
+            "开启后每次上传额外保留带时间戳的加密副本并自动轮转旧副本。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
 }
@@ -341,12 +428,15 @@ private fun WebDavConfigFormFields(
     onRemotePathChange: (String) -> Unit,
     passphrase: String,
     onPassphraseChange: (String) -> Unit,
-    testStatus: String?
+    testStatus: String?,
+    headerContent: @Composable () -> Unit = {},
+    footerContent: @Composable () -> Unit = {}
 ) {
     Column(
-        modifier = Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState()),
+        modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        headerContent()
         OutlinedTextField(
             value = serverUrl, onValueChange = onServerUrlChange,
             label = { Text("服务器地址（如 https://dav.jianguoyun.com/dav）") },
@@ -370,6 +460,35 @@ private fun WebDavConfigFormFields(
             label = { Text("端到端加密口令（至少 6 位）") }, singleLine = true,
             visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth()
         )
+        footerContent()
         testStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
+    }
+}
+
+@Composable
+private fun WebDavSnapshotPickerDialog(
+    config: WebDavSyncConfig,
+    onDismiss: () -> Unit,
+    onSelect: (String) -> Unit
+) {
+    WorkspaceDialogFrame(
+        title = "选择要拉取的 WebDAV 快照",
+        subtitle = "包含当前主快照与本地记录的远端时间戳历史副本",
+        onDismiss = onDismiss,
+        confirmButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+    ) {
+        Column(
+            modifier = Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilledTonalButton(onClick = { onSelect(config.remotePath) }, modifier = Modifier.fillMaxWidth()) {
+                Text("当前主快照 · ${config.remotePath.substringAfterLast('/')}")
+            }
+            config.historySnapshotPaths.asReversed().forEach { path ->
+                OutlinedButton(onClick = { onSelect(path) }, modifier = Modifier.fillMaxWidth()) {
+                    Text("历史副本 · ${path.substringAfterLast('/')}")
+                }
+            }
+        }
     }
 }

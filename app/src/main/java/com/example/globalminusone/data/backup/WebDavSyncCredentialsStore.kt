@@ -16,10 +16,12 @@ internal data class WebDavSyncConfig(
     val serverUrl: String = "",
     val username: String = "",
     val password: String = "",
-    val remotePath: String = "GlobalMinusOne/snapshot-v1.gmo.enc",
+    val remotePath: String = DEFAULT_WEB_DAV_REMOTE_PATH,
     val encryptionPassphrase: String = "",
     val lastSyncSummary: String = "",
-    val lastRemoteValidator: String = ""
+    val lastRemoteValidator: String = "",
+    val historyRetentionCount: Int = 0,
+    val historySnapshotPaths: List<String> = emptyList()
 )
 
 /**
@@ -39,6 +41,8 @@ internal object WebDavSyncCredentialsStore {
     private const val KEY_PASSPHRASE = "passphrase_enc"
     private const val KEY_LAST_SYNC = "last_sync_summary"
     private const val KEY_LAST_VALIDATOR = "last_remote_validator"
+    private const val KEY_HISTORY_RETENTION = "history_retention_count"
+    private const val KEY_HISTORY_PATHS = "history_snapshot_paths"
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -63,25 +67,36 @@ internal object WebDavSyncCredentialsStore {
 
     fun load(context: Context): WebDavSyncConfig {
         val p = prefs(context)
+        val historyPaths = p.getString(KEY_HISTORY_PATHS, "").orEmpty()
+            .lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
         return WebDavSyncConfig(
             serverUrl = p.getString(KEY_SERVER_URL, "").orEmpty(),
             username = p.getString(KEY_USERNAME, "").orEmpty(),
             password = decryptField(p.getString(KEY_PASSWORD, "").orEmpty()),
-            remotePath = p.getString(KEY_REMOTE_PATH, "GlobalMinusOne/snapshot-v1.gmo.enc").orEmpty(),
+            remotePath = p.getString(KEY_REMOTE_PATH, DEFAULT_WEB_DAV_REMOTE_PATH).orEmpty(),
             encryptionPassphrase = decryptField(p.getString(KEY_PASSPHRASE, "").orEmpty()),
             lastSyncSummary = p.getString(KEY_LAST_SYNC, "").orEmpty(),
-            lastRemoteValidator = p.getString(KEY_LAST_VALIDATOR, "").orEmpty()
+            lastRemoteValidator = p.getString(KEY_LAST_VALIDATOR, "").orEmpty(),
+            historyRetentionCount = sanitizeHistoryRetentionCount(p.getInt(KEY_HISTORY_RETENTION, 0)),
+            historySnapshotPaths = historyPaths
         )
     }
 
     fun save(context: Context, config: WebDavSyncConfig): Boolean {
         val encPass = encryptOrNull(config.password) ?: return false
         val encPhrase = encryptOrNull(config.encryptionPassphrase) ?: return false
-        prefs(context).edit()
-            .putString(KEY_SERVER_URL, config.serverUrl.trim())
+        val p = prefs(context)
+        val cleanUrl = config.serverUrl.trim()
+        val cleanPath = config.remotePath.trim().ifBlank { DEFAULT_WEB_DAV_REMOTE_PATH }
+        val endpointChanged = !p.getString(KEY_SERVER_URL, "").orEmpty().trim().equals(cleanUrl, ignoreCase = true) ||
+            p.getString(KEY_REMOTE_PATH, DEFAULT_WEB_DAV_REMOTE_PATH).orEmpty().trim() != cleanPath
+        p.edit()
+            .putString(KEY_SERVER_URL, cleanUrl)
             .putString(KEY_USERNAME, config.username.trim())
-            .putString(KEY_REMOTE_PATH, config.remotePath.trim().ifBlank { "GlobalMinusOne/snapshot-v1.gmo.enc" })
+            .putString(KEY_REMOTE_PATH, cleanPath)
+            .putInt(KEY_HISTORY_RETENTION, sanitizeHistoryRetentionCount(config.historyRetentionCount))
             .apply {
+                if (endpointChanged) remove(KEY_HISTORY_PATHS)
                 if (encPass.isEmpty()) remove(KEY_PASSWORD) else putString(KEY_PASSWORD, encPass)
                 if (encPhrase.isEmpty()) remove(KEY_PASSPHRASE) else putString(KEY_PASSPHRASE, encPhrase)
             }
@@ -94,6 +109,12 @@ internal object WebDavSyncCredentialsStore {
             summary?.let { putString(KEY_LAST_SYNC, it) }
             remoteValidator?.let { putString(KEY_LAST_VALIDATOR, it) }
         }.apply()
+    }
+
+    fun updateHistorySnapshotPaths(context: Context, paths: List<String>) {
+        prefs(context).edit()
+            .putString(KEY_HISTORY_PATHS, paths.map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n"))
+            .apply()
     }
 
     private fun encryptOrNull(raw: String): String? {

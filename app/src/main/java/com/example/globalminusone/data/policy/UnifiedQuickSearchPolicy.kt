@@ -172,12 +172,15 @@ internal fun matchUnifiedExtras(
     customPrefixes: List<CustomSpotlightPrefix> = emptyList()
 ): List<UnifiedSearchSourceItem> {
     if (rawQuery.trim().isEmpty() || maxResults <= 0) return emptyList()
+    val effectiveLimit = if (!t9Mode && rawQuery.trim().startsWith("/")) {
+        maxOf(maxResults, SpotlightCommandPolicy.defaultLocalActions.size)
+    } else maxResults
     val instant = if (t9Mode) emptyList() else resolveSpotlightInstantItems(rawQuery, customPrefixes)
     val matched = AppQuickSearchMatcher.matchApps(
         indexed = indexed,
         rawQuery = rawQuery,
         t9Mode = t9Mode,
-        maxResults = maxResults
+        maxResults = effectiveLimit
     )
-    return (instant + matched).distinctBy { it.id }.take(maxResults)
+    return (instant + matched).distinctBy { it.id }.take(effectiveLimit)
 }

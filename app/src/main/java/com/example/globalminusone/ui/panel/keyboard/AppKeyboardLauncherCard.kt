@@ -136,7 +136,7 @@ fun AppKeyboardLauncherCard(
             podExpanded = false
             candidatePopupExpanded = false
             showAllCandidates = false
-            overlayHost?.unregister(ownerToken)
+            overlayHost?.unregister(ownerToken); overlayHost?.unregisterFunctionalPod(ownerToken)
         }
     }
 
@@ -199,8 +199,11 @@ fun AppKeyboardLauncherCard(
         overlayHost?.unregister(ownerToken)
     }
     fun onPickExtra(res: com.example.globalminusone.data.policy.UnifiedSearchSourceItem) {
-        dispatchUnifiedSearchResult(context, res, panelActions.openBrowserUrl, panelActions.openFileShortcut, onRequestClose)
+        val podCtx = SpotlightPodLaunchContext(
+            ownerToken, overlayHost, panelPalette, palette, kbdColors, activeSide, cardBoundsInWindow, environment
+        )
         resetOverlayAfterPick()
+        dispatchUnifiedSearchResult(context, res, panelActions.openBrowserUrl, panelActions.openFileShortcut, onRequestClose, podCtx)
     }
     fun launchCandidate(candidate: KeyboardCandidateEntry) {
         if (isEditMode) return
@@ -243,9 +246,7 @@ fun AppKeyboardLauncherCard(
     }
 
     DisposableEffect(overlayHost, ownerToken) {
-        onDispose {
-            overlayHost?.unregister(ownerToken)
-        }
+        onDispose { overlayHost?.unregister(ownerToken); overlayHost?.unregisterFunctionalPod(ownerToken) }
     }
 
     val density = LocalDensity.current

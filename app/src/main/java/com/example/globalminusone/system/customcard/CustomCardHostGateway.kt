@@ -186,9 +186,9 @@ internal object CustomCardHostGateway {
                 val key = action.key.trim().ifEmpty { "clip" }
                 val clip = readPrimaryClipTextSafely(context)
                 val updated = withContext(ioDispatcher) {
-                    val merged = store.readStorage(manifest.id).toMutableMap().apply { this[key] = clip }
-                    store.writeStorage(manifest.id, merged).getOrThrow()
-                    merged
+                    store.mutateStorage(manifest.id) { current ->
+                        current[key] = clip
+                    }.getOrThrow()
                 }
                 CustomCardActionOutcome(message = "已读取剪贴板", updatedStorage = updated)
             }
@@ -223,7 +223,7 @@ internal object CustomCardHostGateway {
             "stash" -> executeStashAction(context, perms, action, safeCtx)
             "open_uri" -> executeOpenUriAction(context, perms, action, safeCtx)
             "storage_set", "storage_inc" -> executeStorageMutation(store, manifest.id, perms, action, safeCtx)
-            "clipboard_to_storage" -> executeClipboardToStorage(context, store, manifest.id, perms, action, safeCtx)
+            "clipboard_to_storage" -> executeClipboardToStorage(context, store, manifest.id, perms, action)
             else -> DeclarativeHostActionExecutor.tryExecuteExtendedAction(
                 context = context,
                 store = store,
@@ -277,7 +277,7 @@ internal object CustomCardHostGateway {
         return CustomCardActionOutcome()
     }
 
-    private fun executeStorageMutation(
+    internal fun executeStorageMutation(
         store: CustomCardPackageStore,
         cardId: String,
         perms: Set<CustomCardPermission>,
@@ -287,15 +287,33 @@ internal object CustomCardHostGateway {
         require(CustomCardPermission.STORAGE in perms) { "缺少 storage 权限" }
         val key = action.key.trim()
         require(key.isNotEmpty()) { "storage 操作缺少 key" }
-        val current = store.readStorage(cardId).toMutableMap()
-        if (action.type.equals("storage_set", ignoreCase = true)) {
-            current[key] = DeclarativeTemplateEvaluator.renderText(action.value, evalCtx)
-        } else {
-            val prev = current[key]?.toDoubleOrNull() ?: 0.0
-            current[key] = formatNumericString(prev + action.delta)
-        }
-        store.writeStorage(cardId, current).getOrThrow()
-        return CustomCardActionOutcome(updatedStorage = current)
+        val isSet = action.type.equals("storage_set", ignoreCase = true)
+        val renderedValue = if (isSet) DeclarativeTemplateEvaluator.renderText(action.value, evalCtx) else ""
+        val updated = store.mutateStorage(cardId) { current ->
+            if (isSet) {
+                current[key] = renderedValue
+            } else {
+                val prev = current[key]?.toDoubleOrNull() ?: 0.0
+                current[key] = formatNumericString(prev + action.delta)
+            }
+        }.getOrThrow()
+        return CustomCardActionOutcome(updatedStorage = updated)
+    }
+
+    internal fun applyClipboardToStorage(
+        store: CustomCardPackageStore,
+        cardId: String,
+        perms: Set<CustomCardPermission>,
+        key: String,
+        clipText: String
+    ): CustomCardActionOutcome {
+        require(CustomCardPermission.CLIPBOARD_READ in perms) { "缺少 clipboard.read 权限" }
+        require(CustomCardPermission.STORAGE in perms) { "缺少 storage 权限" }
+        val safeKey = key.trim().ifEmpty { "clip" }
+        val updated = store.mutateStorage(cardId) { current ->
+            current[safeKey] = clipText
+        }.getOrThrow()
+        return CustomCardActionOutcome(message = "已读取剪贴板", updatedStorage = updated)
     }
 
     private fun executeClipboardToStorage(
@@ -303,17 +321,12 @@ internal object CustomCardHostGateway {
         store: CustomCardPackageStore,
         cardId: String,
         perms: Set<CustomCardPermission>,
-        action: DeclarativeAction,
-        evalCtx: DeclarativeEvalContext
+        action: DeclarativeAction
     ): CustomCardActionOutcome {
         require(CustomCardPermission.CLIPBOARD_READ in perms) { "缺少 clipboard.read 权限" }
         require(CustomCardPermission.STORAGE in perms) { "缺少 storage 权限" }
         val key = action.key.trim().ifEmpty { "clip" }
-        val clip = readPrimaryClipTextSafely(context)
-        val current = evalCtx.storage.toMutableMap()
-        current[key] = clip
-        store.writeStorage(cardId, current).getOrThrow()
-        return CustomCardActionOutcome(message = "已读取剪贴板", updatedStorage = current)
+        return applyClipboardToStorage(store, cardId, perms, key, readPrimaryClipTextSafely(context))
     }
 }
 

@@ -68,6 +68,17 @@ import com.example.globalminusone.ui.panel.PanelModalBackHandler
 
 internal val LocalPanelActiveSide = compositionLocalOf { TriggerSide.RIGHT }
 
+internal data class SpotlightPodLaunchContext(
+    val ownerToken: Any,
+    val overlayHost: KeyboardCandidateOverlayHost?,
+    val panelPalette: com.example.globalminusone.ui.panel.PanelPalette,
+    val cardColors: CardColorPalette,
+    val kbdColors: KeyboardCardColorTokens,
+    val activeSide: TriggerSide,
+    val anchorBounds: IntRect,
+    val appMenuEnv: AppMenuEnvironment?
+)
+
 internal data class KeyboardCandidateEntry(
     val packageName: String,
     val label: String,

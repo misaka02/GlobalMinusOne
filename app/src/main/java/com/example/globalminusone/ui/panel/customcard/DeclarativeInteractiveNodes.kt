@@ -345,7 +345,11 @@ internal fun RenderDeclarativeSliderNode(
             valueRange = minVal..maxVal, steps = steps, enabled = !isEditMode && hasValidRange,
             colors = SliderDefaults.colors(thumbColor = colors.accent, activeTrackColor = colors.accent),
             modifier = Modifier.fillMaxWidth()
-                .ownPanelScrollGestures(enabled = !isEditMode && hasValidRange, axis = PanelGestureAxis.Horizontal)
+                .ownPanelScrollGestures(
+                    enabled = !isEditMode && hasValidRange,
+                    lockFromDown = true,
+                    axis = PanelGestureAxis.Horizontal
+                )
         )
     }
 }

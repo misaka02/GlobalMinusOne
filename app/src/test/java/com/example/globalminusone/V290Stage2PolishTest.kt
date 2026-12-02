@@ -42,9 +42,13 @@ class V290Stage2PolishTest {
         assertTrue(customHits[0].subtitle.contains("xiaohongshu.com"))
 
         val slashHits = resolveSpotlightInstantItems("/s", customs)
-        assertEquals(1, slashHits.size)
-        assertEquals(QuickSearchResultKind.ACTION, slashHits[0].kind)
-        assertTrue(slashHits[0].title.contains("/shot"))
+        assertTrue(slashHits.all { it.kind == QuickSearchResultKind.ACTION })
+        assertTrue(slashHits.any { it.title.contains("/shot") })
+        assertTrue(slashHits.any { it.title.contains("/sync") })
+        assertTrue(slashHits.any { it.title.contains("/stash") })
+        val shotOnly = resolveSpotlightInstantItems("/sh", customs)
+        assertEquals(1, shotOnly.size)
+        assertTrue(shotOnly[0].title.contains("/shot"))
     }
 
     @Test

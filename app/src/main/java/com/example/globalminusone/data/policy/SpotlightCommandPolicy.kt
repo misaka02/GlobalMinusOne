@@ -31,6 +31,12 @@ internal object SpotlightCommandPolicy {
     const val ACTION_SCREEN_OCR = "screen_assistant"
     const val ACTION_LOCK_SCREEN = "lock_screen"
     const val ACTION_GO_HOME = "go_home"
+    const val ACTION_OPEN_SYNC = "open_sync"
+    const val ACTION_OPEN_STASH = "open_stash"
+    const val ACTION_OPEN_MONITOR = "open_monitor"
+    const val ACTION_OPEN_CARDS = "open_cards"
+    const val ACTION_ENTER_EDIT = "enter_edit"
+    const val ACTION_CLEAR_UNPINNED = "clear_unpinned"
 
     val defaultPrefixes = listOf(
         PrefixSpec("b ", "B站搜索", "https://search.bilibili.com/all?keyword={q}"),
@@ -46,7 +52,13 @@ internal object SpotlightCommandPolicy {
         LocalActionSpec("/shot", ACTION_REGION_SHOT, "区域截屏", "唤起屏幕区域框选与识屏"),
         LocalActionSpec("/ocr", ACTION_SCREEN_OCR, "全局识屏", "立即提取当前屏幕文字与译文"),
         LocalActionSpec("/lock", ACTION_LOCK_SCREEN, "立即锁屏", "需已开启无障碍服务"),
-        LocalActionSpec("/home", ACTION_GO_HOME, "返回桌面", "收起面板并回到系统桌面")
+        LocalActionSpec("/home", ACTION_GO_HOME, "返回桌面", "收起面板并回到系统桌面"),
+        LocalActionSpec("/sync", ACTION_OPEN_SYNC, "备份与同步", "打开 WebDAV 端到端加密同步设置"),
+        LocalActionSpec("/stash", ACTION_OPEN_STASH, "中转站", "立即弹出临时中转站浮舱"),
+        LocalActionSpec("/monitor", ACTION_OPEN_MONITOR, "实时监控", "弹出功耗、网速与前台活动浮舱"),
+        LocalActionSpec("/card", ACTION_OPEN_CARDS, "自定义卡片", "打开自定义卡片导入与权限管理"),
+        LocalActionSpec("/edit", ACTION_ENTER_EDIT, "编辑布局", "进入当前面板布局编辑模式"),
+        LocalActionSpec("/clear", ACTION_CLEAR_UNPINNED, "清理临时缓存", "清空未置顶剪贴板与中转站条目")
     )
 }
 
@@ -119,6 +131,7 @@ internal fun resolveSpotlightInstantItems(
 ): List<UnifiedSearchSourceItem> = buildList {
     addAll(resolveSpotlightLocalActions(rawQuery))
     tryEvaluateSpotlightMath(rawQuery)?.let(::add)
+    tryEvaluateSpotlightConverter(rawQuery)?.let(::add)
     val mergedPrefixes = customPrefixes.map {
         SpotlightCommandPolicy.PrefixSpec(
             prefix = if (it.prefix.endsWith(' ')) it.prefix else "${it.prefix} ",

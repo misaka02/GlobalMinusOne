@@ -42,4 +42,8 @@ Artifacts are in `third_party/libsu-6.0.0/local-build/output/`: `libsu-core-6.0.
 
 Build provenance and artifact hashes are recorded in `third_party/libsu-6.0.0/local-build/output/provenance.json`; successful patched-source rebuild log: `build/v2.4.5-audit/source-inspection/libsu-local-build-attempt5.log`. The upstream service `main.jar` remained byte-identical (3,656 B; SHA-256 `AE7FDB8B70BD2C1CC2C27043E985F8DC5CFFF2CB9142A1576DCDBC889763EF7B`). The exact upstream licenses and a local-change notice are copied into `app/src/main/assets/third_party/`.
 
+### Upstream source hygiene pruning (2026-12-03)
+
+Because `third_party/libsu-6.0.0/local-build/settings.gradle.kts` includes only `:core` and `:service` and the root project Gradle 9.1.0 toolchain builds them when invoked, the unused upstream subdirectories `example/`, `io/`, `nio/` and the redundant nested Gradle wrapper (`gradle/`, `gradlew`, `gradlew.bat`) under `local-build/upstream-src/libsu-6.0.0/` were removed. `:core`, `:service`, `LICENSE`, `build.gradle.kts`, `settings.gradle.kts`, `root-session-retry.patch`, and `local-build/output/provenance.json` remain intact and unmodified.
+
 

@@ -133,12 +133,12 @@ internal object DeclarativeHostActionExecutor {
         require(CustomCardPermission.STORAGE in perms) { "缺少 storage 权限" }
         val key = action.key.trim()
         require(key.isNotEmpty()) { "storage_toggle 操作缺少 key" }
-        val current = store.readStorage(cardId).toMutableMap()
-        val prev = current[key].orEmpty().trim().lowercase(Locale.ROOT)
-        val next = !(prev == "true" || prev == "1" || prev == "yes" || prev == "on")
-        current[key] = next.toString()
-        store.writeStorage(cardId, current).getOrThrow()
-        return CustomCardActionOutcome(updatedStorage = current)
+        val updated = store.mutateStorage(cardId) { current ->
+            val prev = current[key].orEmpty().trim().lowercase(Locale.ROOT)
+            val next = !(prev == "true" || prev == "1" || prev == "yes" || prev == "on")
+            current[key] = next.toString()
+        }.getOrThrow()
+        return CustomCardActionOutcome(updatedStorage = updated)
     }
 
     private fun executeStorageListAdd(
@@ -153,13 +153,13 @@ internal object DeclarativeHostActionExecutor {
         require(key.isNotEmpty()) { "storage_list_add 操作缺少 key" }
         val item = DeclarativeTemplateEvaluator.renderText(action.value, safeCtx).trim()
         require(item.isNotEmpty()) { "添加条目内容不能为空" }
-        val current = store.readStorage(cardId).toMutableMap()
-        val existing = parseJsonList(current[key]).toMutableList()
-        if (existing.size >= MAX_STORAGE_LIST_ITEMS) existing.removeAt(0)
-        existing.add(JsonPrimitive(item))
-        current[key] = json.encodeToString(JsonArray.serializer(), JsonArray(existing))
-        store.writeStorage(cardId, current).getOrThrow()
-        return CustomCardActionOutcome(updatedStorage = current)
+        val updated = store.mutateStorage(cardId) { current ->
+            val existing = parseJsonList(current[key]).toMutableList()
+            if (existing.size >= MAX_STORAGE_LIST_ITEMS) existing.removeAt(0)
+            existing.add(JsonPrimitive(item))
+            current[key] = json.encodeToString(JsonArray.serializer(), JsonArray(existing))
+        }.getOrThrow()
+        return CustomCardActionOutcome(updatedStorage = updated)
     }
 
     private fun executeStorageListRemove(
@@ -173,20 +173,20 @@ internal object DeclarativeHostActionExecutor {
         val key = action.key.trim()
         require(key.isNotEmpty()) { "storage_list_remove 操作缺少 key" }
         val target = DeclarativeTemplateEvaluator.renderText(action.value, safeCtx).trim()
-        val current = store.readStorage(cardId).toMutableMap()
-        val existing = parseJsonList(current[key]).toMutableList()
-        val matchPos = existing.indexOfFirst { elem ->
-            (elem as? JsonPrimitive)?.content == target || elem.toString() == target
-        }
-        if (matchPos >= 0) {
-            existing.removeAt(matchPos)
-        } else {
-            val idx = target.toIntOrNull()
-            if (idx != null && idx in existing.indices) existing.removeAt(idx)
-        }
-        current[key] = json.encodeToString(JsonArray.serializer(), JsonArray(existing))
-        store.writeStorage(cardId, current).getOrThrow()
-        return CustomCardActionOutcome(updatedStorage = current)
+        val updated = store.mutateStorage(cardId) { current ->
+            val existing = parseJsonList(current[key]).toMutableList()
+            val matchPos = existing.indexOfFirst { elem ->
+                (elem as? JsonPrimitive)?.content == target || elem.toString() == target
+            }
+            if (matchPos >= 0) {
+                existing.removeAt(matchPos)
+            } else {
+                val idx = target.toIntOrNull()
+                if (idx != null && idx in existing.indices) existing.removeAt(idx)
+            }
+            current[key] = json.encodeToString(JsonArray.serializer(), JsonArray(existing))
+        }.getOrThrow()
+        return CustomCardActionOutcome(updatedStorage = updated)
     }
 
     internal fun parseJsonList(raw: String?): List<JsonElement> {

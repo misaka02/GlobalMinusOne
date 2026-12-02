@@ -954,7 +954,10 @@ internal fun FileBrowserPane(
                 } else if (navigation == "最近" || navigation == "收藏") {
                     val bookmarks = if (navigation == "最近") config.recent else config.favorites
                     LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(8.dp)) {
-                        if (bookmarks.isEmpty()) item { Text(if (navigation == "最近") "暂无最近访问" else "暂无收藏；可从文件菜单收藏文件或目录", Modifier.fillMaxWidth().padding(24.dp), color = palette.textSecondary) }
+                        if (bookmarks.isEmpty()) item(key = "bookmarks-empty") {
+                            val hint = if (navigation == "最近") "暂无最近访问" else "暂无收藏；可从文件菜单收藏文件或目录"
+                            Text(hint, Modifier.fillMaxWidth().padding(24.dp), color = palette.textSecondary)
+                        }
                         items(bookmarks.distinctBy { it.location().key }, key = { it.location().key }) { saved ->
                             val entry = saved.entry()
                             Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).clickable {
