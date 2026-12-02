@@ -6,6 +6,11 @@ import android.util.Base64
 import android.util.Log
 import com.example.globalminusone.data.ScreenAssistantConfig
 import com.example.globalminusone.data.ScreenOcrEngine
+import com.example.globalminusone.data.ai.AiUsageSlot
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
+import com.example.globalminusone.system.ai.AiModelPoolStore
+import com.example.globalminusone.system.ai.ScreenCaptureAiBridge
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -111,6 +116,7 @@ internal object ScreenOcrCoordinator {
             throw c
         } catch (failure: Throwable) {
             Log.w(TAG, "OCR engine unavailable", failure)
+            AppRuntimeLogStore.warn(RuntimeLogCategory.OCR, "OCR_UNAVAILABLE", failure.message ?: "识别引擎不可用")
             val reason = failure.message?.trim()?.take(120)?.ifBlank { null }
             OcrRecognitionResult(
                 snapshot.textNodes,
@@ -118,10 +124,23 @@ internal object ScreenOcrCoordinator {
                 reason ?: if (snapshot.textNodes.isEmpty()) "识别引擎暂不可用，请在设置中检查" else "⚠ 识别异常，当前仅屏幕原生文本"
             )
         }
-        if (rawResult.blocks.isEmpty()) return rawResult
+        if (rawResult.blocks.isEmpty()) {
+            if (rawResult.note.isNotBlank()) AppRuntimeLogStore.warn(RuntimeLogCategory.OCR, "OCR_EMPTY", rawResult.note)
+            return rawResult
+        }
         val enriched = withContext(Dispatchers.Default) {
             ScreenTextInpainter.enrichBlocksFromBitmap(bitmap, rawResult.blocks)
         }
+        val previewB64 = withContext(Dispatchers.Default) { ScreenCaptureAiBridge.encodePreviewJpegBase64(bitmap) }
+        ScreenCaptureAiBridge.publishCapture(
+            sourceLabel = "全局识屏 (${rawResult.engineUsed})",
+            ocrText = enriched.joinToString("\n") { it.text },
+            imageBase64Jpeg = previewB64,
+            width = bitmap.width,
+            height = bitmap.height,
+            engineUsed = rawResult.engineUsed,
+            deliverToChat = false
+        )
         return rawResult.copy(blocks = enriched)
     }
 
@@ -178,7 +197,9 @@ internal object ScreenOcrCoordinator {
         if (nativeAttempt.blocks.isNotEmpty() || nativeAttempt.note.isBlank()) return nativeAttempt
         diagnostics += nativeAttempt.note
 
-        if (ScreenAssistantSecretStore.getVisionLlmApiKey(context).isNotBlank()) {
+        val hasPoolVision = AiModelPoolStore.resolveCredentialedTarget(context, AiUsageSlot.VISION_OCR, config)
+            ?.second?.isNotBlank() == true
+        if (hasPoolVision || ScreenAssistantSecretStore.getVisionLlmApiKey(context).isNotBlank()) {
             val vRes = runVisionLlmOcr(context, bitmap, config)
             if (vRes.blocks.isNotEmpty()) {
                 val hierarchy = snapshot.textNodes.ifEmpty { loadFallbackSnapshot?.invoke()?.textNodes.orEmpty() }
@@ -218,9 +239,13 @@ internal object ScreenOcrCoordinator {
         bitmap: Bitmap,
         config: ScreenAssistantConfig
     ): OcrRecognitionResult = withContext(Dispatchers.IO) {
-        val apiKey = ScreenAssistantSecretStore.getVisionLlmApiKey(context)
+        val poolTarget = AiModelPoolStore.resolveCredentialedTarget(context, AiUsageSlot.VISION_OCR, config)
+            ?.takeIf { (_, key) -> key.isNotBlank() }
+        val apiKey = poolTarget?.second ?: ScreenAssistantSecretStore.getVisionLlmApiKey(context)
         if (apiKey.isBlank()) return@withContext OcrRecognitionResult(emptyList(), "视觉大模型 OCR", "尚未配置视觉大模型 API Key")
-        val baseUrl = config.visionLlmBaseUrl.trim().trimEnd('/').ifBlank { "https://api.openai.com/v1" }
+        val rawBaseUrl = poolTarget?.first?.profile?.baseUrl ?: config.visionLlmBaseUrl
+        val model = (poolTarget?.first?.model ?: config.visionLlmModel).ifBlank { "gpt-4o-mini" }
+        val baseUrl = rawBaseUrl.trim().trimEnd('/').ifBlank { "https://api.openai.com/v1" }
         val endpoint = if (baseUrl.endsWith("/chat/completions")) baseUrl else "$baseUrl/chat/completions"
         val b64 = encodeBitmapJpegBase64(bitmap, maxDim = 1440, quality = 85)
         val prompt = """
@@ -230,7 +255,7 @@ internal object ScreenOcrCoordinator {
             where box_2d uses normalized integers in 0..1000 relative to image height/width.
         """.trimIndent()
         val payload = buildJsonObject {
-            put("model", config.visionLlmModel.ifBlank { "gpt-4o-mini" })
+            put("model", model)
             put("temperature", 0.1)
             put("messages", buildJsonArray {
                 add(buildJsonObject {
@@ -251,7 +276,7 @@ internal object ScreenOcrCoordinator {
         postJsonWithAuth(endpoint, apiKey, payload.toString(), timeoutMs = 28_000).fold(
             onSuccess = { body ->
                 val blocks = ScreenAssistantPolicy.parseVisionOcrJson(extractOpenAiContent(body), bitmap.width, bitmap.height)
-                OcrRecognitionResult(blocks, "视觉大模型 (${config.visionLlmModel})", if (blocks.isEmpty()) "模型未返回有效文本坐标" else "")
+                OcrRecognitionResult(blocks, "视觉大模型 ($model)", if (blocks.isEmpty()) "模型未返回有效文本坐标" else "")
             },
             onFailure = { err ->
                 OcrRecognitionResult(emptyList(), "视觉大模型 OCR", "请求失败: ${err.localizedMessage ?: err.javaClass.simpleName}")

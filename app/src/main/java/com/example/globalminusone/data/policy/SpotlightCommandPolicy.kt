@@ -37,6 +37,8 @@ internal object SpotlightCommandPolicy {
     const val ACTION_OPEN_CARDS = "open_cards"
     const val ACTION_ENTER_EDIT = "enter_edit"
     const val ACTION_CLEAR_UNPINNED = "clear_unpinned"
+    const val ACTION_OPEN_AGENT = "open_agent"
+    const val ACTION_OPEN_DIAGNOSTICS = "open_diagnostics"
 
     val defaultPrefixes = listOf(
         PrefixSpec("b ", "B站搜索", "https://search.bilibili.com/all?keyword={q}"),
@@ -58,7 +60,9 @@ internal object SpotlightCommandPolicy {
         LocalActionSpec("/monitor", ACTION_OPEN_MONITOR, "实时监控", "弹出功耗、网速与前台活动浮舱"),
         LocalActionSpec("/card", ACTION_OPEN_CARDS, "自定义卡片", "打开自定义卡片导入与权限管理"),
         LocalActionSpec("/edit", ACTION_ENTER_EDIT, "编辑布局", "进入当前面板布局编辑模式"),
-        LocalActionSpec("/clear", ACTION_CLEAR_UNPINNED, "清理临时缓存", "清空未置顶剪贴板与中转站条目")
+        LocalActionSpec("/clear", ACTION_CLEAR_UNPINNED, "清理临时缓存", "清空未置顶剪贴板与中转站条目"),
+        LocalActionSpec("/ai", ACTION_OPEN_AGENT, "AI 管家", "在当前浮舱打开全局负一屏 Self-Agent"),
+        LocalActionSpec("/log", ACTION_OPEN_DIAGNOSTICS, "运行诊断", "查看离线体检报告、脱敏日志与崩溃快照")
     )
 }
 

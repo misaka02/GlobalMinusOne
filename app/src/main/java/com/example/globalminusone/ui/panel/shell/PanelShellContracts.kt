@@ -59,5 +59,9 @@ internal data class PanelCommandSheetActions(
     val onTempDisable: () -> Unit,
     val onOpenFileBrowser: () -> Unit,
     val onOpenBrowser: () -> Unit,
-    val onOpenSettings: () -> Unit
+    val onOpenSettings: () -> Unit,
+    val foregroundBindLabel: String? = null,
+    val foregroundBoundHere: Boolean = false,
+    val onToggleBindForegroundApp: () -> Unit = {},
+    val onOpenAiAgent: () -> Unit = {}
 )

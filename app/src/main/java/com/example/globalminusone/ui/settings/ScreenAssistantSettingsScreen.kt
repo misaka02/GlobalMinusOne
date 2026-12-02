@@ -103,6 +103,7 @@ internal fun ScreenAssistantSettingsScreen(
     var showCustomLibreDialog by remember { mutableStateOf(false) }
     var showDownloadLexiconDialog by remember { mutableStateOf(false) }
     var showLsposedWarningDialog by remember { mutableStateOf(false) }
+    var showSharedPoolDialog by remember { mutableStateOf(false) }
 
 
     var lexicons by remember { mutableStateOf<List<DownloadedLexiconAttachment>>(emptyList()) }
@@ -209,8 +210,15 @@ internal fun ScreenAssistantSettingsScreen(
                     val keyMask = ScreenAssistantSecretStore.maskKey(ScreenAssistantSecretStore.getVisionLlmApiKey(context))
                     PreferenceItem(
                         title = "视觉大模型 OCR 接口 (Vision LLM)",
-                        summary = "模型：${config.visionLlmModel} · 密钥：$keyMask（仅保存在本机隐私区）",
+                        summary = "模型：${config.visionLlmModel} · 密钥：$keyMask（支持下方共享模型池即时切换）",
                         onClick = { showVisionOcrDialog = true }
+                    )
+                    AiModelQuickSwitcherBar(
+                        slot = com.example.globalminusone.data.ai.AiUsageSlot.VISION_OCR,
+                        fallbackSaConfig = config,
+                        onOpenManagePool = { showSharedPoolDialog = true },
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                        compact = true
                     )
                 }
 
@@ -345,8 +353,15 @@ internal fun ScreenAssistantSettingsScreen(
                     val keyMask = ScreenAssistantSecretStore.maskKey(ScreenAssistantSecretStore.getLlmApiKey(context))
                     PreferenceItem(
                         title = "大语言模型 API 翻译设置（DeepSeek / OpenAI 等）",
-                        summary = "模型：${config.llmModel} · 接口：${config.llmBaseUrl}\nAPI 密钥：$keyMask · 注：DeepSeek 仅网页免费，API 需自备付费 Key",
+                        summary = "模型：${config.llmModel} · 接口：${config.llmBaseUrl}\nAPI 密钥：$keyMask（支持下方共享模型池即时切换）",
                         onClick = { showLlmConfigDialog = true }
+                    )
+                    AiModelQuickSwitcherBar(
+                        slot = com.example.globalminusone.data.ai.AiUsageSlot.TRANSLATE,
+                        fallbackSaConfig = config,
+                        onOpenManagePool = { showSharedPoolDialog = true },
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                        compact = true
                     )
                 }
             }
@@ -515,6 +530,10 @@ internal fun ScreenAssistantSettingsScreen(
                 }
             }
         }
+    }
+
+    if (showSharedPoolDialog) {
+        AiModelPoolDialog(fallbackSaConfig = config, onDismiss = { showSharedPoolDialog = false })
     }
 
     if (showOcrEngineDialog) {

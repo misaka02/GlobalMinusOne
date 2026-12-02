@@ -23,6 +23,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -97,7 +99,7 @@ internal enum class FloatingPodKind {
     SINGLE_IMAGE,
     PHOTO_CUBE,
     HITOKOTO,
-    CALCULATOR, COUNTDOWN, QR_CODE, TRANSFER_STASH, MEDIA_CONTROL, SCREEN_TIME, LIVE_MONITOR, CUSTOM_CARD
+    CALCULATOR, COUNTDOWN, QR_CODE, TRANSFER_STASH, MEDIA_CONTROL, SCREEN_TIME, LIVE_MONITOR, CUSTOM_CARD, SELF_AGENT
 }
 
 internal data class KeyboardCandidateOverlayState(
@@ -165,6 +167,7 @@ internal class KeyboardCandidateOverlayHost {
 
     var activeFunctionalPod by mutableStateOf<FunctionalPodOverlayState?>(null)
         private set
+    private var pendingCapturePod: FunctionalPodOverlayState? = null
     var pendingAutoOpenPodId by mutableStateOf<String?>(null)
         private set
     var hostWidthDp by mutableStateOf<Float?>(null)
@@ -190,10 +193,25 @@ internal class KeyboardCandidateOverlayHost {
     }
 
     fun publishFunctionalPod(state: FunctionalPodOverlayState) {
+        pendingCapturePod = null
         val prevKbd = activeState
         val prevPod = activeFunctionalPod?.takeIf { it.ownerToken !== state.ownerToken }
         activeState = null; activeFunctionalPod = state
         prevKbd?.onDismissOverlay?.invoke(); prevPod?.onDismiss?.invoke()
+    }
+
+    fun stashPodForCapture(ownerToken: Any) {
+        val cur = activeFunctionalPod ?: return
+        if (cur.ownerToken === ownerToken || cur.ownerCardId == ownerToken) {
+            pendingCapturePod = cur
+            activeFunctionalPod = null
+        }
+    }
+
+    fun restorePendingCapturePod() {
+        val saved = pendingCapturePod ?: return
+        pendingCapturePod = null
+        publishFunctionalPod(saved)
     }
 
     fun unregisterFunctionalPod(ownerToken: Any) {
@@ -202,6 +220,7 @@ internal class KeyboardCandidateOverlayHost {
     }
 
     fun dismiss() {
+        pendingCapturePod = null
         val prevKbd = activeState; val prevPod = activeFunctionalPod
         activeState = null; activeFunctionalPod = null
         prevKbd?.onDismissOverlay?.invoke(); prevPod?.onDismiss?.invoke()
@@ -213,6 +232,12 @@ internal val LocalKeyboardCandidateOverlayHost = compositionLocalOf<KeyboardCand
 @Composable
 internal fun KeyboardCandidateOverlayHostBox(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     val host = remember { KeyboardCandidateOverlayHost() }
+    val reopenPod by com.example.globalminusone.system.ai.ScreenCaptureAiBridge.reopenPanelPodRequested.collectAsState()
+    LaunchedEffect(reopenPod) {
+        if (reopenPod && com.example.globalminusone.system.ai.ScreenCaptureAiBridge.consumeReopenPanelPodRequest()) {
+            host.restorePendingCapturePod()
+        }
+    }
     CompositionLocalProvider(LocalKeyboardCandidateOverlayHost provides host) {
         Box(modifier = modifier) {
             content()
@@ -478,51 +503,30 @@ internal fun KeyboardCandidateOverlayLayer(
 @Composable
 private fun PodBackdropScrim(onDismiss: () -> Unit) {
     Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onDismiss
-            )
+        modifier = Modifier.fillMaxSize().clickable(
+            interactionSource = remember { MutableInteractionSource() },
+            indication = null,
+            onClick = onDismiss
+        )
     )
 }
 
 @Composable
 private fun PlacedPodLayout(
-    hostW: Int,
-    hostH: Int,
-    anchor: IntRect,
-    activeSide: TriggerSide,
-    horizontalAnchor: FloatingPodHorizontalAnchor,
-    edgeMarginPx: Int,
-    safeTopPx: Int,
-    safeBottomPx: Int,
-    gapPx: Int,
-    inlineStripMode: Boolean,
+    hostW: Int, hostH: Int, anchor: IntRect, activeSide: TriggerSide,
+    horizontalAnchor: FloatingPodHorizontalAnchor, edgeMarginPx: Int,
+    safeTopPx: Int, safeBottomPx: Int, gapPx: Int, inlineStripMode: Boolean,
     content: @Composable () -> Unit
 ) {
     Layout(modifier = Modifier.fillMaxSize(), content = content) { measurables, constraints ->
         val placeable = measurables.single().measure(constraints.copy(minWidth = 0, minHeight = 0))
         val pos = computeFloatingPodPlacement(
-            hostWidthPx = hostW,
-            hostHeightPx = hostH,
-            podWidthPx = placeable.width,
-            podHeightPx = placeable.height,
-            anchorLeftPx = anchor.left,
-            anchorTopPx = anchor.top,
-            anchorRightPx = anchor.right,
-            anchorBottomPx = anchor.bottom,
-            activeSide = activeSide,
-            horizontalAnchor = horizontalAnchor,
-            edgeMarginPx = edgeMarginPx,
-            safeTopPx = safeTopPx,
-            safeBottomPx = safeBottomPx,
-            gapPx = gapPx,
-            inlineStripMode = inlineStripMode
+            hostWidthPx = hostW, hostHeightPx = hostH, podWidthPx = placeable.width, podHeightPx = placeable.height,
+            anchorLeftPx = anchor.left, anchorTopPx = anchor.top, anchorRightPx = anchor.right,
+            anchorBottomPx = anchor.bottom, activeSide = activeSide, horizontalAnchor = horizontalAnchor,
+            edgeMarginPx = edgeMarginPx, safeTopPx = safeTopPx, safeBottomPx = safeBottomPx,
+            gapPx = gapPx, inlineStripMode = inlineStripMode
         )
-        layout(constraints.maxWidth, constraints.maxHeight) {
-            placeable.placeRelative(pos.x, pos.y)
-        }
+        layout(constraints.maxWidth, constraints.maxHeight) { placeable.placeRelative(pos.x, pos.y) }
     }
 }

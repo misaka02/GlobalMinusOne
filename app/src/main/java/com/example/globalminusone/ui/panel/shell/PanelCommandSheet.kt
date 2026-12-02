@@ -217,6 +217,39 @@ private fun CommandPageDeckCard(
                 tokens = tokens,
                 actions = actions
             )
+            actions.foregroundBindLabel?.let { fgLabel ->
+                ForegroundBindPageChip(fgLabel, actions.foregroundBoundHere, accent, tokens, actions.onToggleBindForegroundApp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ForegroundBindPageChip(
+    fgLabel: String,
+    boundHere: Boolean,
+    accent: Color,
+    tokens: PanelOverlayTokens,
+    onToggle: () -> Unit
+) {
+    val bindBg = if (boundHere) accent.copy(alpha = 0.16f) else tokens.cardBg
+    val bindBorder = if (boundHere) accent.copy(alpha = 0.5f) else tokens.border
+    val bindFg = if (boundHere) accent else tokens.textSecondary
+    val bindText = if (boundHere) "已绑定「$fgLabel」默认打开此页 · 点此解除" else "绑定前台应用「$fgLabel」到此页"
+    Surface(
+        onClick = onToggle,
+        modifier = Modifier.fillMaxWidth().height(34.dp),
+        shape = RoundedCornerShape(10.dp),
+        color = bindBg,
+        border = BorderStroke(0.6.dp, bindBorder)
+    ) {
+        Row(
+            Modifier.padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(Icons.Rounded.Bolt, null, tint = bindFg, modifier = Modifier.size(14.dp))
+            Text(bindText, fontSize = 11.sp, color = bindFg, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

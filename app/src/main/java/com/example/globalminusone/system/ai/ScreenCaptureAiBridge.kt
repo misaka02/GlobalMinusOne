@@ -1,0 +1,162 @@
+package com.example.globalminusone.system.ai
+
+import android.graphics.Bitmap
+import android.util.Base64
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.max
+
+enum class AiCaptureMode(val label: String) {
+    REGION_IMAGE("区域截屏发图"),
+    REGION_OCR_TEXT("截屏 OCR 提字")
+}
+
+enum class AiCaptureReturnTarget {
+    NONE,
+    SETTINGS_AI,
+    PANEL_AI_POD
+}
+
+data class PendingAiCaptureRequest(
+    val mode: AiCaptureMode,
+    val returnTarget: AiCaptureReturnTarget,
+    val createdAtMs: Long = System.currentTimeMillis()
+)
+
+data class CapturedScreenAttachment(
+    val id: Long,
+    val capturedAtMs: Long,
+    val sourceLabel: String,
+    val ocrText: String,
+    val imageBase64Jpeg: String,
+    val width: Int,
+    val height: Int,
+    val engineUsed: String = ""
+)
+
+/**
+ * Memory-safe in-process bridge connecting GlobalMinusOne's Region Screenshot / Screen Assistant OCR
+ * with Self-Agent chat. Downscales JPEG previews synchronously before Bitmaps are recycled.
+ */
+internal object ScreenCaptureAiBridge {
+    private const val REQUEST_TTL_MS = 90_000L
+    private const val MAX_PREVIEW_DIM = 1024
+    private const val JPEG_QUALITY = 78
+
+    private val nextId = AtomicLong(1L)
+    private val lock = Any()
+
+    @Volatile
+    private var pendingRequest: PendingAiCaptureRequest? = null
+
+    private val _latestSnapshot = MutableStateFlow<CapturedScreenAttachment?>(null)
+    val latestSnapshot: StateFlow<CapturedScreenAttachment?> = _latestSnapshot.asStateFlow()
+
+    private val _deliveredAttachment = MutableStateFlow<CapturedScreenAttachment?>(null)
+    val deliveredAttachment: StateFlow<CapturedScreenAttachment?> = _deliveredAttachment.asStateFlow()
+
+    private val _reopenPanelPodRequested = MutableStateFlow(false)
+    val reopenPanelPodRequested: StateFlow<Boolean> = _reopenPanelPodRequested.asStateFlow()
+
+    fun requestCapture(mode: AiCaptureMode, returnTarget: AiCaptureReturnTarget, nowMs: Long = System.currentTimeMillis()) {
+        synchronized(lock) {
+            pendingRequest = PendingAiCaptureRequest(mode = mode, returnTarget = returnTarget, createdAtMs = nowMs)
+        }
+    }
+
+    fun peekPendingRequest(nowMs: Long = System.currentTimeMillis()): PendingAiCaptureRequest? = synchronized(lock) {
+        val req = pendingRequest ?: return null
+        if (nowMs - req.createdAtMs > REQUEST_TTL_MS) {
+            pendingRequest = null
+            null
+        } else {
+            req
+        }
+    }
+
+    fun consumePendingRequest(nowMs: Long = System.currentTimeMillis()): PendingAiCaptureRequest? = synchronized(lock) {
+        val req = peekPendingRequest(nowMs)
+        pendingRequest = null
+        req
+    }
+
+    fun publishCapture(
+        sourceLabel: String,
+        ocrText: String,
+        imageBase64Jpeg: String,
+        width: Int,
+        height: Int,
+        engineUsed: String = "",
+        deliverToChat: Boolean = true,
+        nowMs: Long = System.currentTimeMillis()
+    ): CapturedScreenAttachment {
+        val item = CapturedScreenAttachment(
+            id = nextId.getAndIncrement(),
+            capturedAtMs = nowMs,
+            sourceLabel = sourceLabel,
+            ocrText = ocrText.trim().take(6000),
+            imageBase64Jpeg = imageBase64Jpeg,
+            width = width,
+            height = height,
+            engineUsed = engineUsed
+        )
+        _latestSnapshot.value = item
+        if (deliverToChat) _deliveredAttachment.value = item
+        return item
+    }
+
+    fun consumeDeliveredAttachment(): CapturedScreenAttachment? = synchronized(lock) {
+        val cur = _deliveredAttachment.value
+        _deliveredAttachment.value = null
+        cur
+    }
+
+    fun requestReopenPanelPod() {
+        _reopenPanelPodRequested.value = true
+    }
+
+    fun consumeReopenPanelPodRequest(): Boolean = synchronized(lock) {
+        val flag = _reopenPanelPodRequested.value
+        _reopenPanelPodRequested.value = false
+        flag
+    }
+
+    fun clearDeliveredOnly() {
+        _deliveredAttachment.value = null
+    }
+
+    fun clearAll() {
+        synchronized(lock) {
+            pendingRequest = null
+            _latestSnapshot.value = null
+            _deliveredAttachment.value = null
+            _reopenPanelPodRequested.value = false
+        }
+    }
+
+    fun encodePreviewJpegBase64(bitmap: Bitmap): String {
+        if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return ""
+        val longest = max(bitmap.width, bitmap.height)
+        val scaled = if (longest > MAX_PREVIEW_DIM) {
+            val ratio = MAX_PREVIEW_DIM.toFloat() / longest.toFloat()
+            Bitmap.createScaledBitmap(
+                bitmap,
+                (bitmap.width * ratio).toInt().coerceAtLeast(1),
+                (bitmap.height * ratio).toInt().coerceAtLeast(1),
+                true
+            )
+        } else {
+            bitmap
+        }
+        return try {
+            val out = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
+            Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        } finally {
+            if (scaled !== bitmap && !scaled.isRecycled) scaled.recycle()
+        }
+    }
+}

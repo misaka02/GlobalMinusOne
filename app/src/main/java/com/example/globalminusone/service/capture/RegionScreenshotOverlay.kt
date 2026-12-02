@@ -2,7 +2,6 @@ package com.example.globalminusone.service.capture
 
 import android.content.ClipData
 import android.content.ClipboardManager
-import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -18,8 +17,6 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
-import android.os.Environment
-import android.provider.MediaStore
 import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
@@ -34,7 +31,6 @@ import android.widget.TextView
 import android.widget.Toast
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
-import androidx.core.content.FileProvider
 import com.example.globalminusone.system.media.ImageClipboard
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -46,11 +42,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
-import java.io.File
-import java.io.FileOutputStream
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -725,6 +716,22 @@ internal class RegionScreenshotOverlay(
             }
         }
 
+        val initialAiRequest = com.example.globalminusone.system.ai.ScreenCaptureAiBridge.peekPendingRequest()
+        fun launchSendToAi() {
+            if (savingOrSharing) return
+            val snapshot = frameSnapshot ?: return
+            val result = buildCroppedBitmapWithRect(includeAnnotations = true)
+            if (result == null) {
+                Toast.makeText(context, "裁剪区域无效", Toast.LENGTH_SHORT).show()
+                return
+            }
+            savingOrSharing = true
+            frameSnapshot = null
+            dismiss()
+            val pending = com.example.globalminusone.system.ai.ScreenCaptureAiBridge.consumePendingRequest() ?: initialAiRequest
+            RegionAiLinkageHelper.dispatchCropToAi(context, scope, result.first, result.second, snapshot, pending)
+        }
+
         fun makeActionChip(
             text: String,
             primary: Boolean = false,
@@ -784,6 +791,12 @@ internal class RegionScreenshotOverlay(
             makeActionChip("提图", accentActive = true) { launchRegionAnalysis(ScreenAssistantMode.SUB_IMAGES) }
         } else null
 
+        val aiChipLabel = when (com.example.globalminusone.system.ai.ScreenCaptureAiBridge.peekPendingRequest()?.mode) {
+            com.example.globalminusone.system.ai.AiCaptureMode.REGION_IMAGE -> "截屏发图"
+            com.example.globalminusone.system.ai.AiCaptureMode.REGION_OCR_TEXT -> "OCR发AI"
+            null -> "发 AI"
+        }
+        val aiBtn = makeActionChip(aiChipLabel, accentActive = true) { launchSendToAi() }
         cancelBtn = makeActionChip("取消") { dismiss() }
         val fullBtn = makeActionChip("全选") {
             val vw = (canvasView.width.takeIf { it > 0 } ?: screenshotWidth).toFloat()
@@ -818,7 +831,7 @@ internal class RegionScreenshotOverlay(
             exportJob = launchRegionExport(
                 scope = scope,
                 input = cropped,
-                write = { writeCroppedToShareCache(context, it) },
+                write = { RegionAiLinkageHelper.writeCroppedToShareCache(context, it) },
                 release = { if (!it.isRecycled) it.recycle() },
                 discard = { context.contentResolver.delete(it, null, null) }
             ) { shareUri ->
@@ -909,7 +922,7 @@ internal class RegionScreenshotOverlay(
             exportJob = launchRegionExport(
                 scope = scope,
                 input = cropped,
-                write = { saveCroppedToMediaStore(context, it) },
+                write = { RegionAiLinkageHelper.saveCroppedToMediaStore(context, it) },
                 release = { if (!it.isRecycled) it.recycle() },
                 discard = { context.contentResolver.delete(it, null, null) }
             ) { savedUri ->
@@ -951,6 +964,7 @@ internal class RegionScreenshotOverlay(
                 addView(subImageBtn, gapLp)
             }
             addView(annotateBtn, gapLp)
+            addView(aiBtn, gapLp)
             addView(undoBtn, wrapLp)
         }
         val bottomRow = LinearLayout(context).apply {
@@ -1075,64 +1089,5 @@ internal class RegionScreenshotOverlay(
 
     companion object {
         private const val TAG = "RegionScreenshotOverlay"
-
-        private fun timestampToken(): String =
-            SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
-
-        private fun saveCroppedToMediaStore(context: Context, bitmap: Bitmap): Uri? {
-            val fileName = "Screenshot_Region_${timestampToken()}.png"
-            val resolver = context.contentResolver
-            var insertedUri: Uri? = null
-            return try {
-                val values = ContentValues().apply {
-                    put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
-                    put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-                    put(MediaStore.Images.Media.WIDTH, bitmap.width)
-                    put(MediaStore.Images.Media.HEIGHT, bitmap.height)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Screenshots")
-                        put(MediaStore.Images.Media.IS_PENDING, 1)
-                    }
-                }
-                val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
-                insertedUri = uri
-                val ok = resolver.openOutputStream(uri)?.use { out ->
-                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
-                } == true
-                if (!ok) {
-                    runCatching { resolver.delete(uri, null, null) }
-                    return null
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
-                    check(resolver.update(uri, done, null, null) > 0) { "Unable to publish screenshot" }
-                }
-                uri
-            } catch (t: Throwable) {
-                insertedUri?.let { uri -> runCatching { resolver.delete(uri, null, null) } }
-                Log.e(TAG, "saveCroppedToMediaStore failed", t)
-                null
-            }
-        }
-
-        private fun writeCroppedToShareCache(context: Context, bitmap: Bitmap): Uri? {
-            var createdFile: File? = null
-            return try {
-                val dir = File(context.cacheDir, "region_screenshots").apply { mkdirs() }
-                dir.listFiles()?.sortedByDescending { it.lastModified() }?.drop(4)?.forEach {
-                    runCatching { it.delete() }
-                }
-                val file = File(dir, "Region_${timestampToken()}.png")
-                createdFile = file
-                FileOutputStream(file).use { out ->
-                    check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) { "Unable to encode screenshot" }
-                }
-                FileProvider.getUriForFile(context, "${context.packageName}.files", file)
-            } catch (t: Throwable) {
-                createdFile?.let { file -> runCatching { file.delete() } }
-                Log.e(TAG, "writeCroppedToShareCache failed", t)
-                null
-            }
-        }
     }
 }

@@ -5,6 +5,10 @@ import android.util.Log
 import com.example.globalminusone.data.ScreenAssistantConfig
 import com.example.globalminusone.data.ScreenTranslateEngine
 import com.example.globalminusone.data.TraditionalTranslateProvider
+import com.example.globalminusone.data.ai.AiUsageSlot
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
+import com.example.globalminusone.system.ai.AiModelPoolStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -85,6 +89,8 @@ internal object ScreenTranslateEngineImpl {
                 if (config.translateEngine == ScreenTranslateEngine.OFFLINE_LEXICON) "离线词库未匹配到译文" else "当前翻译引擎未返回有效译文"
             }
             merged
+        }.onFailure { err ->
+            AppRuntimeLogStore.warn(RuntimeLogCategory.OCR, "TRANSLATE_FAIL", err.message ?: "翻译失败")
         }
     }
 
@@ -94,13 +100,17 @@ internal object ScreenTranslateEngineImpl {
         config: ScreenAssistantConfig,
         targetLang: String
     ): Result<List<ScreenTextBlock>> {
-        val baseUrl = config.llmBaseUrl.trim().trimEnd('/').ifBlank { "https://api.openai.com/v1" }
+        val poolTarget = AiModelPoolStore.resolveCredentialedTarget(context, AiUsageSlot.TRANSLATE, config)
+            ?.takeIf { (target, key) -> key.isNotBlank() || ScreenAssistantPolicy.isBilibiliIndexEndpoint(target.profile.baseUrl) }
+        val baseUrl = (poolTarget?.first?.profile?.baseUrl ?: config.llmBaseUrl).trim().trimEnd('/').ifBlank { "https://api.openai.com/v1" }
         val isBilibili = ScreenAssistantPolicy.isBilibiliIndexEndpoint(baseUrl)
-        val rawKey = ScreenAssistantSecretStore.getLlmApiKey(context)
+        val rawKey = poolTarget?.second ?: ScreenAssistantSecretStore.getLlmApiKey(context)
         val apiKey = if (isBilibili && rawKey.isBlank()) "index" else rawKey
         if (apiKey.isBlank()) return Result.failure(IllegalStateException("尚未配置翻译大模型 API Key"))
         val endpoint = if (baseUrl.endsWith("/chat/completions")) baseUrl else "$baseUrl/chat/completions"
-        val model = config.llmModel.ifBlank { if (isBilibili) ScreenAssistantPolicy.BILIBILI_INDEX_MODEL else "gpt-4o-mini" }
+        val model = (poolTarget?.first?.model ?: config.llmModel).ifBlank {
+            if (isBilibili) ScreenAssistantPolicy.BILIBILI_INDEX_MODEL else "gpt-4o-mini"
+        }
         return translateViaOpenAiChatEndpoint(
             blocks, endpoint, model, apiKey, targetLang,
             temperature = if (isBilibili) 0.0 else 0.2, disableThinking = isBilibili,

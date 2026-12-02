@@ -2,6 +2,23 @@ package com.example.globalminusone.ui.settings
 
 internal val extendedSettingsSearchEntries: List<SettingsSearchEntry> = listOf(
     SettingsSearchEntry(
+        id = "tools_self_agent",
+        title = "AI 管家与共享模型池",
+        subtitle = "专属操作全局负一屏配置、自动生成/自修自定义卡片、联动区域截屏与随时切换模型",
+        category = "AI 与诊断",
+        targetScreen = "AI_AGENT",
+        keywords = listOf("ai", "agent", "管家", "模型", "deepseek", "openai", "截屏", "ollama")
+    ),
+    SettingsSearchEntry(
+        id = "tools_runtime_diagnostics",
+        title = "运行监控与脱敏诊断日志",
+        subtitle = "无需配置 AI 即可查看服务存活、权限、悬浮层回退、卡片报错、崩溃快照并复制脱敏报告",
+        category = "AI 与诊断",
+        targetScreen = "DIAGNOSTICS",
+        targetGroup = "DIAGNOSTICS",
+        keywords = listOf("诊断", "日志", "崩溃", "报错", "监控", "log", "crash")
+    ),
+    SettingsSearchEntry(
         id = "cfg_webdav_sync",
         title = "WebDAV 端到端加密同步",
         subtitle = "配置坚果云/NAS/WebDAV 地址与端到端加密口令，支持冲突检测与选择性恢复",

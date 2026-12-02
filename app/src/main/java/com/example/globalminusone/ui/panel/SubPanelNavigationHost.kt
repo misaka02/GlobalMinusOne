@@ -47,7 +47,10 @@ import com.example.globalminusone.ui.panel.layout.resolveTransitionCompositingSt
 internal class SubPanelNavigationController(
     private val repository: MinusOneRepository,
     private val overlayPortal: PanelOverlayPortalState,
-    private val onScopeWillChange: () -> Unit = {}
+    private val onScopeWillChange: () -> Unit = {},
+    private val signalReader: (String) -> com.example.globalminusone.data.policy.ScenarioRuntimeSignals = {
+        com.example.globalminusone.data.policy.ScenarioRuntimeSignals(foregroundPackage = it)
+    }
 ) {
     var stack by mutableStateOf(resolveInitialSubPanelStack(repository.state.value))
         private set
@@ -145,7 +148,8 @@ internal class SubPanelNavigationController(
 
     fun reconcileActiveScope(applyLocked: Boolean = true) {
         val latest = repository.state.value
-        val target = if (applyLocked) resolvePanelOpenTarget(latest, repository.currentForegroundPackage.value) else null
+        val pkg = repository.currentForegroundPackage.value
+        val target = if (applyLocked) resolvePanelOpenTarget(latest, pkg, signalReader(pkg)) else null
         if (target != null) {
             if (target.subPanelStack != stack) {
                 stack = target.subPanelStack
@@ -177,8 +181,13 @@ internal fun rememberSubPanelNavigationController(
     repository: MinusOneRepository,
     overlayPortal: PanelOverlayPortalState,
     onScopeWillChange: () -> Unit = {}
-): SubPanelNavigationController = remember(repository, overlayPortal) {
-    SubPanelNavigationController(repository, overlayPortal, onScopeWillChange)
+): SubPanelNavigationController {
+    val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    return remember(repository, overlayPortal, appContext) {
+        SubPanelNavigationController(repository, overlayPortal, onScopeWillChange) { pkg ->
+            com.example.globalminusone.system.ScenarioSignalProbe.readSignals(appContext, pkg)
+        }
+    }
 }
 
 internal fun resolveSubPanelPortalProgress(

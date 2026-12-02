@@ -127,11 +127,12 @@ private fun CommandTile(
 
 @Composable
 internal fun CommandBottomUtilityRow(accent: Color, tokens: PanelOverlayTokens, actions: PanelCommandSheetActions) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        UtilityChip(Icons.Rounded.AutoAwesome, "AI", accent, tokens, actions.onOpenAiAgent, Modifier.weight(1f))
         UtilityChip(Icons.Rounded.Folder, "文件", accent, tokens, actions.onOpenFileBrowser, Modifier.weight(1f))
         UtilityChip(Icons.Rounded.Language, "浏览器", accent, tokens, actions.onOpenBrowser, Modifier.weight(1f))
-        UtilityChip(Icons.Rounded.VisibilityOff, "暂停 60s", tokens.textSecondary, tokens, actions.onTempDisable, Modifier.weight(1f))
-        UtilityChip(Icons.Rounded.Settings, "主设置", accent, tokens, actions.onOpenSettings, Modifier.weight(1f))
+        UtilityChip(Icons.Rounded.VisibilityOff, "停60s", tokens.textSecondary, tokens, actions.onTempDisable, Modifier.weight(1f))
+        UtilityChip(Icons.Rounded.Settings, "设置", accent, tokens, actions.onOpenSettings, Modifier.weight(1f))
     }
 }
 

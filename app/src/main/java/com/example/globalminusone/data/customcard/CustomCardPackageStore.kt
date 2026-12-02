@@ -189,6 +189,14 @@ internal class CustomCardPackageStore(private val rootDir: File) {
             val record = readInstallRecordFromDir(dir, json) ?: return
             val trimmed = message.trim().take(500)
             if (record.meta.lastError == trimmed) return
+            if (trimmed.isNotEmpty()) {
+                com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.warn(
+                    com.example.globalminusone.data.diagnostics.RuntimeLogCategory.CUSTOM_CARD,
+                    "CARD_RUNTIME_ERR",
+                    trimmed,
+                    refId = cardId
+                )
+            }
             val updated = record.meta.copy(lastError = trimmed)
             runCatching {
                 CustomCardFileOps.atomicWriteText(

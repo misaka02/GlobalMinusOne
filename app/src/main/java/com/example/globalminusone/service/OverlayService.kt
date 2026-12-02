@@ -42,6 +42,7 @@ import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.OverlayLayerStatus
 import com.example.globalminusone.data.policy.resolvePanelOpenTarget
 import com.example.globalminusone.data.policy.resolveScenarioTriggerProtection
+import com.example.globalminusone.system.ScenarioSignalProbe.readSignals
 import com.example.globalminusone.data.resolvedPanelOpenCloseMs
 import com.example.globalminusone.data.ShowSideMode
 import com.example.globalminusone.data.SuspensionBallConfig
@@ -551,7 +552,9 @@ class OverlayService : Service() {
             var lastNarrowEdge = false
             repository.currentForegroundPackage.collect { pkg ->
                 systemController.onForegroundPackageChanged(pkg)
-                val narrowNow = resolveScenarioTriggerProtection(repository.state.value, pkg).narrowEdgeWidth
+                val narrowNow = resolveScenarioTriggerProtection(
+                    repository.state.value, pkg, readSignals(this@OverlayService, pkg)
+                ).narrowEdgeWidth
                 if (narrowNow != lastNarrowEdge) { lastNarrowEdge = narrowNow; updateTriggerViews() }
                 else updateTriggerViewsVisibility()
             }
@@ -888,26 +891,22 @@ class OverlayService : Service() {
         val refreshChanged = applyPanelRefreshRateHint(panelParams, active = false, maxRefreshRate = 0f)
         val blurChanged = applyBlurSettings(updateLayout = false)
         if (flagsChanged || wasVisible || blurChanged || refreshChanged) {
-            try {
-                panelWindowBinding.updateLayout()
-            } catch (_: Exception) {}
+            try { panelWindowBinding.updateLayout() } catch (_: Exception) {}
         }
     }
 
     private fun preparePanelForDragging() {
         openSessionTokenState.intValue += 1
         val st = repository.state.value
-        resolvePanelOpenTarget(st, repository.currentForegroundPackage.value)?.let { t ->
-            if (t.pageIndex != st.currentPageIndex) repository.setCurrentPageIndex(t.pageIndex) }
+        val fg = repository.currentForegroundPackage.value
+        resolvePanelOpenTarget(st, fg, readSignals(this, fg))?.let { t ->
+            if (t.pageIndex != st.currentPageIndex) repository.setCurrentPageIndex(t.pageIndex)
+        }
         panelMotionController.cancel(resetVelocity = false)
         windowCoordination.beginOpening()
-        if (!panelRegistered || !panelWindowBinding.hasView || !panelComposeView.isAttachedToWindow) {
-            recoverPanelWindow()
-        }
+        if (!panelRegistered || !panelWindowBinding.hasView || !panelComposeView.isAttachedToWindow) recoverPanelWindow()
         if (!panelWindowBinding.hasView) return
-        if (panelComposeView.visibility != View.VISIBLE) {
-            panelComposeView.visibility = View.VISIBLE
-        }
+        if (panelComposeView.visibility != View.VISIBLE) panelComposeView.visibility = View.VISIBLE
         val flags = if (windowCoordination.authorizationPending) panelParams.flags
             else panelParams.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
         val flagsChanged = panelParams.flags != flags
@@ -915,9 +914,7 @@ class OverlayService : Service() {
         val refreshChanged = applyPanelRefreshRateHint(panelParams, active = true, maxRefreshRate = resolveDisplayMaxRefreshRate(this))
         val blurChanged = applyBlurSettings(updateLayout = false)
         if (flagsChanged || blurChanged || refreshChanged) {
-            try {
-                panelWindowBinding.updateLayout()
-            } catch (_: Exception) {}
+            try { panelWindowBinding.updateLayout() } catch (_: Exception) {}
         }
     }
 
@@ -1338,7 +1335,8 @@ class OverlayService : Service() {
                     .getInsets(android.view.WindowInsets.Type.ime()).bottom
             }.getOrDefault(0)
         } else 0
-        val narrow = resolveScenarioTriggerProtection(repository.state.value, repository.currentForegroundPackage.value).narrowEdgeWidth
+        val pkg = repository.currentForegroundPackage.value
+        val narrow = resolveScenarioTriggerProtection(repository.state.value, pkg, readSignals(this, pkg)).narrowEdgeWidth
         val layout = calculateEdgeTriggerWindowLayout(
             position, screenWidth, screenHeight, density, config, systemGestureInsets, imeBottomPx, narrow
         )
@@ -1517,8 +1515,9 @@ class OverlayService : Service() {
     private val edgeTriggerHost = object : EdgeTriggerHost {
         override val triggerConfig: TriggerConfig get() = repository.state.value.triggerConfig
         override val panelWidthPercent: Int get() = repository.state.value.themeConfig.panelWidthPercent
-        override val forceSecondSlide: Boolean
-            get() = resolveScenarioTriggerProtection(repository.state.value, repository.currentForegroundPackage.value).forceSecondSlide
+        override val forceSecondSlide: Boolean get() = repository.currentForegroundPackage.value.let { pkg ->
+            resolveScenarioTriggerProtection(repository.state.value, pkg, readSignals(this@OverlayService, pkg)).forceSecondSlide
+        }
         override val foregroundPackage: String get() = repository.currentForegroundPackage.value
         override var activeSide: TriggerSide
             get() = activeSideState.value

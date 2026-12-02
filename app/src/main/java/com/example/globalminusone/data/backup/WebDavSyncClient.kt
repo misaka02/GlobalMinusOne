@@ -77,6 +77,12 @@ internal object WebDavSyncClient {
         }
         runCatchingIo {
             executeVerifiedUpload(context, repository, baseUrl, targetUrl, config, forceOverwrite)
+        }.onFailure { err ->
+            com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.error(
+                com.example.globalminusone.data.diagnostics.RuntimeLogCategory.WEBDAV,
+                "UPLOAD_FAIL",
+                err.message ?: err.javaClass.simpleName
+            )
         }
     }
 
@@ -116,6 +122,11 @@ internal object WebDavSyncClient {
         val cardSuffix = if (payload.customCardPackages.isNotEmpty()) " · ${payload.customCardPackages.size} 张自定义卡片" else ""
         val summary = "$stamp 已上传（${payload.state.pages.size} 页$cardSuffix · ${encrypted.size / 1024} KB$historySuffix）"
         WebDavSyncCredentialsStore.updateLastSyncMetadata(context, summary, resolvedValidator)
+        com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.info(
+            com.example.globalminusone.data.diagnostics.RuntimeLogCategory.WEBDAV,
+            "UPLOAD_OK",
+            summary
+        )
         return WebDavUploadOutcome.Success(summary)
     }
 
@@ -179,6 +190,18 @@ internal object WebDavSyncClient {
             val plainZip = WebDavEncryptedArchiveCodec.decryptSnapshot(encrypted, config.encryptionPassphrase)
             val preview = NativeBackupStore(context, repository).preview(ByteArrayInputStream(plainZip))
             WebDavDownloadPreview(preview, validator, isPrimarySnapshot = effectivePath == primaryPath)
+        }.onSuccess {
+            com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.info(
+                com.example.globalminusone.data.diagnostics.RuntimeLogCategory.WEBDAV,
+                "PULL_OK",
+                "已拉取并解析远端快照：$effectivePath"
+            )
+        }.onFailure { err ->
+            com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.error(
+                com.example.globalminusone.data.diagnostics.RuntimeLogCategory.WEBDAV,
+                "PULL_FAIL",
+                err.message ?: err.javaClass.simpleName
+            )
         }
     }
 

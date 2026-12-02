@@ -50,6 +50,7 @@ import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.ScenarioModeItem
 import com.example.globalminusone.data.policy.PanelOpenPageChoice
 import com.example.globalminusone.data.policy.ScenarioPodChoice
+import com.example.globalminusone.data.policy.ScenarioSystemCondition
 import com.example.globalminusone.data.policy.ScenarioTriggerProtection
 import com.example.globalminusone.data.policy.buildPanelOpenPageChoices
 import com.example.globalminusone.data.policy.buildScenarioPodChoices
@@ -185,12 +186,14 @@ private fun AppPickerSelectableRow(item: AppItemInfo, checked: Boolean, onToggle
 
 private data class ScenarioRuleDraft(
     val selectedApp: InstalledAppInfo? = null,
+    val useAllApps: Boolean = false,
     val volume: Float = 50f,
     val brightness: Float = 60f,
     val query: String = "",
     val targetPageId: String = "",
     val targetPodComponentId: String = "",
-    val triggerProtection: ScenarioTriggerProtection = ScenarioTriggerProtection.NORMAL
+    val triggerProtection: ScenarioTriggerProtection = ScenarioTriggerProtection.NORMAL,
+    val systemCondition: ScenarioSystemCondition = ScenarioSystemCondition.ANY
 )
 
 @Composable
@@ -230,18 +233,24 @@ internal fun ScenarioModeManageDialog(
         },
         confirmButton = {
             if (addingRule) {
-                FilledTonalButton(enabled = draft.selectedApp != null, onClick = {
-                    val app = draft.selectedApp ?: return@FilledTonalButton
+                val canSave = if (draft.useAllApps) draft.systemCondition != ScenarioSystemCondition.ANY else draft.selectedApp != null
+                FilledTonalButton(enabled = canSave, onClick = {
+                    val pkg = if (draft.useAllApps) "*" else (draft.selectedApp?.packageName ?: return@FilledTonalButton)
+                    val label = if (draft.useAllApps) draft.systemCondition.label else (draft.selectedApp?.label ?: pkg)
                     val newRule = ScenarioModeItem(
-                        packageName = app.packageName, appLabel = app.label,
+                        packageName = pkg, appLabel = label,
                         volumePercent = draft.volume.toInt().coerceIn(0, 100),
                         brightnessPercent = draft.brightness.toInt().coerceIn(0, 100),
                         enabled = true, targetPageId = draft.targetPageId,
                         targetPodComponentId = draft.targetPodComponentId,
-                        triggerProtection = draft.triggerProtection
+                        triggerProtection = draft.triggerProtection,
+                        systemCondition = draft.systemCondition
                     )
                     repository.updateAdvancedConfig { cfg ->
-                        cfg.copy(scenarioModes = cfg.scenarioModes.filterNot { it.packageName == app.packageName } + newRule)
+                        val filtered = cfg.scenarioModes.filterNot {
+                            it.packageName == pkg && it.systemCondition == draft.systemCondition
+                        }
+                        cfg.copy(scenarioModes = filtered + newRule)
                     }
                     addingRule = false
                     draft = ScenarioRuleDraft()
@@ -254,13 +263,23 @@ internal fun ScenarioModeManageDialog(
         if (addingRule) {
             ScenarioRuleAddContent(apps, loadingApps, pageChoices, podChoices, draft) { draft = it }
         } else {
-            ScenarioRuleListContent(scenarioModes, pageLabels, podLabels) { pkg ->
+            ScenarioRuleListContent(scenarioModes, pageLabels, podLabels) { target ->
                 repository.updateAdvancedConfig { cfg ->
-                    cfg.copy(scenarioModes = cfg.scenarioModes.filterNot { it.packageName == pkg })
+                    cfg.copy(
+                        scenarioModes = cfg.scenarioModes.filterNot {
+                            it.packageName == target.packageName && it.systemCondition == target.systemCondition
+                        }
+                    )
                 }
             }
         }
     }
+}
+
+private fun resolveScenarioDraftHeader(draft: ScenarioRuleDraft): String = when {
+    draft.useAllApps && draft.systemCondition == ScenarioSystemCondition.ANY -> "全局条件需选具体状态（充电/蓝牙/横屏/夜间）："
+    draft.useAllApps -> "触发条件：全局 · ${draft.systemCondition.label}"
+    else -> draft.selectedApp?.let { "已选应用：${it.label}" } ?: "请先点选下方应用（或切为全局条件）："
 }
 
 @Composable
@@ -278,9 +297,12 @@ private fun ScenarioRuleAddContent(
         else apps.filter { it.label.contains(q, ignoreCase = true) || it.packageName.contains(q, ignoreCase = true) }
     }
     Column(modifier = Modifier.height(410.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(
-            text = draft.selectedApp?.let { "已选应用：${it.label}" } ?: "请先点选下方应用：",
-            fontSize = 13.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary
+        Text(resolveScenarioDraftHeader(draft), fontSize = 13.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary)
+        ScenarioSystemConditionRow(
+            selected = draft.systemCondition,
+            useAllApps = draft.useAllApps,
+            onSelectCondition = { onDraftChange(draft.copy(systemCondition = it)) },
+            onToggleAllApps = { all -> onDraftChange(draft.copy(useAllApps = all, selectedApp = if (all) null else draft.selectedApp)) }
         )
         Text("音量 ${draft.volume.toInt()}% · 亮度 ${draft.brightness.toInt()}%", fontSize = 12.sp)
         Slider(value = draft.volume, onValueChange = { onDraftChange(draft.copy(volume = it)) }, valueRange = 0f..100f)
@@ -390,20 +412,22 @@ private fun ScenarioRuleListContent(
     list: List<ScenarioModeItem>,
     pageLabels: Map<String, String>,
     podLabels: Map<String, String>,
-    onDelete: (String) -> Unit
+    onDelete: (ScenarioModeItem) -> Unit
 ) {
     Column(modifier = Modifier.height(240.dp)) {
         if (list.isEmpty()) {
             Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Text("暂未配置任何情景应用，点击下方“新增规则”添加", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                Text("暂未配置任何情景规则，点击下方“新增规则”添加", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
             }
         } else {
             LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                items(list, key = { it.packageName }) { item ->
+                items(list, key = { "${it.packageName}::${it.systemCondition.name}" }) { item ->
                     val pageNote = item.targetPageId.takeIf { it.isNotBlank() }?.let { id -> pageLabels[id] ?: "指定页" }
                     val podNote = item.targetPodComponentId.takeIf { it.isNotBlank() }?.let { id -> podLabels[id] ?: "指定浮舱" }
                     val protNote = item.triggerProtection.takeIf { it != ScenarioTriggerProtection.NORMAL }?.shortLabel
+                    val condNote = item.systemCondition.takeIf { it != ScenarioSystemCondition.ANY }?.label
                     val summary = "音量:${item.volumePercent}% · 亮度:${item.brightnessPercent}%" +
+                        (condNote?.let { " · 条件:$it" } ?: "") +
                         (pageNote?.let { " · 呼出:$it" } ?: "") +
                         (podNote?.let { " · 浮舱:$it" } ?: "") +
                         (protNote?.let { " · 防误触:$it" } ?: "")
@@ -421,7 +445,7 @@ private fun ScenarioRuleListContent(
                                 Text(item.appLabel, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
                                 Text(summary, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            IconButton(onClick = { onDelete(item.packageName) }) {
+                            IconButton(onClick = { onDelete(item) }) {
                                 Icon(Icons.DeleteOutline, contentDescription = "删除", tint = MaterialTheme.colorScheme.error)
                             }
                         }

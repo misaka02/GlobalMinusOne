@@ -105,14 +105,16 @@ internal fun WebDavSyncEntry(repository: MinusOneRepository) {
         }
     }
 
+    val actionsReady = !busy && configLoaded
     WebDavSyncOverviewSection(
         config = config,
-        busy = busy || !configLoaded,
+        busy = !actionsReady,
         restoreAllowed = restoreAllowed,
         onOpenConfig = { showConfigDialog = true },
         onUpload = { triggerUpload(forceOverwrite = false) },
         onDownload = { if (config.historySnapshotPaths.isEmpty()) triggerDownload() else showSnapshotPicker = true }
     )
+    WebDavAutoSyncEntryRow(config = config, enabled = actionsReady, onConfigChange = { config = it })
     if (showSnapshotPicker) {
         WebDavSnapshotPickerDialog(config, onDismiss = { showSnapshotPicker = false }) { path ->
             showSnapshotPicker = false; triggerDownload(path)

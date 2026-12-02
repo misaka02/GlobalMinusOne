@@ -1090,6 +1090,20 @@ internal fun MinusOneOverlayContainer(
                         AnimatedOverlayPresence(visible = showNineKeyMenu, animMs = overlayAnimMs) {
                             val modalLocalPage = pagerState.currentRealPage
                             val modalRealPage = visibleTrueIndices.getOrNull(modalLocalPage) ?: 0
+                            val activePageId = state.pages.getOrNull(modalRealPage)?.id.orEmpty()
+                            val fgPkg = repository.currentForegroundPackage.collectAsState().value
+                                .takeIf { it.isNotBlank() && it != context.packageName }
+                            val fgLabel = remember(fgPkg) {
+                                fgPkg?.let {
+                                    com.example.globalminusone.system.customcard.CustomCardHostDataProviders.resolveAppLabel(context, it)
+                                }
+                            }
+                            val fgBoundHere = fgPkg != null && activePageId.isNotBlank() &&
+                                state.advancedConfig.scenarioModes.any {
+                                    it.enabled && it.packageName == fgPkg &&
+                                        it.systemCondition == com.example.globalminusone.data.policy.ScenarioSystemCondition.ANY &&
+                                        it.targetPageId == activePageId
+                                }
                             PanelCommandSheet(
                                 state = state.copy(pages = visiblePages, currentPageIndex = modalLocalPage),
                                 currentPageIndex = modalLocalPage,
@@ -1194,6 +1208,40 @@ internal fun MinusOneOverlayContainer(
                                     onOpenSettings = {
                                         showNineKeyMenu = false
                                         onOpenMainApp()
+                                    },
+                                    foregroundBindLabel = fgLabel,
+                                    foregroundBoundHere = fgBoundHere,
+                                    onToggleBindForegroundApp = {
+                                        val pkg = fgPkg ?: return@PanelCommandSheetActions
+                                        val label = fgLabel ?: pkg
+                                        val condAny = com.example.globalminusone.data.policy.ScenarioSystemCondition.ANY
+                                        repository.updateAdvancedConfig { adv ->
+                                            val list = adv.scenarioModes.toMutableList()
+                                            val idx = list.indexOfFirst { it.packageName == pkg && it.systemCondition == condAny }
+                                            if (fgBoundHere && idx >= 0) {
+                                                val old = list[idx]
+                                                val emptyExtras = old.volumePercent < 0 && old.brightnessPercent < 0 &&
+                                                    old.targetPodComponentId.isBlank()
+                                                if (emptyExtras) list.removeAt(idx) else list[idx] = old.copy(targetPageId = "")
+                                            } else {
+                                                val item = if (idx >= 0) {
+                                                    list[idx].copy(enabled = true, appLabel = label, targetPageId = activePageId)
+                                                } else {
+                                                    com.example.globalminusone.data.ScenarioModeItem(
+                                                        pkg, label, enabled = true, targetPageId = activePageId
+                                                    )
+                                                }
+                                                if (idx >= 0) list[idx] = item else list += item
+                                            }
+                                            adv.copy(scenarioModes = list)
+                                        }
+                                        val msg = if (fgBoundHere) "已解除「$label」页面绑定" else "已绑定「$label」默认打开本页"
+                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                    },
+                                    onOpenAiAgent = {
+                                        showNineKeyMenu = false
+                                        com.example.globalminusone.system.AppAndIntentLauncher.launchMainSettings(context, "AI_AGENT")
+                                        onRequestClose()
                                     }
                                 )
                             )

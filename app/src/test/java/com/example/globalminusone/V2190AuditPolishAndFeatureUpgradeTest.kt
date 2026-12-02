@@ -215,9 +215,9 @@ class V2190AuditPolishAndFeatureUpgradeTest {
     }
 
     @Test
-    fun spotlightLocalActionsExposeAllTenBuiltinSlashCommands() {
+    fun spotlightLocalActionsExposeAllTwelveBuiltinSlashCommands() {
         val all = resolveSpotlightLocalActions("/")
-        assertEquals(10, all.size)
+        assertEquals(12, all.size)
         assertTrue(all.all { it.kind == QuickSearchResultKind.ACTION })
         val cmds = all.map { it.payload }.toSet()
         assertTrue(SpotlightCommandPolicy.ACTION_OPEN_SYNC in cmds)
@@ -226,9 +226,11 @@ class V2190AuditPolishAndFeatureUpgradeTest {
         assertTrue(SpotlightCommandPolicy.ACTION_OPEN_CARDS in cmds)
         assertTrue(SpotlightCommandPolicy.ACTION_ENTER_EDIT in cmds)
         assertTrue(SpotlightCommandPolicy.ACTION_CLEAR_UNPINNED in cmds)
+        assertTrue(SpotlightCommandPolicy.ACTION_OPEN_AGENT in cmds)
+        assertTrue(SpotlightCommandPolicy.ACTION_OPEN_DIAGNOSTICS in cmds)
 
         val matched = matchUnifiedExtras(emptyList(), "/", t9Mode = false, maxResults = 8)
-        assertEquals(10, matched.size)
+        assertEquals(12, matched.size)
         val filtered = matchUnifiedExtras(emptyList(), "/st", t9Mode = false, maxResults = 8)
         assertEquals(listOf(SpotlightCommandPolicy.ACTION_OPEN_STASH), filtered.map { it.payload })
     }

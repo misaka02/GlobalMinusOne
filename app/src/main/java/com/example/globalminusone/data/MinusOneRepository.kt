@@ -37,11 +37,14 @@ import com.example.globalminusone.data.policy.normalizedPanelGeometry
 import com.example.globalminusone.data.policy.prepareFileShortcutCard
 import com.example.globalminusone.data.policy.prepareStatisticsCard
 import com.example.globalminusone.data.operations.savedWidgetIds
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.data.operations.transformComponent
 import com.example.globalminusone.data.operations.validateComponentTrees
 import com.example.globalminusone.data.operations.withRemovedComponentWidgets
 
 class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFile: File? = null) {
+    @Volatile private var onStatePersistedHook: (() -> Unit)? = null
 
     private constructor(context: Context) : this(
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
@@ -50,6 +53,7 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
         val metrics = context.resources.displayMetrics
         measuredPanelWidthDp = metrics.widthPixels / metrics.density * _state.value.themeConfig.panelWidthPercent / 100f
         measuredFontScale = context.resources.configuration.fontScale
+        onStatePersistedHook = { com.example.globalminusone.data.backup.WebDavAutoSyncCoordinator.onRepositoryStateCommitted(context) }
     }
 
     private val configurationStore = ConfigurationStore(
@@ -87,25 +91,16 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
     val persistenceError: StateFlow<String?> = _persistenceError.asStateFlow()
     internal var lastPersistenceFailure: Throwable? = null
         private set
-
     fun acknowledgePersistenceError() { _persistenceError.value = null }
-
     private fun reportPersistenceFailure() {
-        persistenceNeedsRetry = true
-        _persistenceError.value = "配置更改未应用，请重试"
+        persistenceNeedsRetry = true; _persistenceError.value = "配置更改未应用，请重试"
+        AppRuntimeLogStore.error(RuntimeLogCategory.STORAGE, "PERSIST_FAIL", lastPersistenceFailure?.message ?: "配置保存未接纳")
     }
-
     private fun reportAsyncPersistenceFailure(failure: Throwable) {
-        lastPersistenceFailure = failure
-        reportPersistenceFailure()
+        lastPersistenceFailure = failure; reportPersistenceFailure()
     }
-
     private fun clearAsyncPersistenceError() {
-        if (persistenceNeedsRetry) {
-            persistenceNeedsRetry = false
-            _persistenceError.value = null
-            lastPersistenceFailure = null
-        }
+        if (persistenceNeedsRetry) { persistenceNeedsRetry = false; _persistenceError.value = null; lastPersistenceFailure = null }
     }
 
     /** The host must not permanently unbind widgets which an active edit can still restore. */
@@ -170,6 +165,7 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
         persistenceNeedsRetry = false
         _persistenceError.value = null
         lastPersistenceFailure = null
+        onStatePersistedHook?.invoke()
         return true
     }
 
@@ -203,7 +199,10 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
         _currentForegroundPackage.value = packageName
     }
 
-    fun updateOverlayLayerStatus(status: OverlayLayerStatus) { _overlayLayerStatus.value = status }
+    fun updateOverlayLayerStatus(status: OverlayLayerStatus) {
+        _overlayLayerStatus.value = status
+        status.lastError?.takeIf { it.isNotBlank() }?.let { AppRuntimeLogStore.warn(RuntimeLogCategory.OVERLAY, "LAYER_FALLBACK", it) }
+    }
 
     // --- 页面管理 ---
 

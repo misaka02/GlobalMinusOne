@@ -21,7 +21,8 @@ internal data class WebDavSyncConfig(
     val lastSyncSummary: String = "",
     val lastRemoteValidator: String = "",
     val historyRetentionCount: Int = 0,
-    val historySnapshotPaths: List<String> = emptyList()
+    val historySnapshotPaths: List<String> = emptyList(),
+    val autoSyncWifiEnabled: Boolean = false
 )
 
 /**
@@ -43,6 +44,7 @@ internal object WebDavSyncCredentialsStore {
     private const val KEY_LAST_VALIDATOR = "last_remote_validator"
     private const val KEY_HISTORY_RETENTION = "history_retention_count"
     private const val KEY_HISTORY_PATHS = "history_snapshot_paths"
+    private const val KEY_AUTO_SYNC_WIFI = "auto_sync_wifi_enabled"
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -78,7 +80,8 @@ internal object WebDavSyncCredentialsStore {
             lastSyncSummary = p.getString(KEY_LAST_SYNC, "").orEmpty(),
             lastRemoteValidator = p.getString(KEY_LAST_VALIDATOR, "").orEmpty(),
             historyRetentionCount = sanitizeHistoryRetentionCount(p.getInt(KEY_HISTORY_RETENTION, 0)),
-            historySnapshotPaths = historyPaths
+            historySnapshotPaths = historyPaths,
+            autoSyncWifiEnabled = p.getBoolean(KEY_AUTO_SYNC_WIFI, false)
         )
     }
 
@@ -95,6 +98,7 @@ internal object WebDavSyncCredentialsStore {
             .putString(KEY_USERNAME, config.username.trim())
             .putString(KEY_REMOTE_PATH, cleanPath)
             .putInt(KEY_HISTORY_RETENTION, sanitizeHistoryRetentionCount(config.historyRetentionCount))
+            .putBoolean(KEY_AUTO_SYNC_WIFI, config.autoSyncWifiEnabled)
             .apply {
                 if (endpointChanged) remove(KEY_HISTORY_PATHS)
                 if (encPass.isEmpty()) remove(KEY_PASSWORD) else putString(KEY_PASSWORD, encPass)
@@ -109,6 +113,10 @@ internal object WebDavSyncCredentialsStore {
             summary?.let { putString(KEY_LAST_SYNC, it) }
             remoteValidator?.let { putString(KEY_LAST_VALIDATOR, it) }
         }.apply()
+    }
+
+    fun setAutoSyncWifiEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_AUTO_SYNC_WIFI, enabled).apply()
     }
 
     fun updateHistorySnapshotPaths(context: Context, paths: List<String>) {

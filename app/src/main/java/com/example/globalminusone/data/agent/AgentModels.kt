@@ -1,0 +1,85 @@
+package com.example.globalminusone.data.agent
+
+import com.example.globalminusone.data.customcard.StagedCustomCardPackage
+
+enum class AgentSafetyTier(val label: String) {
+    READ_ONLY("只读诊断"),
+    WRITE_CONFIRM("待确认操作"),
+    HIGH_RISK_CONFIRM("高风险二次确认")
+}
+
+data class AgentPrivacySettings(
+    val allowReadNotes: Boolean = false,
+    val allowReadClipboard: Boolean = false,
+    val allowReadTodos: Boolean = false,
+    val allowReadStash: Boolean = false
+)
+
+data class AgentToolCall(
+    val id: String,
+    val name: String,
+    val argumentsJson: String
+)
+
+data class AgentToolExecutionTrace(
+    val toolName: String,
+    val summary: String,
+    val isError: Boolean = false
+)
+
+internal data class PendingAgentAction(
+    val actionId: String,
+    val toolName: String,
+    val title: String,
+    val summary: String,
+    val tier: AgentSafetyTier,
+    val argumentsJson: String,
+    val stagedCustomCard: StagedCustomCardPackage? = null,
+    val targetPageId: String? = null
+)
+
+internal data class AgentDeletedCardBackup(
+    val cardId: String,
+    val zipBytes: ByteArray,
+    val storage: Map<String, String>,
+    val enabled: Boolean = true,
+    val revokedPermissions: List<String> = emptyList()
+)
+
+internal data class AgentUndoSnapshot(
+    val description: String,
+    val preMutationConfigJson: String,
+    val installedCardIdToRemove: String? = null,
+    val hadPreviousLayoutLock: Boolean = false,
+    val postMutationConfigHash: String = "",
+    val preTransferStashJson: String? = null,
+    val preTransferStashFiles: Map<String, ByteArray> = emptyMap(),
+    val deletedCards: List<AgentDeletedCardBackup> = emptyList()
+)
+
+enum class AgentMessageRole {
+    USER,
+    ASSISTANT,
+    SYSTEM_NOTICE
+}
+
+data class AgentAttachedCaptureSummary(
+    val sourceLabel: String,
+    val width: Int,
+    val height: Int,
+    val hasImage: Boolean,
+    val ocrPreview: String
+)
+
+internal data class AgentChatUiMessage(
+    val id: Long,
+    val role: AgentMessageRole,
+    val text: String,
+    val modelLabel: String = "",
+    val attachment: AgentAttachedCaptureSummary? = null,
+    val traces: List<AgentToolExecutionTrace> = emptyList(),
+    val pendingActions: List<PendingAgentAction> = emptyList(),
+    val actionsResolved: Boolean = false,
+    val actionsConfirmed: Boolean = false,
+    val isError: Boolean = false
+)

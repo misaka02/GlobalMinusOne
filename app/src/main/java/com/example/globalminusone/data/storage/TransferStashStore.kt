@@ -109,6 +109,12 @@ internal object TransferStashStore {
     }
 
     @Synchronized
+    fun restoreEncodedSnapshot(context: Context, encodedJson: String) {
+        ensureLoaded(context)
+        saveItems(context, TransferStashOperations.decode(encodedJson))
+    }
+
+    @Synchronized
     fun consumeAfterUse(context: Context, id: String) {
         ensureLoaded(context)
         val next = TransferStashOperations.consumeItem(_items.value, id, _burnAfterRead.value)

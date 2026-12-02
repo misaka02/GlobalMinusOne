@@ -166,6 +166,10 @@ private fun executeSpotlightLocalAction(
             openSpotlightQuickPod(context, podContext, FloatingPodKind.TRANSFER_STASH, onClosePanel)
         SpotlightCommandPolicy.ACTION_OPEN_MONITOR ->
             openSpotlightQuickPod(context, podContext, FloatingPodKind.LIVE_MONITOR, onClosePanel)
+        SpotlightCommandPolicy.ACTION_OPEN_AGENT ->
+            openSpotlightQuickPod(context, podContext, FloatingPodKind.SELF_AGENT, onClosePanel, initialDiagnostics = false)
+        SpotlightCommandPolicy.ACTION_OPEN_DIAGNOSTICS ->
+            openSpotlightQuickPod(context, podContext, FloatingPodKind.SELF_AGENT, onClosePanel, initialDiagnostics = true)
         SpotlightCommandPolicy.ACTION_CLEAR_UNPINNED -> {
             MinusOneRepository.getInstance(context).clearUnpinnedClipboard()
             TransferStashStore.clearUnpinned(context)
@@ -174,11 +178,31 @@ private fun executeSpotlightLocalAction(
     }
 }
 
+private data class SpotlightPodMeta(
+    val title: String,
+    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+    val componentType: ComponentType,
+    val widthDp: Float,
+    val heightDp: Float
+)
+
+private fun resolveSpotlightPodMeta(kind: FloatingPodKind, initialDiagnostics: Boolean): SpotlightPodMeta = when {
+    kind == FloatingPodKind.SELF_AGENT && initialDiagnostics ->
+        SpotlightPodMeta("运行诊断", Icons.Rounded.Memory, ComponentType.TRANSFER_STASH_CARD, 338f, 445f)
+    kind == FloatingPodKind.SELF_AGENT ->
+        SpotlightPodMeta("AI 管家", Icons.Rounded.AutoAwesome, ComponentType.TRANSFER_STASH_CARD, 338f, 445f)
+    kind == FloatingPodKind.LIVE_MONITOR ->
+        SpotlightPodMeta("实时监控", Icons.Rounded.BatteryStd, ComponentType.STAT_BATTERY_BAR, 338f, 430f)
+    else ->
+        SpotlightPodMeta("中转站", Icons.Rounded.SwapHoriz, ComponentType.TRANSFER_STASH_CARD, 312f, 280f)
+}
+
 private fun openSpotlightQuickPod(
     context: Context,
     podContext: SpotlightPodLaunchContext?,
     kind: FloatingPodKind,
-    onClosePanel: () -> Unit
+    onClosePanel: () -> Unit,
+    initialDiagnostics: Boolean = false
 ) {
     val host = podContext?.overlayHost
     if (host == null) {
@@ -186,15 +210,15 @@ private fun openSpotlightQuickPod(
         return
     }
     val ownerToken = podContext.ownerToken
-    val isMonitor = kind == FloatingPodKind.LIVE_MONITOR
+    val meta = resolveSpotlightPodMeta(kind, initialDiagnostics)
     host.publishFunctionalPod(
         FunctionalPodOverlayState(
             ownerToken = ownerToken,
-            ownerCardId = "spotlight:${kind.name}",
-            componentType = if (isMonitor) ComponentType.STAT_BATTERY_BAR else ComponentType.TRANSFER_STASH_CARD,
+            ownerCardId = "spotlight:${kind.name}:$initialDiagnostics",
+            componentType = meta.componentType,
             kind = kind,
-            title = if (isMonitor) "实时监控" else "中转站",
-            icon = if (isMonitor) Icons.Rounded.BatteryStd else Icons.Rounded.SwapHoriz,
+            title = meta.title,
+            icon = meta.icon,
             anchorBoundsInWindow = podContext.anchorBounds,
             activeSide = podContext.activeSide,
             horizontalAnchor = FloatingPodHorizontalAnchor.DOCK_ACTIVE_SIDE,
@@ -203,20 +227,55 @@ private fun openSpotlightQuickPod(
             kbdColors = podContext.kbdColors,
             cardColors = podContext.cardColors,
             appMenuEnv = podContext.appMenuEnv,
-            widthDp = if (isMonitor) 336f else 312f,
-            heightDp = if (isMonitor) 430f else 280f,
+            widthDp = meta.widthDp,
+            heightDp = meta.heightDp,
             onDismiss = { host.unregisterFunctionalPod(ownerToken) },
             content = {
-                if (isMonitor) {
-                    val repo = remember(context) { MinusOneRepository.getInstance(context) }
-                    LiveSystemMonitorPod(repo, onClosePanel)
-                } else {
-                    val sys = remember(context) { SystemController(context) }
-                    TransferStashCardContent(rememberClipboardTextAccess(sys))
-                }
+                SpotlightQuickPodBody(
+                    context, podContext, kind == FloatingPodKind.SELF_AGENT,
+                    kind == FloatingPodKind.LIVE_MONITOR, initialDiagnostics, onClosePanel
+                )
             }
         )
     )
+}
+
+@Composable
+private fun SpotlightQuickPodBody(
+    context: Context,
+    podContext: SpotlightPodLaunchContext,
+    isAgent: Boolean,
+    isMonitor: Boolean,
+    initialDiagnostics: Boolean,
+    onClosePanel: () -> Unit
+) {
+    when {
+        isAgent -> {
+            val repo = remember(context) { MinusOneRepository.getInstance(context) }
+            com.example.globalminusone.ui.panel.agent.SelfAgentChatPanel(
+                repository = repo,
+                initialShowDiagnostics = initialDiagnostics,
+                compact = true,
+                returnTarget = com.example.globalminusone.system.ai.AiCaptureReturnTarget.PANEL_AI_POD,
+                onBeforeCaptureLaunch = {
+                    podContext.overlayHost?.stashPodForCapture(podContext.ownerToken)
+                    onClosePanel()
+                },
+                onOpenPanelPod = { podTarget ->
+                    val nextKind = if (podTarget == "MONITOR") FloatingPodKind.LIVE_MONITOR else FloatingPodKind.TRANSFER_STASH
+                    openSpotlightQuickPod(context, podContext, nextKind, onClosePanel)
+                }
+            )
+        }
+        isMonitor -> {
+            val repo = remember(context) { MinusOneRepository.getInstance(context) }
+            LiveSystemMonitorPod(repo, onClosePanel)
+        }
+        else -> {
+            val sys = remember(context) { SystemController(context) }
+            TransferStashCardContent(rememberClipboardTextAccess(sys))
+        }
+    }
 }
 
 @Composable

@@ -82,6 +82,7 @@ internal class WorkspaceRouteController(initialDest: MainWorkspaceDestination, i
         pendingGroup = when {
             group.isNotEmpty() -> group
             screen == "SCREEN_ASSISTANT" -> "OCR"
+            screen == "DIAGNOSTICS" -> "DIAGNOSTICS"
             screen == "CUSTOM_CARDS" || screen == "CUSTOM_CARDS_IMPORT" -> "自定义卡片"
             else -> ""
         }
@@ -379,6 +380,10 @@ private fun WorkspaceToolsTab(
                         initialExpandedGroup = pendingGroup,
                         jumpNonce = pendingJumpNonce,
                         onBack = onBackRoot
+                    )
+                    ToolsSegment.AI_AGENT -> com.example.globalminusone.ui.panel.agent.SelfAgentChatPanel(
+                        repository = repository,
+                        initialShowDiagnostics = pendingGroup == "DIAGNOSTICS"
                     )
                     ToolsSegment.EXTEND -> WorkspaceExtendSection(
                         repository = repository,

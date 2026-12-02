@@ -197,7 +197,11 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
 
     private fun applyScenarioForPackage(pkg: String, repo: MinusOneRepository) {
         val sc = systemController ?: return
-        val scenario = repo.state.value.advancedConfig.scenarioModes.firstOrNull { it.enabled && it.packageName == pkg }
+        val signals = com.example.globalminusone.system.ScenarioSignalProbe.readSignals(this, pkg)
+        val scenario = com.example.globalminusone.data.policy.resolveMatchingScenarioRule(
+            repo.state.value.advancedConfig.scenarioModes,
+            signals
+        )
         if (scenario != null) {
             if (activeScenarioPackage == null) {
                 savedVolumeBeforeScenario = sc.getMediaVolumePercent()
@@ -206,7 +210,13 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
             activeScenarioPackage = pkg
             if (scenario.volumePercent in 0..100) sc.setMediaVolumePercent(scenario.volumePercent)
             if (scenario.brightnessPercent in 0..100) sc.setBrightnessPercent(scenario.brightnessPercent)
-        } else if (activeScenarioPackage != null && pkg != activeScenarioPackage) {
+            com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.info(
+                com.example.globalminusone.data.diagnostics.RuntimeLogCategory.SCENARIO,
+                "SCENARIO_MATCH",
+                "触发情景「${scenario.appLabel.ifBlank { pkg }}」",
+                refId = pkg
+            )
+        } else if (activeScenarioPackage != null) {
             restoreScenario()
         }
     }

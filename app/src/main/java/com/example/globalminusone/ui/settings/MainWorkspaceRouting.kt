@@ -17,6 +17,7 @@ internal enum class TriggerSegment(val label: String) {
 
 internal enum class ToolsSegment(val label: String) {
     SCREEN("识屏与 OCR"),
+    AI_AGENT("AI 管家"),
     EXTEND("扩展功能"),
     BACKUP("配置与备份")
 }
@@ -55,6 +56,7 @@ internal fun resolveWorkspaceDestination(screen: String): MainWorkspaceDestinati
     "ADVANCE" -> MainWorkspaceDestination(MainWorkspaceTab.TRIGGER, triggerSegment = TriggerSegment.BEHAVIOR)
     "THEME" -> MainWorkspaceDestination(MainWorkspaceTab.APPEARANCE)
     "SCREEN_ASSISTANT" -> MainWorkspaceDestination(MainWorkspaceTab.TOOLS, toolsSegment = ToolsSegment.SCREEN)
+    "AI_AGENT", "DIAGNOSTICS" -> MainWorkspaceDestination(MainWorkspaceTab.TOOLS, toolsSegment = ToolsSegment.AI_AGENT)
     "EXTEND", "CUSTOM_CARDS", "CUSTOM_CARDS_IMPORT" ->
         MainWorkspaceDestination(MainWorkspaceTab.TOOLS, toolsSegment = ToolsSegment.EXTEND)
     "CONFIG", "CONFIG_IMPORT_PAGE" -> MainWorkspaceDestination(MainWorkspaceTab.TOOLS, toolsSegment = ToolsSegment.BACKUP)

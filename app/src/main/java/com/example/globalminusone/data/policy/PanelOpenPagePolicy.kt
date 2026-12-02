@@ -91,9 +91,11 @@ private fun containsSubPanelLink(items: List<ComponentItem>, targetSubId: String
  */
 fun resolvePanelOpenTarget(
     state: GlobalMinusOneState,
-    foregroundPackage: String = ""
+    foregroundPackage: String = "",
+    signals: ScenarioRuntimeSignals = ScenarioRuntimeSignals(foregroundPackage = foregroundPackage)
 ): PanelOpenPageTarget? {
-    val scenarioTarget = resolveScenarioTarget(state, foregroundPackage)
+    val effectiveSignals = signals.copy(foregroundPackage = foregroundPackage.ifBlank { signals.foregroundPackage })
+    val scenarioTarget = resolveScenarioTarget(state, effectiveSignals)
     if (scenarioTarget != null) return scenarioTarget
     if (state.advancedConfig.panelOpenPageMode != PanelOpenPageMode.LOCKED_PAGE) return null
     val lockedTarget = resolvePageTargetById(state, state.advancedConfig.lockedOpenPageId)
@@ -103,12 +105,10 @@ fun resolvePanelOpenTarget(
 
 private fun resolveScenarioTarget(
     state: GlobalMinusOneState,
-    foregroundPackage: String
+    signals: ScenarioRuntimeSignals
 ): PanelOpenPageTarget? {
-    if (foregroundPackage.isBlank()) return null
-    val rule = state.advancedConfig.scenarioModes.firstOrNull {
-        it.enabled && it.packageName == foregroundPackage &&
-            (it.targetPageId.isNotBlank() || it.targetPodComponentId.isNotBlank())
+    val rule = resolveMatchingScenarioRule(state.advancedConfig.scenarioModes, signals) {
+        it.targetPageId.isNotBlank() || it.targetPodComponentId.isNotBlank()
     } ?: return null
     return resolvePageTargetById(state, rule.targetPageId)
         ?: findPageIdHostingScenarioComponent(state, rule.targetPodComponentId)

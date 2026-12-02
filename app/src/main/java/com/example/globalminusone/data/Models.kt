@@ -319,7 +319,9 @@ data class ScenarioModeItem(
     val targetPageId: String = "",
     val targetPodComponentId: String = "",
     val triggerProtection: com.example.globalminusone.data.policy.ScenarioTriggerProtection =
-        com.example.globalminusone.data.policy.ScenarioTriggerProtection.NORMAL
+        com.example.globalminusone.data.policy.ScenarioTriggerProtection.NORMAL,
+    val systemCondition: com.example.globalminusone.data.policy.ScenarioSystemCondition =
+        com.example.globalminusone.data.policy.ScenarioSystemCondition.ANY
 )
 
 /**
