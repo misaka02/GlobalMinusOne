@@ -548,7 +548,8 @@ enum class ComponentType(
     COUNTDOWN_CARD(71, "倒计时", ComponentCategory.NOTE, 32, 11),
     QR_CODE_CARD(72, "二维码", ComponentCategory.NOTE, 32, 16),
     TRANSFER_STASH_CARD(73, "临时中转站", ComponentCategory.FILES, 32, 14),
-    MEDIA_CONTROL_CARD(74, "媒体播控", ComponentCategory.SLIDER, 32, 12);
+    MEDIA_CONTROL_CARD(74, "媒体播控", ComponentCategory.SLIDER, 32, 12),
+    CUSTOM_CARD(75, "自定义卡片", ComponentCategory.NOTE, 32, 12);
 
     companion object {
         fun fromCnum(cnum: Int): ComponentType? = values().firstOrNull { it.cnum == cnum }
@@ -660,7 +661,9 @@ data class ComponentItem(
         ComponentType.APP_ICON, ComponentType.CUSTOM_SHORTCUT, ComponentType.STATIC_SHORTCUT),
     // Actual rendered icon dp. Zero preserves legacy cell-size-derived appearance.
     val containerIconSizeDp: Int = 0,
-    val subPanelId: String = ""
+    val subPanelId: String = "",
+    val customCardId: String = "",
+    val customCardPropsJson: String = ""
 )
 
 /**

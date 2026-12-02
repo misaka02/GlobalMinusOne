@@ -76,7 +76,7 @@ internal class ConfigurationStore(
             pendingCorruptRawBackup = legacyRaw
             return LoadedConfiguration(GlobalMinusOneState(), corruptRecovered = true)
         }
-        if (store.writeSync(legacyRaw) && store.readDiskRawDirectly() == legacyRaw) {
+        if (store.writeSync(legacyRaw, notifyCommitted = false) && store.readDiskRawDirectly() == legacyRaw) {
             markFileMigrated()
         }
         return LoadedConfiguration(decoded, corruptRecovered = false)
@@ -129,7 +129,7 @@ internal class ConfigurationStore(
     fun restoreRaw(raw: String?): Boolean {
         sectionEncoder.clear()
         if (atomicStore != null) {
-            if (raw != null) return atomicStore.writeSync(raw)
+            if (raw != null) return atomicStore.writeSync(raw, notifyCommitted = false)
             val deleted = atomicStore.deleteSync()
             if (deleted) {
                 fileMigratedMarked = false

@@ -107,7 +107,7 @@ internal class AtomicStateFileStore(
         }
     }
 
-    fun writeSync(raw: String): Boolean = synchronized(ioLock) {
+    fun writeSync(raw: String, notifyCommitted: Boolean = true): Boolean = synchronized(ioLock) {
         synchronized(stateLock) {
             scheduledTask?.cancel(false)
             scheduledTask = null
@@ -123,7 +123,7 @@ internal class AtomicStateFileStore(
             cachedRaw = raw
             hasCachedRaw = true
         }
-        onWriteCommitted()
+        if (notifyCommitted) onWriteCommitted()
         true
     }
 

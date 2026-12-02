@@ -145,6 +145,7 @@ fun AddComponentModal(
             AddCategoryItem(35, "悬浮倒计时", Icons.Rounded.AccessTime, "常用预设倒计时，收起面板继续计时", "内容与高级工具"),
             AddCategoryItem(36, "剪贴板转二维码", Icons.Rounded.QrCodeScanner, "剪贴板链接或文本瞬间生成离线二维码", "内容与高级工具"),
             AddCategoryItem(37, "临时中转站", Icons.Rounded.SwapHoriz, "跨应用暂存图文与分享内容，支持阅后即焚", "内容与高级工具"),
+            AddCategoryItem(39, "自定义卡片", Icons.Rounded.Code, "导入并运行用户自定义 JSON 卡片（后续支持 HTML/JS）", "内容与高级工具"),
             AddCategoryItem(38, "媒体播控", Icons.Rounded.PlayArrow, "切歌、播放暂停、音量步进与音频输出切换", "系统控制与状态"),
             AddCategoryItem(8, "单张图片", Icons.Rounded.Image, "展示自定义相册图片", "内容与高级工具"),
             AddCategoryItem(15, "图片魔方", Icons.Rounded.ViewAgenda, "多图自动轮播或点击翻页", "内容与高级工具"),
@@ -268,6 +269,7 @@ fun AddComponentModal(
                                 "FILE" -> "选择文件组件"
                                 "SHELL" -> "添加 Shell 命令卡"
                                 "SUB_PANEL_ENTRY" -> "添加子面板入口"
+                                "CUSTOM_CARD" -> "选择自定义卡片"
                                 "VOLUME_STYLE" -> "选择音量样式"
                                 "BRIGHTNESS_STYLE" -> "选择亮度样式"
                                 else -> if (targetContainerId != null) "向容器添加项目"
@@ -288,6 +290,14 @@ fun AddComponentModal(
 
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     when (activeSubPage) {
+                        "CUSTOM_CARD" -> com.example.globalminusone.ui.panel.customcard.AddComponentCustomCardSubPage(
+                            accent = palette.accent,
+                            primaryText = primaryText,
+                            secondaryText = secondaryText,
+                            itemBg = itemBg,
+                            itemBorderColor = itemBorderColor,
+                            onAdd = ::addAndDismiss
+                        )
                         "SHELL" -> AddComponentShellSubPage(
                             accent = palette.accent,
                             bodyText = bodyText,

@@ -201,6 +201,17 @@ internal fun ComponentEditContentSection(
         }
     }
 
+    if (item.type == ComponentType.CUSTOM_CARD) {
+        com.example.globalminusone.ui.panel.customcard.CustomCardPropertyEditorSection(
+            draft = draft,
+            accent = palette.accent,
+            track = modalTrack,
+            textPrimary = modalTextPrimary,
+            textSecondary = modalTextSecondary,
+            onSyncLive = { syncLive() }
+        )
+    }
+
     if (item.type == ComponentType.SHELL_COMMAND) {
         val currentSpec = ShellCommandSpec.fromComponent(
             item.copy(textContent = draft.textContent, intentUri = draft.intentUri)

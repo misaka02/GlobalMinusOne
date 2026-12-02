@@ -148,6 +148,7 @@ private fun dispatchControlOrSubPanelCategory(catId: Int, context: Context, host
             "已添加剪贴板卡片"
         )
         33 -> handleAddSubPanelEntry(context, host)
+        39 -> host.onOpenSubPage("CUSTOM_CARD")
     }
 }
 

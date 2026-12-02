@@ -94,6 +94,8 @@ internal class ComponentEditDraft(item: ComponentItem) {
     var markdownFileTemplate by mutableStateOf(item.markdownFileTemplate)
     var markdownEntryTemplate by mutableStateOf(item.markdownEntryTemplate)
     var subPanelId by mutableStateOf(item.subPanelId)
+    var customCardId by mutableStateOf(item.customCardId)
+    var customCardPropsJson by mutableStateOf(item.customCardPropsJson)
     var appLaunchMode by mutableStateOf(item.appLaunchMode)
     var orientation by mutableStateOf(item.orientation)
     var selectedBgColor by mutableStateOf(item.bgColorHex)
@@ -131,6 +133,8 @@ internal class ComponentEditDraft(item: ComponentItem) {
         markdownFileTemplate = markdownFileTemplate,
         markdownEntryTemplate = markdownEntryTemplate,
         subPanelId = subPanelId,
+        customCardId = customCardId,
+        customCardPropsJson = customCardPropsJson,
         appLaunchMode = appLaunchMode,
         orientation = orientation,
         bgColorHex = selectedBgColor,

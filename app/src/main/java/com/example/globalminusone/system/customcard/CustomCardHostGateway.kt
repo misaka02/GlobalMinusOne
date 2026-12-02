@@ -1,0 +1,236 @@
+package com.example.globalminusone.system.customcard
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
+import com.example.globalminusone.data.customcard.CustomCardManifest
+import com.example.globalminusone.data.customcard.CustomCardPackageStore
+import com.example.globalminusone.data.customcard.CustomCardPermission
+import com.example.globalminusone.data.customcard.DeclarativeAction
+import com.example.globalminusone.data.customcard.DeclarativeEvalContext
+import com.example.globalminusone.data.customcard.DeclarativeHttpSource
+import com.example.globalminusone.data.customcard.DeclarativeTemplateEvaluator
+import com.example.globalminusone.data.storage.TransferStashStore
+import com.example.globalminusone.system.SystemMonitor
+import com.example.globalminusone.system.copyTextWithToast
+import com.example.globalminusone.system.readPrimaryClipTextSafely
+import com.example.globalminusone.system.startActivitySafely
+import java.net.InetAddress
+import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.abs
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+
+internal data class CustomCardActionOutcome(
+    val message: String = "",
+    val requestRefresh: Boolean = false,
+    val requestExpandPod: Boolean = false,
+    val updatedStorage: Map<String, String>? = null
+)
+
+internal object CustomCardHostGateway {
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+
+    fun isDisallowedAddress(address: InetAddress): Boolean =
+        CustomCardNetworkSecurity.isDisallowedAddress(address)
+
+    fun validateHttpsUrlForCard(url: String, manifest: CustomCardManifest): Result<URL> =
+        CustomCardNetworkSecurity.validateHttpsUrlForCard(url, manifest)
+
+    suspend fun fetchHttpsJson(
+        source: DeclarativeHttpSource,
+        manifest: CustomCardManifest,
+        resolvedUrl: String,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    ): Result<JsonElement> = withContext(ioDispatcher) {
+        runCatching {
+            require(source.method.trim().equals("GET", ignoreCase = true)) {
+                "当前仅支持 GET 请求"
+            }
+            var currentUrl = validateHttpsUrlForCard(resolvedUrl, manifest).getOrThrow()
+            var hops = 0
+            while (true) {
+                val pinnedAddr = CustomCardNetworkSecurity.verifyAndPickPublicAddress(currentUrl.host)
+                val conn = CustomCardNetworkSecurity.openPinnedConnection(currentUrl, pinnedAddr, source)
+                try {
+                    val code = conn.responseCode
+                    if (code in setOf(301, 302, 303, 307, 308)) {
+                        hops++
+                        require(hops <= CustomCardNetworkSecurity.MAX_REDIRECT_HOPS) { "重定向次数过多" }
+                        val location = conn.getHeaderField("Location").orEmpty()
+                        require(location.isNotBlank()) { "重定向缺少 Location" }
+                        val next = currentUrl.toURI().resolve(location).toString()
+                        currentUrl = validateHttpsUrlForCard(next, manifest).getOrThrow()
+                        continue
+                    }
+                    require(code in 200..299) { "HTTP 请求失败 ($code)" }
+                    val raw = CustomCardNetworkSecurity.readCappedUtf8(conn.inputStream)
+                    return@runCatching json.parseToJsonElement(raw)
+                } finally {
+                    conn.disconnect()
+                }
+            }
+            error("HTTP 请求未返回响应")
+        }
+    }
+
+    fun readHostMetrics(
+        context: Context,
+        manifest: CustomCardManifest,
+        activePackageProvider: () -> String
+    ): Map<String, String> {
+        val now = Date()
+        val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+        val dateFmt = SimpleDateFormat("MM-dd", Locale.getDefault())
+        val metrics = linkedMapOf(
+            "time" to timeFmt.format(now),
+            "date" to dateFmt.format(now)
+        )
+        if (CustomCardPermission.SYSTEM_METRICS !in manifest.parsedPermissions()) return metrics
+        val status = SystemMonitor.snapshot(context)
+        metrics["battery"] = status.batteryLevel.toString()
+        metrics["charging"] = if (status.isCharging) "充电中" else "未充电"
+        metrics["ramPercent"] = status.ramPercent.toString()
+        metrics["ramUsedGb"] = formatOneDecimal(status.ramUsedGb)
+        metrics["ramTotalGb"] = formatOneDecimal(status.ramTotalGb)
+        metrics["romPercent"] = status.romPercent.toString()
+        metrics["romUsedGb"] = formatOneDecimal(status.romUsedGb)
+        metrics["romTotalGb"] = formatOneDecimal(status.romTotalGb)
+        metrics["rxSpeed"] = formatRate(status.rxBytesPerSec)
+        metrics["txSpeed"] = formatRate(status.txBytesPerSec)
+        metrics["activeApp"] = activePackageProvider().ifBlank { "未知" }
+        return metrics
+    }
+
+    fun executeAction(
+        context: Context,
+        store: CustomCardPackageStore,
+        manifest: CustomCardManifest,
+        action: DeclarativeAction,
+        evalCtx: DeclarativeEvalContext
+    ): Result<CustomCardActionOutcome> = runCatching {
+        val perms = manifest.parsedPermissions()
+        val safeCtx = if (CustomCardPermission.STORAGE in perms) evalCtx else evalCtx.copy(storage = emptyMap())
+        when (action.type.trim().lowercase(Locale.ROOT)) {
+            "refresh" -> CustomCardActionOutcome(requestRefresh = true)
+            "expand_pod" -> CustomCardActionOutcome(requestExpandPod = true)
+            "toast" -> {
+                val msg = DeclarativeTemplateEvaluator.renderText(action.message, safeCtx).take(120)
+                if (msg.isNotBlank()) Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                CustomCardActionOutcome(message = msg)
+            }
+            "copy" -> executeCopyAction(context, perms, action, safeCtx)
+            "stash" -> executeStashAction(context, perms, action, safeCtx)
+            "open_uri" -> executeOpenUriAction(context, perms, action, safeCtx)
+            "storage_set", "storage_inc" -> executeStorageMutation(store, manifest.id, perms, action, safeCtx)
+            "clipboard_to_storage" -> executeClipboardToStorage(context, store, manifest.id, perms, action, safeCtx)
+            else -> error("不支持的卡片动作类型：${action.type}")
+        }
+    }
+
+    private fun executeCopyAction(
+        context: Context,
+        perms: Set<CustomCardPermission>,
+        action: DeclarativeAction,
+        evalCtx: DeclarativeEvalContext
+    ): CustomCardActionOutcome {
+        require(CustomCardPermission.CLIPBOARD_WRITE in perms) { "缺少 clipboard.write 权限" }
+        val payload = DeclarativeTemplateEvaluator.renderText(action.value, evalCtx)
+        copyTextWithToast(context, "custom_card", payload, "已复制卡片内容")
+        return CustomCardActionOutcome(message = "已复制")
+    }
+
+    private fun executeStashAction(
+        context: Context,
+        perms: Set<CustomCardPermission>,
+        action: DeclarativeAction,
+        evalCtx: DeclarativeEvalContext
+    ): CustomCardActionOutcome {
+        require(CustomCardPermission.STASH_WRITE in perms) { "缺少 stash.write 权限" }
+        val payload = DeclarativeTemplateEvaluator.renderText(action.value, evalCtx).trim()
+        require(payload.isNotEmpty()) { "写入中转站的内容为空" }
+        TransferStashStore.addText(context, payload)
+        Toast.makeText(context, "已存入临时中转站", Toast.LENGTH_SHORT).show()
+        return CustomCardActionOutcome(message = "已存入中转站")
+    }
+
+    private fun executeOpenUriAction(
+        context: Context,
+        perms: Set<CustomCardPermission>,
+        action: DeclarativeAction,
+        evalCtx: DeclarativeEvalContext
+    ): CustomCardActionOutcome {
+        require(CustomCardPermission.OPEN_URI in perms) { "缺少 open.uri 权限" }
+        val target = DeclarativeTemplateEvaluator.renderText(action.url, evalCtx).trim()
+        val parsed = runCatching { Uri.parse(target) }.getOrNull()
+        val scheme = parsed?.scheme?.lowercase(Locale.ROOT)
+        require(scheme == "https" || scheme == "http") { "仅允许打开 http/https 链接" }
+        val ok = startActivitySafely(context, Intent(Intent.ACTION_VIEW, parsed))
+        require(ok) { "无法打开目标链接" }
+        return CustomCardActionOutcome()
+    }
+
+    private fun executeStorageMutation(
+        store: CustomCardPackageStore,
+        cardId: String,
+        perms: Set<CustomCardPermission>,
+        action: DeclarativeAction,
+        evalCtx: DeclarativeEvalContext
+    ): CustomCardActionOutcome {
+        require(CustomCardPermission.STORAGE in perms) { "缺少 storage 权限" }
+        val key = action.key.trim()
+        require(key.isNotEmpty()) { "storage 操作缺少 key" }
+        val current = store.readStorage(cardId).toMutableMap()
+        if (action.type.equals("storage_set", ignoreCase = true)) {
+            current[key] = DeclarativeTemplateEvaluator.renderText(action.value, evalCtx)
+        } else {
+            val prev = current[key]?.toDoubleOrNull() ?: 0.0
+            current[key] = formatNumericString(prev + action.delta)
+        }
+        store.writeStorage(cardId, current).getOrThrow()
+        return CustomCardActionOutcome(updatedStorage = current)
+    }
+
+    private fun executeClipboardToStorage(
+        context: Context,
+        store: CustomCardPackageStore,
+        cardId: String,
+        perms: Set<CustomCardPermission>,
+        action: DeclarativeAction,
+        evalCtx: DeclarativeEvalContext
+    ): CustomCardActionOutcome {
+        require(CustomCardPermission.CLIPBOARD_READ in perms) { "缺少 clipboard.read 权限" }
+        require(CustomCardPermission.STORAGE in perms) { "缺少 storage 权限" }
+        val key = action.key.trim().ifEmpty { "clip" }
+        val clip = readPrimaryClipTextSafely(context)
+        val current = evalCtx.storage.toMutableMap()
+        current[key] = clip
+        store.writeStorage(cardId, current).getOrThrow()
+        return CustomCardActionOutcome(message = "已读取剪贴板", updatedStorage = current)
+    }
+
+    private fun formatOneDecimal(value: Float): String =
+        String.format(Locale.US, "%.1f", value)
+
+    private fun formatRate(bytesPerSec: Long): String = when {
+        bytesPerSec >= 1024L * 1024L -> String.format(Locale.US, "%.1f MB/s", bytesPerSec / (1024f * 1024f))
+        bytesPerSec >= 1024L -> "${bytesPerSec / 1024L} KB/s"
+        else -> "$bytesPerSec B/s"
+    }
+
+    private fun formatNumericString(value: Double): String {
+        val rounded = value.toLong()
+        return if (abs(value - rounded.toDouble()) < 1e-9) {
+            rounded.toString()
+        } else {
+            String.format(Locale.US, "%.2f", value).trimEnd('0').trimEnd('.')
+        }
+    }
+}

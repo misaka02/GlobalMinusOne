@@ -1080,6 +1080,13 @@ fun RenderComponentItem(
                     systemController = systemController
                 )
             }
+            ComponentType.CUSTOM_CARD -> {
+                com.example.globalminusone.ui.panel.customcard.CustomCardPanelSlot(
+                    item = item,
+                    isEditMode = isEditMode,
+                    repository = repository
+                )
+            }
         }
     }
 }

@@ -541,7 +541,7 @@ private fun FolderChildPreviewGlyph(entry: FolderPreviewEntry, size: androidx.co
         ComponentType.APP_DRAWER_CARD -> Icons.Rounded.Apps
         ComponentType.APP_KEYBOARD_LAUNCHER -> Icons.Rounded.Keyboard
         ComponentType.RECENT_APPS_CARD -> Icons.Rounded.History
-        ComponentType.APP_WIDGET -> Icons.Rounded.Widgets
+        ComponentType.APP_WIDGET, ComponentType.CUSTOM_CARD -> Icons.Rounded.Widgets
         ComponentType.PHOTO_CUBE -> Icons.Rounded.PhotoLibrary
         ComponentType.HITOKOTO_CARD -> Icons.Rounded.FormatQuote
         ComponentType.TEXT_LABEL -> Icons.Rounded.TextFields
