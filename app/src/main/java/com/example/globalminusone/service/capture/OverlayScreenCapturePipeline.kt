@@ -45,7 +45,7 @@ internal interface OverlayCaptureBackend<F : Any, A : Any> {
     val currentAccessibility: A?
     val hasActivePrivilegedSession: Boolean get() = false
     val supportsFastDeferredCapture: Boolean get() = false
-    fun snapshot(source: A): AccessibilityScreenSnapshot
+    fun snapshot(source: A): AccessibilityScreenSnapshot = AccessibilityScreenSnapshot(emptyList(), emptyList())
     suspend fun captureSnapshot(source: A): AccessibilityScreenSnapshot = snapshot(source)
     suspend fun collectEnrichedSnapshot(
         source: A?,

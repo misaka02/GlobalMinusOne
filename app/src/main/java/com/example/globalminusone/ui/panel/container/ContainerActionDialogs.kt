@@ -22,19 +22,28 @@ import com.example.globalminusone.data.policy.containerPopupColumns
 import com.example.globalminusone.data.policy.containerPopupWidthDp
 import com.example.globalminusone.data.operations.findComponent
 import com.example.globalminusone.data.isContainerType
+import com.example.globalminusone.ui.collectStateSlice
 import com.example.globalminusone.ui.panel.editor.ConfirmationWriteResult
 import com.example.globalminusone.ui.panel.editor.NumberStepper
 import com.example.globalminusone.ui.panel.PanelAlertDialog
 
 internal fun mutableContainerTarget(state: GlobalMinusOneState, page: Int, id: String): ComponentItem? =
-    if (state.advancedConfig.layoutLocked) null
-    else state.pages.getOrNull(page)?.components?.findComponent(id)?.takeIf { it.type.isContainerType() }
+    mutableContainerTarget(state.pages, state.advancedConfig.layoutLocked, page, id)
+
+internal fun mutableContainerTarget(
+    pages: List<PageConfig>,
+    layoutLocked: Boolean,
+    page: Int,
+    id: String
+): ComponentItem? =
+    if (layoutLocked) null
+    else pages.getOrNull(page)?.components?.findComponent(id)?.takeIf { it.type.isContainerType() }
 
 @Composable
 internal fun EditContainerActionDialog(repository: MinusOneRepository, page: Int, containerId: String, action: QuickActionItem, onDismiss: () -> Unit) {
     val context = LocalContext.current
-    val state by repository.state.collectAsState()
-    val target = mutableContainerTarget(state, page, containerId)
+    val (pages, layoutLocked) = repository.collectStateSlice { it.pages to it.advancedConfig.layoutLocked }.value
+    val target = mutableContainerTarget(pages, layoutLocked, page, containerId)
     val existing = target?.containerActions?.firstOrNull { it.id == action.id }
     var title by remember(action.id) { mutableStateOf(action.title) }
     var uri by remember(action.id) { mutableStateOf(action.intentUri) }

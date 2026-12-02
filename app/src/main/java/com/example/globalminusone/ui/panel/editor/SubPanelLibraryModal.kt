@@ -30,6 +30,7 @@ import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.operations.SubPanelConfig
 import com.example.globalminusone.data.operations.SubPanelTemplate
 import com.example.globalminusone.ui.AppIcons as Icons
+import com.example.globalminusone.ui.collectStateSlice
 import com.example.globalminusone.ui.panel.LocalPanelPalette
 import com.example.globalminusone.ui.panel.PanelAlertDialog
 import com.example.globalminusone.ui.panel.PanelOverlayTokens
@@ -48,8 +49,7 @@ internal fun SubPanelLibraryModal(
     val context = LocalContext.current
     val palette = LocalPanelPalette.current
     val tokens = panelOverlayTokens(palette)
-    val state by repository.state.collectAsState()
-    val library = state.subPanelLibrary
+    val library by repository.collectStateSlice { it.subPanelLibrary }
     var renamingTemplate by remember { mutableStateOf<SubPanelTemplate?>(null) }
     var renameText by remember { mutableStateOf("") }
     var deletingTemplate by remember { mutableStateOf<SubPanelTemplate?>(null) }
@@ -180,8 +180,8 @@ internal fun SubPanelEntryLinkSection(
     syncLive: () -> Unit
 ) {
     val context = LocalContext.current
-    val liveState by repository.state.collectAsState()
-    val currentSub = liveState.subPanels.firstOrNull { it.id == draft.subPanelId }
+    val (subPanels, librarySize) = repository.collectStateSlice { it.subPanels to it.subPanelLibrary.size }.value
+    val currentSub = subPanels.firstOrNull { it.id == draft.subPanelId }
     var showLibraryPicker by remember { mutableStateOf(false) }
 
     Text("关联子面板", color = palette.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
@@ -197,7 +197,7 @@ internal fun SubPanelEntryLinkSection(
         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        liveState.subPanels.forEach { sp ->
+        subPanels.forEach { sp ->
             val selected = draft.subPanelId == sp.id
             Surface(
                 shape = RoundedCornerShape(8.dp),
@@ -245,7 +245,7 @@ internal fun SubPanelEntryLinkSection(
             modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { showLibraryPicker = true }
         ) {
             Text(
-                "从仓库选择 (${liveState.subPanelLibrary.size})",
+                "从仓库选择 ($librarySize)",
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = palette.accent,
@@ -286,7 +286,9 @@ internal fun SubPanelAddEntrySubPage(
     onAddEntry: (ComponentItem, String) -> Unit
 ) {
     val context = LocalContext.current
-    val liveState by repository.state.collectAsState()
+    val (pages, subPanels, subPanelLibrary) = repository.collectStateSlice {
+        Triple(it.pages, it.subPanels, it.subPanelLibrary)
+    }.value
     var showManageLibrary by remember { mutableStateOf(false) }
 
     fun createBlank() {
@@ -328,8 +330,8 @@ internal fun SubPanelAddEntrySubPage(
         }
         item {
             Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("从子面板仓库选用（${liveState.subPanelLibrary.size}）", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = palette.accent)
-                if (liveState.subPanelLibrary.isNotEmpty()) {
+                Text("从子面板仓库选用（${subPanelLibrary.size}）", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = palette.accent)
+                if (subPanelLibrary.isNotEmpty()) {
                     Text(
                         "管理仓库",
                         fontSize = 11.sp,
@@ -339,12 +341,12 @@ internal fun SubPanelAddEntrySubPage(
                 }
             }
         }
-        if (liveState.subPanelLibrary.isEmpty()) {
+        if (subPanelLibrary.isEmpty()) {
             item {
                 Text("仓库暂无模板，可在子面板配置弹窗点击「存入子面板仓库」。", fontSize = 11.sp, color = secondaryText)
             }
         } else {
-            items(liveState.subPanelLibrary, key = { "lib_${it.id}" }) { tpl ->
+            items(subPanelLibrary, key = { "lib_${it.id}" }) { tpl ->
                 Surface(
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable {
                         val created = repository.createSubPanelFromLibrary(tpl.id)
@@ -377,18 +379,18 @@ internal fun SubPanelAddEntrySubPage(
                 }
             }
         }
-        if (liveState.subPanels.isNotEmpty()) {
+        if (subPanels.isNotEmpty()) {
             item {
                 Text(
-                    "连接到已有子面板（${liveState.subPanels.size}）",
+                    "连接到已有子面板（${subPanels.size}）",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
                     color = palette.accent,
                     modifier = Modifier.padding(top = 4.dp)
                 )
             }
-            items(liveState.subPanels, key = { "existing_${it.id}" }) { sp ->
-                val pageCount = liveState.pages.count { it.subPanelId == sp.id }
+            items(subPanels, key = { "existing_${it.id}" }) { sp ->
+                val pageCount = pages.count { it.subPanelId == sp.id }
                 Surface(
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { linkExisting(sp) },
                     color = itemBg,

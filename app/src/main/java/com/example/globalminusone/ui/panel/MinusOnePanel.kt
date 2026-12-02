@@ -58,6 +58,8 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalView
+import com.example.globalminusone.data.state.toPanelRenderSnapshot
+import com.example.globalminusone.ui.collectStateSlice
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -179,10 +181,8 @@ internal fun MinusOneOverlayContainer(
     openSessionToken: Int = 0
 ) {
     val context = LocalContext.current
-    val state by repository.state.collectAsState()
-    // Isolate page subtree from pure currentPageIndex updates triggered on pager settle.
-    val normalizedPageState = state.copy(currentPageIndex = 0)
-    val pageRenderState = remember(normalizedPageState) { normalizedPageState }
+    val state by repository.collectStateSlice { it.toPanelRenderSnapshot() }
+    val pageRenderState = state
     val overlayPortal = remember { PanelOverlayPortalState() }
     val keyboardCandidateHost = remember { KeyboardCandidateOverlayHost() }
     val subPanelNav = rememberSubPanelNavigationController(repository, overlayPortal) {
@@ -432,7 +432,8 @@ internal fun MinusOneOverlayContainer(
         visibleTrueIndices.getOrElse(pagerState.currentRealPage) { visibleTrueIndices.firstOrNull() ?: 0 }
     }
     var pagerNavigation by remember(pagerState) { mutableStateOf<LoopPagerNavigation?>(null) }
-    val repositoryPageSelection by rememberUpdatedState(visiblePageIds to state.currentPageIndex)
+    val observedPageIndexState = repository.collectStateSlice { it.currentPageIndex }
+    val latestVisiblePageIds by rememberUpdatedState(visiblePageIds)
     fun navigatePage(targetLocal: Int, direction: Int = 0) {
         val latest = repository.state.value
         val currentVisibleIndices = latest.pages.indices.filter { latest.pages[it].subPanelId == activeScopeId }
@@ -448,11 +449,11 @@ internal fun MinusOneOverlayContainer(
         initialLocalPage = initialLocalPage,
         visibleTrueIndices = visibleTrueIndices,
         readRepositoryIndex = {
-            val observedSelection = repositoryPageSelection
+            val observedIndex = observedPageIndexState.value
             val latest = repository.state.value
             val latestVisibleIds = latest.pages.filter { it.subPanelId == activeScopeId }.map { it.id }
-            if (observedSelection.first != visiblePageIds || latestVisibleIds != visiblePageIds) null else {
-                val activeId = latest.pages.getOrNull(latest.currentPageIndex)?.id
+            if (latestVisiblePageIds != visiblePageIds || latestVisibleIds != visiblePageIds) null else {
+                val activeId = latest.pages.getOrNull(observedIndex)?.id
                 latestVisibleIds.indexOf(activeId).let { if (it >= 0) it else 0 }
             }
         },

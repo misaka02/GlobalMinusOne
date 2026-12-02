@@ -96,6 +96,7 @@ internal object WebDavMkcolSocketClient {
         val statusLine = readAsciiLine(input, MAX_PROXY_HEADER_LINE_BYTES)
             ?: throw IOException("WebDAV MKCOL 无响应状态行")
         val code = parseHttpStatusCode(statusLine)
+        if (code !in MKCOL_REDIRECT_STATUSES) return MkcolResponse(code, null)
         var location: String? = null
         var headerCount = 0
         var line = readAsciiLine(input, MAX_PROXY_HEADER_LINE_BYTES)

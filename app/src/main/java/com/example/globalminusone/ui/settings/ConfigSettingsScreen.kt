@@ -72,7 +72,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -109,8 +108,10 @@ import com.example.globalminusone.data.ScenarioModeItem
 import com.example.globalminusone.data.ShowSideMode
 import com.example.globalminusone.data.TriggerPosition
 import com.example.globalminusone.data.TriggerWay
+import com.example.globalminusone.data.state.ProfilesSlice
 import com.example.globalminusone.service.GlobalAccessibilityService
 import com.example.globalminusone.service.OverlayService
+import com.example.globalminusone.ui.collectStateSlice
 
 @Composable
 internal fun ConfigSettingsScreen(
@@ -119,9 +120,9 @@ internal fun ConfigSettingsScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
-    val state by repository.state.collectAsState()
-    val profiles = state.profiles
-    val activeProfileId = state.activeProfileId
+    val profilesSlice by repository.collectStateSlice { ProfilesSlice(it.profiles, it.activeProfileId) }
+    val profiles = profilesSlice.profiles
+    val activeProfileId = profilesSlice.activeProfileId
     val configScroll = rememberScrollState()
 
     var showImportDialog by remember { mutableStateOf(false) }

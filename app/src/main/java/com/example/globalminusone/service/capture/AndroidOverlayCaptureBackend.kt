@@ -25,9 +25,8 @@ internal class AndroidOverlayCaptureBackend(private val context: Context) :
     override val hasActivePrivilegedSession: Boolean
         get() = UserRootSession.authorizedEpoch() != null || ScreenCaptureHub.shizukuAuthorized()
     override val supportsFastDeferredCapture: Boolean get() = true
-    override fun snapshot(source: GlobalAccessibilityService): AccessibilityScreenSnapshot = source.captureAccessibilitySnapshot()
     override suspend fun captureSnapshot(source: GlobalAccessibilityService): AccessibilityScreenSnapshot =
-        runBoundedBlockingWork(timeoutMs = 520L) { source.captureAccessibilitySnapshot() }
+        withTimeoutOrNull(520L) { source.captureAccessibilitySnapshot(timeoutMs = 520L) }
             ?: AccessibilityScreenSnapshot(emptyList(), emptyList())
 
     override suspend fun captureNativeFast(source: GlobalAccessibilityService): Pair<Bitmap?, Int> {

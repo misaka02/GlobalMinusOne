@@ -20,7 +20,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -34,8 +33,10 @@ import com.example.globalminusone.data.ComponentType
 import com.example.globalminusone.data.GlobalMinusOneState
 import com.example.globalminusone.data.LayoutMutationResult
 import com.example.globalminusone.data.MinusOneRepository
+import com.example.globalminusone.data.PageConfig
 import com.example.globalminusone.data.operations.flattenComponents
 import com.example.globalminusone.service.WidgetHostManager
+import com.example.globalminusone.ui.collectStateSlice
 
 internal data class BoundWidgetEntry(
     val pageId: String,
@@ -43,8 +44,10 @@ internal data class BoundWidgetEntry(
     val component: ComponentItem
 )
 
-internal fun collectBoundWidgets(state: GlobalMinusOneState): List<BoundWidgetEntry> = buildList {
-    state.pages.forEachIndexed { idx, page ->
+internal fun collectBoundWidgets(state: GlobalMinusOneState): List<BoundWidgetEntry> = collectBoundWidgets(state.pages)
+
+internal fun collectBoundWidgets(pages: List<PageConfig>): List<BoundWidgetEntry> = buildList {
+    pages.forEachIndexed { idx, page ->
         val pageTitle = page.name.ifBlank { "第 ${idx + 1} 页" }
         val scopePrefix = if (page.subPanelId.isEmpty()) pageTitle else "子面板 · $pageTitle"
         page.components.flattenComponents()
@@ -59,9 +62,10 @@ internal fun WidgetSafeModeDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    val state by repository.state.collectAsState()
-    val safeMode = state.advancedConfig.widgetSafeMode
-    val widgets = remember(state.pages) { collectBoundWidgets(state) }
+    val (pages, safeMode, layoutLocked) = repository.collectStateSlice {
+        Triple(it.pages, it.advancedConfig.widgetSafeMode, it.advancedConfig.layoutLocked)
+    }.value
+    val widgets = remember(pages) { collectBoundWidgets(pages) }
 
     WorkspaceDialogFrame(
         title = "小部件安全模式与管理",
@@ -79,7 +83,7 @@ internal fun WidgetSafeModeDialog(
         )
         WidgetBoundListSection(
             widgets = widgets,
-            locked = state.advancedConfig.layoutLocked
+            locked = layoutLocked
         ) { entry ->
             val removed = repository.tryRemoveComponent(entry.pageId, entry.component.id)
             if (removed == LayoutMutationResult.APPLIED) {

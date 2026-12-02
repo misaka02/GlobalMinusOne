@@ -20,7 +20,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -34,6 +33,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.ComponentItem
+import com.example.globalminusone.data.GlobalMinusOneState
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.policy.CustomSpotlightPrefix
 import com.example.globalminusone.data.policy.IndexedSearchApp
@@ -43,9 +43,11 @@ import com.example.globalminusone.data.policy.SpotlightCommandPolicy
 import com.example.globalminusone.data.policy.UnifiedSearchSourceItem
 import com.example.globalminusone.data.policy.collectUnifiedSearchSources
 import com.example.globalminusone.data.policy.indexUnifiedSources
+import com.example.globalminusone.data.state.UnifiedSearchSlice
 import com.example.globalminusone.service.GlobalAccessibilityService
 import com.example.globalminusone.service.OverlayService
 import com.example.globalminusone.ui.PlatformPinyinProvider
+import com.example.globalminusone.ui.collectStateSlice
 import com.example.globalminusone.ui.panel.gesture.PanelGestureAxis
 import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
 import com.example.globalminusone.ui.panel.gesture.rememberPanelFlingBehavior
@@ -56,18 +58,32 @@ import kotlinx.coroutines.withContext
 internal fun rememberUnifiedSearchState(): Pair<List<IndexedSearchApp<UnifiedSearchSourceItem>>, List<CustomSpotlightPrefix>> {
     val context = LocalContext.current
     val repository = remember(context) { MinusOneRepository.getInstance(context) }
-    val state by repository.state.collectAsState()
+    val slice by repository.collectStateSlice {
+        UnifiedSearchSlice(
+            pages = it.pages,
+            clipboardHistory = it.clipboardHistory,
+            noteText = it.noteText,
+            todos = it.todos,
+            customSpotlightPrefixes = it.advancedConfig.customSpotlightPrefixes
+        )
+    }
     val indexed by produceState<List<IndexedSearchApp<UnifiedSearchSourceItem>>>(
         initialValue = emptyList(),
-        key1 = state.pages,
-        key2 = state.clipboardHistory,
-        key3 = "${state.noteText.hashCode()}|${state.todos.hashCode()}"
+        key1 = slice.pages,
+        key2 = slice.clipboardHistory,
+        key3 = "${slice.noteText.hashCode()}|${slice.todos.hashCode()}"
     ) {
+        val searchState = GlobalMinusOneState(
+            pages = slice.pages,
+            clipboardHistory = slice.clipboardHistory,
+            noteText = slice.noteText,
+            todos = slice.todos
+        )
         value = withContext(Dispatchers.Default) {
-            indexUnifiedSources(collectUnifiedSearchSources(state), PlatformPinyinProvider.instance)
+            indexUnifiedSources(collectUnifiedSearchSources(searchState), PlatformPinyinProvider.instance)
         }
     }
-    return indexed to state.advancedConfig.customSpotlightPrefixes
+    return indexed to slice.customSpotlightPrefixes
 }
 
 internal fun dispatchUnifiedSearchResult(

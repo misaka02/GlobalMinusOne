@@ -20,18 +20,28 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.example.globalminusone.data.AdvancedConfig
 import com.example.globalminusone.data.GlobalMinusOneState
 import com.example.globalminusone.data.MinusOneRepository
+import com.example.globalminusone.data.PageConfig
 import com.example.globalminusone.data.operations.findComponent
 import com.example.globalminusone.data.operations.flattenComponents
 import com.example.globalminusone.data.isContainerType
+import com.example.globalminusone.ui.collectStateSlice
+
+private data class PanelsImportSlice(
+    val pages: List<PageConfig>,
+    val currentPageIndex: Int,
+    val gridColumns: Int,
+    val editMode: Boolean,
+    val layoutLocked: Boolean
+)
 
 /** Selection/preview is read-only. Only a confirmed append installs the chosen assets. */
 @Composable
 internal fun PanelsImportEntry(repository: MinusOneRepository) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val state by repository.state.collectAsState()
     var archive by remember { mutableStateOf<PanelsImportArchive?>(null) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
@@ -77,12 +87,31 @@ internal fun PanelsImportHostDialog(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val state by repository.state.collectAsState()
+    val slice by repository.collectStateSlice {
+        PanelsImportSlice(
+            pages = it.pages,
+            currentPageIndex = it.currentPageIndex,
+            gridColumns = it.advancedConfig.gridColumns,
+            editMode = it.editMode,
+            layoutLocked = it.advancedConfig.layoutLocked
+        )
+    }
+    val importState = remember(slice) {
+        GlobalMinusOneState(
+            pages = slice.pages,
+            currentPageIndex = slice.currentPageIndex,
+            editMode = slice.editMode,
+            advancedConfig = AdvancedConfig(
+                gridColumns = slice.gridColumns,
+                layoutLocked = slice.layoutLocked
+            )
+        )
+    }
     var busy by remember(archive) { mutableStateOf(false) }
     var dialogError by remember(archive) { mutableStateOf<String?>(null) }
     PanelsImportDialog(
         archive = archive,
-        state = state,
+        state = importState,
         busy = busy,
         bannerHint = bannerHint,
         errorMessage = dialogError,

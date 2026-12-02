@@ -27,8 +27,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.*
+import com.example.globalminusone.data.state.toPanelRenderSnapshot
 import com.example.globalminusone.system.file.PanelFileBrowser
 import com.example.globalminusone.ui.AppIcons as Icons
+import com.example.globalminusone.ui.collectStateSlice
 import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.ComponentOrientation
 import com.example.globalminusone.data.ComponentType
@@ -152,7 +154,7 @@ fun ComponentEditModal(
     val context = LocalContext.current
     val folderReturn = LocalFolderReturnState.current
     val addAbove = LocalAddAboveComponent.current
-    val liveState by repository.state.collectAsState()
+    val liveState by repository.collectStateSlice { it.toPanelRenderSnapshot() }
     val originalPageId = remember(repository, item.id) { repository.state.value.pages.getOrNull(pageIndex)?.id.orEmpty() }
     val resolvedPageIndex = liveState.pages.indexOfFirst { it.id == originalPageId }
     val propertyTarget = remember(originalPageId, item.id) { PropertyCardTarget(originalPageId, item.id) }

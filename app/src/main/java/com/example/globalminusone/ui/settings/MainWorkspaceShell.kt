@@ -35,10 +35,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.globalminusone.data.GlobalMinusOneState
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.resolvedModalMenuMs
+import com.example.globalminusone.ui.collectStateSlice
 import com.example.globalminusone.ui.motion.SettingsScreenTransition
+
+private data class WorkspaceShellSlice(
+    val editMode: Boolean,
+    val serviceEnabled: Boolean,
+    val modalMenuMs: Int
+)
 
 @Stable
 private class WorkspaceRouteController(initialDest: MainWorkspaceDestination, initialRaw: String?) {
@@ -108,13 +114,19 @@ internal fun MainWorkspaceShell(
     navigationRequest: SettingsNavigationRequest? = null,
     onReturnToPanel: () -> Unit = {}
 ) {
-    val state by repository.state.collectAsState()
-    if (state.editMode) {
+    val shellSlice by repository.collectStateSlice {
+        WorkspaceShellSlice(
+            editMode = it.editMode,
+            serviceEnabled = it.triggerConfig.serviceEnabled,
+            modalMenuMs = it.themeConfig.resolvedModalMenuMs()
+        )
+    }
+    if (shellSlice.editMode) {
         EditDraftBlockingScreen(repository = repository, onReturnToPanel = onReturnToPanel)
         return
     }
     MainWorkspaceContent(
-        state = state,
+        shellSlice = shellSlice,
         repository = repository,
         initialScreen = initialScreen,
         navigationRequest = navigationRequest
@@ -123,7 +135,7 @@ internal fun MainWorkspaceShell(
 
 @Composable
 private fun MainWorkspaceContent(
-    state: GlobalMinusOneState,
+    shellSlice: WorkspaceShellSlice,
     repository: MinusOneRepository,
     initialScreen: String?,
     navigationRequest: SettingsNavigationRequest?
@@ -158,10 +170,10 @@ private fun MainWorkspaceContent(
 
     val permissions = rememberOverviewPermissions()
     val serviceReady by repository.isOverlayServiceRunning.collectAsState()
-    val isServiceRunning = state.triggerConfig.serviceEnabled && permissions.canDrawOverlays && serviceReady
+    val isServiceRunning = shellSlice.serviceEnabled && permissions.canDrawOverlays && serviceReady
 
     MainWorkspaceViewport(
-        state = state,
+        modalMenuMs = shellSlice.modalMenuMs,
         repository = repository,
         controller = controller,
         permissions = permissions,
@@ -171,7 +183,7 @@ private fun MainWorkspaceContent(
 
 @Composable
 private fun MainWorkspaceViewport(
-    state: GlobalMinusOneState,
+    modalMenuMs: Int,
     repository: MinusOneRepository,
     controller: WorkspaceRouteController,
     permissions: OverviewPermissionStatus,
@@ -195,7 +207,7 @@ private fun MainWorkspaceViewport(
             }
         )
         else -> MainWorkspaceScaffold(
-            state = state,
+            modalMenuMs = modalMenuMs,
             repository = repository,
             controller = controller,
             permissions = permissions,
@@ -206,7 +218,7 @@ private fun MainWorkspaceViewport(
 
 @Composable
 private fun MainWorkspaceScaffold(
-    state: GlobalMinusOneState,
+    modalMenuMs: Int,
     repository: MinusOneRepository,
     controller: WorkspaceRouteController,
     permissions: OverviewPermissionStatus,
@@ -217,11 +229,10 @@ private fun MainWorkspaceScaffold(
         Box(Modifier.weight(1f).fillMaxWidth()) {
             SettingsScreenTransition(
                 targetScreen = controller.activeTab.name,
-                animMs = state.themeConfig.resolvedModalMenuMs()
+                animMs = modalMenuMs
             ) { name ->
                 WorkspaceActiveTabBody(
                     tab = MainWorkspaceTab.valueOf(name),
-                    state = state,
                     repository = repository,
                     controller = controller,
                     permissions = permissions,
@@ -238,7 +249,6 @@ private fun MainWorkspaceScaffold(
 @Composable
 private fun WorkspaceActiveTabBody(
     tab: MainWorkspaceTab,
-    state: GlobalMinusOneState,
     repository: MinusOneRepository,
     controller: WorkspaceRouteController,
     permissions: OverviewPermissionStatus,
@@ -246,7 +256,6 @@ private fun WorkspaceActiveTabBody(
 ) {
     when (tab) {
         MainWorkspaceTab.OVERVIEW -> MainOverviewTab(
-            state = state,
             repository = repository,
             isServiceRunning = isServiceRunning,
             permissions = permissions,

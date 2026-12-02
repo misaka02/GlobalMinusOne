@@ -33,7 +33,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,6 +45,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.globalminusone.data.GlobalMinusOneState
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.ScenarioModeItem
 import com.example.globalminusone.data.policy.PanelOpenPageChoice
@@ -56,6 +56,7 @@ import com.example.globalminusone.data.policy.buildScenarioPodChoices
 import com.example.globalminusone.system.AppAndIntentLauncher
 import com.example.globalminusone.system.InstalledAppInfo
 import com.example.globalminusone.ui.AppIcons as Icons
+import com.example.globalminusone.ui.collectStateSlice
 
 @Composable
 internal fun AppPickerDialog(
@@ -198,10 +199,13 @@ internal fun ScenarioModeManageDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    val state by repository.state.collectAsState()
-    val pageChoices = remember(state.pages, state.subPanels) { buildPanelOpenPageChoices(state) }
+    val (pages, subPanels, scenarioModes) = repository.collectStateSlice {
+        Triple(it.pages, it.subPanels, it.advancedConfig.scenarioModes)
+    }.value
+    val scopeState = remember(pages, subPanels) { GlobalMinusOneState(pages = pages, subPanels = subPanels) }
+    val pageChoices = remember(scopeState) { buildPanelOpenPageChoices(scopeState) }
     val pageLabels = remember(pageChoices) { pageChoices.associate { it.pageId to it.label } }
-    val podChoices = remember(state.pages) { buildScenarioPodChoices(state) }
+    val podChoices = remember(scopeState) { buildScenarioPodChoices(scopeState) }
     val podLabels = remember(podChoices) { podChoices.associate { it.componentId to it.label } }
     var addingRule by remember { mutableStateOf(false) }
     var apps by remember { mutableStateOf<List<InstalledAppInfo>>(emptyList()) }
@@ -250,7 +254,7 @@ internal fun ScenarioModeManageDialog(
         if (addingRule) {
             ScenarioRuleAddContent(apps, loadingApps, pageChoices, podChoices, draft) { draft = it }
         } else {
-            ScenarioRuleListContent(state.advancedConfig.scenarioModes, pageLabels, podLabels) { pkg ->
+            ScenarioRuleListContent(scenarioModes, pageLabels, podLabels) { pkg ->
                 repository.updateAdvancedConfig { cfg ->
                     cfg.copy(scenarioModes = cfg.scenarioModes.filterNot { it.packageName == pkg })
                 }

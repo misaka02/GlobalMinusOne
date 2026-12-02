@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import java.io.File
 import java.util.UUID
 import com.example.globalminusone.data.operations.ComponentGridOperations
 import com.example.globalminusone.data.operations.ComponentInsertionOperations
@@ -40,26 +41,29 @@ import com.example.globalminusone.data.operations.transformComponent
 import com.example.globalminusone.data.operations.validateComponentTrees
 import com.example.globalminusone.data.operations.withRemovedComponentWidgets
 
-class MinusOneRepository internal constructor(prefs: SharedPreferences) {
+class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFile: File? = null) {
 
     private constructor(context: Context) : this(
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
+        File(context.applicationContext.filesDir, STATE_FILE_NAME)
     ) {
         val metrics = context.resources.displayMetrics
         measuredPanelWidthDp = metrics.widthPixels / metrics.density * _state.value.themeConfig.panelWidthPercent / 100f
         measuredFontScale = context.resources.configuration.fontScale
     }
 
-    private val configurationStore = ConfigurationStore(prefs)
+    private val configurationStore = ConfigurationStore(
+        prefs, stateFile = stateFile,
+        onAsyncWriteCommitted = ::clearAsyncPersistenceError,
+        onAsyncWriteFailed = ::reportAsyncPersistenceFailure
+    )
     private val _corruptStateRecoveredNotice = MutableStateFlow(false)
     val corruptStateRecoveredNotice: StateFlow<Boolean> = _corruptStateRecoveredNotice.asStateFlow()
 
     private val _state = MutableStateFlow(loadInitialState())
     val state: StateFlow<GlobalMinusOneState> = _state.asStateFlow()
 
-    fun acknowledgeCorruptStateNotice() {
-        _corruptStateRecoveredNotice.value = false
-    }
+    fun acknowledgeCorruptStateNotice() { _corruptStateRecoveredNotice.value = false }
     // A successful restore must refresh long-lived overlay caches even when the
     // restored configuration equals the current state. Never serialize this signal.
     private val _configurationRestoreGeneration = MutableStateFlow(0L)
@@ -89,6 +93,19 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences) {
     private fun reportPersistenceFailure() {
         persistenceNeedsRetry = true
         _persistenceError.value = "配置更改未应用，请重试"
+    }
+
+    private fun reportAsyncPersistenceFailure(failure: Throwable) {
+        lastPersistenceFailure = failure
+        reportPersistenceFailure()
+    }
+
+    private fun clearAsyncPersistenceError() {
+        if (persistenceNeedsRetry) {
+            persistenceNeedsRetry = false
+            _persistenceError.value = null
+            lastPersistenceFailure = null
+        }
     }
 
     /** The host must not permanently unbind widgets which an active edit can still restore. */
@@ -1352,21 +1369,9 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences) {
         }
     }
 
-    fun toggleTodo(id: String) {
-        updateState { current ->
-            current.copy(todos = UserContentOperations.toggleTodo(current.todos, id))
-        }
-    }
-
-    fun deleteTodo(id: String) {
-        updateState { current ->
-            current.copy(todos = UserContentOperations.deleteTodo(current.todos, id))
-        }
-    }
-
-    fun updateNoteText(text: String) {
-        updateState { it.copy(noteText = text) }
-    }
+    fun toggleTodo(id: String) { updateState { it.copy(todos = UserContentOperations.toggleTodo(it.todos, id)) } }
+    fun deleteTodo(id: String) { updateState { it.copy(todos = UserContentOperations.deleteTodo(it.todos, id)) } }
+    fun updateNoteText(text: String) { updateState { it.copy(noteText = text) } }
 
     fun recordClipboardText(text: String) {
         val trimmed = text.trim()
@@ -1381,17 +1386,11 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences) {
     }
 
     fun togglePinClipboard(id: String) {
-        updateState { current ->
-            current.copy(clipboardHistory = UserContentOperations.togglePinClipboard(current.clipboardHistory, id))
-        }
+        updateState { it.copy(clipboardHistory = UserContentOperations.togglePinClipboard(it.clipboardHistory, id)) }
     }
-
     fun deleteClipboardRecord(id: String) {
-        updateState { current ->
-            current.copy(clipboardHistory = UserContentOperations.deleteClipboard(current.clipboardHistory, id))
-        }
+        updateState { it.copy(clipboardHistory = UserContentOperations.deleteClipboard(it.clipboardHistory, id)) }
     }
-
     fun clearUnpinnedClipboard() { tryClearUnpinnedClipboard() }
 
     @Synchronized
@@ -1421,26 +1420,21 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences) {
         }
     }
 
-    fun moveCard(cardId: String, moveUp: Boolean) {
-        updateState { current -> RepositoryStateOperations.moveLegacyCard(current, cardId, moveUp) }
-    }
-
-    fun removeCard(cardId: String) {
-        updateState { current -> RepositoryStateOperations.removeLegacyCard(current, cardId) }
-    }
-
+    fun moveCard(cardId: String, moveUp: Boolean) { updateState { RepositoryStateOperations.moveLegacyCard(it, cardId, moveUp) } }
+    fun removeCard(cardId: String) { updateState { RepositoryStateOperations.removeLegacyCard(it, cardId) } }
     fun updateCustomImageCard(uriString: String?, heightDp: Int = 200) {
-        updateState { current -> RepositoryStateOperations.updateLegacyCustomImageCard(current, uriString, heightDp) }
+        updateState { RepositoryStateOperations.updateLegacyCustomImageCard(it, uriString, heightDp) }
     }
+
+    fun flushPendingPersistence(): Boolean = configurationStore.flushBlocking()
 
     fun resetToDefaults() {
-        updateState { current ->
-            if (current.advancedConfig.layoutLocked) current else GlobalMinusOneState()
-        }
+        updateState { if (it.advancedConfig.layoutLocked) it else GlobalMinusOneState() }
     }
 
     companion object {
         private const val PREFS_NAME = "global_minus_one_prefs"
+        private const val STATE_FILE_NAME = "state_v5.json"
 
         @Volatile
         private var INSTANCE: MinusOneRepository? = null

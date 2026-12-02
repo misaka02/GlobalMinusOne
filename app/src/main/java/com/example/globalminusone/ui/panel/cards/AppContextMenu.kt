@@ -29,6 +29,7 @@ import androidx.compose.ui.semantics.onLongClick
 import com.example.globalminusone.data.*
 import com.example.globalminusone.system.file.PanelFileBrowser
 import com.example.globalminusone.browser.EmbeddedAppTargets
+import com.example.globalminusone.ui.collectStateSlice
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.example.globalminusone.data.AppLaunchMode
@@ -380,19 +381,19 @@ internal fun AppContextMenuTarget(
 @Composable
 internal fun ComponentDestinationDialog(repository: MinusOneRepository, excludedSubtreeId: String?, title: String,
     onDismiss: () -> Unit, onSelect: (String, String?) -> Unit) {
-    val state by repository.state.collectAsState()
+    val (pages, layoutLocked) = repository.collectStateSlice { it.pages to it.advancedConfig.layoutLocked }.value
     val palette = LocalPanelPalette.current
     val tokens = com.example.globalminusone.ui.panel.panelOverlayTokens(palette)
-    val excluded = state.pages.asSequence().mapNotNull { it.components.findComponent(excludedSubtreeId.orEmpty()) }.firstOrNull()
+    val excluded = pages.asSequence().mapNotNull { it.components.findComponent(excludedSubtreeId.orEmpty()) }.firstOrNull()
     val excludedIds = excluded?.let { listOf(it).flattenComponents().map { child -> child.id }.toSet() }.orEmpty()
     PanelAlertDialog(onDismissRequest = onDismiss, title = { Text(title, fontWeight = FontWeight.Bold) }, text = {
         Column(Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("选择目标页面或容器；内容将置于已有卡片下方。", fontSize = 12.sp, color = tokens.textSecondary)
-            state.pages.forEachIndexed { idx, page ->
+            pages.forEachIndexed { idx, page ->
                 Surface(
                     onClick = { onSelect(page.id, null) },
-                    enabled = !state.advancedConfig.layoutLocked,
+                    enabled = !layoutLocked,
                     shape = RoundedCornerShape(12.dp),
                     color = palette.accent.copy(alpha = 0.12f),
                     border = androidx.compose.foundation.BorderStroke(0.8.dp, palette.accent.copy(alpha = 0.25f)),
@@ -416,7 +417,7 @@ internal fun ComponentDestinationDialog(repository: MinusOneRepository, excluded
                     val path = page.components.componentPath(container.id).orEmpty().map { id -> page.components.findComponent(id)?.title.orEmpty().ifBlank { "容器" } }
                     Surface(
                         onClick = { onSelect(page.id, container.id) },
-                        enabled = !state.advancedConfig.layoutLocked,
+                        enabled = !layoutLocked,
                         shape = RoundedCornerShape(10.dp),
                         color = tokens.cardBg,
                         border = androidx.compose.foundation.BorderStroke(0.8.dp, tokens.border),

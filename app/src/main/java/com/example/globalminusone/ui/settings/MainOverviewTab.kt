@@ -39,6 +39,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,15 +49,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.globalminusone.data.GlobalMinusOneState
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.service.OverlayService
 import com.example.globalminusone.system.startActivitySafely
 import com.example.globalminusone.ui.AppIcons as Icons
+import com.example.globalminusone.ui.collectStateSlice
 
 @Composable
 internal fun MainOverviewTab(
-    state: GlobalMinusOneState,
     repository: MinusOneRepository,
     isServiceRunning: Boolean,
     permissions: OverviewPermissionStatus,
@@ -69,7 +69,7 @@ internal fun MainOverviewTab(
     onOpenAbout: () -> Unit
 ) {
     val context = LocalContext.current
-    val serviceEnabled = state.triggerConfig.serviceEnabled
+    val serviceEnabled by repository.collectStateSlice { it.triggerConfig.serviceEnabled }
     val onToggleService: (Boolean) -> Unit = { enabled ->
         toggleMainOverlayService(context, repository, permissions.canDrawOverlays, enabled)
     }
@@ -95,7 +95,7 @@ internal fun MainOverviewTab(
         item {
             OverviewPermissionsHealthCard(permissions, permissionsExpanded, onTogglePermissions, onCollapsePermissions)
         }
-        item { OverviewDailyControlsCard(state = state, repository = repository) }
+        item { OverviewDailyControlsCard(repository = repository) }
         item {
             OverviewQuickUtilityGrid(
                 onOpenAppearance = { onOpenTab(MainWorkspaceTab.APPEARANCE) },
@@ -335,7 +335,10 @@ private fun OverviewQuickFixChip(label: String, onClick: () -> Unit) {
 }
 
 @Composable
-private fun OverviewDailyControlsCard(state: GlobalMinusOneState, repository: MinusOneRepository) {
+private fun OverviewDailyControlsCard(repository: MinusOneRepository) {
+    val (layoutLocked, autoStartOnBoot) = repository.collectStateSlice {
+        it.advancedConfig.layoutLocked to it.triggerConfig.autoStartOnBoot
+    }.value
     val dividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
     Surface(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
@@ -351,19 +354,19 @@ private fun OverviewDailyControlsCard(state: GlobalMinusOneState, repository: Mi
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 2.dp)
             )
-            PanelOpenPagePreferenceRow(state = state, repository = repository)
+            PanelOpenPagePreferenceRow(repository = repository)
             HorizontalDivider(Modifier.padding(horizontal = 16.dp), thickness = 0.6.dp, color = dividerColor)
             PreferenceSwitchItem(
                 title = "锁定面板布局",
                 summary = "防止误删、拖动或修改卡片样式",
-                checked = state.advancedConfig.layoutLocked,
+                checked = layoutLocked,
                 onCheckedChange = repository::setLayoutLocked
             )
             HorizontalDivider(Modifier.padding(horizontal = 16.dp), thickness = 0.6.dp, color = dividerColor)
             PreferenceSwitchItem(
                 title = "开机自动启动服务",
                 summary = "重启设备后自动恢复边缘触发与悬浮球",
-                checked = state.triggerConfig.autoStartOnBoot,
+                checked = autoStartOnBoot,
                 onCheckedChange = { checked -> repository.updateTriggerConfig { it.copy(autoStartOnBoot = checked) } }
             )
         }

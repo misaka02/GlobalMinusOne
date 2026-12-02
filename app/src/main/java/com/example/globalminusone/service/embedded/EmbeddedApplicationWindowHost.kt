@@ -32,7 +32,6 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -45,6 +44,7 @@ import com.example.globalminusone.browser.EmbeddedAppTargets
 import com.example.globalminusone.browser.EmbeddedWindowRegistry
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.system.privilege.UserRootSession
+import com.example.globalminusone.ui.collectStateSlice
 import com.example.globalminusone.ui.panel.EmbeddedAppPanel
 import com.example.globalminusone.ui.panel.EmbeddedApplicationTarget
 import com.example.globalminusone.ui.panel.FLOATING_WINDOW_BORDER_DP
@@ -636,8 +636,8 @@ internal class EmbeddedApplicationWindowHost(
             owner.onResume()
 
             compose.setContent {
-                val state by repository.state.collectAsState()
-                val palette = calculatePanelPalette(state.themeConfig, state.appearanceConfig)
+                val (themeConfig, appearanceConfig) = repository.collectStateSlice { it.themeConfig to it.appearanceConfig }.value
+                val palette = calculatePanelPalette(themeConfig, appearanceConfig)
                 SideEffect {
                     latestPalette = palette
                     updateVisualChrome()

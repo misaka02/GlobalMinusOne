@@ -11,6 +11,7 @@ import androidx.compose.ui.unit.dp
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.backup.DecodedNativeBackup
 import com.example.globalminusone.data.backup.NativeBackupStore
+import com.example.globalminusone.ui.collectStateSlice
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -21,7 +22,9 @@ import kotlinx.coroutines.withContext
 internal fun LegacyConfigCodeImportDialog(repository: MinusOneRepository, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val store = remember(repository) { NativeBackupStore(context, repository) }
-    val state by repository.state.collectAsState()
+    val (editMode, layoutLocked, pageCount) = repository.collectStateSlice {
+        Triple(it.editMode, it.advancedConfig.layoutLocked, it.pages.size)
+    }.value
     val scope = rememberCoroutineScope()
     var code by remember { mutableStateOf("") }
     var pending by remember { mutableStateOf<DecodedNativeBackup?>(null) }
@@ -35,7 +38,7 @@ internal fun LegacyConfigCodeImportDialog(repository: MinusOneRepository, onDism
         dismissOnClickOutside = !busy,
         confirmButton = {
             val canProceed = complete ||
-                (!state.advancedConfig.layoutLocked && !state.editMode && (pending != null || code.isNotBlank()))
+                (!layoutLocked && !editMode && (pending != null || code.isNotBlank()))
             FilledTonalButton(
                 enabled = !busy && canProceed,
                 onClick = {
@@ -61,20 +64,43 @@ internal fun LegacyConfigCodeImportDialog(repository: MinusOneRepository, onDism
             }
         }
     ) {
-        Column(Modifier.fillMaxWidth().heightIn(max = 380.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (complete) {
-                Text("配置已保存。恢复前的配置和图片已留存，可在本页“另存恢复前备份”导出。浏览器书签、历史及偏好保留。")
-            } else if (pending == null) {
-                OutlinedTextField(code, { code = it; error = null }, enabled = !busy,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 260.dp),
-                    label = { Text("JSON 配置码") })
-            } else {
-                val backup = pending!!
-                Text("将替换当前 ${state.pages.size} 页为 ${backup.payload.state.pages.size} 页，并恢复 ${backup.payload.state.profiles.size} 个独立方案。此操作会替换现有布局；恢复前先创建本机恢复备份。")
-                backup.payload.warnings.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
-            }
-            if (state.advancedConfig.layoutLocked || state.editMode) Text("请先解锁布局，并保存或取消面板编辑后再导入。", color = MaterialTheme.colorScheme.error)
-            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        LegacyConfigCodeDialogBody(
+            complete = complete, pending = pending, code = code, busy = busy,
+            pageCount = pageCount, blocked = layoutLocked || editMode, error = error,
+            onCodeChange = { code = it; error = null }
+        )
+    }
+}
+
+@Composable
+private fun LegacyConfigCodeDialogBody(
+    complete: Boolean,
+    pending: DecodedNativeBackup?,
+    code: String,
+    busy: Boolean,
+    pageCount: Int,
+    blocked: Boolean,
+    error: String?,
+    onCodeChange: (String) -> Unit
+) {
+    Column(Modifier.fillMaxWidth().heightIn(max = 380.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (complete) {
+            Text("配置已保存。恢复前的配置和图片已留存，可在本页“另存恢复前备份”导出。浏览器书签、历史及偏好保留。")
+        } else if (pending == null) {
+            OutlinedTextField(
+                code, onCodeChange, enabled = !busy,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 260.dp),
+                label = { Text("JSON 配置码") }
+            )
+        } else {
+            val backupState = pending.payload.state
+            Text(
+                "将替换当前 ${pageCount} 页为 ${backupState.pages.size} 页，" +
+                    "并恢复 ${backupState.profiles.size} 个独立方案。此操作会替换现有布局；恢复前先创建本机恢复备份。"
+            )
+            pending.payload.warnings.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
         }
+        if (blocked) Text("请先解锁布局，并保存或取消面板编辑后再导入。", color = MaterialTheme.colorScheme.error)
+        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     }
 }

@@ -12,7 +12,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -26,6 +25,7 @@ import com.example.globalminusone.data.TriggerConfig
 import com.example.globalminusone.data.TriggerPosition
 import com.example.globalminusone.data.TriggerWay
 import com.example.globalminusone.data.policy.TriggerModeProfilePolicy
+import com.example.globalminusone.ui.collectStateSlice
 
 @Composable
 internal fun WorkspaceGestureSection(
@@ -34,9 +34,7 @@ internal fun WorkspaceGestureSection(
     jumpNonce: Long = 0L,
     onNavigateToBall: () -> Unit
 ) {
-    val state by repository.state.collectAsState()
-    val cfg = state.triggerConfig
-    val ball = state.suspensionBallConfig
+    val (cfg, ball) = repository.collectStateSlice { it.triggerConfig to it.suspensionBallConfig }.value
     var edgeTarget by remember { mutableStateOf<String?>(null) }
     var ballTarget by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()

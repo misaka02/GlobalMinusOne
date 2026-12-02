@@ -26,7 +26,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -53,6 +52,7 @@ import com.example.globalminusone.screenassistant.ScreenAssistantAttachmentManag
 import com.example.globalminusone.screenassistant.ScreenAssistantSecretStore
 import com.example.globalminusone.screenassistant.SystemViewCaptureBridge
 import com.example.globalminusone.service.OverlayService
+import com.example.globalminusone.ui.collectStateSlice
 import kotlinx.coroutines.launch
 
 @Composable
@@ -65,8 +65,9 @@ internal fun ScreenAssistantSettingsScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val state by repository.state.collectAsState()
-    val config = state.advancedConfig.screenAssistantConfig
+    val (config, rootModeEnabled) = repository.collectStateSlice {
+        it.advancedConfig.screenAssistantConfig to it.advancedConfig.rootModeEnabled
+    }.value
     val app = context.applicationContext
 
     var expandedGroups by rememberExpandedGroups(initialExpandedGroup, defaultGroup = "OCR")
@@ -189,7 +190,7 @@ internal fun ScreenAssistantSettingsScreen(
                 item(key = "ocr-engine-settings") {
                     OcrEngineSettingsCard(
                         config = config,
-                        allowRootPrivilege = state.advancedConfig.rootModeEnabled || config.usePrivilegedCapture,
+                        allowRootPrivilege = rootModeEnabled || config.usePrivilegedCapture,
                         probeNonce = breenoProbeTrigger,
                         onSelectPack = { id ->
                             com.example.globalminusone.screenassistant.NativeOcrRunner.shutdown()
@@ -493,7 +494,7 @@ internal fun ScreenAssistantSettingsScreen(
                                 scope.launch {
                                     val outcome = BreenoTouchBridge.launch(
                                         context = context,
-                                        allowPrivilegedShell = state.advancedConfig.rootModeEnabled || config.breenoUsePrivilegedShell
+                                        allowPrivilegedShell = rootModeEnabled || config.breenoUsePrivilegedShell
                                     )
                                     Toast.makeText(context, outcome.message, Toast.LENGTH_LONG).show()
                                 }

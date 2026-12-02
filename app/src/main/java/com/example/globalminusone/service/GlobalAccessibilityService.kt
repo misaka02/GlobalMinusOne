@@ -13,6 +13,8 @@ import android.widget.Toast
 import com.example.globalminusone.data.ActivityStatisticsStore
 import com.example.globalminusone.data.AdvancedConfig
 import com.example.globalminusone.data.MinusOneRepository
+import com.example.globalminusone.data.state.advancedConfigFlow
+import com.example.globalminusone.service.capture.runBoundedBlockingWork
 import com.example.globalminusone.system.SystemAccessibilityActions
 import com.example.globalminusone.system.SystemController
 import com.example.globalminusone.system.copyTextSafely
@@ -88,12 +90,13 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
             _activeWindow.value = snap.current
             _recentActivities.value = snap.history
             repo.updateForegroundPackage(initialPkg)
+            applyScenarioForPackage(initialPkg, repo)
         }
         serviceScope?.cancel()
         serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).apply {
             launch {
-                repo.state.collect { st ->
-                    applyServiceCapabilities(st.advancedConfig, inspectionDepth.get() > 0)
+                repo.advancedConfigFlow().collect { adv ->
+                    applyServiceCapabilities(adv, inspectionDepth.get() > 0)
                 }
             }
         }
@@ -172,30 +175,7 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
                         repo.updateForegroundPackage(pkg)
 
                         // 检查并应用情景模式（含退出应用后自动恢复先前音量与亮度）
-                        val scenarioModes = repo.state.value.advancedConfig.scenarioModes
-                        val scenario = scenarioModes.firstOrNull { it.enabled && it.packageName == pkg }
-                        val sc = systemController
-                        if (sc != null) {
-                            if (scenario != null) {
-                                if (activeScenarioPackage == null) {
-                                    savedVolumeBeforeScenario = sc.getMediaVolumePercent()
-                                    savedBrightnessBeforeScenario = sc.getBrightnessPercent()
-                                }
-                                activeScenarioPackage = pkg
-                                if (scenario.volumePercent in 0..100) {
-                                    sc.setMediaVolumePercent(scenario.volumePercent)
-                                }
-                                if (scenario.brightnessPercent in 0..100) {
-                                    sc.setBrightnessPercent(scenario.brightnessPercent)
-                                }
-                            } else if (activeScenarioPackage != null && pkg != activeScenarioPackage) {
-                                savedVolumeBeforeScenario?.takeIf { it in 0..100 }?.let { sc.setMediaVolumePercent(it) }
-                                savedBrightnessBeforeScenario?.takeIf { it in 0..100 }?.let { sc.setBrightnessPercent(it) }
-                                activeScenarioPackage = null
-                                savedVolumeBeforeScenario = null
-                                savedBrightnessBeforeScenario = null
-                            }
-                        }
+                        applyScenarioForPackage(pkg, repo)
                     } catch (e: Throwable) {
                         Log.e(TAG, "Error handling window state changed: $pkg", e)
                     }
@@ -212,6 +192,22 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
                     Log.e(TAG, "Error handling notification verification code", e)
                 }
             }
+        }
+    }
+
+    private fun applyScenarioForPackage(pkg: String, repo: MinusOneRepository) {
+        val sc = systemController ?: return
+        val scenario = repo.state.value.advancedConfig.scenarioModes.firstOrNull { it.enabled && it.packageName == pkg }
+        if (scenario != null) {
+            if (activeScenarioPackage == null) {
+                savedVolumeBeforeScenario = sc.getMediaVolumePercent()
+                savedBrightnessBeforeScenario = sc.getBrightnessPercent()
+            }
+            activeScenarioPackage = pkg
+            if (scenario.volumePercent in 0..100) sc.setMediaVolumePercent(scenario.volumePercent)
+            if (scenario.brightnessPercent in 0..100) sc.setBrightnessPercent(scenario.brightnessPercent)
+        } else if (activeScenarioPackage != null && pkg != activeScenarioPackage) {
+            restoreScenario()
         }
     }
 
@@ -467,18 +463,24 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
     }
 
     /** Captures a sanitized snapshot of visible text, media bounds, and third-party floating overlay obstructions. */
-    fun captureAccessibilitySnapshot(): com.example.globalminusone.screenassistant.AccessibilityScreenSnapshot {
+    suspend fun captureAccessibilitySnapshot(
+        timeoutMs: Long = 520L
+    ): com.example.globalminusone.screenassistant.AccessibilityScreenSnapshot {
         val advancedConfig = MinusOneRepository.getInstance(this).state.value.advancedConfig
         val prevDepth = inspectionDepth.getAndIncrement()
         val inspecting = prevDepth + 1 > 0
         applyServiceCapabilities(advancedConfig, inspectingScreenNow = inspecting)
+        val deadlineMs = android.os.SystemClock.elapsedRealtime() + timeoutMs
         return try {
             captureAccessibilityScreenSnapshot(
                 service = this,
                 screenSize = captureDisplaySize(),
                 tag = TAG,
                 justEnabledInspection = (prevDepth == 0)
-            )
+            ) { pass ->
+                val remainingMs = deadlineMs - android.os.SystemClock.elapsedRealtime()
+                if (remainingMs <= 0L) null else runBoundedBlockingWork(timeoutMs = remainingMs, block = pass)
+            }
         } finally {
             val stillInspecting = inspectionDepth.decrementAndGet().coerceAtLeast(0) > 0
             applyServiceCapabilities(advancedConfig, inspectingScreenNow = stillInspecting)

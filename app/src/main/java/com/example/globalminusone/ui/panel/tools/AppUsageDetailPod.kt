@@ -56,6 +56,7 @@ import com.example.globalminusone.data.ScreenAssistantConfig
 import com.example.globalminusone.system.AppAndIntentLauncher
 import com.example.globalminusone.system.copyTextWithToast
 import com.example.globalminusone.system.startActivitySafely
+import com.example.globalminusone.ui.collectStateSlice
 import com.example.globalminusone.ui.panel.cards.LocalCardColors
 import com.example.globalminusone.ui.panel.cards.ResolvedAppUsage
 import com.example.globalminusone.ui.panel.cards.UsageData
@@ -76,7 +77,7 @@ internal fun AppUsageDetailPod(
 ) {
     val context = LocalContext.current
     val colors = LocalCardColors.current
-    val repoState by repository.state.collectAsState()
+    val assistantConfig by repository.collectStateSlice { it.advancedConfig.screenAssistantConfig }
     var rangeTab by remember { mutableIntStateOf(0) }
     var sortMode by remember { mutableStateOf(UsageSortMode.DURATION) }
     var showAiEntry by remember { mutableStateOf(false) }
@@ -115,7 +116,7 @@ internal fun AppUsageDetailPod(
         UsagePodBody(
             data = data, list = sortedList, totalMs = totalMs, isToday = isToday, counts = counts,
             insights = insights, showAiEntry = showAiEntry,
-            assistantConfig = repoState.advancedConfig.screenAssistantConfig,
+            assistantConfig = assistantConfig,
             expandedPkg = expandedPkg, accent = colors.accent,
             textPrimary = colors.textPrimary, textSecondary = colors.textSecondary,
             onTogglePkg = { pkg -> expandedPkg = if (expandedPkg == pkg) null else pkg },
@@ -145,6 +146,7 @@ private fun UsagePodBody(
     when {
         !data.loaded -> Text("正在统计使用记录…", color = textSecondary, fontSize = 12.sp)
         !data.allowed -> UsagePermissionMissingView(context, textSecondary, onRequestClose)
+        data.failed -> Text("使用统计读取失败，请点击右上角刷新重试。", color = textSecondary, fontSize = 12.sp)
         else -> UsageRankListBody(
             list = list, totalMs = totalMs, isToday = isToday, counts = counts,
             insights = insights, showAiEntry = showAiEntry, assistantConfig = assistantConfig,
@@ -271,7 +273,7 @@ private fun AiUsageEntryCard(
             )
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 TextButton(onClick = {
-                    copyTextWithToast(context, "UsagePrompt", prompt, "已复制使用统计摘要，可直接粘贴给外部 AI")
+                    copyTextWithToast(context, "UsagePrompt", prompt, "已复制使用统计摘要，可直接粘贴给外部 AI", sensitive = includeAppNames)
                 }) { Text("复制给外部 AI", fontSize = 11.sp) }
                 TextButton(
                     enabled = !loading && apps.isNotEmpty(),

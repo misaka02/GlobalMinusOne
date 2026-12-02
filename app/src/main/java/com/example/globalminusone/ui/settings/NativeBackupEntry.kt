@@ -20,6 +20,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.example.globalminusone.data.GlobalMinusOneState
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.backup.BackupExportMode
 import com.example.globalminusone.data.backup.DecodedNativeBackup
@@ -28,6 +29,8 @@ import com.example.globalminusone.data.backup.NativeBackupStore
 import com.example.globalminusone.data.panels.PanelsBackupImporter
 import com.example.globalminusone.data.panels.PanelsImportArchive
 import com.example.globalminusone.data.panels.SafeZipReader
+import com.example.globalminusone.data.state.RestoreGuardSlice
+import com.example.globalminusone.ui.collectStateSlice
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -42,8 +45,8 @@ fun NativeBackupEntry(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val state by repository.state.collectAsState()
-    val restoreAllowed = !state.editMode && !state.advancedConfig.layoutLocked
+    val restoreGuard by repository.collectStateSlice { RestoreGuardSlice(it.editMode, it.advancedConfig.layoutLocked) }
+    val restoreAllowed = restoreGuard.restoreAllowed
     val store = remember(repository) { NativeBackupStore(context, repository) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
@@ -133,8 +136,11 @@ fun NativeBackupEntry(
         if (recovery != null) TextButton(onClick = { saveRecovery.launch("GlobalMinusOne-before-restore.zip") }, enabled = !busy) { Text("另存恢复前备份") }
     }
     if (showExportDialog) {
+        val exportState by repository.collectStateSlice {
+            GlobalMinusOneState(pages = it.pages, currentPageIndex = it.currentPageIndex)
+        }
         BackupExportOptionsDialog(
-            state = state,
+            state = exportState,
             onDismiss = { showExportDialog = false },
             onConfirm = { mode, pageIds ->
                 exportMode = mode
@@ -150,9 +156,16 @@ fun NativeBackupEntry(
         )
     }
     pending?.let { backup ->
+        val compareState by repository.collectStateSlice {
+            GlobalMinusOneState(
+                pages = it.pages,
+                themeConfig = it.themeConfig,
+                advancedConfig = it.advancedConfig
+            )
+        }
         BackupRestoreOptionsDialog(
             backup = backup,
-            currentState = state,
+            currentState = compareState,
             busy = busy,
             restoreAllowed = restoreAllowed,
             defaultPageAppendOnly = preferPageAppendMode,

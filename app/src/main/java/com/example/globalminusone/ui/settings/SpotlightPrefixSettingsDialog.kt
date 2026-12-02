@@ -15,7 +15,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -26,14 +25,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.policy.CustomSpotlightPrefix
+import com.example.globalminusone.ui.collectStateSlice
 
 @Composable
 internal fun SpotlightPrefixSettingsDialog(
     repository: MinusOneRepository,
     onDismiss: () -> Unit
 ) {
-    val state by repository.state.collectAsState()
-    val customList = state.advancedConfig.customSpotlightPrefixes
+    val customList by repository.collectStateSlice { it.advancedConfig.customSpotlightPrefixes }
     var prefixInput by remember { mutableStateOf("") }
     var labelInput by remember { mutableStateOf("") }
     var templateInput by remember { mutableStateOf("") }

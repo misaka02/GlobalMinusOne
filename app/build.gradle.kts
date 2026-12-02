@@ -16,8 +16,8 @@ android {
         minSdk = 26
         targetSdk = 36
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 151
-        versionName = "2.12.0"
+        versionCode = 152
+        versionName = "2.13.0"
     }
 
     androidResources {
@@ -156,6 +156,7 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.lifecycle.service)
+    implementation(libs.androidx.profileinstaller)
     implementation(libs.androidx.savedstate.ktx)
     implementation(libs.androidx.webkit)
     implementation(libs.kotlinx.serialization.json)

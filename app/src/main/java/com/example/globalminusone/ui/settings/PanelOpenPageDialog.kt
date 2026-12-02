@@ -30,27 +30,47 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.globalminusone.data.AdvancedConfig
 import com.example.globalminusone.data.GlobalMinusOneState
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.policy.PanelOpenPageChoice
 import com.example.globalminusone.data.policy.PanelOpenPageMode
 import com.example.globalminusone.data.policy.buildPanelOpenPageChoices
 import com.example.globalminusone.data.policy.describePanelOpenPageSetting
+import com.example.globalminusone.data.state.OpenPageSlice
+import com.example.globalminusone.ui.collectStateSlice
 
 @Composable
 internal fun PanelOpenPagePreferenceRow(
-    state: GlobalMinusOneState,
     repository: MinusOneRepository
 ) {
+    val openSlice by repository.collectStateSlice {
+        OpenPageSlice(
+            pages = it.pages,
+            subPanels = it.subPanels,
+            panelOpenPageMode = it.advancedConfig.panelOpenPageMode,
+            lockedOpenPageId = it.advancedConfig.lockedOpenPageId
+        )
+    }
+    val openState = remember(openSlice) {
+        GlobalMinusOneState(
+            pages = openSlice.pages,
+            subPanels = openSlice.subPanels,
+            advancedConfig = AdvancedConfig(
+                panelOpenPageMode = openSlice.panelOpenPageMode,
+                lockedOpenPageId = openSlice.lockedOpenPageId
+            )
+        )
+    }
     var showDialog by remember { mutableStateOf(false) }
     PreferenceItem(
         title = "唤出时默认页面",
-        summary = "${describePanelOpenPageSetting(state)}\n可选打开上次离开的面板，或固定打开某一页/子面板",
+        summary = "${describePanelOpenPageSetting(openState)}\n可选打开上次离开的面板，或固定打开某一页/子面板",
         onClick = { showDialog = true }
     )
     if (showDialog) {
         PanelOpenPageDialog(
-            state = state,
+            state = openState,
             onChooseLastPage = {
                 val saved = repository.updateAdvancedConfig {
                     it.copy(panelOpenPageMode = PanelOpenPageMode.LAST_VISITED)

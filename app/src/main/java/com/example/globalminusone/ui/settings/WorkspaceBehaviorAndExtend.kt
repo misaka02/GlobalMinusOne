@@ -10,7 +10,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -19,9 +18,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.example.globalminusone.data.AdvancedConfig
 import com.example.globalminusone.data.IconClickBehavior
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.system.privilege.UserRootSession
+import com.example.globalminusone.ui.collectStateSlice
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -31,8 +32,7 @@ internal fun WorkspaceBehaviorSection(
     initialGroup: String = "",
     jumpNonce: Long = 0L
 ) {
-    val state by repository.state.collectAsState()
-    val adv = state.advancedConfig
+    val adv by repository.collectStateSlice { it.advancedConfig }
     var showBlacklist by remember { mutableStateOf(false) }
     var showWidgetSafeMode by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
@@ -51,7 +51,7 @@ internal fun WorkspaceBehaviorSection(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item { BehaviorLaunchCard(state, repository) { showBlacklist = true } }
+        item { BehaviorLaunchCard(adv, repository) { showBlacklist = true } }
         item { BehaviorLockAndRootCard(adv, repository) { showWidgetSafeMode = true } }
     }
 
@@ -73,14 +73,13 @@ internal fun WorkspaceBehaviorSection(
 
 @Composable
 private fun BehaviorLaunchCard(
-    state: com.example.globalminusone.data.GlobalMinusOneState,
+    adv: AdvancedConfig,
     repository: MinusOneRepository,
     onOpenBlacklist: () -> Unit
 ) {
-    val adv = state.advancedConfig
     val behaviors = IconClickBehavior.entries
     WorkspaceSectionCard(title = "启动与自动收起") {
-        PanelOpenPagePreferenceRow(state = state, repository = repository)
+        PanelOpenPagePreferenceRow(repository = repository)
         WorkspaceOptionStrip(
             title = "桌面图标点击行为",
             options = behaviors.map { it.label },
@@ -151,8 +150,7 @@ internal fun WorkspaceExtendSection(
     initialGroup: String = "",
     jumpNonce: Long = 0L
 ) {
-    val state by repository.state.collectAsState()
-    val adv = state.advancedConfig
+    val adv by repository.collectStateSlice { it.advancedConfig }
     var showScenario by remember { mutableStateOf(false) }
     var showSpotlightPrefixes by remember { mutableStateOf(false) }
     var showEyeColor by remember { mutableStateOf(false) }

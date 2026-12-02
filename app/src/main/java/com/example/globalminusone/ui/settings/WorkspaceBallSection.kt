@@ -14,7 +14,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -29,6 +28,7 @@ import com.example.globalminusone.data.TriggerWay
 import com.example.globalminusone.data.policy.SuspensionBallInteractionMode
 import com.example.globalminusone.data.policy.TriggerModeProfilePolicy
 import com.example.globalminusone.service.overlay.OverlayVisibilityPolicy
+import com.example.globalminusone.ui.collectStateSlice
 
 @Composable
 internal fun WorkspaceBallSection(
@@ -36,9 +36,7 @@ internal fun WorkspaceBallSection(
     initialGroup: String = "",
     jumpNonce: Long = 0L
 ) {
-    val state by repository.state.collectAsState()
-    val ball = state.suspensionBallConfig
-    val activeWay = state.triggerConfig.triggerWay
+    val (ball, activeWay) = repository.collectStateSlice { it.suspensionBallConfig to it.triggerConfig.triggerWay }.value
     var gestureTarget by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
     LaunchedEffect(initialGroup, jumpNonce) {

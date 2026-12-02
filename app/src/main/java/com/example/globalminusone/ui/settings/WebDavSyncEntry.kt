@@ -17,7 +17,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -27,6 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.example.globalminusone.data.GlobalMinusOneState
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.backup.BackupImportSelection
 import com.example.globalminusone.data.backup.DecodedNativeBackup
@@ -36,6 +36,8 @@ import com.example.globalminusone.data.backup.WebDavSyncClient
 import com.example.globalminusone.data.backup.WebDavSyncConfig
 import com.example.globalminusone.data.backup.WebDavSyncCredentialsStore
 import com.example.globalminusone.data.backup.WebDavUploadOutcome
+import com.example.globalminusone.data.state.RestoreGuardSlice
+import com.example.globalminusone.ui.collectStateSlice
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -45,8 +47,8 @@ import kotlinx.coroutines.withContext
 internal fun WebDavSyncEntry(repository: MinusOneRepository) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val state by repository.state.collectAsState()
-    val restoreAllowed = !state.editMode && !state.advancedConfig.layoutLocked
+    val restoreGuard by repository.collectStateSlice { RestoreGuardSlice(it.editMode, it.advancedConfig.layoutLocked) }
+    val restoreAllowed = restoreGuard.restoreAllowed
     var config by remember { mutableStateOf(WebDavSyncConfig()) }
     var configLoaded by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
@@ -105,7 +107,7 @@ internal fun WebDavSyncEntry(repository: MinusOneRepository) {
     )
 
     WebDavSyncDialogs(
-        state = state,
+        repository = repository,
         config = config,
         busy = busy,
         restoreAllowed = restoreAllowed,
@@ -163,7 +165,7 @@ private suspend fun executeWebDavRestore(
 
 @Composable
 private fun WebDavSyncDialogs(
-    state: com.example.globalminusone.data.GlobalMinusOneState,
+    repository: MinusOneRepository,
     config: WebDavSyncConfig,
     busy: Boolean,
     restoreAllowed: Boolean,
@@ -204,9 +206,16 @@ private fun WebDavSyncDialogs(
         }
     }
     pendingBackup?.let { backup ->
+        val compareState by repository.collectStateSlice {
+            GlobalMinusOneState(
+                pages = it.pages,
+                themeConfig = it.themeConfig,
+                advancedConfig = it.advancedConfig
+            )
+        }
         BackupRestoreOptionsDialog(
             backup = backup,
-            currentState = state,
+            currentState = compareState,
             busy = busy,
             restoreAllowed = restoreAllowed,
             onDismiss = onDismissPending,

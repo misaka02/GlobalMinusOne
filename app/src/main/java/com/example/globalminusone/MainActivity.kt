@@ -15,12 +15,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import com.example.globalminusone.data.IconClickBehavior
 import com.example.globalminusone.data.MinusOneRepository
+import com.example.globalminusone.data.state.SettingsThemeSlice
 import com.example.globalminusone.service.OverlayService
 import com.example.globalminusone.theme.SettingsTheme
+import com.example.globalminusone.ui.collectStateSlice
 import com.example.globalminusone.ui.settings.GlobalMinusOneMainApp
 
 class MainActivity : ComponentActivity() {
@@ -80,6 +81,11 @@ class MainActivity : ComponentActivity() {
             }.setNegativeButton("取消") { _, _ -> finishPermissionRequest() }
             .setOnCancelListener { finishPermissionRequest() }.show()
     }
+    override fun onStop() {
+        if (::repository.isInitialized) repository.flushPendingPersistence()
+        super.onStop()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -135,13 +141,15 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             com.example.globalminusone.ui.RepositoryPersistenceFeedback(repository)
-            val currentState by repository.state.collectAsState()
-            val systemDark = androidx.compose.foundation.isSystemInDarkTheme()
-            val darkMode = if (currentState.advancedConfig.settingsFollowSystemTheme) {
-                systemDark
-            } else {
-                currentState.advancedConfig.settingsDarkMode
+            val themeSlice by repository.collectStateSlice {
+                SettingsThemeSlice(
+                    followSystemTheme = it.advancedConfig.settingsFollowSystemTheme,
+                    darkMode = it.advancedConfig.settingsDarkMode,
+                    useDynamicColor = it.appearanceConfig.useDynamicColor
+                )
             }
+            val systemDark = androidx.compose.foundation.isSystemInDarkTheme()
+            val darkMode = if (themeSlice.followSystemTheme) systemDark else themeSlice.darkMode
             SideEffect {
                 val barStyle = if (darkMode) {
                     SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
@@ -152,7 +160,7 @@ class MainActivity : ComponentActivity() {
             }
             SettingsTheme(
                 darkTheme = darkMode,
-                dynamicColor = currentState.appearanceConfig.useDynamicColor
+                dynamicColor = themeSlice.useDynamicColor
             ) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),

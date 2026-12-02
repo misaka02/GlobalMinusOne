@@ -29,11 +29,17 @@ private val NON_ACTIVITY_EXACT = setOf(
     "android.app.AlertDialog"
 )
 
+internal fun isInputMethodPackageName(packageName: String): Boolean {
+    val segments = packageName.lowercase(java.util.Locale.ROOT).split('.')
+    return segments.any { seg ->
+        seg == "ime" || seg.startsWith("ime_") || seg.endsWith("_ime") || seg.contains("inputmethod")
+    }
+}
+
 internal fun isTrackableForegroundPackage(selfPackageName: String, pkg: String?): Boolean {
     if (pkg.isNullOrBlank()) return false
     if (pkg == selfPackageName || pkg == "com.android.systemui") return false
-    val lower = pkg.lowercase()
-    return !lower.contains("inputmethod") && !lower.contains("ime")
+    return !isInputMethodPackageName(pkg)
 }
 
 internal fun isNonActivityWindowClass(rawClassName: String): Boolean {

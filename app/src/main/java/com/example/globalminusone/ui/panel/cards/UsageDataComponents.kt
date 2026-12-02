@@ -27,6 +27,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.globalminusone.data.MinusOneRepository
+import com.example.globalminusone.service.overlay.isTrackableForegroundPackage
 import com.example.globalminusone.system.AppAndIntentLauncher
 import com.example.globalminusone.system.HardwareStatus
 import com.example.globalminusone.system.InstalledAppInfo
@@ -97,9 +98,7 @@ internal suspend fun queryLatestResumedActivity(context: Context): Pair<String, 
             query.getNextEvent(event)
             if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED && event.timeStamp >= latestTs) {
                 val pkg = event.packageName ?: continue
-                if (pkg != context.packageName && pkg != "com.android.systemui" &&
-                    !pkg.contains("inputmethod", ignoreCase = true) && !pkg.contains("ime", ignoreCase = true)
-                ) {
+                if (isTrackableForegroundPackage(context.packageName, pkg)) {
                     latestPkg = pkg
                     latestCls = event.className.orEmpty()
                     latestTs = event.timeStamp

@@ -52,6 +52,7 @@ import com.example.globalminusone.system.computeBatteryPowerWatts
 import com.example.globalminusone.system.copyTextWithToast
 import com.example.globalminusone.system.normalizeBatteryCurrentMa
 import com.example.globalminusone.system.startActivitySafely
+import com.example.globalminusone.ui.collectStateSlice
 import com.example.globalminusone.ui.panel.cards.LocalCardColors
 import com.example.globalminusone.ui.panel.cards.formatCompactRate
 import com.example.globalminusone.ui.panel.cards.formatTotalTraffic
@@ -71,8 +72,7 @@ internal fun LiveSystemMonitorPod(
 ) {
     val context = LocalContext.current
     val colors = LocalCardColors.current
-    val repoState by repository.state.collectAsState()
-    val unitMode = repoState.advancedConfig.batteryCurrentUnitMode
+    val unitMode by repository.collectStateSlice { it.advancedConfig.batteryCurrentUnitMode }
     LaunchedEffect(unitMode) { SystemMonitor.setBatteryCurrentUnitMode(unitMode) }
     val hw by remember(context) { SystemMonitor.observe(context) }.collectAsState()
     val a11yConnected by GlobalAccessibilityService.connectedState.collectAsState()
@@ -143,7 +143,11 @@ private fun rememberResolvedActiveWindow(
             GlobalAccessibilityService.instance?.activeWindowRoot()?.packageName?.toString()
         }.getOrNull()?.takeIf { isTrackableForegroundPackage(context.packageName, it) }
     }
-    val pkg = activeWin.packageName.ifBlank { fallbackPkg.ifBlank { rootPkg ?: usageFallback?.first.orEmpty() } }
+    val pkg = if (!a11yConnected) {
+        usageFallback?.first?.ifBlank { fallbackPkg } ?: fallbackPkg
+    } else {
+        activeWin.packageName.ifBlank { fallbackPkg.ifBlank { rootPkg ?: usageFallback?.first.orEmpty() } }
+    }
     val className = activeWin.className.ifBlank {
         if (usageFallback?.first == pkg) usageFallback?.second.orEmpty() else ""
     }

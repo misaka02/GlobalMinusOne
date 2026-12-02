@@ -22,11 +22,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.core.content.res.ResourcesCompat
 import com.example.globalminusone.data.*
+import com.example.globalminusone.data.state.SettingsThemeSlice
 import com.example.globalminusone.service.OverlayService
 import com.example.globalminusone.system.DeviceShortcutDiscovery
 import com.example.globalminusone.system.DeviceShortcutProviderInfo
 import com.example.globalminusone.system.ShortcutDiscoveryPolicy
 import com.example.globalminusone.theme.SettingsTheme
+import com.example.globalminusone.ui.collectStateSlice
 import com.example.globalminusone.ui.panel.cards.IndexedSelectionList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -85,12 +87,14 @@ class ActionPickerActivity : ComponentActivity() {
         }
         if (request?.kind == ActionPickerKind.CREATE_SHORTCUT) {
             setContent {
-                val state by repository.state.collectAsState()
-                val darkTheme = if (state.advancedConfig.settingsFollowSystemTheme) {
-                    isSystemInDarkTheme()
-                } else {
-                    state.advancedConfig.settingsDarkMode
+                val themeSlice by repository.collectStateSlice {
+                    SettingsThemeSlice(
+                        followSystemTheme = it.advancedConfig.settingsFollowSystemTheme,
+                        darkMode = it.advancedConfig.settingsDarkMode,
+                        useDynamicColor = it.appearanceConfig.useDynamicColor
+                    )
                 }
+                val darkTheme = if (themeSlice.followSystemTheme) isSystemInDarkTheme() else themeSlice.darkMode
                 SettingsTheme(darkTheme) {
                     var providers by remember { mutableStateOf<List<DeviceShortcutProviderInfo>>(emptyList()) }
                     var loading by remember { mutableStateOf(true) }
@@ -134,12 +138,14 @@ class ActionPickerActivity : ComponentActivity() {
             return
         }
         setContent {
-            val state by repository.state.collectAsState()
-            val darkTheme = if (state.advancedConfig.settingsFollowSystemTheme) {
-                isSystemInDarkTheme()
-            } else {
-                state.advancedConfig.settingsDarkMode
+            val themeSlice by repository.collectStateSlice {
+                SettingsThemeSlice(
+                    followSystemTheme = it.advancedConfig.settingsFollowSystemTheme,
+                    darkMode = it.advancedConfig.settingsDarkMode,
+                    useDynamicColor = it.appearanceConfig.useDynamicColor
+                )
             }
+            val darkTheme = if (themeSlice.followSystemTheme) isSystemInDarkTheme() else themeSlice.darkMode
             SettingsTheme(darkTheme) {
                 var choices by remember { mutableStateOf<List<ActivityChoice>>(emptyList()) }
                 var loading by remember { mutableStateOf(true) }

@@ -20,6 +20,7 @@ import com.example.globalminusone.data.PageConfig
 import com.example.globalminusone.data.PageLayoutType
 import com.example.globalminusone.data.operations.SubPanelConfig
 import com.example.globalminusone.data.operations.SubPanelKind
+import com.example.globalminusone.ui.collectStateSlice
 import com.example.globalminusone.ui.panel.LocalPanelPalette
 import com.example.globalminusone.ui.panel.PanelAlertDialog
 import com.example.globalminusone.ui.panel.PanelOverlayTokens
@@ -47,7 +48,7 @@ internal fun SubPanelEditorModal(
     var showSaveTemplateDialog by remember(subPanel.id) { mutableStateOf(false) }
     var templateNameDraft by remember(subPanel.id) { mutableStateOf(subPanel.name) }
     var showLibraryManager by remember(subPanel.id) { mutableStateOf(false) }
-    val state by repository.state.collectAsState()
+    val subPanelLibrarySize by repository.collectStateSlice { it.subPanelLibrary.size }
     val context = LocalContext.current
 
     val handleDismiss: () -> Unit = {
@@ -97,7 +98,7 @@ internal fun SubPanelEditorModal(
                     color = tokens.textSecondary
                 )
             }
-            SubPanelTemplateActionsRow(state.subPanelLibrary.size, tokens, {
+            SubPanelTemplateActionsRow(subPanelLibrarySize, tokens, {
                 templateNameDraft = name.trim().ifBlank { subPanel.name }
                 showSaveTemplateDialog = true
             }, { showLibraryManager = true }, { confirmDelete = true })

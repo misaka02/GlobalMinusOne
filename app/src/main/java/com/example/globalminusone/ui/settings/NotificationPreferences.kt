@@ -13,13 +13,13 @@ import androidx.compose.ui.unit.dp
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.system.AppAndIntentLauncher
 import com.example.globalminusone.system.InstalledAppInfo
+import com.example.globalminusone.ui.collectStateSlice
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 @Composable
 fun NotificationPreferences(repository: MinusOneRepository) {
-    val state by repository.state.collectAsState()
-    val prefs = state.advancedConfig.notificationPreferences
+    val prefs by repository.collectStateSlice { it.advancedConfig.notificationPreferences }
     var packages by remember(prefs.allowedPackages) { mutableStateOf(prefs.allowedPackages.joinToString("\n")) }
     var showPicker by remember { mutableStateOf(false) }
     var advanced by remember { mutableStateOf(false) }

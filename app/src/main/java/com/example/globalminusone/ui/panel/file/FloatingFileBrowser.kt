@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.*
 import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.MinusOneRepository
+import com.example.globalminusone.ui.collectStateSlice
 import com.example.globalminusone.ui.panel.FloatingPanelWindow
 
 @Composable
@@ -13,8 +14,7 @@ fun FloatingFileBrowser(
     onContentVisibilityChanged: (Boolean) -> Unit = {},
     onDismiss: () -> Unit
 ) {
-    val state by repository.state.collectAsState()
-    val config = state.fileBrowserConfig
+    val config by repository.collectStateSlice { it.fileBrowserConfig }
     var closeRequest by remember { mutableStateOf<(() -> Unit)?>(null) }
     FloatingPanelWindow("files", "文件管理", config.windowWidthFraction, config.windowHeightFraction,
         config.windowXFraction, config.windowYFraction,

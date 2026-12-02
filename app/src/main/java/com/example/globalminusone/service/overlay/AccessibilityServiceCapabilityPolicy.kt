@@ -3,7 +3,6 @@ package com.example.globalminusone.service.overlay
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.graphics.Rect
-import android.os.Looper
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -12,6 +11,7 @@ import com.example.globalminusone.data.AdvancedConfig
 import com.example.globalminusone.screenassistant.AccessibilityScreenSnapshot
 import com.example.globalminusone.screenassistant.ExtractedSubImageCandidate
 import com.example.globalminusone.screenassistant.ScreenCaptureHub
+import kotlinx.coroutines.delay
 
 internal data class AccessibilityCapabilityRequirements(
     val listenNotifications: Boolean,
@@ -85,20 +85,47 @@ internal object AccessibilityServiceCapabilityPolicy {
     }
 }
 
-internal fun captureAccessibilityScreenSnapshot(
+internal data class SnapshotReadPass(
+    val snapshot: AccessibilityScreenSnapshot,
+    val windowCount: Int
+)
+
+internal suspend fun <T> captureWithInspectionRetry(
+    justEnabledInspection: Boolean,
+    waitMs: Long = 40L,
+    hasWindows: (T) -> Boolean,
+    delayFn: suspend (Long) -> Unit = ::delay,
+    readPass: suspend () -> T?
+): T? {
+    if (justEnabledInspection) delayFn(waitMs)
+    val first = readPass() ?: return null
+    if (!justEnabledInspection || hasWindows(first)) return first
+    delayFn(waitMs)
+    return readPass() ?: first
+}
+
+internal suspend fun captureAccessibilityScreenSnapshot(
     service: AccessibilityService,
     screenSize: Pair<Int, Int>,
     tag: String = "GlobalAccessibility",
-    justEnabledInspection: Boolean = false
-): AccessibilityScreenSnapshot {
-    if (justEnabledInspection && Looper.myLooper() != Looper.getMainLooper()) {
-        runCatching { Thread.sleep(40L) }
-    }
+    justEnabledInspection: Boolean = false,
+    runBlockingPass: suspend (() -> SnapshotReadPass) -> SnapshotReadPass?
+): AccessibilityScreenSnapshot = captureWithInspectionRetry(
+    justEnabledInspection = justEnabledInspection,
+    hasWindows = { it.windowCount > 0 },
+    readPass = { runBlockingPass { readAccessibilitySnapshotPass(service, screenSize, tag) } }
+)?.snapshot ?: AccessibilityScreenSnapshot(emptyList(), emptyList())
+
+private fun readAccessibilitySnapshotPass(
+    service: AccessibilityService,
+    screenSize: Pair<Int, Int>,
+    tag: String
+): SnapshotReadPass {
     val activeRoot = runCatching { service.rootInActiveWindow }.getOrNull()
     val extraRoots = ArrayList<AccessibilityNodeInfo>()
     val (screenW, screenH) = screenSize
     return try {
-        val obstructions = collectOverlayObstructions(service, activeRoot, extraRoots, screenW, screenH, justEnabledInspection)
+        val (obstructions, windowCount) = collectOverlayObstructions(service, activeRoot, extraRoots, screenW, screenH)
         val allRoots = buildList {
             if (activeRoot != null) add(activeRoot)
             addAll(extraRoots)
@@ -109,13 +136,13 @@ internal fun captureAccessibilityScreenSnapshot(
             displayWidth = screenW,
             displayHeight = screenH
         )
-        base.copy(overlayObstructions = obstructions)
+        SnapshotReadPass(snapshot = base.copy(overlayObstructions = obstructions), windowCount = windowCount)
     } catch (failure: SecurityException) {
         Log.w(tag, "Screen nodes inaccessible during capture", failure)
-        AccessibilityScreenSnapshot(emptyList(), emptyList())
+        SnapshotReadPass(AccessibilityScreenSnapshot(emptyList(), emptyList()), windowCount = 0)
     } catch (failure: IllegalStateException) {
         Log.w(tag, "Screen nodes changed during capture", failure)
-        AccessibilityScreenSnapshot(emptyList(), emptyList())
+        SnapshotReadPass(AccessibilityScreenSnapshot(emptyList(), emptyList()), windowCount = 0)
     } finally {
         recycleNodesQuietly(activeRoot, extraRoots)
     }
@@ -132,16 +159,11 @@ private fun collectOverlayObstructions(
     activeRoot: AccessibilityNodeInfo?,
     extraRoots: MutableList<AccessibilityNodeInfo>,
     screenW: Int,
-    screenH: Int,
-    justEnabledInspection: Boolean
-): List<ExtractedSubImageCandidate> {
+    screenH: Int
+): Pair<List<ExtractedSubImageCandidate>, Int> {
     val bounds = OverlayScreenBounds(screenW, screenH, screenW.toLong() * screenH.toLong())
     val obstructions = ArrayList<ExtractedSubImageCandidate>()
-    var allWindows = runCatching { service.windows }.getOrNull().orEmpty()
-    if (justEnabledInspection && allWindows.isEmpty() && Looper.myLooper() != Looper.getMainLooper()) {
-        runCatching { Thread.sleep(40L) }
-        allWindows = runCatching { service.windows }.getOrNull().orEmpty()
-    }
+    val allWindows = runCatching { service.windows }.getOrNull().orEmpty()
     val activeLayer = allWindows
         .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
         .maxOfOrNull { it.layer } ?: 0
@@ -152,7 +174,7 @@ private fun collectOverlayObstructions(
         extractOverlayCandidate(service.packageName, win, activeLayer, bounds, "ov_${obstructions.size}")
             ?.let { obstructions.add(it) }
     }
-    return obstructions
+    return obstructions to allWindows.size
 }
 
 private fun extractOverlayCandidate(

@@ -9,7 +9,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -19,8 +18,19 @@ import androidx.compose.ui.unit.dp
 import com.example.globalminusone.data.MAX_CARD_SPACING_DP
 import com.example.globalminusone.data.MIN_CARD_SPACING_DP
 import com.example.globalminusone.data.MinusOneRepository
+import com.example.globalminusone.data.ShowSideMode
 import com.example.globalminusone.data.ThemeConfig
+import com.example.globalminusone.data.TriggerPosition
 import com.example.globalminusone.data.policy.resolvePreviewPanelOnRight
+import com.example.globalminusone.data.state.SettingsThemeSlice
+import com.example.globalminusone.ui.collectStateSlice
+
+private data class AppearanceTabSlice(
+    val themeConfig: ThemeConfig,
+    val triggerPosition: TriggerPosition,
+    val defaultShowSide: ShowSideMode,
+    val settingsTheme: SettingsThemeSlice
+)
 
 internal fun resolveAppearanceStudioSection(group: String): AppearanceStudioSection = when (group) {
     "面板尺寸与位置" -> AppearanceStudioSection.CANVAS
@@ -34,9 +44,20 @@ internal fun WorkspaceAppearanceTab(
     initialGroup: String = "",
     jumpNonce: Long = 0L
 ) {
-    val state by repository.state.collectAsState()
-    val theme = state.themeConfig
-    val panelOnRight = resolvePreviewPanelOnRight(state.triggerConfig.triggerPosition, state.triggerConfig.defaultShowSide)
+    val slice by repository.collectStateSlice {
+        AppearanceTabSlice(
+            themeConfig = it.themeConfig,
+            triggerPosition = it.triggerConfig.triggerPosition,
+            defaultShowSide = it.triggerConfig.defaultShowSide,
+            settingsTheme = SettingsThemeSlice(
+                followSystemTheme = it.advancedConfig.settingsFollowSystemTheme,
+                darkMode = it.advancedConfig.settingsDarkMode,
+                useDynamicColor = it.appearanceConfig.useDynamicColor
+            )
+        )
+    }
+    val theme = slice.themeConfig
+    val panelOnRight = resolvePreviewPanelOnRight(slice.triggerPosition, slice.defaultShowSide)
     var section by remember { mutableStateOf(resolveAppearanceStudioSection(initialGroup)) }
     LaunchedEffect(initialGroup, jumpNonce) {
         if (initialGroup.isNotBlank()) section = resolveAppearanceStudioSection(initialGroup)
@@ -66,11 +87,10 @@ internal fun WorkspaceAppearanceTab(
             AppearanceStudioSection.CANVAS -> item { AppearanceCanvasSection(theme, repository) }
             AppearanceStudioSection.MOTION -> {
                 item {
-                    val adv = state.advancedConfig
                     AppearanceAppThemeSection(
-                        followSystem = adv.settingsFollowSystemTheme,
-                        darkMode = adv.settingsDarkMode,
-                        dynamicColor = state.appearanceConfig.useDynamicColor,
+                        followSystem = slice.settingsTheme.followSystemTheme,
+                        darkMode = slice.settingsTheme.darkMode,
+                        dynamicColor = slice.settingsTheme.useDynamicColor,
                         repository = repository
                     )
                 }

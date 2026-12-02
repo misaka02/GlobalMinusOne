@@ -443,6 +443,7 @@ class OverlayService : Service() {
         Log.d(TAG, "OverlayService onDestroy")
         repository.setOverlayServiceRunning(false)
         repository.setPanelExpanded(false)
+        repository.flushPendingPersistence()
 
         panelMotionController.cancel(resetVelocity = true)
         tempDisableJob?.cancel()
