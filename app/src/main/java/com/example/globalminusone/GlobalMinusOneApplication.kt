@@ -7,6 +7,8 @@ import android.content.Intent
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
+import com.example.globalminusone.data.backup.PanelBackupPageImportBridge
+import com.example.globalminusone.data.customcard.CustomCardPanelImportBridge
 import com.example.globalminusone.service.OverlayService
 import com.example.globalminusone.service.GlobalAccessibilityService
 import com.example.globalminusone.system.AppAndIntentLauncher
@@ -134,5 +136,9 @@ class GlobalMinusOneApplication : Application(), PanelVisibilityRequestsOwner, S
         UserIconCache.trimMemory(clearAll = severe)
         AppAndIntentLauncher.trimMemoryCaches(severe = severe)
         trimTransferStashThumbCache(clearAll = severe)
+        if (severe) {
+            PanelBackupPageImportBridge.clear()
+            CustomCardPanelImportBridge.clear()
+        }
     }
 }

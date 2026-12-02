@@ -74,7 +74,6 @@ import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.PageLayoutType
 import com.example.globalminusone.data.ThemeConfig
 import com.example.globalminusone.data.TriggerSide
-import com.example.globalminusone.data.backup.PanelBackupPageImportBridge
 import com.example.globalminusone.data.backup.PanelBackupPageImportResult
 import com.example.globalminusone.data.customcard.CustomCardPanelImportBridge
 import com.example.globalminusone.data.policy.panelBounds
@@ -90,7 +89,6 @@ import com.example.globalminusone.service.WidgetHostManager
 import com.example.globalminusone.system.AppAndIntentLauncher
 import com.example.globalminusone.system.SystemController
 import com.example.globalminusone.system.file.PanelFileBrowser
-import com.example.globalminusone.system.file.launchBackupPageFileImportPicker
 import com.example.globalminusone.system.SystemMonitor
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -101,7 +99,6 @@ import com.example.globalminusone.ui.panel.editor.CardDragTrashState
 import com.example.globalminusone.ui.panel.editor.ComponentEditModal
 import com.example.globalminusone.ui.panel.editor.LocalCardDragTrashState
 import com.example.globalminusone.ui.panel.container.ContainerPresentation
-import com.example.globalminusone.ui.panel.editor.DeletePageConfirmModal
 import com.example.globalminusone.ui.panel.file.FloatingFileBrowser
 import com.example.globalminusone.ui.panel.shell.EditStudioActions
 import com.example.globalminusone.ui.panel.shell.EditStudioState
@@ -132,7 +129,8 @@ import com.example.globalminusone.ui.panel.layout.BindResidentLoopPagerReconcile
 import com.example.globalminusone.ui.panel.layout.LoopPagerNavigation
 import com.example.globalminusone.ui.panel.layout.ResidentLoopPager
 import com.example.globalminusone.ui.panel.layout.rememberResidentLoopPagerState
-import com.example.globalminusone.ui.panel.editor.NewPageTypeModal
+import com.example.globalminusone.ui.panel.editor.PanelImportBridgeEffects
+import com.example.globalminusone.ui.panel.editor.PanelPageAndImportModals
 import com.example.globalminusone.ui.panel.layout.PageViewportStore
 import com.example.globalminusone.ui.panel.gesture.PanelEditorBackHandler
 import com.example.globalminusone.ui.panel.editor.PanelGeometryControls
@@ -414,25 +412,17 @@ internal fun MinusOneOverlayContainer(
             PanelFileBrowser.consumeReturnToBrowser()
         }
     }
-    val incomingCustomCardImport by CustomCardPanelImportBridge.pending.collectAsState()
-    LaunchedEffect(isPanelOpen, layoutLocked, incomingCustomCardImport) {
-        val incoming = incomingCustomCardImport ?: return@LaunchedEffect
-        if (!isPanelOpen || layoutLocked) return@LaunchedEffect
-        addTargetContainerId = incoming.target.containerId
-        addBeforeComponentId = incoming.target.beforeComponentId
-        addTargetGridCell = incoming.target.targetGridCell
-        showAddComponent = true
-    }
-    val incomingBackupPageImport by PanelBackupPageImportBridge.pending.collectAsState()
-    LaunchedEffect(isPanelOpen, layoutLocked, incomingBackupPageImport) {
-        val incoming = incomingBackupPageImport ?: return@LaunchedEffect
-        if (!isPanelOpen || layoutLocked || !PanelBackupPageImportBridge.consume(incoming.sequence)) return@LaunchedEffect
-        when {
-            incoming.cancelled -> Toast.makeText(context, "已取消导入备份页面", Toast.LENGTH_SHORT).show()
-            incoming.errorMessage != null -> Toast.makeText(context, "备份读取失败：${incoming.errorMessage}", Toast.LENGTH_LONG).show()
-            else -> pendingBackupPageImport = incoming
-        }
-    }
+    PanelImportBridgeEffects(
+        isPanelOpen = isPanelOpen,
+        layoutLocked = layoutLocked,
+        onCustomCardImportReady = { target ->
+            addTargetContainerId = target.containerId
+            addBeforeComponentId = target.beforeComponentId
+            addTargetGridCell = target.targetGridCell
+            showAddComponent = true
+        },
+        onBackupPageImportReady = { incoming -> pendingBackupPageImport = incoming }
+    )
     LaunchedEffect(isEditMode, !isPanelOpen) {
         if (isEditMode) {
             showQuickToolsPopup = false
@@ -1245,58 +1235,23 @@ internal fun MinusOneOverlayContainer(
                             )
                         }
 
-                        // 删除页面确认弹窗
-                        if (showDeletePageConfirm && !layoutLocked) {
-                            val modalRealPage = visibleTrueIndices.getOrNull(pagerState.currentRealPage) ?: 0
-                            DeletePageConfirmModal(
-                                onConfirm = {
-                                    showDeletePageConfirm = false
-                                    if (allowLayoutEdit()) repository.deletePage(modalRealPage)
-                                },
-                                onDismiss = { showDeletePageConfirm = false }
-                            )
-                        }
-
-                        // 新建页面类型与实用预设选择弹窗
-                        if (showNewPageTypeDialog && !layoutLocked) {
-                            NewPageTypeModal(
-                                onSelectType = { layoutType ->
-                                    showNewPageTypeDialog = false
-                                    if (allowLayoutEdit()) {
-                                        repository.addPage(layoutType, subPanelId = activeScopeId)
-                                    }
-                                },
-                                onSelectPreset = { preset, customName ->
-                                    showNewPageTypeDialog = false
-                                    if (allowLayoutEdit()) {
-                                        repository.addPagePreset(preset, customName, subPanelId = activeScopeId)
-                                    }
-                                },
-                                onImportFromBackup = {
-                                    showNewPageTypeDialog = false
-                                    val launchImport: () -> Unit = { launchBackupPageFileImportPicker(context) }
-                                    if (repository.state.value.editMode) {
-                                        afterEditExit = launchImport
-                                        requestFinishEditing()
-                                    } else {
-                                        launchImport()
-                                    }
-                                },
-                                onDismiss = { showNewPageTypeDialog = false }
-                            )
-                        }
-
-                        AnimatedOverlayTarget(
-                            targetState = pendingBackupPageImport?.takeUnless { layoutLocked },
-                            animMs = overlayAnimMs,
-                            keyOf = { it.sequence }
-                        ) { backupResult ->
-                            com.example.globalminusone.ui.panel.editor.PanelBackupPageImportModal(
-                                importResult = backupResult,
-                                repository = repository,
-                                onDismiss = { pendingBackupPageImport = null }
-                            )
-                        }
+                        // 页面删除确认 / 新建页面 / 备份导入弹窗
+                        PanelPageAndImportModals(
+                            layoutLocked = layoutLocked,
+                            showDeletePageConfirm = showDeletePageConfirm,
+                            showNewPageTypeDialog = showNewPageTypeDialog,
+                            pendingBackupPageImport = pendingBackupPageImport,
+                            modalRealPage = visibleTrueIndices.getOrNull(pagerState.currentRealPage) ?: 0,
+                            activeScopeId = activeScopeId,
+                            overlayAnimMs = overlayAnimMs,
+                            repository = repository,
+                            allowLayoutEdit = ::allowLayoutEdit,
+                            onDismissDeletePage = { showDeletePageConfirm = false },
+                            onDismissNewPage = { showNewPageTypeDialog = false },
+                            onScheduleAfterEditExit = { afterEditExit = it },
+                            onRequestFinishEditing = { requestFinishEditing() },
+                            onDismissBackupImport = { pendingBackupPageImport = null }
+                        )
 
                         // 组件属性微调弹窗
                         AnimatedOverlayTarget(

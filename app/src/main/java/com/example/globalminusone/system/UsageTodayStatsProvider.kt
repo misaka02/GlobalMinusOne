@@ -62,8 +62,8 @@ internal object UsageTodayStatsProvider {
             val now = SystemClock.elapsedRealtime()
             val todayKey = localDayKey()
             val prev = cached
-            if (canUseCachedSnapshot(forceRefresh, prev, granted, todayKey, now)) {
-                return@withContext prev!!
+            if (prev != null && canUseCachedSnapshot(forceRefresh, prev, granted, todayKey, now)) {
+                return@withContext prev
             }
             val fresh = computeSnapshot(context, granted)
             cached = fresh

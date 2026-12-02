@@ -174,6 +174,7 @@ internal object CustomCardHostGateway {
         manifest: CustomCardManifest,
         action: DeclarativeAction,
         evalCtx: DeclarativeEvalContext,
+        hostCallbacks: DeclarativeHostCallbacks? = null,
         ioDispatcher: CoroutineDispatcher = Dispatchers.IO
     ): Result<CustomCardActionOutcome> {
         val perms = manifest.parsedPermissions()
@@ -192,10 +193,12 @@ internal object CustomCardHostGateway {
                 CustomCardActionOutcome(message = "已读取剪贴板", updatedStorage = updated)
             }
         }
-        if (type == "storage_set" || type == "storage_inc" || type == "stash") {
-            return withContext(ioDispatcher) { executeAction(context, store, manifest, action, evalCtx) }
+        if (DeclarativeHostActionExecutor.isIoAction(type)) {
+            return withContext(ioDispatcher) {
+                executeAction(context, store, manifest, action, evalCtx, hostCallbacks)
+            }
         }
-        return executeAction(context, store, manifest, action, evalCtx)
+        return executeAction(context, store, manifest, action, evalCtx, hostCallbacks)
     }
 
     fun executeAction(
@@ -203,7 +206,8 @@ internal object CustomCardHostGateway {
         store: CustomCardPackageStore,
         manifest: CustomCardManifest,
         action: DeclarativeAction,
-        evalCtx: DeclarativeEvalContext
+        evalCtx: DeclarativeEvalContext,
+        hostCallbacks: DeclarativeHostCallbacks? = null
     ): Result<CustomCardActionOutcome> = runCatching {
         val perms = manifest.parsedPermissions()
         val safeCtx = if (CustomCardPermission.STORAGE in perms) evalCtx else evalCtx.copy(storage = emptyMap())
@@ -220,7 +224,15 @@ internal object CustomCardHostGateway {
             "open_uri" -> executeOpenUriAction(context, perms, action, safeCtx)
             "storage_set", "storage_inc" -> executeStorageMutation(store, manifest.id, perms, action, safeCtx)
             "clipboard_to_storage" -> executeClipboardToStorage(context, store, manifest.id, perms, action, safeCtx)
-            else -> error("不支持的卡片动作类型：${action.type}")
+            else -> DeclarativeHostActionExecutor.tryExecuteExtendedAction(
+                context = context,
+                store = store,
+                cardId = manifest.id,
+                perms = perms,
+                action = action,
+                safeCtx = safeCtx,
+                callbacks = hostCallbacks
+            ) ?: error("不支持的卡片动作类型：${action.type}")
         }
     }
 

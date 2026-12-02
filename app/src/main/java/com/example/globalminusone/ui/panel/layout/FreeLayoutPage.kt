@@ -16,7 +16,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -92,7 +91,6 @@ import com.example.globalminusone.ui.panel.editor.rememberEditDragViewport
 import com.example.globalminusone.ui.panel.gesture.rememberPanelFlingBehavior
 import com.example.globalminusone.ui.panel.gesture.rememberPanelScrollTarget
 import com.example.globalminusone.ui.panel.gesture.resolveFreeCanvasBaseHeightPx
-import com.example.globalminusone.ui.panel.gesture.stableContentExtent
 import com.example.globalminusone.ui.panel.editor.stableScreenPositionFactory
 
 private data class FreeGridCellBounds(val x: Int, val y: Int, val w: Int, val h: Int)
@@ -232,15 +230,24 @@ fun FreeLayoutPage(
             editBottomBufferPx = bottomSafePx
         )
         val viewportMaxHeightPx = constraints.maxHeight.toFloat()
-        val canvasHeightPx by remember(scrollState, dragCanvasEnd, baseCanvasHeightPx, viewportMaxHeightPx) {
+        val overflowClearancePx = with(density) { 16.dp.toPx() }
+        val canvasHeightPx by remember(
+            scrollState, dragCanvasEnd, baseCanvasHeightPx, viewportMaxHeightPx, isEditMode, overflowClearancePx
+        ) {
             derivedStateOf {
-                maxOf(dragCanvasEnd, stableContentExtent(baseCanvasHeightPx, scrollState.value, viewportMaxHeightPx))
+                maxOf(dragCanvasEnd, resolveFreeCanvasViewportExtentPx(
+                    baseCanvasHeightPx, scrollState.value, viewportMaxHeightPx, isEditMode, overflowClearancePx
+                ))
             }
         }
         val maxRow = kotlin.math.ceil(canvasHeightPx / stepY.coerceAtLeast(1f)).toInt().coerceAtLeast(1)
         val canvasHeightDp = with(density) { canvasHeightPx.toDp() }
-        val canScrollVertically by remember(scrollState) {
-            derivedStateOf { scrollState.maxValue > 0 || scrollState.value > 0 }
+        val canScrollVertically by remember(scrollState, viewportMaxHeightPx) {
+            derivedStateOf {
+                canFreeCanvasScrollVertically(
+                    scrollState.maxValue, scrollState.value, canvasHeightPx, viewportMaxHeightPx
+                )
+            }
         }
         // Resizing changes the visible extent, never the content origin or saved scroll offset.
 
@@ -259,110 +266,76 @@ fun FreeLayoutPage(
                     } else Modifier
                 )
         ) {
-            // Offset children do not contribute their positions to measurement. Keep the same
-            // scrollable extent in both modes; decoration must never determine reachability.
-            Spacer(Modifier.fillMaxWidth().height(canvasHeightDp))
-            // 1. 点阵参考网格背景 (缓存坐标并通过单次 drawPoints 批量绘制，降低编辑态重绘开销)
-            if (isEditMode) {
-                val gridColor = LocalPanelPalette.current.textSecondary.copy(alpha = .18f)
-                val gridDots = remember(gridCols, maxRow, stepX, stepY) {
-                    val points = ArrayList<Offset>((gridCols + 1) * (maxRow + 1))
-                    for (c in 0..gridCols) {
-                        val cx = c * stepX
-                        for (r in 0..maxRow) {
-                            points.add(Offset(cx, r * stepY))
+            // Single non-zero-measured content child ensures outer verticalScroll reliably sees full extent.
+            Box(modifier = Modifier.fillMaxWidth().height(canvasHeightDp)) {
+                if (isEditMode) {
+                    val gridColor = LocalPanelPalette.current.textSecondary.copy(alpha = .18f)
+                    val gridDots = remember(gridCols, maxRow, stepX, stepY) {
+                        val points = ArrayList<Offset>((gridCols + 1) * (maxRow + 1))
+                        for (c in 0..gridCols) {
+                            val cx = c * stepX
+                            for (r in 0..maxRow) points.add(Offset(cx, r * stepY))
+                        }
+                        points
+                    }
+                    Canvas(modifier = Modifier.fillMaxWidth().height(canvasHeightDp)) {
+                        if (gridDots.isNotEmpty()) {
+                            drawPoints(
+                                points = gridDots,
+                                pointMode = androidx.compose.ui.graphics.PointMode.Points,
+                                color = gridColor,
+                                strokeWidth = 2.6.dp.toPx(),
+                                cap = androidx.compose.ui.graphics.StrokeCap.Round
+                            )
                         }
                     }
-                    points
                 }
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(canvasHeightDp)
-                ) {
-                    if (gridDots.isNotEmpty()) {
-                        drawPoints(
-                            points = gridDots,
-                            pointMode = androidx.compose.ui.graphics.PointMode.Points,
-                            color = gridColor,
-                            strokeWidth = 2.6.dp.toPx(),
-                            cap = androidx.compose.ui.graphics.StrokeCap.Round
+                val activeSelId = if (isEditMode) state.selectedComponentId else null
+                val folderReturn = LocalFolderReturnState.current
+                CompositionLocalProvider(LocalEditDragViewport provides dragViewport,
+                    LocalPanelScrollTarget provides scrollTarget) {
+                    page.components.forEachIndexed { itemIndex, item -> key(item.id) {
+                        val displayItem = displayItems[itemIndex]
+                        val displayBounds = displayBoundsList[itemIndex]
+                        val isSelected = isEditMode && activeSelId == item.id
+                        FreeLayoutComponentSlot(
+                            item = item, itemIndex = itemIndex, pageIndex = pageIndex,
+                            gridCols = gridCols, stepX = stepX, stepY = stepY,
+                            pageWidthPx = pageWidthPx, canvasHeightPx = canvasHeightPx, maxResizeRows = 120,
+                            isEditMode = isEditMode, isSelected = isSelected, displayBoundsPx = displayBounds,
+                            onSelect = {
+                                if (isSelected && item.type == ComponentType.FOLDER) folderReturn?.openNow(item.id)
+                                else repository.selectComponent(item.id)
+                            },
+                            onInteracting = { interacting -> activeInteractingId = if (interacting) item.id else null },
+                            onCommitLayout = { newX, newY, newW, newH, resizeWidth, resizeHeight ->
+                                val latest = repository.state.value
+                                val targetPage = latest.pages.indexOfFirst { it.id == page.id }
+                                if (targetPage >= 0 && canCommitLayout(latest.editMode, latest.advancedConfig.layoutLocked)) repository.updateComponent(targetPage, item.id) {
+                                    commitCardGeometry(it, newX, (newY - (displayItem.y - item.y)).coerceAtLeast(0), newW, newH, resizeWidth, resizeHeight)
+                                }
+                            },
+                            onOpenEditDialog = { onOpenEditDialog(item) },
+                            onEnterEditMode = { repository.setEditMode(true); repository.selectComponent(item.id) },
+                            onRemoveByTrash = { removeDraggedCardWithToast(pageContext, repository, page.id, item) },
+                            content = {
+                                RenderComponentItem(
+                                    item = item, pageIndex = pageIndex, state = state,
+                                    repository = repository, systemController = systemController,
+                                    widgetHostManager = widgetHostManager, isEditMode = isEditMode,
+                                    isSelected = isSelected, onBrightnessAdjusting = onBrightnessAdjusting,
+                                    onRequestClose = onRequestClose, onOpenMainApp = onOpenMainApp,
+                                    onOpenEditDialog = onOpenEditDialog,
+                                    onOpenBottomNineKeyBar = onOpenBottomNineKeyBar,
+                                    onOpenAddComponent = onOpenAddComponent
+                                )
+                            }
                         )
-                    }
+                    } }
                 }
             }
-
-            val activeSelId = if (isEditMode) state.selectedComponentId else null
-
-            // 3. 自由网格卡片列表渲染
-            val folderReturn = LocalFolderReturnState.current
-            CompositionLocalProvider(LocalEditDragViewport provides dragViewport,
-                LocalPanelScrollTarget provides scrollTarget) {
-            page.components.forEachIndexed { itemIndex, item -> key(item.id) {
-                val displayItem = displayItems[itemIndex]
-                val displayBounds = displayBoundsList[itemIndex]
-                val isSelected = isEditMode && activeSelId == item.id
-
-                FreeLayoutComponentSlot(
-                    item = item,
-                    itemIndex = itemIndex,
-                    pageIndex = pageIndex,
-                    gridCols = gridCols,
-                    stepX = stepX,
-                    stepY = stepY,
-                    pageWidthPx = pageWidthPx,
-                    canvasHeightPx = canvasHeightPx,
-                    maxResizeRows = 120,
-                    isEditMode = isEditMode,
-                    isSelected = isSelected,
-                    displayBoundsPx = displayBounds,
-                    onSelect = {
-                        if (isSelected && item.type == ComponentType.FOLDER) {
-                            folderReturn?.openNow(item.id)
-                        } else {
-                            repository.selectComponent(item.id)
-                        }
-                    },
-                    onInteracting = { interacting ->
-                        activeInteractingId = if (interacting) item.id else null
-                    },
-                    onCommitLayout = { newX, newY, newW, newH, resizeWidth, resizeHeight ->
-                        val latest = repository.state.value
-                        val targetPage = latest.pages.indexOfFirst { it.id == page.id }
-                        if (targetPage >= 0 && canCommitLayout(latest.editMode, latest.advancedConfig.layoutLocked)) repository.updateComponent(targetPage, item.id) {
-                            commitCardGeometry(it, newX, (newY - (displayItem.y - item.y)).coerceAtLeast(0), newW, newH, resizeWidth, resizeHeight)
-                        }
-                    },
-                    onOpenEditDialog = { onOpenEditDialog(item) },
-                    onEnterEditMode = {
-                        repository.setEditMode(true)
-                        repository.selectComponent(item.id)
-                    },
-                    onRemoveByTrash = { removeDraggedCardWithToast(pageContext, repository, page.id, item) },
-                    content = {
-                        RenderComponentItem(
-                            item = item,
-                            pageIndex = pageIndex,
-                            state = state,
-                            repository = repository,
-                            systemController = systemController,
-                            widgetHostManager = widgetHostManager,
-                            isEditMode = isEditMode,
-                            isSelected = isSelected,
-                            onBrightnessAdjusting = onBrightnessAdjusting,
-                            onRequestClose = onRequestClose,
-                            onOpenMainApp = onOpenMainApp,
-                            onOpenEditDialog = onOpenEditDialog,
-                            onOpenBottomNineKeyBar = onOpenBottomNineKeyBar,
-                            onOpenAddComponent = onOpenAddComponent
-                        )
-                    }
-                )
-            } }
         }
     }
-}
-
 }
 
 // -----------------------------------------------------------------------------------------

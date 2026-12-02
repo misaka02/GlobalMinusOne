@@ -19,11 +19,13 @@ internal data class PanelCustomCardImportResult(
     val fileName: String = "",
     val rawText: String = "",
     val errorMessage: String? = null,
-    val cancelled: Boolean = false
+    val cancelled: Boolean = false,
+    val publishedAtMs: Long = System.currentTimeMillis()
 )
 
 /** Transient one-shot bridge delivering panel-initiated custom card file picks back to the overlay. */
 internal object CustomCardPanelImportBridge {
+    const val MAX_PENDING_AGE_MS = 60_000L
     private val seq = AtomicLong(0L)
     private val _pending = MutableStateFlow<PanelCustomCardImportResult?>(null)
     val pending: StateFlow<PanelCustomCardImportResult?> = _pending.asStateFlow()
@@ -34,7 +36,8 @@ internal object CustomCardPanelImportBridge {
         fileName: String = "",
         rawText: String = "",
         errorMessage: String? = null,
-        cancelled: Boolean = false
+        cancelled: Boolean = false,
+        publishedAtMs: Long = System.currentTimeMillis()
     ): Long {
         val next = seq.incrementAndGet()
         _pending.value = PanelCustomCardImportResult(
@@ -44,9 +47,17 @@ internal object CustomCardPanelImportBridge {
             fileName = fileName,
             rawText = rawText,
             errorMessage = errorMessage,
-            cancelled = cancelled
+            cancelled = cancelled,
+            publishedAtMs = publishedAtMs
         )
         return next
+    }
+
+    fun pruneIfExpired(nowMs: Long = System.currentTimeMillis()): Boolean {
+        val cur = _pending.value ?: return false
+        val age = nowMs - cur.publishedAtMs
+        if (age in 0L..MAX_PENDING_AGE_MS) return false
+        return _pending.compareAndSet(cur, null)
     }
 
     fun consume(sequence: Long): Boolean {

@@ -1,6 +1,7 @@
 package com.example.globalminusone.data.customcard
 
 import androidx.compose.runtime.Immutable
+import java.util.Locale
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -41,6 +42,16 @@ data class DeclarativeNode(
     val unit: String = "",
     val tone: String = "default",
     val progress: String = "",
+    val key: String = "",
+    val placeholder: String = "",
+    val checked: String = "",
+    val min: Double = 0.0,
+    val max: Double = 100.0,
+    val step: Double = 1.0,
+    val columns: Int = 2,
+    val icon: String = "",
+    val visibleIf: String = "",
+    val maxLines: Int = 0,
     val action: DeclarativeAction? = null,
     val items: String = "",
     val itemTemplate: DeclarativeNode? = null,
@@ -52,6 +63,7 @@ data class DeclarativeNode(
 @Serializable
 data class DeclarativeCardSpec(
     val refreshSec: Int = 0,
+    val hideHeader: Boolean = false,
     val dataSource: DeclarativeHttpSource? = null,
     val body: List<DeclarativeNode> = emptyList(),
     val expandedBody: List<DeclarativeNode> = emptyList()
@@ -68,11 +80,14 @@ data class DeclarativeEvalContext(
     val storage: Map<String, String> = emptyMap(),
     val host: Map<String, String> = emptyMap(),
     val data: JsonElement? = null,
-    val item: JsonElement? = null
+    val item: JsonElement? = null,
+    val hostLists: Map<String, JsonArray> = emptyMap(),
+    val inputValue: String = ""
 )
 
 internal object DeclarativeTemplateEvaluator {
     private val PLACEHOLDER_REGEX = Regex("\\{\\{\\s*([a-zA-Z0-9_.-]+)\\s*\\}\\}")
+    private val FALSY_VALUES = setOf("false", "0", "no", "null", "off")
     private val propsJson = Json { ignoreUnknownKeys = true; isLenient = true }
 
     fun renderText(template: String, ctx: DeclarativeEvalContext): String {
@@ -82,6 +97,30 @@ internal object DeclarativeTemplateEvaluator {
         }
     }
 
+    fun evaluateCondition(expr: String, ctx: DeclarativeEvalContext): Boolean {
+        val raw = expr.trim()
+        if (raw.isEmpty()) return true
+        val neqIdx = raw.indexOf("!=")
+        if (neqIdx >= 0) {
+            val left = renderText(raw.substring(0, neqIdx).trim(), ctx).trim()
+            val right = renderText(raw.substring(neqIdx + 2).trim(), ctx).trim()
+            return !left.equals(right, ignoreCase = true)
+        }
+        val eqIdx = raw.indexOf("==")
+        if (eqIdx >= 0) {
+            val left = renderText(raw.substring(0, eqIdx).trim(), ctx).trim()
+            val right = renderText(raw.substring(eqIdx + 2).trim(), ctx).trim()
+            return left.equals(right, ignoreCase = true)
+        }
+        if (raw.startsWith("!")) {
+            return !isTruthy(renderText(raw.removePrefix("!").trim(), ctx).trim())
+        }
+        return isTruthy(renderText(raw, ctx).trim())
+    }
+
+    private fun isTruthy(rendered: String): Boolean =
+        rendered.isNotEmpty() && rendered.lowercase(Locale.ROOT) !in FALSY_VALUES
+
     fun resolveProgress(expr: String, ctx: DeclarativeEvalContext): Float {
         val rendered = renderText(expr, ctx).trim().toDoubleOrNull() ?: return 0f
         val normalized = if (rendered > 1.0) rendered / 100.0 else rendered
@@ -89,10 +128,22 @@ internal object DeclarativeTemplateEvaluator {
     }
 
     fun resolveList(path: String, ctx: DeclarativeEvalContext, maxItems: Int): List<JsonElement> {
-        val clean = path.trim().removePrefix("data.")
+        val trimmed = path.trim()
+        val limit = maxItems.coerceIn(1, 20)
+        if (trimmed.startsWith("host.")) {
+            val arr = ctx.hostLists[trimmed.removePrefix("host.")] ?: return emptyList()
+            return arr.take(limit)
+        }
+        if (trimmed.startsWith("storage.")) {
+            val raw = ctx.storage[trimmed.removePrefix("storage.")].orEmpty().trim()
+            val arr = runCatching { propsJson.parseToJsonElement(raw) as? JsonArray }.getOrNull()
+                ?: return emptyList()
+            return arr.take(limit)
+        }
+        val clean = trimmed.removePrefix("data.")
         val target = resolveJsonPath(ctx.data, clean)
         val array = target as? JsonArray ?: return emptyList()
-        return array.take(maxItems.coerceIn(1, 20))
+        return array.take(limit)
     }
 
     fun mergeProps(manifest: CustomCardManifest, rawPropsJson: String): Map<String, String> {
@@ -122,6 +173,7 @@ internal object DeclarativeTemplateEvaluator {
             "props" -> ctx.props[rest].orEmpty()
             "storage" -> ctx.storage[rest].orEmpty()
             "host" -> ctx.host[rest].orEmpty()
+            "input", "value" -> ctx.inputValue
             "data" -> elementToText(resolveJsonPath(ctx.data, rest))
             "item" -> elementToText(if (rest.isEmpty()) ctx.item else resolveJsonPath(ctx.item, rest))
             else -> ""
@@ -165,6 +217,8 @@ internal object DeclarativeSpecValidator {
             require(totalNodes <= MAX_TOTAL_NODES) { "声明式布局节点总数超过 $MAX_TOTAL_NODES 个上限" }
             require(node.children.size <= MAX_CHILDREN_PER_NODE) { "单容器子节点超过 $MAX_CHILDREN_PER_NODE 个上限" }
             require(node.maxItems in 1..20) { "list 节点 maxItems 必须在 1..20 之间" }
+            require(node.columns in 1..6) { "grid 节点 columns 必须在 1..6 之间" }
+            require(node.max >= node.min) { "slider 节点 max 不能小于 min" }
             node.itemTemplate?.let { visit(it, depth + 1) }
             node.children.forEach { child -> visit(child, depth + 1) }
         }

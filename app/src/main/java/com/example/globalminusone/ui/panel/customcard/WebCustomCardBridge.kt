@@ -64,7 +64,9 @@ internal class WebCardMountConfig(
     val onRenderCrashed: () -> Unit = {},
     val inMemoryFiles: Map<String, ByteArray>? = null,
     val previewStorage: MutableMap<String, String>? = null,
-    val onDiagnostic: (String) -> Unit = {}
+    val onDiagnostic: (String) -> Unit = {},
+    val onFirstFrameReady: () -> Unit = {},
+    val onPageLoaded: () -> Unit = {}
 )
 
 @Keep
@@ -240,21 +242,47 @@ internal object WebCustomCardViewFactory {
     }
 
     fun attachTouchHandler(view: WebView, isPodView: Boolean, bridge: WebCardRuntimeBridge) {
+        val touchSlop = android.view.ViewConfiguration.get(view.context).scaledTouchSlop
+        var downX = 0f
+        var downY = 0f
         view.setOnTouchListener { v, ev ->
-            if (isPodView) v.parent?.requestDisallowInterceptTouchEvent(true)
-            if (ev.actionMasked == android.view.MotionEvent.ACTION_DOWN ||
-                ev.actionMasked == android.view.MotionEvent.ACTION_UP
-            ) bridge.recordUserInteraction()
+            when (ev.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    downX = ev.x; downY = ev.y
+                    v.parent?.requestDisallowInterceptTouchEvent(isPodView)
+                    bridge.recordUserInteraction()
+                    if (!v.hasFocus()) v.requestFocus()
+                }
+                android.view.MotionEvent.ACTION_MOVE ->
+                    resolveTouchDisallowIntercept(v, isPodView, ev.x - downX, ev.y - downY, touchSlop)
+                        ?.let { disallow -> v.parent?.requestDisallowInterceptTouchEvent(disallow) }
+                android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                    if (ev.actionMasked == android.view.MotionEvent.ACTION_UP) bridge.recordUserInteraction()
+                    v.parent?.requestDisallowInterceptTouchEvent(false)
+                }
+            }
             false
         }
+    }
+
+    private fun resolveTouchDisallowIntercept(
+        view: android.view.View,
+        isPodView: Boolean,
+        dx: Float,
+        dy: Float,
+        touchSlop: Int
+    ): Boolean? {
+        if (isPodView) return true
+        val isVerticalDrag = kotlin.math.abs(dy) > touchSlop && kotlin.math.abs(dy) > kotlin.math.abs(dx)
+        return if (isVerticalDrag) view.canScrollVertically(if (dy < 0f) 1 else -1) else null
     }
 
     private fun configureWebSettings(view: WebView, isPodView: Boolean) {
         view.setBackgroundColor(android.graphics.Color.TRANSPARENT)
         view.isVerticalScrollBarEnabled = isPodView
         view.isHorizontalScrollBarEnabled = false
-        view.isFocusable = isPodView
-        view.isFocusableInTouchMode = isPodView
+        view.isFocusable = true
+        view.isFocusableInTouchMode = true
         view.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = false
@@ -331,6 +359,17 @@ internal object WebCustomCardViewFactory {
         }
 
         override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = true
+
+        override fun onPageCommitVisible(view: WebView?, url: String?) {
+            super.onPageCommitVisible(view, url)
+            config.onFirstFrameReady()
+        }
+
+        override fun onPageFinished(view: WebView?, url: String?) {
+            super.onPageFinished(view, url)
+            config.onFirstFrameReady()
+            config.onPageLoaded()
+        }
 
         override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
             config.store?.let { store ->

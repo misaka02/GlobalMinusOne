@@ -255,6 +255,7 @@ internal fun FunctionalCardPopOutWrapper(
     compactHeightThresholdDp: Float = 120f,
     autoPopInsideContainer: Boolean = false,
     inlineTapOpensPod: Boolean = false,
+    allowExplicitPodExpand: Boolean = false,
     inlineContent: @Composable () -> Unit,
     podContent: @Composable (dismiss: () -> Unit) -> Unit
 ) {
@@ -301,7 +302,7 @@ internal fun FunctionalCardPopOutWrapper(
         val popOutMode = isSingleIconLauncherItem(item) ||
             (autoPopInsideContainer && insideContainer && !explicitInline) ||
             compactBySize
-        val canOpenPod = popOutMode || inlineTapOpensPod
+        val canOpenPod = popOutMode || inlineTapOpensPod || allowExplicitPodExpand
         LaunchedEffect(overlayHost.pendingAutoOpenPodId, canOpenPod, pageActive, isEditMode) {
             if (canOpenPod && pageActive && !isEditMode && overlayHost.consumeAutoOpenPod(item.id)) {
                 podOpen = true

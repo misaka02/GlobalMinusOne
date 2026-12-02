@@ -9,7 +9,9 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
+import com.example.globalminusone.ui.panel.gesture.stableContentExtent
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.first
 
 /** Screen position belongs to the real page, not one of the pager's equivalent virtual copies. */
 internal class PageViewportMemory {
@@ -78,6 +80,28 @@ internal fun initialLinearViewport(memory: PageViewportMemory, ids: List<String>
 
 internal fun initialFreeViewport(memory: PageViewportMemory) = ScrollState(memory.freeScrollPx.coerceAtLeast(0))
 
+internal fun resolveFreeCanvasViewportExtentPx(
+    baseCanvasHeightPx: Float,
+    scrollValue: Int,
+    viewportMaxHeightPx: Float,
+    isEditMode: Boolean,
+    overflowBottomClearancePx: Float
+): Float {
+    val cleanBase = baseCanvasHeightPx.coerceAtLeast(0f)
+    val cleanViewport = viewportMaxHeightPx.coerceAtLeast(0f)
+    val effectiveContent = if (!isEditMode && cleanBase > cleanViewport + 1f) {
+        cleanBase + overflowBottomClearancePx.coerceAtLeast(0f)
+    } else cleanBase
+    return stableContentExtent(effectiveContent, scrollValue, cleanViewport)
+}
+
+internal fun canFreeCanvasScrollVertically(
+    scrollMaxValue: Int,
+    scrollValue: Int,
+    canvasHeightPx: Float,
+    viewportMaxHeightPx: Float
+): Boolean = scrollMaxValue > 0 || scrollValue > 0 || canvasHeightPx > viewportMaxHeightPx + 1f
+
 internal val LocalPageViewport = staticCompositionLocalOf<PageViewportMemory?> { null }
 internal val LocalPageViewportActive = compositionLocalOf { true }
 
@@ -94,17 +118,32 @@ internal fun FreePageViewportObserver(
 ) {
     val pageActive = LocalPageViewportActive.current
     val visit = remember(pageId) { ViewportVisit() }
-    val resumeOffset = if (pageActive && !visit.active) viewportMemory.freeScrollPx else null
-    SideEffect {
-        resumeOffset?.let { scrollState.dispatchRawDelta((it - scrollState.value).toFloat()) }
-        visit.active = pageActive
-    }
     LaunchedEffect(pageId, pageActive, viewportRevision) {
-        if (pageActive) snapshotFlow { scrollState.value }.collect {
+        if (!pageActive) {
+            visit.active = false
+            return@LaunchedEffect
+        }
+        if (!visit.active) {
+            restoreSavedFreeScrollOffset(scrollState, viewportMemory.freeScrollPx)
+            visit.active = true
+        }
+        snapshotFlow { scrollState.value }.collect {
             if (visit.active && viewportMemory.restoreRevision == viewportRevision) {
                 viewportMemory.freeScrollPx = it
             }
         }
+    }
+}
+
+private suspend fun restoreSavedFreeScrollOffset(scrollState: ScrollState, savedOffsetPx: Int) {
+    val target = savedOffsetPx.coerceAtLeast(0)
+    if (target == 0) return
+    if (scrollState.maxValue == 0) {
+        snapshotFlow { scrollState.maxValue to scrollState.isScrollInProgress }
+            .first { (max, dragging) -> max > 0 || dragging }
+    }
+    if (scrollState.maxValue > 0 && !scrollState.isScrollInProgress) {
+        scrollState.scrollTo(target.coerceAtMost(scrollState.maxValue))
     }
 }
 

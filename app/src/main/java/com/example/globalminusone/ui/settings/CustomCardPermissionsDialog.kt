@@ -27,6 +27,7 @@ import androidx.core.content.FileProvider
 import com.example.globalminusone.data.customcard.CustomCardInstallRecord
 import com.example.globalminusone.data.customcard.CustomCardPackageStore
 import com.example.globalminusone.data.customcard.CustomCardPermission
+import com.example.globalminusone.system.startActivitySafely
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -145,5 +146,5 @@ internal suspend fun exportAndShareCustomCardZip(
         putExtra(Intent.EXTRA_SUBJECT, "${record.manifest.name}.gmocard.zip")
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
-    context.startActivity(Intent.createChooser(send, "分享自定义卡片包").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    check(startActivitySafely(context, Intent.createChooser(send, "分享自定义卡片包"))) { "未找到可接收分享的应用" }
 }

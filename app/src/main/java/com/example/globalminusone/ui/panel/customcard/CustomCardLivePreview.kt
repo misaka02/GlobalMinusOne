@@ -310,14 +310,63 @@ private fun handlePreviewDeclarativeAction(
             Toast.LENGTH_SHORT
         ).show()
         "copy" -> copyTextWithToast(context, "preview_copy", DeclarativeTemplateEvaluator.renderText(action.value, ctx), "已复制")
-        "storage_set" -> if (action.key.isNotBlank()) memStorage[action.key] = DeclarativeTemplateEvaluator.renderText(action.value, ctx)
-        "storage_inc" -> if (action.key.isNotBlank()) {
-            val prev = memStorage[action.key]?.toDoubleOrNull() ?: 0.0
-            memStorage[action.key] = (prev + action.delta).let { v -> if (v % 1.0 == 0.0) v.toLong().toString() else v.toString() }
-        }
+        "storage_set", "storage_inc", "storage_toggle", "storage_list_add", "storage_list_remove" ->
+            handlePreviewStorageAction(type, action, ctx, memStorage)
         "expand_pod" -> Toast.makeText(context, "正式添加到面板后可展开浮舱", Toast.LENGTH_SHORT).show()
         else -> onDiagnostic("预览模式仅模拟常规交互（动作 $type 将在正式运行生效）")
     }
+}
+
+private fun handlePreviewStorageAction(
+    type: String,
+    action: DeclarativeAction,
+    ctx: DeclarativeEvalContext,
+    memStorage: MutableMap<String, String>
+) {
+    val key = action.key.trim()
+    if (key.isEmpty()) return
+    when (type) {
+        "storage_set" -> memStorage[key] = DeclarativeTemplateEvaluator.renderText(action.value, ctx)
+        "storage_inc" -> {
+            val prev = memStorage[key]?.toDoubleOrNull() ?: 0.0
+            val next = prev + action.delta
+            memStorage[key] = if (next % 1.0 == 0.0) next.toLong().toString() else next.toString()
+        }
+        "storage_toggle" -> {
+            val prev = memStorage[key].orEmpty().trim().lowercase(Locale.ROOT)
+            val next = prev !in setOf("true", "1", "yes", "on")
+            memStorage[key] = next.toString()
+        }
+        "storage_list_add", "storage_list_remove" -> updatePreviewStorageList(type, key, action, ctx, memStorage)
+    }
+}
+
+private fun updatePreviewStorageList(
+    type: String,
+    key: String,
+    action: DeclarativeAction,
+    ctx: DeclarativeEvalContext,
+    memStorage: MutableMap<String, String>
+) {
+    val valueText = DeclarativeTemplateEvaluator.renderText(action.value, ctx).trim()
+    val arr = com.example.globalminusone.system.customcard.DeclarativeHostActionExecutor
+        .parseJsonList(memStorage[key]).toMutableList()
+    if (type == "storage_list_add") {
+        if (valueText.isEmpty()) return
+        arr.add(kotlinx.serialization.json.JsonPrimitive(valueText))
+    } else {
+        val matchPos = arr.indexOfFirst { (it as? kotlinx.serialization.json.JsonPrimitive)?.content == valueText }
+        if (matchPos >= 0) {
+            arr.removeAt(matchPos)
+        } else {
+            val idx = valueText.toIntOrNull()
+            if (idx != null && idx in arr.indices) arr.removeAt(idx)
+        }
+    }
+    memStorage[key] = kotlinx.serialization.json.Json.encodeToString(
+        kotlinx.serialization.json.JsonArray.serializer(),
+        kotlinx.serialization.json.JsonArray(arr)
+    )
 }
 
 @Composable

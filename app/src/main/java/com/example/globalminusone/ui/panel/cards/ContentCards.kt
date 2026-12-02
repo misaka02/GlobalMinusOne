@@ -1,12 +1,15 @@
 package com.example.globalminusone.ui.panel.cards
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -37,11 +40,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -168,48 +176,69 @@ internal fun NoteCardContent(item: ComponentItem, onTextChanged: (String) -> Uni
     val isEditMode = LocalIsEditMode.current
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
-    var noteText by remember(item.id, item.textContent) { mutableStateOf(item.textContent) }
+    var noteField by remember(item.id) { mutableStateOf(TextFieldValue(item.textContent, TextRange(item.textContent.length))) }
+    LaunchedEffect(item.textContent) {
+        if (item.textContent != noteField.text) noteField = TextFieldValue(item.textContent, TextRange(item.textContent.length))
+    }
     var isAppending by remember(item.id) { mutableStateOf(false) }
     val boundMdLabel = remember(item.intentUri, item.subtitle) {
         com.example.globalminusone.data.policy.resolveBoundMarkdownLabel(item.intentUri, item.subtitle)
     }
-    val noteScroll = rememberScrollState()
-    val canScrollNote = !isEditMode && (noteScroll.canScrollForward || noteScroll.canScrollBackward)
-
     Column(modifier = Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Box(
+        NoteCardTextArea(
+            noteField = noteField, isEditMode = isEditMode, cardColors = cardColors,
+            onFocusAndFieldChange = { updated ->
+                val textChanged = updated.text != noteField.text
+                noteField = updated
+                if (textChanged) onTextChanged(updated.text)
+            },
             modifier = Modifier.weight(1f).fillMaxWidth()
-                .ownPanelScrollGestures(
-                    enabled = canScrollNote,
-                    canScrollVertically = { dy -> if (dy < 0f) noteScroll.canScrollForward else noteScroll.canScrollBackward },
-                    axis = PanelGestureAxis.Vertical
-                )
-                .verticalScroll(noteScroll, enabled = canScrollNote, flingBehavior = rememberPanelFlingBehavior())
-        ) {
-            BasicTextField(
-                value = noteText,
-                onValueChange = { noteText = it; onTextChanged(it) },
-                enabled = !isEditMode,
-                modifier = Modifier.fillMaxWidth(),
-                textStyle = TextStyle(color = cardColors.textPrimary, fontSize = 12.sp, lineHeight = 16.sp),
-                cursorBrush = SolidColor(cardColors.accent),
-                decorationBox = { inner ->
-                    if (noteText.isEmpty()) {
-                        Text(text = "点击可输入便签...", color = cardColors.textPlaceholder, fontSize = 12.sp)
-                    }
-                    inner()
-                }
-            )
-        }
+        )
         if (boundMdLabel.isNotEmpty()) {
             NoteCardMarkdownAppendBar(boundMdLabel, isAppending, !isEditMode, cardColors.accent, cardColors.textSecondary) {
                 com.example.globalminusone.ui.panel.tools.triggerNoteMarkdownAppend(
                     context = context, scope = scope, uriString = item.intentUri, boundLabel = boundMdLabel,
                     fileTemplate = item.markdownFileTemplate, entryTemplate = item.markdownEntryTemplate,
-                    noteText = noteText, isAppending = isAppending, setAppending = { isAppending = it },
-                    onCleared = { noteText = ""; onTextChanged("") }
+                    noteText = noteField.text, isAppending = isAppending, setAppending = { isAppending = it },
+                    onCleared = { noteField = TextFieldValue(""); onTextChanged("") }
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun NoteCardTextArea(
+    noteField: TextFieldValue, isEditMode: Boolean, cardColors: CardColorPalette,
+    onFocusAndFieldChange: (TextFieldValue) -> Unit, modifier: Modifier = Modifier
+) {
+    val noteScroll = rememberScrollState()
+    val canScrollNote = !isEditMode && (noteScroll.canScrollForward || noteScroll.canScrollBackward)
+    val focusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val tapInteraction = remember { MutableInteractionSource() }
+    BoxWithConstraints(modifier = modifier) {
+        val minAreaHeight = maxHeight
+        Box(
+            modifier = Modifier.fillMaxSize()
+                .ownPanelScrollGestures(enabled = canScrollNote, axis = PanelGestureAxis.Vertical,
+                    canScrollVertically = { dy -> if (dy < 0f) noteScroll.canScrollForward else noteScroll.canScrollBackward })
+                .verticalScroll(noteScroll, enabled = canScrollNote, flingBehavior = rememberPanelFlingBehavior())
+                .clickable(enabled = !isEditMode, interactionSource = tapInteraction, indication = null) {
+                    onFocusAndFieldChange(noteField.copy(selection = TextRange(noteField.text.length)))
+                    focusRequester.requestFocus(); keyboardController?.show()
+                }
+        ) {
+            BasicTextField(
+                value = noteField, onValueChange = onFocusAndFieldChange, enabled = !isEditMode,
+                modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = minAreaHeight).focusRequester(focusRequester),
+                textStyle = TextStyle(color = cardColors.textPrimary, fontSize = 12.sp, lineHeight = 16.sp),
+                cursorBrush = SolidColor(cardColors.accent),
+                decorationBox = { inner ->
+                    if (noteField.text.isEmpty()) Text(text = "点击可输入便签...", color = cardColors.textPlaceholder, fontSize = 12.sp)
+                    inner()
+                }
+            )
         }
     }
 }

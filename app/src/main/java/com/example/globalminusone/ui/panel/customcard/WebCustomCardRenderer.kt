@@ -1,7 +1,11 @@
 package com.example.globalminusone.ui.panel.customcard
 
+import android.content.Context
 import android.view.ViewGroup
+import android.view.inputmethod.InputMethodManager
 import android.webkit.WebView
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -36,6 +40,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -49,15 +54,19 @@ import com.example.globalminusone.data.customcard.CustomCardPackageStore
 import com.example.globalminusone.data.customcard.DeclarativeTemplateEvaluator
 import com.example.globalminusone.data.customcard.LoadedCustomCard
 import com.example.globalminusone.system.customcard.CustomCardWebSecurity
+import com.example.globalminusone.system.customcard.WebCardThemeTokens
 import com.example.globalminusone.ui.panel.LocalPanelPalette
 import com.example.globalminusone.ui.panel.cards.LocalCardColors
 import java.io.File
+import kotlinx.coroutines.delay
 
 @Stable
 private class WebCardViewHolder {
     var webView: WebView? = null
     var nightContext: NightModeWebViewContext? = null
     var bridge: WebCardRuntimeBridge? = null
+    var lastActive: Boolean? = null
+    var lastThemeTokens: WebCardThemeTokens? = null
 }
 
 @Composable
@@ -75,14 +84,16 @@ internal fun WebCustomCardSurface(
     modifier: Modifier = Modifier
 ) {
     val slotKey = "${item.id}:inline"
-    val activeSlots by WebCustomCardSlotRegistry.activeSlots.collectAsState()
     if (!isPodView) {
-        DisposableEffect(slotKey, slotMounted, isEditMode) {
+        remember(slotKey, slotMounted, isEditMode) {
             if (slotMounted && !isEditMode) WebCustomCardSlotRegistry.tryAcquire(slotKey)
             else WebCustomCardSlotRegistry.release(slotKey)
+        }
+        DisposableEffect(slotKey) {
             onDispose { WebCustomCardSlotRegistry.release(slotKey) }
         }
     }
+    val activeSlots by WebCustomCardSlotRegistry.activeSlots.collectAsState()
 
     val cardDir = loaded.cardDir
     val manifest = loaded.record.manifest
@@ -154,23 +165,43 @@ private fun SandboxedWebViewHost(
         panelPalette, cardColors, panelPalette.themeConfig.cardCornerRadiusDp
     )
     val latestTheme by rememberUpdatedState(themeTokens)
+    val latestActive by rememberUpdatedState(active)
     val latestExpand by rememberUpdatedState(onExpandPod)
     val latestCrash by rememberUpdatedState(onCrash)
     val latestDiag by rememberUpdatedState(onDiagnostic)
     val holder = remember { WebCardViewHolder() }
     val manifest = loaded.record.effectiveManifest()
+    var firstFrameReady by remember { mutableStateOf(false) }
+    val contentAlpha by animateFloatAsState(
+        targetValue = if (firstFrameReady) 1f else 0f,
+        animationSpec = tween(durationMillis = 120),
+        label = "webCardFade"
+    )
+    LaunchedEffect(Unit) {
+        delay(450L)
+        firstFrameReady = true
+    }
 
     BindWebCardEffects(active = active, themeTokens = themeTokens, holder = holder)
 
     AndroidView(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().graphicsLayer { alpha = contentAlpha },
         factory = { viewCtx ->
             val mountConfig = WebCardMountConfig(
                 cardId = manifest.id, entry = manifest.entry, cardDir = cardDir,
                 manifest = manifest, props = props, store = store, repository = repository,
                 isPodView = isPodView, scope = scope, themeProvider = { latestTheme },
                 onExpandPod = { latestExpand() }, onRenderCrashed = { latestCrash() },
-                onDiagnostic = { latestDiag(it) }
+                onDiagnostic = { latestDiag(it) }, onFirstFrameReady = { firstFrameReady = true },
+                onPageLoaded = {
+                    if (!latestActive) {
+                        holder.webView?.onPause()
+                        holder.webView?.evaluateJavascript(
+                            "window.dispatchEvent(new CustomEvent('gmo:visibilitychange',{detail:{visible:false}}));",
+                            null
+                        )
+                    }
+                }
             )
             mountWebCardIntoHolder(viewCtx, context.applicationContext, mountConfig, holder, active)
         }
@@ -180,12 +211,21 @@ private fun SandboxedWebViewHost(
 @Composable
 private fun BindWebCardEffects(
     active: Boolean,
-    themeTokens: com.example.globalminusone.system.customcard.WebCardThemeTokens,
+    themeTokens: WebCardThemeTokens,
     holder: WebCardViewHolder
 ) {
     LaunchedEffect(active) {
         val wv = holder.webView ?: return@LaunchedEffect
-        if (active) wv.onResume() else wv.onPause()
+        if (holder.lastActive == active) return@LaunchedEffect
+        holder.lastActive = active
+        if (active) {
+            wv.onResume()
+        } else {
+            wv.clearFocus()
+            val imm = wv.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.hideSoftInputFromWindow(wv.windowToken, 0)
+            wv.onPause()
+        }
         wv.evaluateJavascript(
             "window.dispatchEvent(new CustomEvent('gmo:visibilitychange',{detail:{visible:$active}}));",
             null
@@ -193,6 +233,8 @@ private fun BindWebCardEffects(
     }
     LaunchedEffect(themeTokens) {
         holder.nightContext?.nightMode = themeTokens.isDark
+        if (holder.lastThemeTokens == themeTokens) return@LaunchedEffect
+        holder.lastThemeTokens = themeTokens
         holder.webView?.evaluateJavascript(CustomCardWebSecurity.buildThemeCssScript(themeTokens), null)
     }
     DisposableEffect(Unit) {
@@ -201,18 +243,21 @@ private fun BindWebCardEffects(
             holder.webView = null
             holder.bridge = null
             holder.nightContext = null
+            holder.lastActive = null
+            holder.lastThemeTokens = null
         }
     }
 }
 
 private fun mountWebCardIntoHolder(
-    viewCtx: android.content.Context,
-    appContext: android.content.Context,
+    viewCtx: Context,
+    appContext: Context,
     mountConfig: WebCardMountConfig,
     holder: WebCardViewHolder,
     active: Boolean
 ): WebView {
-    val (wv, nightCtx) = WebCustomCardViewFactory.createWebView(viewCtx, mountConfig, mountConfig.themeProvider().isDark)
+    val initialTheme = mountConfig.themeProvider()
+    val (wv, nightCtx) = WebCustomCardViewFactory.createWebView(viewCtx, mountConfig, initialTheme.isDark)
     wv.layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
     val bridge = WebCardRuntimeBridge(appContext, wv, mountConfig)
     wv.addJavascriptInterface(bridge, "_gmoNative")
@@ -220,6 +265,8 @@ private fun mountWebCardIntoHolder(
     holder.webView = wv
     holder.nightContext = nightCtx
     holder.bridge = bridge
+    holder.lastActive = active
+    holder.lastThemeTokens = initialTheme
     if (active) wv.onResume() else wv.onPause()
     wv.loadUrl(CustomCardWebSecurity.cardBaseUrl(mountConfig.cardId, mountConfig.entry))
     return wv

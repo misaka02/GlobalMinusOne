@@ -48,6 +48,7 @@ internal val AI_JSON_CARD_PROMPT = """
   },
   "spec": {
     "refreshSec": 60,
+    "hideHeader": false,
     "dataSource": null,
     "body": [
       {"type": "row", "children": [
@@ -65,27 +66,28 @@ internal val AI_JSON_CARD_PROMPT = """
    "system.metrics", "storage", "clipboard.read", "clipboard.write", "stash.write", "stash.read",
    "notes.read", "notes.write", "apps.read", "apps.launch", "usage.read", "media.control", "open.uri", "network"。
    若使用网络请求，需设置 dataSource={"url":"https://example.com/api","method":"GET","headers":{},"body":"","timeoutSec":8} 并同时将 "network" 加入 permissions、把精确 HTTPS 域名放进 allowedDomains（禁止通配符 * 或私有 IP）。
-2. dataSource.method 仅支持 "GET" 或 "POST"；占位符仅支持：
-   - {{props.<key>}}、{{storage.<key>}}、{{data.<path.0>}}、{{item.<field>}}
-   - {{host.*}}（需 system.metrics，未申请仅含 time/date/fullDate/weekday）：
-     time, timeSec, date, fullDate, weekday, timestampMs, deviceModel, battery, charging, isCharging,
-     batteryTemp, batteryVoltageMv, batteryCurrentMa, batteryPowerW, ramPercent, ramUsedGb, ramTotalGb,
-     romPercent, romUsedGb, romTotalGb, rxSpeed, txSpeed, rxBytesPerSec, txBytesPerSec, activeApp,
-     activeAppName, mediaVolume, ringVolume, ringerMode, brightness, isMusicActive, networkType,
-     uptimeMinutes, uptimeText, notificationsToday, unlocksToday。
-3. body / expandedBody 节点仅支持 9 种 type：
-   - column/row（children）
-   - text（text, tone）
+2. dataSource.method 仅支持 "GET" 或 "POST"；占位符与列表路径支持：
+   - {{props.<key>}}、{{storage.<key>}}、{{input}} / {{value}}（控件当前值）、{{data.<path.0>}}、{{item.<field>}}
+   - {{host.*}}（基础含 time/timeSec/date/fullDate/weekday/timestampMs；声明 system.metrics 含 battery/charging/isCharging/batteryTemp/batteryVoltageMv/batteryCurrentMa/batteryPowerW/ramPercent/ramUsedGb/ramTotalGb/romPercent/romUsedGb/romTotalGb/rxSpeed/txSpeed/rxBytesPerSec/txBytesPerSec/activeApp/activeAppName/mediaVolume/ringVolume/ringerMode/brightness/isMusicActive/networkType/uptimeMinutes/uptimeText/notificationsToday/unlocksToday/deviceModel；声明 notes.read 额外含 note/todosCount/todosDoneCount；声明 usage.read 额外含 usageTotalMinutes/usageGranted）。
+   - list.items 支持 "data.<path>"、"storage.<key>"（JSON 数组字符串）、"host.todos"（{id,content,done}）、"host.stash"（{id,kind,title,text}）、"host.clipboardHistory"（{id,text,pinned}）、"host.usageTopApps"（{packageName,label,minutes}）。
+3. spec.hideHeader=true 可隐藏默认小顶栏；body / expandedBody 节点支持 16 种原生 Compose type（所有节点支持 visibleIf 条件表达式，如 "{{host.isCharging}}"、"{{storage.done}} != true"、"!{{host.note}}"）：
+   - column / row / grid（grid 支持 columns 1..6，children）
+   - text（text, tone, maxLines）
    - metric（label, value, unit, tone）
    - badge（text, tone）
+   - icon（icon: note/check/todo/bolt/wifi/play/volume/mute/brightness/copy/paste/share/refresh/search/add/delete/settings/apps/clock/battery/folder/link/home/code/memory/storage, tone）
    - progress（label, progress 支持 0..1 或 0..100, tone）
    - divider
    - button（label, tone, action）
-   - list（items 如 "data.items", maxItems 1..20, itemTemplate 节点）
+   - input / textarea（key, label, value, placeholder, maxLines, action；自动绑定 {{input}} 并调起键盘）
+   - toggle / checkbox（key, label, checked, action）
+   - slider（key, label, value, unit, min, max, step, action）
+   - list（items, maxItems 1..20, itemTemplate 节点）
    tone 可选：default / accent / muted / warn / danger / ok。
-4. button.action.type 仅支持：
+4. action.type 支持：
    refresh | expand_pod | toast(message) | copy(value) | stash(value) | open_uri(url) |
-   storage_set(key,value) | storage_inc(key,delta) | clipboard_to_storage(key)。
+   storage_set(key,value) | storage_inc(key,delta) | storage_toggle(key) | storage_list_add(key,value) | storage_list_remove(key,value) |
+   clipboard_to_storage(key) | notes_set(value) | todo_add(value) | todo_toggle(value) | launch_app(value) | media_control(value)。
 只输出纯 JSON，不要任何 Markdown 说明。
 """.trimIndent()
 
@@ -155,7 +157,7 @@ internal val AI_HTML_CARD_PROMPT = """
 - GMO.apps.list(query?, limit=60) -> [{packageName,label}] / apps.launch(packageName)（需 apps.read / apps.launch）
 - GMO.usage.today(limit=10) -> {granted, totalMinutes, topApps:[{packageName,label,minutes}]}（需 usage.read）
 - GMO.media.status() -> {isPlaying,volumePercent,ringerMode} / media.command('play_pause'|'next'|'prev'|'volume_up'|'volume_down')
-- GMO.openUri(httpsUrl)（需 open.uri） | GMO.toast(msg) | GMO.expandPod()（需键盘输入时呼出浮舱）
+- GMO.openUri(httpsUrl)（需 open.uri） | GMO.toast(msg) | GMO.expandPod()（展开为独立大浮舱；卡片内 `<input>`/`<textarea>` 已支持直接聚焦弹键盘输入）
 - 主题 CSS 变量：--gmo-bg, --gmo-surface, --gmo-fg, --gmo-fg-muted, --gmo-accent, --gmo-border, --gmo-radius。
 【界面要求】所有异步调用必须加 try/catch 并在界面展示错误信息；只输出完整单文件 HTML，不要多余解释。
 """.trimIndent()

@@ -63,7 +63,40 @@ private fun DeclarativeNodeItem(
     onAction: (DeclarativeAction, DeclarativeEvalContext) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    if (!DeclarativeTemplateEvaluator.evaluateCondition(node.visibleIf, ctx)) return
     val kind = node.type.trim().lowercase(Locale.ROOT)
+    if (kind in INTERACTIVE_LEAF_TYPES) {
+        RenderDeclarativeInteractiveLeaf(kind, node, ctx, colors, isEditMode, onAction, modifier)
+        return
+    }
+    if (kind in CONTAINER_NODE_TYPES) {
+        RenderDeclarativeContainerNode(kind, node, ctx, colors, isEditMode, onAction, modifier)
+        return
+    }
+    when (kind) {
+        "text" -> RenderTextNode(node, ctx, colors, modifier)
+        "metric" -> RenderMetricNode(node, ctx, colors, modifier)
+        "progress" -> RenderProgressNode(node, ctx, colors, modifier)
+        "badge" -> RenderBadgeNode(node, ctx, colors, modifier)
+        "button" -> RenderButtonNode(node, ctx, colors, isEditMode, onAction, modifier)
+        "divider" -> HorizontalDivider(
+            color = colors.trackColor.copy(alpha = 0.7f),
+            modifier = modifier.padding(vertical = 2.dp)
+        )
+        "list" -> RenderListNode(node, ctx, colors, isEditMode, onAction, modifier)
+    }
+}
+
+@Composable
+private fun RenderDeclarativeContainerNode(
+    kind: String,
+    node: DeclarativeNode,
+    ctx: DeclarativeEvalContext,
+    colors: CardColorPalette,
+    isEditMode: Boolean,
+    onAction: (DeclarativeAction, DeclarativeEvalContext) -> Unit,
+    modifier: Modifier = Modifier
+) {
     when (kind) {
         "column" -> Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = modifier) {
             node.children.forEach { child ->
@@ -81,16 +114,10 @@ private fun DeclarativeNodeItem(
                 DeclarativeNodeItem(child, ctx, colors, isEditMode, onAction, childModifier)
             }
         }
-        "text" -> RenderTextNode(node, ctx, colors, modifier)
-        "metric" -> RenderMetricNode(node, ctx, colors, modifier)
-        "progress" -> RenderProgressNode(node, ctx, colors, modifier)
-        "badge" -> RenderBadgeNode(node, ctx, colors, modifier)
-        "button" -> RenderButtonNode(node, ctx, colors, isEditMode, onAction, modifier)
-        "divider" -> HorizontalDivider(
-            color = colors.trackColor.copy(alpha = 0.7f),
-            modifier = modifier.padding(vertical = 2.dp)
-        )
-        "list" -> RenderListNode(node, ctx, colors, isEditMode, onAction, modifier)
+        "grid" -> RenderDeclarativeGridNode(node, ctx, colors, isEditMode, onAction, modifier) {
+                child, childCtx, childColors, edit, act, childMod ->
+            DeclarativeNodeItem(child, childCtx, childColors, edit, act, childMod)
+        }
     }
 }
 
@@ -107,7 +134,7 @@ private fun RenderTextNode(
         color = resolveToneColor(node.tone, colors, defaultColor = colors.textPrimary),
         fontSize = 12.sp,
         fontWeight = if (node.tone == "accent") FontWeight.SemiBold else FontWeight.Normal,
-        maxLines = 3,
+        maxLines = if (node.maxLines > 0) node.maxLines.coerceIn(1, 20) else 3,
         overflow = TextOverflow.Ellipsis,
         modifier = modifier
     )
@@ -272,7 +299,7 @@ private fun RenderListNode(
     }
 }
 
-private fun resolveToneColor(tone: String, colors: CardColorPalette, defaultColor: Color): Color =
+internal fun resolveToneColor(tone: String, colors: CardColorPalette, defaultColor: Color): Color =
     when (tone.trim().lowercase(Locale.ROOT)) {
         "accent" -> colors.accent
         "muted" -> colors.textSecondary
@@ -282,4 +309,5 @@ private fun resolveToneColor(tone: String, colors: CardColorPalette, defaultColo
         else -> defaultColor
     }
 
-private val WEIGHTED_ROW_TYPES = setOf("metric", "text", "progress", "button", "column")
+private val CONTAINER_NODE_TYPES = setOf("column", "row", "grid")
+private val WEIGHTED_ROW_TYPES = setOf("metric", "text", "progress", "button", "column", "input", "slider")
