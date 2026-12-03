@@ -1,6 +1,10 @@
 package com.example.globalminusone.service.overlay
 
+import com.example.globalminusone.data.GestureAction
 import com.example.globalminusone.data.GlobalMinusOneState
+import com.example.globalminusone.data.ShowSideMode
+import com.example.globalminusone.data.TriggerPosition
+import com.example.globalminusone.data.TriggerSide
 import com.example.globalminusone.data.policy.resolveScenarioTriggerProtection
 
 /** Shared visibility rules for both edge triggers and newly created floating balls. */
@@ -52,6 +56,23 @@ internal object OverlayVisibilityPolicy {
             velocityXFractionPerSec >= 0.9f -> 0.98f
             velocityXFractionPerSec <= -0.9f -> 0.02f
             else -> snapSuspensionBallXPercent(clamped, true)
+        }
+    }
+
+    fun resolveTriggerOpenSide(
+        showSideMode: ShowSideMode,
+        position: TriggerPosition,
+        action: GestureAction? = null,
+        currentActiveSide: TriggerSide = TriggerSide.LEFT
+    ): TriggerSide = when (showSideMode) {
+        ShowSideMode.LEFT -> TriggerSide.LEFT
+        ShowSideMode.RIGHT -> TriggerSide.RIGHT
+        ShowSideMode.FOLLOW_TRIGGER -> when {
+            action == GestureAction.RIGHT_OPEN_NOS -> TriggerSide.RIGHT
+            action == GestureAction.LEFT_OPEN_NOS -> TriggerSide.LEFT
+            position == TriggerPosition.RIGHT -> TriggerSide.RIGHT
+            position == TriggerPosition.LEFT -> TriggerSide.LEFT
+            else -> currentActiveSide
         }
     }
 }

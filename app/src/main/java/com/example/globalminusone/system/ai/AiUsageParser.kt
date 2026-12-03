@@ -1,0 +1,146 @@
+package com.example.globalminusone.system.ai
+
+import com.example.globalminusone.data.ai.AiPricingCatalog
+import com.example.globalminusone.data.ai.AiTokenUsage
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
+import java.util.Locale
+
+/**
+ * Parses OpenAI-compatible token usage blocks (including streaming `stream_options` final chunks)
+ * and provides CJK-aware fallback estimation when third-party relays omit `usage`.
+ */
+internal object AiUsageParser {
+    private val lenientJson = Json { ignoreUnknownKeys = true; isLenient = true }
+    private const val IMAGE_PROMPT_TOKENS_ESTIMATE = 256
+
+    val STREAM_OPTIONS_INCLUDE_USAGE: JsonObject = buildJsonObject {
+        put("include_usage", true)
+    }
+
+    fun shouldRetryWithoutStreamOptions(error: Throwable?): Boolean {
+        val msg = error?.message.orEmpty()
+        return msg.startsWith("HTTP 400") || msg.startsWith("HTTP 422")
+    }
+
+    fun parseUsageFromJson(root: JsonObject): AiTokenUsage? {
+        val usageObj = (root["usage"] as? JsonObject)
+            ?: (root["x_groq"] as? JsonObject)?.get("usage") as? JsonObject
+            ?: return null
+        val prompt = readInt(usageObj, "prompt_tokens", "input_tokens")
+        val completion = readInt(usageObj, "completion_tokens", "output_tokens")
+        val total = readInt(usageObj, "total_tokens").let { raw ->
+            if (raw > 0) raw else prompt + completion
+        }
+        if (prompt <= 0 && completion <= 0 && total <= 0) return null
+        val promptDetails = usageObj["prompt_tokens_details"] as? JsonObject
+            ?: usageObj["input_tokens_details"] as? JsonObject
+        val completionDetails = usageObj["completion_tokens_details"] as? JsonObject
+            ?: usageObj["output_tokens_details"] as? JsonObject
+        val cached = (promptDetails?.let { readInt(it, "cached_tokens") } ?: 0)
+            .coerceAtLeast(readInt(usageObj, "cache_read_input_tokens"))
+        val reasoning = completionDetails?.let { readInt(it, "reasoning_tokens") } ?: 0
+        return AiTokenUsage(
+            promptTokens = prompt.coerceAtLeast(0),
+            completionTokens = completion.coerceAtLeast(0),
+            totalTokens = total.coerceAtLeast(0),
+            cachedTokens = cached.coerceAtLeast(0),
+            reasoningTokens = reasoning.coerceAtLeast(0),
+            estimated = false
+        )
+    }
+
+    fun estimateTokensForText(text: String): Int {
+        if (text.isBlank()) return 0
+        var cjk = 0
+        var other = 0
+        text.forEach { ch ->
+            val code = ch.code
+            val isCjk = code in 0x4E00..0x9FFF || code in 0x3040..0x30FF || code in 0xAC00..0xD7AF
+            if (isCjk) cjk++ else other++
+        }
+        return (cjk + (other + 3) / 4).coerceAtLeast(1)
+    }
+
+    fun estimateUsageForRequest(
+        messages: List<AiChatMessage>,
+        reasoning: String,
+        answer: String,
+        toolCalls: List<AiToolCallChunk> = emptyList()
+    ): AiTokenUsage {
+        var promptTokens = 0
+        messages.forEach { msg ->
+            promptTokens += estimateTokensForText(msg.text)
+            if (!msg.reasoningContent.isNullOrBlank()) promptTokens += estimateTokensForText(msg.reasoningContent)
+            if (!msg.imageBase64Jpeg.isNullOrBlank()) promptTokens += IMAGE_PROMPT_TOKENS_ESTIMATE
+            msg.toolCalls.forEach { tc ->
+                promptTokens += estimateTokensForText(tc.name) + estimateTokensForText(tc.argumentsJson)
+            }
+        }
+        var completionTokens = estimateTokensForText(reasoning) + estimateTokensForText(answer)
+        toolCalls.forEach { tc ->
+            completionTokens += estimateTokensForText(tc.name) + estimateTokensForText(tc.argumentsJson)
+        }
+        val safePrompt = promptTokens.coerceAtLeast(1)
+        return AiTokenUsage(
+            promptTokens = safePrompt,
+            completionTokens = completionTokens.coerceAtLeast(0),
+            totalTokens = safePrompt + completionTokens.coerceAtLeast(0),
+            cachedTokens = 0,
+            reasoningTokens = estimateTokensForText(reasoning),
+            estimated = true
+        )
+    }
+
+    fun parseOrEstimateFromRawJson(
+        rawBody: String,
+        promptText: String,
+        completionText: String,
+        imageCount: Int = 0
+    ): AiTokenUsage {
+        val parsed = runCatching {
+            val root = lenientJson.parseToJsonElement(rawBody).jsonObject
+            parseUsageFromJson(root)
+        }.getOrNull()
+        if (parsed != null) return parsed
+        val promptTok = (estimateTokensForText(promptText) + imageCount.coerceAtLeast(0) * IMAGE_PROMPT_TOKENS_ESTIMATE)
+            .coerceAtLeast(1)
+        val compTok = estimateTokensForText(completionText)
+        return AiTokenUsage(
+            promptTokens = promptTok,
+            completionTokens = compTok,
+            totalTokens = promptTok + compTok,
+            estimated = true
+        )
+    }
+
+    fun formatCompactMessageUsage(
+        usage: AiTokenUsage,
+        costAmount: Double,
+        currencySymbol: String,
+        costEstimated: Boolean
+    ): String {
+        val up = AiPricingCatalog.formatTokenCount(usage.promptTokens.toLong())
+        val down = AiPricingCatalog.formatTokenCount(usage.completionTokens.toLong())
+        val tot = AiPricingCatalog.formatTokenCount(usage.totalTokens.toLong())
+        val base = "$up↑ $down↓ · $tot tok"
+        val costPart = if (costAmount > 0.0 || !costEstimated) {
+            " · ${AiPricingCatalog.formatCost(costAmount, currencySymbol)}"
+        } else ""
+        val suffix = if (usage.estimated || (costEstimated && costAmount > 0.0)) " (估算)" else ""
+        return "$base$costPart$suffix"
+    }
+
+    private fun readInt(obj: JsonObject, vararg keys: String): Int {
+        keys.forEach { k ->
+            val v = (obj[k] as? JsonPrimitive)?.intOrNull
+            if (v != null && v >= 0) return v
+        }
+        return 0
+    }
+}

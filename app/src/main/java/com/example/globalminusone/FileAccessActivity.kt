@@ -18,7 +18,6 @@ import com.example.globalminusone.data.awaitFilePickerPanelRelease
 import com.example.globalminusone.data.backup.PanelBackupPageImportBridge
 import com.example.globalminusone.data.customcard.CustomCardPanelImportBridge
 import com.example.globalminusone.service.OverlayService
-import com.example.globalminusone.system.ai.AiCaptureReturnTarget
 import com.example.globalminusone.system.ai.ScreenCaptureAiBridge
 import com.example.globalminusone.system.ai.importAiAttachmentFromUri
 import com.example.globalminusone.system.file.PanelFileBrowser
@@ -323,7 +322,7 @@ class FileAccessActivity : ComponentActivity() {
     private fun launchAfterPanelClose() {
         lifecycleScope.launch {
             val skipPanelClose = isAiAttachmentPickAction(intent.action) &&
-                readAiCaptureReturnTarget(intent) != AiCaptureReturnTarget.PANEL_AI_POD
+                !readAiCaptureReturnTarget(intent).isPanelOverlayTarget
             if (!skipPanelClose && repository.isOverlayServiceRunning.value) {
                 val previousClose = repository.panelCloseGeneration.value
                 OverlayService.start(this@FileAccessActivity, OverlayService.ACTION_CLOSE_PANEL)

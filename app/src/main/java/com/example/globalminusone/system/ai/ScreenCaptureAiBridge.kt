@@ -19,7 +19,11 @@ enum class AiCaptureMode(val label: String) {
 enum class AiCaptureReturnTarget {
     NONE,
     SETTINGS_AI,
-    PANEL_AI_POD
+    PANEL_AI_POD,
+    PANEL_SUB_AI;
+
+    val isPanelOverlayTarget: Boolean
+        get() = this == PANEL_AI_POD || this == PANEL_SUB_AI
 }
 
 data class PendingAiCaptureRequest(
@@ -61,6 +65,9 @@ internal object ScreenCaptureAiBridge {
     @Volatile
     private var pendingRequest: PendingAiCaptureRequest? = null
 
+    @Volatile
+    private var preservePanelContextUntilMs: Long = 0L
+
     private val _latestSnapshot = MutableStateFlow<CapturedScreenAttachment?>(null)
     val latestSnapshot: StateFlow<CapturedScreenAttachment?> = _latestSnapshot.asStateFlow()
 
@@ -76,7 +83,20 @@ internal object ScreenCaptureAiBridge {
     fun requestCapture(mode: AiCaptureMode, returnTarget: AiCaptureReturnTarget, nowMs: Long = System.currentTimeMillis()) {
         synchronized(lock) {
             pendingRequest = PendingAiCaptureRequest(mode = mode, returnTarget = returnTarget, createdAtMs = nowMs)
+            if (returnTarget.isPanelOverlayTarget) preservePanelContextUntilMs = nowMs + REQUEST_TTL_MS
         }
+    }
+
+    fun shouldPreservePanelContext(nowMs: Long = System.currentTimeMillis()): Boolean = synchronized(lock) {
+        val valid = preservePanelContextUntilMs > nowMs
+        if (!valid) preservePanelContextUntilMs = 0L
+        valid
+    }
+
+    fun consumePreservePanelContext(nowMs: Long = System.currentTimeMillis()): Boolean = synchronized(lock) {
+        val valid = preservePanelContextUntilMs > nowMs
+        preservePanelContextUntilMs = 0L
+        valid
     }
 
     fun peekPendingRequest(nowMs: Long = System.currentTimeMillis()): PendingAiCaptureRequest? = synchronized(lock) {
@@ -165,6 +185,7 @@ internal object ScreenCaptureAiBridge {
     fun clearAll() {
         synchronized(lock) {
             pendingRequest = null
+            preservePanelContextUntilMs = 0L
             _latestSnapshot.value = null
             _deliveredAttachment.value = null
             _reopenPanelPodRequested.value = false

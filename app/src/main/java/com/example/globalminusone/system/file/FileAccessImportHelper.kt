@@ -123,9 +123,16 @@ internal fun dispatchAiAttachmentPickCompletion(
     if (toast.isNotBlank()) {
         android.widget.Toast.makeText(context.applicationContext, toast, android.widget.Toast.LENGTH_SHORT).show()
     }
-    if (target == AiCaptureReturnTarget.PANEL_AI_POD) {
-        ScreenCaptureAiBridge.requestReopenPanelPod()
-        PanelFileBrowser.completeAccess(context, "", returnToBrowser = false)
+    when (target) {
+        AiCaptureReturnTarget.PANEL_AI_POD -> {
+            ScreenCaptureAiBridge.requestReopenPanelPod()
+            PanelFileBrowser.completeAccess(context, "", returnToBrowser = false)
+        }
+        AiCaptureReturnTarget.PANEL_SUB_AI -> {
+            PanelFileBrowser.completeAccess(context, "", returnToBrowser = false)
+        }
+        AiCaptureReturnTarget.SETTINGS_AI,
+        AiCaptureReturnTarget.NONE -> Unit
     }
 }
 

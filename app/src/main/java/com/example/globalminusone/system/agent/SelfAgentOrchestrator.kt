@@ -289,10 +289,21 @@ internal object SelfAgentOrchestrator {
         withContext(ioDispatcher) { persistSessionQuietly(context, activeId, nextMsgs, _sessions) }
     }
 
-    fun dismissMessageActions(messageId: Long) {
-        _messages.value = _messages.value.map {
-            if (it.id == messageId) it.copy(actionsResolved = true, actionsConfirmed = false) else it
+    fun dismissMessageActions(messageId: Long, context: Context? = null) {
+        val (activeId, nextMsgs) = synchronized(confirmLock) {
+            val next = _messages.value.map {
+                if (it.id == messageId) it.copy(actionsResolved = true, actionsConfirmed = false) else it
+            }
+            _messages.value = next
+            _activeSessionId.value to next
         }
+        context?.applicationContext?.let { appCtx ->
+            sessionIoScope.launch { persistSessionQuietly(appCtx, activeId, nextMsgs, _sessions) }
+        }
+    }
+
+    fun trimMemoryCaches() = synchronized(confirmLock) {
+        turnAttachments.clear()
     }
 
     suspend fun undoLastMutation(
@@ -379,10 +390,14 @@ private fun appendTurnError(
     errText: String
 ) {
     val att = buildUserAttachSummary(attachment)
-    _messages.value = _messages.value +
-        AgentChatUiMessage(msgIdGen.getAndIncrement(), AgentMessageRole.USER, userText, attachment = att) +
-        AgentChatUiMessage(msgIdGen.getAndIncrement(), AgentMessageRole.ASSISTANT, errText, isError = true)
-    persistSessionQuietly(context, _activeSessionId.value, _messages.value, _sessions)
+    val (activeId, nextMsgs) = synchronized(confirmLock) {
+        val next = _messages.value +
+            AgentChatUiMessage(msgIdGen.getAndIncrement(), AgentMessageRole.USER, userText, attachment = att) +
+            AgentChatUiMessage(msgIdGen.getAndIncrement(), AgentMessageRole.ASSISTANT, errText, isError = true)
+        _messages.value = next
+        _activeSessionId.value to next
+    }
+    persistSessionQuietly(context, activeId, nextMsgs, _sessions)
 }
 
 private fun resolveTurnTargetHelper(

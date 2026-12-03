@@ -104,10 +104,13 @@ internal class WorkspaceRouteController(initialDest: MainWorkspaceDestination, i
                 )
             },
             restore = { saved ->
-                val tab = MainWorkspaceTab.valueOf(saved[0] as String)
+                val tab = MainWorkspaceTab.entries.firstOrNull { it.name == saved.getOrNull(0) as? String }
+                    ?: MainWorkspaceTab.OVERVIEW
                 val ctrl = WorkspaceRouteController(MainWorkspaceDestination(tab), null)
-                ctrl.triggerSegment = TriggerSegment.valueOf(saved[1] as String)
-                ctrl.toolsSegment = ToolsSegment.valueOf(saved[2] as String)
+                ctrl.triggerSegment = TriggerSegment.entries.firstOrNull { it.name == saved.getOrNull(1) as? String }
+                    ?: TriggerSegment.GESTURE
+                ctrl.toolsSegment = ToolsSegment.entries.firstOrNull { it.name == saved.getOrNull(2) as? String }
+                    ?: ToolsSegment.SCREEN
                 ctrl.showAbout = saved[3] as Boolean
                 ctrl.searchOpen = saved[4] as Boolean
                 ctrl.searchQuery = saved[5] as String
@@ -252,7 +255,7 @@ private fun MainWorkspaceScaffold(
                 animMs = modalMenuMs
             ) { name ->
                 WorkspaceActiveTabBody(
-                    tab = MainWorkspaceTab.valueOf(name),
+                    tab = MainWorkspaceTab.entries.firstOrNull { it.name == name } ?: MainWorkspaceTab.OVERVIEW,
                     repository = repository,
                     controller = controller,
                     permissions = permissions,

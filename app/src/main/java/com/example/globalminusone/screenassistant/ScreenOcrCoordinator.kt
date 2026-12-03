@@ -11,6 +11,8 @@ import com.example.globalminusone.data.ai.AiUsageSlot
 import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
 import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.system.ai.AiModelPoolStore
+import com.example.globalminusone.system.ai.AiUsageParser
+import com.example.globalminusone.system.ai.AiUsageStatsStore
 import com.example.globalminusone.system.ai.ScreenCaptureAiBridge
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -278,7 +280,10 @@ internal object ScreenOcrCoordinator {
         }
         postJsonWithAuth(endpoint, apiKey, payload.toString(), timeoutMs = 28_000).fold(
             onSuccess = { body ->
-                val blocks = ScreenAssistantPolicy.parseVisionOcrJson(extractOpenAiContent(body), bitmap.width, bitmap.height)
+                val content = extractOpenAiContent(body)
+                val usage = AiUsageParser.parseOrEstimateFromRawJson(body, prompt, content, imageCount = 1)
+                AiUsageStatsStore.recordUsage(context, AiUsageSlot.VISION_OCR, poolTarget?.first?.profile, model, usage)
+                val blocks = ScreenAssistantPolicy.parseVisionOcrJson(content, bitmap.width, bitmap.height)
                 OcrRecognitionResult(blocks, "视觉大模型 ($model)", if (blocks.isEmpty()) "模型未返回有效文本坐标" else "")
             },
             onFailure = { err ->

@@ -253,7 +253,7 @@ internal fun BrowserLibrarySheet(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         } else LazyColumn(Modifier.heightIn(max = 340.dp)) {
-            items(entries, key = { it.url }) { entry ->
+            items(entries.distinctBy { it.url }, key = { it.url }) { entry ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TextButton(
                         onClick = { onOpenUrl(entry.url) },

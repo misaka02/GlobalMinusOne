@@ -22,7 +22,10 @@ data class AiProviderProfile(
     val models: List<String> = emptyList(),
     val selectedModel: String = "",
     val supportsVision: Boolean = false,
-    val supportsTools: Boolean = true
+    val supportsTools: Boolean = true,
+    val inputPricePerMillion: Double = 0.0,
+    val outputPricePerMillion: Double = 0.0,
+    val currencySymbol: String = "¥"
 )
 
 @Serializable

@@ -1,6 +1,11 @@
 package com.example.globalminusone.ui.panel.agent
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -10,18 +15,22 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -162,6 +171,9 @@ private fun AssistantActionAndFooter(
                 onDismiss = { actions.onDismissActions(msg.id) }
             )
         }
+        if (!msg.isStreaming && msg.usage != null && msg.usage.totalTokens > 0) {
+            MessageUsageMetaRow(msg)
+        }
         if (!msg.isStreaming && (msg.text.isNotBlank() || msg.reasoning.isNotBlank())) {
             AssistantFooterActions(msg, actions)
         }
@@ -174,10 +186,7 @@ private fun AssistantReasoningAndTraces(msg: AgentChatUiMessage) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (msg.reasoning.isNotBlank() || msg.isThinkingNow) {
             ThinkingChainCard(
-                msgId = msg.id,
-                reasoning = msg.reasoning,
-                isThinkingNow = msg.isThinkingNow,
-                durationMs = msg.thinkingDurationMs,
+                msg = msg,
                 onCopyReasoning = { copyTextWithToast(context, "Reasoning", msg.reasoning, "已复制思考过程") }
             )
         }
@@ -216,16 +225,14 @@ private fun AssistantHeaderRow(msg: AgentChatUiMessage) {
 
 @Composable
 private fun ThinkingChainCard(
-    msgId: Long,
-    reasoning: String,
-    isThinkingNow: Boolean,
-    durationMs: Long,
+    msg: AgentChatUiMessage,
     onCopyReasoning: () -> Unit
 ) {
-    var userToggled by remember(msgId) { mutableStateOf<Boolean?>(null) }
-    val expanded = userToggled ?: isThinkingNow
-    val secText = if (durationMs > 0L) String.format(Locale.ROOT, "%.1fs", durationMs / 1000f) else ""
-    val title = resolveThinkingTitle(isThinkingNow, secText)
+    var userToggled by remember(msg.id) { mutableStateOf<Boolean?>(null) }
+    val streamingKeepOpen = msg.isStreaming && msg.text.isBlank()
+    val expanded = userToggled ?: (msg.isThinkingNow || streamingKeepOpen)
+    val secText = if (msg.thinkingDurationMs > 0L) String.format(Locale.ROOT, "%.1fs", msg.thinkingDurationMs / 1000f) else ""
+    val title = resolveThinkingTitle(msg.isThinkingNow, secText)
     Surface(
         shape = RoundedCornerShape(10.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -241,7 +248,7 @@ private fun ThinkingChainCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (isThinkingNow) CircularProgressIndicator(Modifier.size(11.dp), strokeWidth = 1.6.dp)
+                    if (msg.isThinkingNow) CircularProgressIndicator(Modifier.size(11.dp), strokeWidth = 1.6.dp)
                     Text(
                         text = title,
                         style = TextStyle(
@@ -252,23 +259,37 @@ private fun ThinkingChainCard(
                 }
                 Text(if (expanded) "收起 ▴" else "展开 ▾", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.primary)
             }
-            AnimatedVisibility(visible = expanded && reasoning.isNotBlank()) {
-                ThinkingChainBody(reasoning, onCopyReasoning)
+            AnimatedVisibility(
+                visible = expanded && msg.reasoning.isNotBlank(),
+                enter = fadeIn(tween(150)) + expandVertically(tween(150)),
+                exit = fadeOut(tween(150)) + shrinkVertically(tween(150))
+            ) {
+                ThinkingChainBody(msg.reasoning, msg.isThinkingNow || streamingKeepOpen, onCopyReasoning)
             }
         }
     }
 }
 
 @Composable
-private fun ThinkingChainBody(reasoning: String, onCopyReasoning: () -> Unit) {
+private fun ThinkingChainBody(reasoning: String, useStreamingBox: Boolean, onCopyReasoning: () -> Unit) {
+    val scrollState = rememberScrollState()
+    LaunchedEffect(reasoning.length, useStreamingBox) {
+        if (useStreamingBox) scrollState.scrollTo(scrollState.maxValue)
+    }
     Column(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, bottom = 8.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(
                 Modifier.width(2.5.dp).height(18.dp).clip(RoundedCornerShape(2.dp))
                     .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
             )
-            SelectionContainer(Modifier.weight(1f)) {
-                Text(reasoning, fontSize = 11.5.sp, lineHeight = 16.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (useStreamingBox) {
+                Box(Modifier.weight(1f).heightIn(max = 136.dp).verticalScroll(scrollState)) {
+                    Text(reasoning, fontSize = 11.5.sp, lineHeight = 16.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            } else {
+                SelectionContainer(Modifier.weight(1f)) {
+                    Text(reasoning, fontSize = 11.5.sp, lineHeight = 16.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         }
         Row(modifier = Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.End) {

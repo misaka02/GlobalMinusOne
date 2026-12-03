@@ -33,7 +33,7 @@ internal enum class MemoryTrimAction { NONE, SOFT_TRIM, SEVERE_TRIM }
  */
 internal fun resolveMemoryTrimAction(level: Int): MemoryTrimAction = when {
     level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> MemoryTrimAction.SOFT_TRIM
-    level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> MemoryTrimAction.SOFT_TRIM
+    level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> MemoryTrimAction.SEVERE_TRIM
     else -> MemoryTrimAction.NONE
 }
 
@@ -142,6 +142,7 @@ class GlobalMinusOneApplication : Application(), PanelVisibilityRequestsOwner, S
             PanelBackupPageImportBridge.clear()
             CustomCardPanelImportBridge.clear()
             com.example.globalminusone.system.ai.ScreenCaptureAiBridge.clearAll()
+            com.example.globalminusone.system.agent.SelfAgentOrchestrator.trimMemoryCaches()
         }
     }
 }

@@ -57,7 +57,7 @@ internal object AgentToolRegistry {
         ),
         spec(
             TOOL_INSPECT_PANEL, AgentSafetyTier.READ_ONLY,
-            "精确读取页面行列坐标(col/row/col1Based/row1Based/posText)、自由坐标(x/y/w/h)、有效网格列数与容器子项",
+            "精确读取页面按视觉行组织的 1-based 行列矩阵(visualGridRows/visualRows)、每张卡片的 row1Based/col1Based/posText、实测可用宽度、有效网格列数与容器子项",
             objSchema(
                 mapOf(
                     "pageIndex" to intProp("可选页码索引（从 0 开始）"),

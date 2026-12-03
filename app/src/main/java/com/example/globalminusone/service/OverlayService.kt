@@ -906,21 +906,13 @@ class OverlayService : Service() {
         }
     }
 
-    private fun resolveTriggerOpenSide(position: TriggerPosition, action: GestureAction? = null): TriggerSide {
-        val showSideMode = repository.state.value.triggerConfig.defaultShowSide
-        return when (showSideMode) {
-            ShowSideMode.LEFT -> TriggerSide.LEFT
-            ShowSideMode.RIGHT -> TriggerSide.RIGHT
-            ShowSideMode.FOLLOW_TRIGGER -> {
-                when {
-                    action == GestureAction.RIGHT_OPEN_NOS -> TriggerSide.RIGHT
-                    action == GestureAction.LEFT_OPEN_NOS -> TriggerSide.LEFT
-                    position == TriggerPosition.RIGHT -> TriggerSide.RIGHT
-                    else -> TriggerSide.LEFT
-                }
-            }
-        }
-    }
+    private fun resolveTriggerOpenSide(position: TriggerPosition, action: GestureAction? = null): TriggerSide =
+        OverlayVisibilityPolicy.resolveTriggerOpenSide(
+            showSideMode = repository.state.value.triggerConfig.defaultShowSide,
+            position = position,
+            action = action,
+            currentActiveSide = activeSideState.value
+        )
 
     fun animateOpenPanel(side: TriggerSide? = null, initialVelocity: Float = 0f) {
         if (OverlayVisibilityPolicy.isBlacklisted(repository.state.value, repository.currentForegroundPackage.value)) {

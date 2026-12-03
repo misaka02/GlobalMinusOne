@@ -50,7 +50,11 @@ internal object SelfAgentSessionStore {
                     reasoning = msg.reasoning.take(MAX_REASONING_CHARS),
                     thinkingDurationMs = msg.thinkingDurationMs,
                     tracesSummary = msg.traces.take(8).map { "${it.toolName}:${it.summary}".take(120) },
-                    isError = msg.isError
+                    isError = msg.isError,
+                    usage = msg.usage,
+                    costAmount = msg.costAmount,
+                    currencySymbol = msg.currencySymbol,
+                    costEstimated = msg.costEstimated
                 )
             }
 
@@ -69,7 +73,11 @@ internal object SelfAgentSessionStore {
                 traces = traces,
                 isError = pm.isError,
                 reasoning = pm.reasoning,
-                thinkingDurationMs = pm.thinkingDurationMs
+                thinkingDurationMs = pm.thinkingDurationMs,
+                usage = pm.usage,
+                costAmount = pm.costAmount,
+                currencySymbol = pm.currencySymbol,
+                costEstimated = pm.costEstimated
             )
         }
 

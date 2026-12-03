@@ -309,6 +309,7 @@ private fun AiProfileDraftFields(draft: AiProfileDraft, onDraftChange: (AiProfil
         AiProfileModelChipsRow(parsedModels, draft.selectedModel) { picked ->
             onDraftChange(draft.copy(selectedModel = picked))
         }
+        AiModelPriceFields(draft, onDraftChange)
         AiProfileCapabilityToggles(draft, onDraftChange)
     }
 }

@@ -166,7 +166,7 @@ private fun AgentPanelFrame(
         }
         if (moreMenuOpen) AgentMoreActionSheet(windowActions, onOverlayChange, onDismiss = { onMoreMenuChange(false) })
         if (activeOverlay != AgentActiveOverlay.NONE) {
-            AgentActiveOverlayHost(context, activeOverlay, sessions, activeSessionId, privacy, saConfig) {
+            AgentActiveOverlayHost(context, activeOverlay, sessions, activeSessionId, uiState.messages, privacy, saConfig) {
                 onOverlayChange(AgentActiveOverlay.NONE)
             }
         }
@@ -240,7 +240,7 @@ private fun SelfAgentMainStage(
             onConfirmActions = { id ->
                 scope.launch { SelfAgentOrchestrator.confirmMessageActions(context, repository, id, callbacks.onOpenPanelPod) }
             },
-            onDismissActions = SelfAgentOrchestrator::dismissMessageActions,
+            onDismissActions = { id -> SelfAgentOrchestrator.dismissMessageActions(id, context) },
             onRegenerateLast = { scope.launch { SelfAgentOrchestrator.regenerateLastReply(context, repository) } },
             isLastAssistant = false,
             isBusy = uiState.busy,
@@ -296,7 +296,8 @@ private fun handleAgentCaptureAction(
             else onAttach(snap)
         }
         AiCaptureMode.LOCAL_IMAGE, AiCaptureMode.LOCAL_FILE -> {
-            if (returnTarget == AiCaptureReturnTarget.PANEL_AI_POD) onBeforeCaptureLaunch()
+            ScreenCaptureAiBridge.requestCapture(mode, returnTarget)
+            if (returnTarget.isPanelOverlayTarget) onBeforeCaptureLaunch()
             launchAiAttachmentPicker(context, isImage = mode == AiCaptureMode.LOCAL_IMAGE, returnTarget = returnTarget)
         }
         AiCaptureMode.REGION_IMAGE, AiCaptureMode.REGION_OCR_TEXT -> {
@@ -307,12 +308,14 @@ private fun handleAgentCaptureAction(
     }
 }
 
+@Suppress("LongParameterList")
 @Composable
 private fun AgentActiveOverlayHost(
     context: Context,
     overlay: AgentActiveOverlay,
     sessions: List<AgentSessionSummary>,
     activeSessionId: String,
+    sessionMessages: List<com.example.globalminusone.data.agent.AgentChatUiMessage>,
     privacy: AgentPrivacySettings,
     saConfig: ScreenAssistantConfig,
     onDismiss: () -> Unit
@@ -321,6 +324,7 @@ private fun AgentActiveOverlayHost(
         AgentActiveOverlay.SESSIONS -> "历史会话 (${sessions.size})"
         AgentActiveOverlay.PRIVACY -> "隐私与模块读取授权"
         AgentActiveOverlay.MODEL_POOL -> "模型池与接口管理"
+        AgentActiveOverlay.USAGE_STATS -> "Tokens 与费用统计"
         AgentActiveOverlay.NONE -> ""
     }
     AgentOverlayScrimCard(title = title, onDismiss = onDismiss) {
@@ -336,6 +340,7 @@ private fun AgentActiveOverlayHost(
                 SelfAgentOrchestrator.updatePrivacy(context, it)
             }
             AgentActiveOverlay.MODEL_POOL -> AgentModelPoolOverlayBody(saConfig)
+            AgentActiveOverlay.USAGE_STATS -> AgentUsageOverlayBody(sessionMessages)
             AgentActiveOverlay.NONE -> {}
         }
     }

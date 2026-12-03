@@ -432,7 +432,7 @@ internal fun FileManagementPanel(
                 LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(8.dp)) {
                     item { Text("收藏", fontWeight = FontWeight.Bold) }
                     if (config.favorites.isEmpty()) item { Text("在管理中选择文件或目录后可收藏", fontSize = 12.sp) }
-                    items(config.favorites, key = { "fav:${it.location().key}" }) { b ->
+                    items(config.favorites.distinctBy { it.location().key }, key = { "fav:${it.location().key}" }) { b ->
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.weight(1f)) {
                                 ManagementEntryRow(b.entry(), enabled = !busy, onClick = { openEntry(b.entry()); tab = "管理" })
@@ -443,7 +443,7 @@ internal fun FileManagementPanel(
                         }
                     }
                     item { Text("最近访问（最多30项）", fontWeight = FontWeight.Bold) }
-                    items(config.recent, key = { "recent:${it.location().key}" }) { b ->
+                    items(config.recent.distinctBy { it.location().key }, key = { "recent:${it.location().key}" }) { b ->
                         ManagementEntryRow(b.entry(), enabled = !busy, onClick = { openEntry(b.entry()); tab = "管理" })
                     }
                     item { FileToolButton(onClick = { clearRecentRequested = true }, enabled = !busy && config.recent.isNotEmpty()) { Text("清空最近访问") } }
@@ -460,7 +460,7 @@ internal fun FileManagementPanel(
                             else notice = "共享存储未授权。返回浏览页点明确授权入口；也可只授权下方目录"
                         }) { Text("手机共享存储") }
                     }
-                    items(config.roots, key = { it.uri }) { root ->
+                    items(config.roots.distinctBy { it.uri }, key = { it.uri }) { root ->
                         Text(root.title, Modifier.fillMaxWidth().clickable { if (!busy) stack = listOf(browser.rootLocation(root)) }.padding(12.dp))
                     }
                     item { Text("SD卡/USB请通过系统目录选择器添加根或所需子目录。系统禁止选择的根无法越权访问。", fontSize = 12.sp) }

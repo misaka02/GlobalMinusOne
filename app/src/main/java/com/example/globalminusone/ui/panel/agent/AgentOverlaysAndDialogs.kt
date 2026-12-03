@@ -148,6 +148,9 @@ internal fun AgentMoreActionSheet(
                 MoreActionSheetRow(Icons.Rounded.Shield, "隐私读取授权", "管理便签、待办、剪贴板与中转站读取") {
                     onDismiss(); onOpenOverlay(AgentActiveOverlay.PRIVACY)
                 }
+                MoreActionSheetRow(Icons.Rounded.Payments, "Tokens 与费用统计", "查看本会话与全局今日/本月/累计消耗") {
+                    onDismiss(); onOpenOverlay(AgentActiveOverlay.USAGE_STATS)
+                }
                 windowActions.onToggleExpand?.let { toggle ->
                     MoreActionSheetRow(
                         icon = if (windowActions.isExpanded) Icons.Rounded.SwapVert else Icons.Rounded.GridView,

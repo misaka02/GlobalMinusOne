@@ -184,6 +184,11 @@ internal object RegionAiLinkageHelper {
                     Intent(context, OverlayService::class.java).apply { action = OverlayService.ACTION_OPEN_PANEL }
                 )
             }
+            AiCaptureReturnTarget.PANEL_SUB_AI -> {
+                context.startService(
+                    Intent(context, OverlayService::class.java).apply { action = OverlayService.ACTION_OPEN_PANEL }
+                )
+            }
             AiCaptureReturnTarget.SETTINGS_AI,
             AiCaptureReturnTarget.NONE -> AppAndIntentLauncher.launchMainSettings(context, "AI_AGENT")
         }

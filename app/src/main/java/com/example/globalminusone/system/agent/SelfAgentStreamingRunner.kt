@@ -12,7 +12,10 @@ import com.example.globalminusone.data.agent.AgentToolCall
 import com.example.globalminusone.data.agent.AgentToolExecutionTrace
 import com.example.globalminusone.data.agent.AgentToolRegistry
 import com.example.globalminusone.data.agent.PendingAgentAction
+import com.example.globalminusone.data.ai.AiPricingCatalog
 import com.example.globalminusone.data.ai.AiProviderProfile
+import com.example.globalminusone.data.ai.AiTokenUsage
+import com.example.globalminusone.data.ai.AiUsageSlot
 import com.example.globalminusone.data.diagnostics.AgentLogRedactor
 import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
 import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
@@ -21,6 +24,8 @@ import com.example.globalminusone.system.ai.AiChatRequest
 import com.example.globalminusone.system.ai.AiChatResponse
 import com.example.globalminusone.system.ai.AiStreamDelta
 import com.example.globalminusone.system.ai.AiToolCallChunk
+import com.example.globalminusone.system.ai.AiUsageParser
+import com.example.globalminusone.system.ai.AiUsageStatsStore
 import com.example.globalminusone.system.ai.CapturedScreenAttachment
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -55,6 +60,11 @@ private data class AgentToolLoopState(
 private class StreamTimingTracker(val reasoningAcc: StringBuilder = StringBuilder()) {
     var thinkStartMs: Long = System.currentTimeMillis()
     var finalThinkMs: Long = 0L
+    var usageAcc: AiTokenUsage? = null
+
+    fun recordStepUsage(step: AiTokenUsage) {
+        usageAcc = usageAcc?.plus(step) ?: step
+    }
 
     fun onDelta(delta: AiStreamDelta, prior: String): Pair<String, Long> {
         val merged = joinReasoningSegments(prior, delta.reasoning)
@@ -66,11 +76,17 @@ private class StreamTimingTracker(val reasoningAcc: StringBuilder = StringBuilde
         return merged to elapsed
     }
 
-    fun onStepCompleted(stepReasoning: String) {
+    fun onStepCompleted(stepReasoning: String, hasAnswerText: Boolean) {
         if (stepReasoning.isNotBlank()) {
             if (reasoningAcc.isNotEmpty()) reasoningAcc.append("\n\n")
             reasoningAcc.append(stepReasoning.trim())
         }
+        if (hasAnswerText && finalThinkMs == 0L && reasoningAcc.isNotEmpty()) {
+            finalThinkMs = (System.currentTimeMillis() - thinkStartMs).coerceAtLeast(100L)
+        }
+    }
+
+    fun finalizeDuration() {
         if (finalThinkMs == 0L && reasoningAcc.isNotEmpty()) {
             finalThinkMs = (System.currentTimeMillis() - thinkStartMs).coerceAtLeast(100L)
         }
@@ -107,20 +123,24 @@ internal suspend fun runStreamingAgentLoop(
     for (step in 0 until STREAM_MAX_TOOL_STEPS) {
         val resp = invokeStreamingStep(cfg, llmHistory, toolsArray, tracker, loopState, assistantId, streamExecutor, patchBubble)
             ?: return
-        tracker.onStepCompleted(resp.reasoning)
+        val stepUsage = resp.usage ?: AiUsageParser.estimateUsageForRequest(llmHistory, resp.reasoning, resp.text, resp.toolCalls)
+        tracker.recordStepUsage(stepUsage)
+        tracker.onStepCompleted(resp.reasoning, hasAnswerText = resp.text.isNotBlank())
         val parsedCalls = parseToolCalls(resp.toolCalls, resp.text)
         if (parsedCalls.isEmpty()) {
             if (shouldAttemptFallbackCardExtraction(cfg.latestUserText, stagedActions.isNotEmpty())) {
                 tryStageFallbackCardFromReply(cfg, resp.text, loopState)
             }
-            finishLoopSuccess(assistantId, resp, hitStepLimit = false, tracker, traces, stagedActions, patchBubble)
+            tracker.finalizeDuration()
+            finishLoopSuccess(cfg, assistantId, resp, hitStepLimit = false, tracker, traces, stagedActions, patchBubble)
             return
         }
         executeToolStep(
             cfg, llmHistory, resp.text, resp.reasoning, parsedCalls, tracker, assistantId, loopState, patchBubble
         )
         if (step == STREAM_MAX_TOOL_STEPS - 1) {
-            finishLoopSuccess(assistantId, resp, hitStepLimit = true, tracker, traces, stagedActions, patchBubble)
+            tracker.finalizeDuration()
+            finishLoopSuccess(cfg, assistantId, resp, hitStepLimit = true, tracker, traces, stagedActions, patchBubble)
             return
         }
     }
@@ -152,6 +172,13 @@ private suspend fun invokeStreamingStep(
             )
         }
     }.getOrElse { err ->
+        tracker.finalizeDuration()
+        val accumulated = tracker.usageAcc
+        val recordedCost = if (accumulated != null && cfg.context != null) {
+            AiUsageStatsStore.recordUsage(cfg.context, AiUsageSlot.AGENT, cfg.profile, cfg.model, accumulated)
+        } else {
+            accumulated?.let { AiPricingCatalog.computeCost(cfg.profile, cfg.model, it) }
+        }
         val safeErr = AgentLogRedactor.redact(err.message ?: "请求失败", 240)
         AppRuntimeLogStore.error(RuntimeLogCategory.AI_AGENT, "LLM_ERR", safeErr)
         val keepActions = loopState.stagedActions.isNotEmpty()
@@ -166,7 +193,11 @@ private suspend fun invokeStreamingStep(
                 isStreaming = false,
                 isThinkingNow = false,
                 streamingStatus = "",
-                isError = !keepActions
+                isError = !keepActions,
+                usage = accumulated,
+                costAmount = recordedCost?.totalCost ?: 0.0,
+                currencySymbol = recordedCost?.currencySymbol ?: cfg.profile.currencySymbol.ifBlank { "¥" },
+                costEstimated = recordedCost?.isEstimatedPrice ?: false
             )
         }
         null
@@ -181,6 +212,7 @@ private fun resolveStreamingStatus(isThinking: Boolean, answerText: String): Str
 
 @Suppress("LongParameterList")
 private fun finishLoopSuccess(
+    cfg: AgentStreamConfig,
     assistantId: Long,
     resp: AiChatResponse,
     hitStepLimit: Boolean,
@@ -194,6 +226,12 @@ private fun finishLoopSuccess(
         hitStepLimit -> "已达到单轮工具调用上限，如需继续请回复「继续」。"
         else -> "已完成检查。"
     }
+    val totalUsage = tracker.usageAcc
+    val cost = if (totalUsage != null && cfg.context != null) {
+        AiUsageStatsStore.recordUsage(cfg.context, AiUsageSlot.AGENT, cfg.profile, cfg.model, totalUsage)
+    } else {
+        totalUsage?.let { AiPricingCatalog.computeCost(cfg.profile, cfg.model, it) }
+    }
     patchBubble(assistantId) {
         it.copy(
             reasoning = tracker.reasoningAcc.toString().trim(),
@@ -203,7 +241,11 @@ private fun finishLoopSuccess(
             pendingActions = stagedActions.toList(),
             isStreaming = false,
             isThinkingNow = false,
-            streamingStatus = ""
+            streamingStatus = "",
+            usage = totalUsage,
+            costAmount = cost?.totalCost ?: 0.0,
+            currencySymbol = cost?.currencySymbol ?: cfg.profile.currencySymbol.ifBlank { "¥" },
+            costEstimated = cost?.isEstimatedPrice ?: false
         )
     }
 }
@@ -230,6 +272,7 @@ private fun executeToolStep(
         patchBubble(assistantId) {
             it.copy(
                 reasoning = tracker.reasoningAcc.toString().trim(),
+                isThinkingNow = false,
                 traces = loopState.traces.toList(),
                 pendingActions = loopState.stagedActions.toList(),
                 streamingStatus = "正在执行 ${call.name}…"

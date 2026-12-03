@@ -6,10 +6,13 @@ import com.example.globalminusone.data.ScreenAssistantConfig
 import com.example.globalminusone.data.ScreenTranslateEngine
 import com.example.globalminusone.data.TraditionalTranslateProvider
 import com.example.globalminusone.data.ai.AiModelPoolPolicy
+import com.example.globalminusone.data.ai.AiProviderProfile
 import com.example.globalminusone.data.ai.AiUsageSlot
 import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
 import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.system.ai.AiModelPoolStore
+import com.example.globalminusone.system.ai.AiUsageParser
+import com.example.globalminusone.system.ai.AiUsageStatsStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -72,10 +75,23 @@ internal object ScreenTranslateEngineImpl {
                 }
             }
             ScreenTranslateEngine.BILIBILI_INDEX -> translateViaOpenAiChatEndpoint(
-                subset, "${ScreenAssistantPolicy.BILIBILI_INDEX_BASE_URL}/chat/completions",
-                ScreenAssistantPolicy.BILIBILI_INDEX_MODEL, "index", targetLang,
-                temperature = 0.0, disableThinking = true, timeoutMs = 30_000,
-                rateLimitHint = "B站公益翻译并发受限，请稍后重试或切换传统免费引擎"
+                subset,
+                TranslateEndpointSpec(
+                    context = context,
+                    profile = AiProviderProfile(
+                        id = "bilibili_index_builtin",
+                        name = "B站公益翻译",
+                        baseUrl = ScreenAssistantPolicy.BILIBILI_INDEX_BASE_URL
+                    ),
+                    endpoint = "${ScreenAssistantPolicy.BILIBILI_INDEX_BASE_URL}/chat/completions",
+                    model = ScreenAssistantPolicy.BILIBILI_INDEX_MODEL,
+                    apiKey = "index",
+                    targetLanguage = targetLang,
+                    temperature = 0.0,
+                    disableThinking = true,
+                    timeoutMs = 30_000,
+                    rateLimitHint = "B站公益翻译并发受限，请稍后重试或切换传统免费引擎"
+                )
             )
             ScreenTranslateEngine.LLM_API -> translateViaLlm(context, subset, config, targetLang)
             ScreenTranslateEngine.TRADITIONAL_FREE -> translateViaTraditional(subset, config, targetLang)
@@ -119,28 +135,43 @@ internal object ScreenTranslateEngineImpl {
             if (isBilibili) ScreenAssistantPolicy.BILIBILI_INDEX_MODEL else "gpt-4o-mini"
         }
         return translateViaOpenAiChatEndpoint(
-            blocks, endpoint, model, apiKey, targetLang,
-            temperature = if (isBilibili) 0.0 else 0.2, disableThinking = isBilibili,
-            timeoutMs = if (isBilibili) 30_000 else 25_000,
-            rateLimitHint = if (isBilibili) "B站公益翻译并发受限，请稍后重试或切换引擎" else "大模型 API 请求受限或额度不足，请稍后重试"
+            blocks,
+            TranslateEndpointSpec(
+                context = context,
+                profile = poolTarget?.first?.profile,
+                endpoint = endpoint,
+                model = model,
+                apiKey = apiKey,
+                targetLanguage = targetLang,
+                temperature = if (isBilibili) 0.0 else 0.2,
+                disableThinking = isBilibili,
+                timeoutMs = if (isBilibili) 30_000 else 25_000,
+                rateLimitHint = if (isBilibili) "B站公益翻译并发受限，请稍后重试或切换引擎" else "大模型 API 请求受限或额度不足，请稍后重试"
+            )
         )
     }
 
+    private data class TranslateEndpointSpec(
+        val context: Context,
+        val profile: AiProviderProfile?,
+        val endpoint: String,
+        val model: String,
+        val apiKey: String,
+        val targetLanguage: String,
+        val temperature: Double,
+        val disableThinking: Boolean,
+        val timeoutMs: Int,
+        val rateLimitHint: String
+    )
+
     private suspend fun translateViaOpenAiChatEndpoint(
         blocks: List<ScreenTextBlock>,
-        endpoint: String,
-        model: String,
-        apiKey: String,
-        targetLanguage: String,
-        temperature: Double,
-        disableThinking: Boolean,
-        timeoutMs: Int,
-        rateLimitHint: String
+        spec: TranslateEndpointSpec
     ): Result<List<ScreenTextBlock>> = withContext(Dispatchers.IO) {
         val langDesc = when {
-            targetLanguage.equals("zh-TW", true) || targetLanguage.contains("Hant", true) -> "Traditional Chinese"
-            targetLanguage.startsWith("zh", true) -> "Simplified Chinese"
-            else -> targetLanguage
+            spec.targetLanguage.equals("zh-TW", true) || spec.targetLanguage.contains("Hant", true) -> "Traditional Chinese"
+            spec.targetLanguage.startsWith("zh", true) -> "Simplified Chinese"
+            else -> spec.targetLanguage
         }
         val sysPrompt = "Translate each numbered text value naturally into $langDesc keeping concise UI tone. " +
             "Return ONLY a JSON object mapping string index keys to translated strings, e.g. {\"0\":\"...\",\"1\":\"...\"}."
@@ -150,15 +181,20 @@ internal object ScreenTranslateEngineImpl {
             currentCoroutineContext().ensureActive()
             val itemsPayload = buildJsonObject { batch.forEachIndexed { idx, b -> put(idx.toString(), b.text) } }
             val req = buildJsonObject {
-                put("model", model); put("temperature", temperature)
-                if (disableThinking) put("chat_template_kwargs", buildJsonObject { put("enable_thinking", false) })
+                put("model", spec.model); put("temperature", spec.temperature)
+                if (spec.disableThinking) put("chat_template_kwargs", buildJsonObject { put("enable_thinking", false) })
                 put("messages", buildJsonArray {
                     add(buildJsonObject { put("role", "system"); put("content", sysPrompt) })
                     add(buildJsonObject { put("role", "user"); put("content", itemsPayload.toString()) })
                 })
             }
-            val batchResult = ScreenOcrCoordinator.postJsonWithAuth(endpoint, apiKey, req.toString(), timeoutMs).mapCatching { body ->
-                val stripped = ScreenAssistantPolicy.stripThinkingTags(ScreenOcrCoordinator.extractOpenAiContent(body))
+            val batchResult = ScreenOcrCoordinator.postJsonWithAuth(
+                spec.endpoint, spec.apiKey, req.toString(), spec.timeoutMs
+            ).mapCatching { body ->
+                val rawContent = ScreenOcrCoordinator.extractOpenAiContent(body)
+                val usage = AiUsageParser.parseOrEstimateFromRawJson(body, sysPrompt + "\n" + itemsPayload.toString(), rawContent)
+                AiUsageStatsStore.recordUsage(spec.context, AiUsageSlot.TRANSLATE, spec.profile, spec.model, usage)
+                val stripped = ScreenAssistantPolicy.stripThinkingTags(rawContent)
                 val parsed = ScreenAssistantPolicy.parseBatchTranslationJson(stripped, batch.size)
                 if (parsed.isEmpty()) {
                     if (batch.size == 1 && stripped.isNotBlank() && !stripped.startsWith("{") && !stripped.startsWith("[")) {
@@ -169,7 +205,9 @@ internal object ScreenTranslateEngineImpl {
                 batch.mapIndexed { idx, b -> b.copy(translatedText = parsed[idx] ?: b.text) }
             }.recoverCatching { err ->
                 val msg = err.message.orEmpty()
-                if (msg.startsWith("HTTP 429") || msg.contains("rate limit", true)) throw IllegalStateException("$rateLimitHint ($msg)", err)
+                if (msg.startsWith("HTTP 429") || msg.contains("rate limit", true)) {
+                    throw IllegalStateException("${spec.rateLimitHint} ($msg)", err)
+                }
                 throw err
             }
             if (batchResult.isFailure) return@withContext Result.failure(batchResult.exceptionOrNull() ?: IllegalStateException("大模型翻译失败"))

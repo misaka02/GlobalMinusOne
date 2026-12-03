@@ -82,7 +82,7 @@ internal fun StandaloneToolSubPanel(
                         SubPanelKind.APP_USAGE -> AppUsageDetailPod(repository, onRequestClose)
                         SubPanelKind.AI_AGENT -> com.example.globalminusone.ui.panel.agent.SelfAgentChatPanel(
                             repository = repository,
-                            returnTarget = com.example.globalminusone.system.ai.AiCaptureReturnTarget.PANEL_AI_POD,
+                            returnTarget = com.example.globalminusone.system.ai.AiCaptureReturnTarget.PANEL_SUB_AI,
                             callbacks = com.example.globalminusone.ui.panel.agent.AgentChatCallbacks(
                                 onBeforeCaptureLaunch = onRequestClose
                             )

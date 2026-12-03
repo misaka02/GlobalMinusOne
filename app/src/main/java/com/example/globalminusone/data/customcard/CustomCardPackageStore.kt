@@ -5,6 +5,7 @@ import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -30,11 +31,11 @@ internal object CustomCardStoreRegistry {
     val errorRevision: StateFlow<Long> = _errorRevision.asStateFlow()
 
     fun notifyChanged() {
-        _revision.value = _revision.value + 1L
+        _revision.update { it + 1L }
     }
 
     fun notifyErrorChanged() {
-        _errorRevision.value = _errorRevision.value + 1L
+        _errorRevision.update { it + 1L }
     }
 }
 

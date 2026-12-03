@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import android.widget.Toast
 import com.example.globalminusone.data.ai.AiModelPoolPolicy
+import com.example.globalminusone.data.ai.AiPricingCatalog
 import com.example.globalminusone.data.ai.AiProviderProfile
 import com.example.globalminusone.data.ai.AiUsageSlot
 import com.example.globalminusone.data.ai.ResolvedAiTarget
@@ -57,12 +58,29 @@ internal data class AiProfileDraft(
     val modelsText: String = "deepseek-chat, deepseek-reasoner",
     val selectedModel: String = "deepseek-chat",
     val supportsVision: Boolean = false,
-    val supportsTools: Boolean = true
+    val supportsTools: Boolean = true,
+    val inputPriceText: String = "",
+    val outputPriceText: String = "",
+    val currencySymbol: String = "¥"
 )
+
+private fun formatEditablePrice(price: Double): String =
+    if (!price.isFinite() || price <= 0.0) "" else price.toBigDecimal().stripTrailingZeros().toPlainString()
+
+private fun parseOptionalPrice(raw: String, label: String): Double {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return 0.0
+    val v = trimmed.toDoubleOrNull()
+    require(v != null && v.isFinite() && v >= 0.0) { "$label 必须为非负数字" }
+    return v
+}
 
 internal fun profileToDraft(p: AiProviderProfile): AiProfileDraft = AiProfileDraft(
     p.id, p.name, p.baseUrl, "",
-    p.models.joinToString(", "), p.selectedModel, p.supportsVision, p.supportsTools
+    p.models.joinToString(", "), p.selectedModel, p.supportsVision, p.supportsTools,
+    formatEditablePrice(p.inputPricePerMillion),
+    formatEditablePrice(p.outputPricePerMillion),
+    AiPricingCatalog.normalizeCurrency(p.currencySymbol)
 )
 
 internal suspend fun applyFetchModelsForDraft(
@@ -128,6 +146,8 @@ internal fun buildSavedDraftProfile(draft: AiProfileDraft): Result<AiProviderPro
     val sel = draft.selectedModel.trim().ifBlank { models.firstOrNull().orEmpty() }
     require(sel.isNotEmpty()) { "请至少填写或选择一个模型 ID" }
     val id = draft.editingId.ifBlank { "custom_${UUID.randomUUID().toString().take(8)}" }
+    val inPrice = parseOptionalPrice(draft.inputPriceText, "输入单价")
+    val outPrice = parseOptionalPrice(draft.outputPriceText, "输出单价")
     AiProviderProfile(
         id = id,
         name = draft.name.trim().ifEmpty { "自定义模型接口" },
@@ -135,7 +155,10 @@ internal fun buildSavedDraftProfile(draft: AiProfileDraft): Result<AiProviderPro
         models = (models + sel).distinct(),
         selectedModel = sel,
         supportsVision = draft.supportsVision,
-        supportsTools = draft.supportsTools
+        supportsTools = draft.supportsTools,
+        inputPricePerMillion = inPrice,
+        outputPricePerMillion = outPrice,
+        currencySymbol = AiPricingCatalog.normalizeCurrency(draft.currencySymbol)
     )
 }
 

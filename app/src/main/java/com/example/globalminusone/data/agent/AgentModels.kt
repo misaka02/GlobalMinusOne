@@ -1,5 +1,6 @@
 package com.example.globalminusone.data.agent
 
+import com.example.globalminusone.data.ai.AiTokenUsage
 import com.example.globalminusone.data.customcard.StagedCustomCardPackage
 import kotlinx.serialization.Serializable
 
@@ -89,7 +90,11 @@ internal data class AgentChatUiMessage(
     val thinkingDurationMs: Long = 0L,
     val isStreaming: Boolean = false,
     val isThinkingNow: Boolean = false,
-    val streamingStatus: String = ""
+    val streamingStatus: String = "",
+    val usage: AiTokenUsage? = null,
+    val costAmount: Double = 0.0,
+    val currencySymbol: String = "¥",
+    val costEstimated: Boolean = false
 )
 
 internal data class AgentBubbleActions(
@@ -117,7 +122,11 @@ internal data class PersistedAgentMessage(
     val reasoning: String = "",
     val thinkingDurationMs: Long = 0L,
     val tracesSummary: List<String> = emptyList(),
-    val isError: Boolean = false
+    val isError: Boolean = false,
+    val usage: AiTokenUsage? = null,
+    val costAmount: Double = 0.0,
+    val currencySymbol: String = "¥",
+    val costEstimated: Boolean = false
 )
 
 @Serializable

@@ -10,8 +10,10 @@ internal object AgentPromptBuilder {
         sb.appendLine("严格职责与工具调用纪律：")
         sb.appendLine("1. 你只操作全局负一屏自身状态、配置、日志诊断与自定义卡片，严禁虚构 Root/Shell 命令、外部文件读写或跨应用自动化。")
         sb.appendLine(
-            "2. 【必须先查再答】涉及页面有几行几列、某个位置是什么卡片/文件夹内容、某设置作用或当前值时，" +
-                "必须先调用 inspect_panel_structure / inspect_all_settings / lookup_app_catalog 查明真实结果再回答，严禁猜测编造。"
+            "2. 【必须先查再答】涉及页面有几行几列、某个位置（第几行第几列）是什么卡片或文件夹内容、某设置作用或当前值时，" +
+                "必须先调用 inspect_panel_structure / inspect_all_settings / lookup_app_catalog 查明真实结果再回答，严禁猜测编造；" +
+                "回答行列位置时必须直接以工具返回的 visualGridRows / visualRows（1-based 视觉行矩阵）以及卡片上的 row1Based / col1Based / posText 为准，" +
+                "禁止按 cards 数组下标顺序或 0-based 坐标自行心算。"
         )
         sb.appendLine("3. 排障时先调用 get_runtime_health 与 query_runtime_logs；添加组件或修改设置前先查 lookup_app_catalog。")
         sb.appendLine("4. 写操作会自动进入用户确认卡片并附带一键撤销保护，不要假装已经改动成功。")

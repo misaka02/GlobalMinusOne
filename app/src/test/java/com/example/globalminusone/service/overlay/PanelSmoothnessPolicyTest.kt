@@ -28,7 +28,7 @@ class PanelSmoothnessPolicyTest {
         )
         @Suppress("DEPRECATION")
         assertEquals(
-            MemoryTrimAction.SOFT_TRIM,
+            MemoryTrimAction.SEVERE_TRIM,
             resolveMemoryTrimAction(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
         )
     }

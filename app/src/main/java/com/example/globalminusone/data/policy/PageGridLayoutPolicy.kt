@@ -13,6 +13,13 @@ import com.example.globalminusone.data.ROW_GAP_INHERIT
 const val GRID_SPAN_FULL_ROW = 99
 
 @Immutable
+data class MeasuredPanelLayoutMetrics(
+    val widthDp: Float,
+    val fontScale: Float,
+    val widthPercent: Int
+)
+
+@Immutable
 data class PageGridMetrics(
     val availableWidthDp: Float,
     val itemSizeDp: Int,

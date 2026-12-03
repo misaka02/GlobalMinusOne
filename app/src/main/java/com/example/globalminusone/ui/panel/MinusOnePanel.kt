@@ -253,7 +253,9 @@ internal fun MinusOneOverlayContainer(
         }
     }
     LaunchedEffect(isPanelOpen, openSessionToken) {
-        if (isPanelOpen || openSessionToken > 0) {
+        val preserveOnReturn = isPanelOpen &&
+            com.example.globalminusone.system.ai.ScreenCaptureAiBridge.consumePreservePanelContext()
+        if ((isPanelOpen || openSessionToken > 0) && !preserveOnReturn) {
             subPanelNav.applyOpenPagePolicyIfLocked()
         }
         if (isPanelOpen) {
@@ -277,10 +279,12 @@ internal fun MinusOneOverlayContainer(
             cardDragTrashState.cancelDrag()
             PanelFileBrowser.consumeReturnToBrowser()
             showQuickToolsPopup = false
-            if (com.example.globalminusone.system.ai.ScreenCaptureAiBridge.peekPendingRequest() == null) {
+            val preserveContext = com.example.globalminusone.system.ai.ScreenCaptureAiBridge.shouldPreservePanelContext() ||
+                com.example.globalminusone.system.ai.ScreenCaptureAiBridge.peekPendingRequest() != null
+            if (!preserveContext) {
                 com.example.globalminusone.system.ai.ScreenCaptureAiBridge.closePanelAiWindow()
+                subPanelNav.onPanelClosed()
             }
-            subPanelNav.onPanelClosed()
         }
     }
 

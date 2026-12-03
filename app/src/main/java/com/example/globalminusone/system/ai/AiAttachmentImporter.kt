@@ -4,18 +4,24 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
 import android.widget.Toast
 import com.example.globalminusone.FileAccessActivity
 import com.example.globalminusone.system.file.fileAccessPickerFlags
 import com.example.globalminusone.system.file.queryDocumentDisplayName
 import com.example.globalminusone.system.file.readBoundedDocumentBytes
+import java.io.FilterInputStream
+import java.io.IOException
+import java.io.InputStream
 import java.util.Locale
 
 internal const val AI_ATTACHMENT_MAX_IMAGE_BYTES = 16 * 1024 * 1024
 internal const val AI_ATTACHMENT_MAX_FILE_BYTES = 512 * 1024
 internal const val AI_ATTACHMENT_MAX_TEXT_CHARS = 16_000
 internal const val AI_ATTACHMENT_MAX_IMAGE_DIM = 1024
+internal const val AI_ATTACHMENT_MAX_DECODED_PIXELS = 4_194_304L
 
 private val TEXT_FILE_EXTENSIONS = setOf(
     "txt", "md", "markdown", "json", "jsonl", "html", "htm", "css", "js", "mjs",
@@ -108,14 +114,114 @@ internal fun decodeBoundedAiTextFile(
 internal fun computeInSampleSize(
     srcW: Int,
     srcH: Int,
-    maxDim: Int = AI_ATTACHMENT_MAX_IMAGE_DIM
+    maxDim: Int = AI_ATTACHMENT_MAX_IMAGE_DIM,
+    maxPixels: Long = AI_ATTACHMENT_MAX_DECODED_PIXELS
 ): Int {
     if (srcW <= 0 || srcH <= 0 || maxDim <= 0) return 1
     var sample = 1
-    while (srcW / sample > maxDim * 2 || srcH / sample > maxDim * 2) {
+    while (srcW / sample > maxDim * 2 || srcH / sample > maxDim * 2 ||
+        (srcW.toLong() / sample) * (srcH.toLong() / sample) > maxPixels
+    ) {
         sample *= 2
     }
     return sample
+}
+
+internal fun exifOrientationTransform(orientation: Int): Pair<Float, Boolean> = when (orientation) {
+    ExifInterface.ORIENTATION_ROTATE_90 -> 90f to false
+    ExifInterface.ORIENTATION_ROTATE_180 -> 180f to false
+    ExifInterface.ORIENTATION_ROTATE_270 -> 270f to false
+    ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> 0f to true
+    ExifInterface.ORIENTATION_FLIP_VERTICAL -> 180f to true
+    ExifInterface.ORIENTATION_TRANSPOSE -> 90f to true
+    ExifInterface.ORIENTATION_TRANSVERSE -> 270f to true
+    else -> 0f to false
+}
+
+internal class BoundedImageInputStream(
+    delegate: InputStream,
+    private val maxBytes: Long = AI_ATTACHMENT_MAX_IMAGE_BYTES.toLong()
+) : FilterInputStream(delegate) {
+    private var totalRead = 0L
+
+    override fun markSupported(): Boolean = false
+
+    override fun read(): Int {
+        val b = super.read()
+        if (b >= 0) advance(1L)
+        return b
+    }
+
+    override fun read(b: ByteArray, off: Int, len: Int): Int {
+        val n = super.read(b, off, len)
+        if (n > 0) advance(n.toLong())
+        return n
+    }
+
+    private fun advance(count: Long) {
+        totalRead += count
+        if (totalRead > maxBytes) throw IOException("图片超过 16 MB 大小上限")
+    }
+}
+
+private fun openBoundedImageStream(context: Context, uri: Uri): InputStream {
+    val raw = context.contentResolver.openInputStream(uri) ?: throw IOException("无法读取所选图片")
+    return BoundedImageInputStream(raw, AI_ATTACHMENT_MAX_IMAGE_BYTES.toLong())
+}
+
+private fun ensureImageSizeWithinLimit(context: Context, uri: Uri) {
+    val declaredSize = runCatching {
+        context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
+    }.getOrDefault(-1L)
+    if (declaredSize > AI_ATTACHMENT_MAX_IMAGE_BYTES) throw IllegalArgumentException("图片超过 16 MB 大小上限")
+}
+
+private fun readExifOrientationQuietly(context: Context, uri: Uri): Int = try {
+    openBoundedImageStream(context, uri).use { stream ->
+        ExifInterface(stream).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+    }
+} catch (_: IOException) {
+    ExifInterface.ORIENTATION_NORMAL
+} catch (_: SecurityException) {
+    ExifInterface.ORIENTATION_NORMAL
+} catch (_: IllegalArgumentException) {
+    ExifInterface.ORIENTATION_NORMAL
+}
+
+private fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
+    val (degrees, flipX) = exifOrientationTransform(orientation)
+    if (degrees == 0f && !flipX) return bitmap
+    val matrix = Matrix().apply {
+        if (flipX) postScale(-1f, 1f)
+        if (degrees != 0f) postRotate(degrees)
+    }
+    return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+}
+
+private fun decodeStreamingCorrectedImage(context: Context, uri: Uri, name: String): Triple<Int, Int, String> {
+    ensureImageSizeWithinLimit(context, uri)
+    val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    openBoundedImageStream(context, uri).use { BitmapFactory.decodeStream(it, null, boundsOpts) }
+    val srcW = boundsOpts.outWidth
+    val srcH = boundsOpts.outHeight
+    require(srcW > 0 && srcH > 0) { "无法识别所选图片内容（$name）" }
+
+    val orientation = readExifOrientationQuietly(context, uri)
+    val decodeOpts = BitmapFactory.Options().apply {
+        inSampleSize = computeInSampleSize(srcW, srcH, AI_ATTACHMENT_MAX_IMAGE_DIM, AI_ATTACHMENT_MAX_DECODED_PIXELS)
+        inPreferredConfig = Bitmap.Config.ARGB_8888
+    }
+    val decoded = openBoundedImageStream(context, uri).use { BitmapFactory.decodeStream(it, null, decodeOpts) }
+        ?: error("图片解码失败（$name）")
+    var rotated: Bitmap? = null
+    return try {
+        val output = applyExifOrientation(decoded, orientation).also { rotated = it }
+        Triple(output.width, output.height, ScreenCaptureAiBridge.encodePreviewJpegBase64(output))
+    } finally {
+        val outRef = rotated
+        if (outRef != null && outRef !== decoded && !outRef.isRecycled) outRef.recycle()
+        if (!decoded.isRecycled) decoded.recycle()
+    }
 }
 
 internal fun importAiAttachmentFromUri(
@@ -127,28 +233,7 @@ internal fun importAiAttachmentFromUri(
     val name = queryDocumentDisplayName(context, uri, if (preferImage) "image.jpg" else "file.txt")
     val mime = context.contentResolver.getType(uri)
     if (preferImage || mime?.startsWith("image/") == true) {
-        val bytes = readBoundedDocumentBytes(
-            context = context,
-            uri = uri,
-            maxBytes = AI_ATTACHMENT_MAX_IMAGE_BYTES,
-            limitLabel = "图片超过 16 MB 大小上限"
-        )
-        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOpts)
-        val srcW = boundsOpts.outWidth
-        val srcH = boundsOpts.outHeight
-        require(srcW > 0 && srcH > 0) { "无法识别所选图片内容（$name）" }
-        val decodeOpts = BitmapFactory.Options().apply {
-            inSampleSize = computeInSampleSize(srcW, srcH, AI_ATTACHMENT_MAX_IMAGE_DIM)
-            inPreferredConfig = Bitmap.Config.ARGB_8888
-        }
-        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
-            ?: error("图片解码失败（$name）")
-        val (outW, outH, b64) = try {
-            Triple(bmp.width, bmp.height, ScreenCaptureAiBridge.encodePreviewJpegBase64(bmp))
-        } finally {
-            if (!bmp.isRecycled) bmp.recycle()
-        }
+        val (outW, outH, b64) = decodeStreamingCorrectedImage(context, uri, name)
         require(b64.isNotBlank()) { "图片编码失败（$name）" }
         ScreenCaptureAiBridge.publishCapture(
             sourceLabel = "本地图片：$name",
@@ -196,7 +281,12 @@ internal fun launchAiAttachmentPicker(
         })
     }.onFailure {
         ScreenCaptureAiBridge.consumePendingRequest()
-        if (returnTarget == AiCaptureReturnTarget.PANEL_AI_POD) ScreenCaptureAiBridge.requestReopenPanelPod()
+        if (returnTarget == AiCaptureReturnTarget.PANEL_AI_POD) {
+            ScreenCaptureAiBridge.requestReopenPanelPod()
+            com.example.globalminusone.system.file.PanelFileBrowser.completeAccess(context, "", returnToBrowser = false)
+        } else if (returnTarget == AiCaptureReturnTarget.PANEL_SUB_AI) {
+            com.example.globalminusone.system.file.PanelFileBrowser.completeAccess(context, "", returnToBrowser = false)
+        }
         Toast.makeText(context.applicationContext, "无法打开系统选择器", Toast.LENGTH_SHORT).show()
     }
 }

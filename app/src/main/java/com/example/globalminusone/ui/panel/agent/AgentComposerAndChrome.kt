@@ -56,6 +56,7 @@ import com.example.globalminusone.data.agent.AgentMessageRole
 import com.example.globalminusone.system.ai.AiCaptureMode
 import com.example.globalminusone.system.ai.CapturedScreenAttachment
 import com.example.globalminusone.ui.AppIcons as Icons
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private val STARTER_ITEMS = listOf(
@@ -65,7 +66,7 @@ private val STARTER_ITEMS = listOf(
     "整理布局" to "查看我当前页卡片布局，给出精简优化建议并等待确认"
 )
 
-internal enum class AgentActiveOverlay { NONE, SESSIONS, PRIVACY, MODEL_POOL }
+internal enum class AgentActiveOverlay { NONE, SESSIONS, PRIVACY, MODEL_POOL, USAGE_STATS }
 
 internal data class AgentChatCallbacks(
     val onOpenPanelPod: (String) -> Unit = {},
@@ -173,7 +174,9 @@ internal fun AgentConversationArea(
     }
     val lastMsg = messages.lastOrNull()
     LaunchedEffect(messages.size, lastMsg?.text?.length, lastMsg?.reasoning?.length) {
-        if (messages.isNotEmpty() && isNearBottom) listState.scrollToItem(messages.lastIndex)
+        if (messages.isEmpty() || !isNearBottom || listState.isScrollInProgress) return@LaunchedEffect
+        delay(60L)
+        if (!listState.isScrollInProgress && isNearBottom) listState.scrollToItem(messages.size)
     }
     val lastAssistantIndex = remember(messages) { messages.indexOfLast { it.role == AgentMessageRole.ASSISTANT } }
 
@@ -196,10 +199,11 @@ internal fun AgentConversationArea(
                             actions = bubbleActions.copy(isLastAssistant = idx == lastAssistantIndex, isBusy = busy)
                         )
                     }
+                    item(key = "__agent_bottom_anchor__") { Box(Modifier.fillMaxWidth().heightIn(min = 1.dp)) }
                 }
                 if (!isNearBottom) {
                     ScrollToBottomPill(
-                        onClick = { scope.launch { listState.animateScrollToItem(messages.lastIndex) } },
+                        onClick = { scope.launch { listState.animateScrollToItem(messages.size) } },
                         modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp)
                     )
                 }

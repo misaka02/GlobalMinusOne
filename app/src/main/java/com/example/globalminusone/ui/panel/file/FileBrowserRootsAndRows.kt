@@ -346,7 +346,7 @@ internal fun FileBrowserRoots(
         }
 
         // Removable SD / USB volumes if present
-        items(volumes.filter { it.removable }, key = { "vol-${it.title}" }) { volume ->
+        items(volumes.filter { it.removable }.withIndex().toList(), key = { "vol-${it.index}-${it.value.title}" }) { (_, volume) ->
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerLow,

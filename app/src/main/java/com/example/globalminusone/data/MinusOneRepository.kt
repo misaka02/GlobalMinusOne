@@ -18,6 +18,7 @@ import com.example.globalminusone.data.operations.ConfigProfileOperations
 import com.example.globalminusone.data.storage.ConfigurationCodec
 import com.example.globalminusone.data.storage.ConfigurationStore
 import com.example.globalminusone.data.operations.PageOperations
+import com.example.globalminusone.data.policy.MeasuredPanelLayoutMetrics
 import com.example.globalminusone.data.policy.PagePresetOption
 import com.example.globalminusone.data.operations.PickedCardOperations
 import com.example.globalminusone.data.operations.RepositoryStateOperations
@@ -117,11 +118,11 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
     /** Transient actual panel width; retained across picker activities, never serialized as user geometry. */
     fun updatePanelLayoutMetrics(widthDp: Float, fontScale: Float) {
         if (widthDp.isFinite() && widthDp > 0f) {
-            measuredPanelWidthDp = widthDp
-            measuredPanelWidthPercent = _state.value.themeConfig.panelWidthPercent.coerceAtLeast(1)
+            measuredPanelWidthDp = widthDp; measuredPanelWidthPercent = _state.value.themeConfig.panelWidthPercent.coerceAtLeast(1)
         }
         if (fontScale.isFinite() && fontScale > 0f) measuredFontScale = fontScale
     }
+    fun currentMeasuredPanelLayoutMetrics() = MeasuredPanelLayoutMetrics(measuredPanelWidthDp, measuredFontScale, measuredPanelWidthPercent)
     private fun nextPlacementY(state: GlobalMinusOneState, page: PageConfig, containerId: String? = null): Int =
         nextComponentPlacementY(page, containerId, state.advancedConfig.gridColumns, measuredPanelWidthDp,
             state.advancedConfig.heightUnitDp, measuredFontScale)

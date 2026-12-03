@@ -1,6 +1,7 @@
 package com.example.globalminusone.system.ai
 
 import com.example.globalminusone.data.ai.AiModelPoolPolicy
+import com.example.globalminusone.data.ai.AiTokenUsage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -54,7 +55,10 @@ data class AiChatRequest(
     val timeoutMs: Int = 35_000
 )
 
-data class AiChatResponse(val text: String, val toolCalls: List<AiToolCallChunk>, val rawBody: String, val reasoning: String = "")
+data class AiChatResponse(
+    val text: String, val toolCalls: List<AiToolCallChunk>, val rawBody: String,
+    val reasoning: String = "", val usage: AiTokenUsage? = null
+)
 
 data class AiStreamDelta(val reasoning: String, val text: String, val isThinking: Boolean)
 
@@ -125,8 +129,12 @@ internal object SharedAiLlmClient {
         try {
             val endpoint = AiModelPoolPolicy.resolveChatCompletionsEndpoint(request.baseUrl)
             val parsed = AiModelPoolPolicy.validateEndpointForConnect(endpoint, resolver).getOrThrow()
-            val payload = buildChatPayload(request, stream = true).toString()
-            executeStreamingPost(parsed, request.apiKey, payload, request.timeoutMs, ioDispatcher, onDelta)
+            val payload = buildChatPayload(request, stream = true, includeUsage = true).toString()
+            val first = executeStreamingPost(parsed, request.apiKey, payload, request.timeoutMs, ioDispatcher, onDelta)
+            if (first.isFailure && AiUsageParser.shouldRetryWithoutStreamOptions(first.exceptionOrNull())) {
+                val noOpt = buildChatPayload(request, stream = true, includeUsage = false).toString()
+                executeStreamingPost(parsed, request.apiKey, noOpt, request.timeoutMs, ioDispatcher, onDelta)
+            } else first
         } catch (c: CancellationException) {
             throw c
         } catch (e: IOException) {
@@ -152,10 +160,12 @@ internal object SharedAiLlmClient {
         }.distinct().sorted()
     }
 
-    internal fun buildChatPayload(request: AiChatRequest, stream: Boolean = false): JsonObject = buildJsonObject {
+    internal fun buildChatPayload(
+        request: AiChatRequest, stream: Boolean = false, includeUsage: Boolean = false
+    ): JsonObject = buildJsonObject {
         put("model", request.model)
         put("temperature", request.temperature)
-        if (stream) put("stream", true)
+        if (stream) { put("stream", true); if (includeUsage) put("stream_options", AiUsageParser.STREAM_OPTIONS_INCLUDE_USAGE) }
         put("messages", buildJsonArray { request.messages.forEach { add(encodeMessage(it)) } })
         request.tools?.takeIf { it.isNotEmpty() }?.let { put("tools", it) }
     }
@@ -201,7 +211,7 @@ internal object SharedAiLlmClient {
         val explicitReasoning = extractReasoningText(message)
         val (reasoning, cleanText) = AiReasoningStreamParser.splitStaticReasoningAndAnswer(rawText, explicitReasoning)
         val calls = extractToolCalls(message["tool_calls"]?.jsonArray)
-        return AiChatResponse(text = cleanText, toolCalls = calls, rawBody = rawBody, reasoning = reasoning)
+        return AiChatResponse(cleanText, calls, rawBody, reasoning, AiUsageParser.parseUsageFromJson(root))
     }
 
     private suspend fun executeStreamingPost(
@@ -342,7 +352,7 @@ internal object SharedAiLlmClient {
 }
 
 private const val MAX_STREAM_CHARS = 2 * 1024 * 1024
-private const val STREAM_EMIT_INTERVAL_MS = 45L
+private const val STREAM_EMIT_INTERVAL_MS = 80L
 
 private class StreamToolBuilder(var id: String = "", var name: String = "", val args: StringBuilder = StringBuilder())
 
@@ -368,9 +378,8 @@ private fun extractToolCalls(arr: JsonArray?): List<AiToolCallChunk> = arr?.mapN
 private class SseEmitThrottle(var lastEmitMs: Long = 0L, var lastThinking: Boolean = false)
 
 private class SseReadCounters(
-    var validPayloads: Int = 0,
-    var malformedPayloads: Int = 0,
-    val throttle: SseEmitThrottle = SseEmitThrottle()
+    var validPayloads: Int = 0, var malformedPayloads: Int = 0,
+    val throttle: SseEmitThrottle = SseEmitThrottle(), var usage: AiTokenUsage? = null
 )
 
 private fun readSseCompletion(
@@ -401,7 +410,7 @@ private fun readSseCompletion(
     val finalReasoning = parser.currentReasoning().trim()
     val finalAnswer = parser.currentAnswer().trim()
     onDelta(AiStreamDelta(finalReasoning, finalAnswer, isThinking = false))
-    return AiChatResponse(text = finalAnswer, toolCalls = buildStreamToolCalls(toolBuilders), rawBody = "", reasoning = finalReasoning)
+    return AiChatResponse(finalAnswer, buildStreamToolCalls(toolBuilders), "", finalReasoning, counters.usage)
 }
 
 private fun consumeSseLine(
@@ -414,7 +423,7 @@ private fun consumeSseLine(
 ): Boolean {
     val payload = extractSseDataLine(line) ?: return false
     if (payload == "[DONE]") return true
-    if (applySsePayloadChunk(payload, json, parser, toolBuilders)) {
+    if (applySsePayloadChunk(payload, json, parser, toolBuilders) { counters.usage = it }) {
         counters.validPayloads++
         emitThrottledSseDelta(parser, counters.throttle, onDelta)
     } else {
@@ -456,9 +465,11 @@ private fun applySsePayloadChunk(
     data: String,
     json: Json,
     parser: AiReasoningStreamParser,
-    toolBuilders: LinkedHashMap<Int, StreamToolBuilder>
+    toolBuilders: LinkedHashMap<Int, StreamToolBuilder>,
+    onUsage: (AiTokenUsage) -> Unit
 ): Boolean {
     val root = runCatching { json.parseToJsonElement(data) as? JsonObject }.getOrNull() ?: return false
+    AiUsageParser.parseUsageFromJson(root)?.let(onUsage)
     val choice = (root["choices"] as? JsonArray)?.firstOrNull() as? JsonObject ?: return true
     val delta = (choice["delta"] as? JsonObject) ?: (choice["message"] as? JsonObject) ?: return true
     extractReasoningText(delta).takeIf { it.isNotEmpty() }?.let(parser::appendReasoning)
