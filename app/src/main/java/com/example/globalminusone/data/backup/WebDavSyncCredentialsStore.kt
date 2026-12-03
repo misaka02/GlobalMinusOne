@@ -117,6 +117,9 @@ internal object WebDavSyncCredentialsStore {
         }.apply()
     }
 
+    fun isAutoSyncWifiEnabledFast(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_AUTO_SYNC_WIFI, false)
+
     fun setAutoSyncWifiEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_AUTO_SYNC_WIFI, enabled).apply()
     }

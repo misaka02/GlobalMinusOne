@@ -91,6 +91,12 @@ enum class CustomCardPermission(
         key = "media.control",
         label = "读取与控制媒体播放",
         description = "读取播放状态与媒体音量，发送播放/暂停/切歌控制"
+    ),
+    SYSTEM_CONTROL(
+        key = "system.control",
+        label = "执行系统导航手势",
+        description = "触发返回、桌面、最近任务、通知栏与快捷设置等全局无障碍动作",
+        sensitive = true
     );
 
     companion object {

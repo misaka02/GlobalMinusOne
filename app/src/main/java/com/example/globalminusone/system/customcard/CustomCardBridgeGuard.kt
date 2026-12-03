@@ -83,11 +83,14 @@ internal class CustomCardBridgeGuard(
             "stash",
             "todos.add",
             "todos.toggle",
+            "todos.delete",
             "notes.set",
             "storage.set",
             "storage.remove",
             "openUri",
-            "apps.launch"
+            "apps.launch",
+            "panel.openAi",
+            "haptic"
         )
     }
 }

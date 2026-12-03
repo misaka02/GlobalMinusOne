@@ -15,9 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -197,7 +195,7 @@ private fun PrivacyToggleRow(label: String, checked: Boolean, onChange: (Boolean
 
 @Composable
 internal fun AgentModelPoolOverlayBody(saConfig: ScreenAssistantConfig) {
-    Box(Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+    Box(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
         AiModelPoolEditorBody(fallbackSaConfig = saConfig)
     }
 }

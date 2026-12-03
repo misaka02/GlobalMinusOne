@@ -5,6 +5,7 @@ import com.example.globalminusone.data.customcard.CustomCardManifest
 import com.example.globalminusone.data.customcard.CustomCardPackageStore
 import com.example.globalminusone.data.customcard.CustomCardPermission
 import com.example.globalminusone.data.customcard.DeclarativeHttpSource
+import com.example.globalminusone.system.media.MediaSessionMetadataBridge
 import java.net.URI
 import java.util.Locale
 import kotlinx.coroutines.CoroutineDispatcher
@@ -24,7 +25,17 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
-internal interface WebCardHostCallbacks {
+internal interface WebCardWorkspaceCallbacks {
+    fun readClipboardHistory(limit: Int): JsonArray = JsonArray(emptyList())
+    fun readNoteText(): String = ""
+    fun writeNoteText(text: String): Boolean = false
+    fun readTodos(): JsonArray = JsonArray(emptyList())
+    fun addTodo(content: String): Boolean = false
+    fun toggleTodo(id: String): Boolean = false
+    fun deleteTodo(id: String): Boolean = false
+}
+
+internal interface WebCardHostCallbacks : WebCardWorkspaceCallbacks {
     fun readActivePackage(): String
     fun readThemeJson(): JsonObject
     fun showToast(message: String)
@@ -33,12 +44,8 @@ internal interface WebCardHostCallbacks {
     fun writeStash(text: String)
     fun openUri(url: String): Boolean
     fun requestExpandPod()
-    fun readClipboardHistory(limit: Int): JsonArray = JsonArray(emptyList())
-    fun readNoteText(): String = ""
-    fun writeNoteText(text: String): Boolean = false
-    fun readTodos(): JsonArray = JsonArray(emptyList())
-    fun addTodo(content: String): Boolean = false
-    fun toggleTodo(id: String): Boolean = false
+    fun openAiWindow(prompt: String): Boolean = false
+    fun performHaptic() {}
 }
 
 internal object CustomCardWebBridgeHandler {
@@ -69,11 +76,12 @@ internal object CustomCardWebBridgeHandler {
             "storage.get", "storage.set", "storage.remove" ->
                 withContext(ioDispatcher) { handleStorage(op, store, manifest.id, perms, payload, previewStorage) }
             "fetch" -> handleFetch(manifest, perms, payload)
-            "stashList", "notes.get", "notes.set", "todos.list", "todos.add", "todos.toggle" ->
+            "stashList", "notes.get", "notes.set", "todos.list", "todos.add", "todos.toggle", "todos.delete" ->
                 dispatchWorkspaceData(op, perms, payload, callbacks, context, ioDispatcher)
             "apps.list", "apps.launch", "usage.today" ->
                 dispatchAppsAndUsage(op, perms, payload, context, ioDispatcher)
-            "media.status", "media.command" -> withContext(ioDispatcher) { dispatchMedia(op, perms, payload, context) }
+            "media.status", "media.track", "media.command" ->
+                withContext(ioDispatcher) { dispatchMedia(op, perms, payload, context) }
             else -> dispatchUiOrSystem(op, perms, payload, callbacks, ioDispatcher)
         }
     }
@@ -191,11 +199,17 @@ internal object CustomCardWebBridgeHandler {
             require(content.isNotEmpty()) { "待办内容不能为空" }
             JsonPrimitive(withContext(ioDispatcher) { callbacks.addTodo(content) })
         }
-        else -> {
+        "todos.toggle" -> {
             require(CustomCardPermission.NOTES_WRITE in perms) { "缺少 notes.write 权限" }
             val id = payload["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
             require(id.isNotEmpty()) { "todos.toggle 缺少 id" }
             JsonPrimitive(withContext(ioDispatcher) { callbacks.toggleTodo(id) })
+        }
+        else -> {
+            require(CustomCardPermission.NOTES_WRITE in perms) { "缺少 notes.write 权限" }
+            val id = payload["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            require(id.isNotEmpty()) { "todos.delete 缺少 id" }
+            JsonPrimitive(withContext(ioDispatcher) { callbacks.deleteTodo(id) })
         }
     }
 
@@ -235,6 +249,18 @@ internal object CustomCardWebBridgeHandler {
         require(CustomCardPermission.MEDIA_CONTROL in perms) { "缺少 media.control 权限" }
         if (method == "media.status") {
             return context?.let { CustomCardHostDataProviders.readMediaStatusJson(it) } ?: JsonObject(emptyMap())
+        }
+        if (method == "media.track") {
+            val t = MediaSessionMetadataBridge.activeTrack.value
+            return buildJsonObject {
+                put("available", t != null)
+                put("title", t?.title.orEmpty())
+                put("artist", t?.artist.orEmpty())
+                put("packageName", t?.packageName.orEmpty())
+                put("isPlaying", t?.isPlaying == true)
+                put("positionMs", t?.positionMs ?: 0L)
+                put("durationMs", t?.durationMs ?: 0L)
+            }
         }
         val cmd = payload["command"]?.jsonPrimitive?.contentOrNull.orEmpty()
         return JsonPrimitive(context?.let { CustomCardHostDataProviders.dispatchMediaCommand(it, cmd) } == true)
@@ -279,6 +305,14 @@ internal object CustomCardWebBridgeHandler {
             val msg = payload["message"]?.jsonPrimitive?.contentOrNull.orEmpty().take(120)
             if (msg.isNotBlank()) callbacks.showToast(msg)
             JsonPrimitive(true)
+        }
+        "haptic" -> {
+            callbacks.performHaptic()
+            JsonPrimitive(true)
+        }
+        "panel.openAi" -> {
+            val prompt = payload["prompt"]?.jsonPrimitive?.contentOrNull.orEmpty().take(2000)
+            JsonPrimitive(callbacks.openAiWindow(prompt))
         }
         "expandPod" -> {
             callbacks.requestExpandPod()

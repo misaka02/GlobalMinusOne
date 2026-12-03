@@ -26,10 +26,13 @@ internal object AgentToolRegistry {
     const val TOOL_GET_HEALTH = "get_runtime_health"
     const val TOOL_QUERY_LOGS = "query_runtime_logs"
     const val TOOL_INSPECT_PANEL = "inspect_panel_structure"
+    const val TOOL_INSPECT_ALL_SETTINGS = "inspect_all_settings"
+    const val TOOL_LOOKUP_CATALOG = "lookup_app_catalog"
     const val TOOL_INSPECT_CONTENT = "inspect_workspace_content"
     const val TOOL_GET_LATEST_CAPTURE = "get_latest_screen_capture"
     const val TOOL_MANAGE_CONTENT = "manage_workspace_content"
     const val TOOL_UPDATE_LAYOUT = "update_panel_layout_and_cards"
+    const val TOOL_UPDATE_SETTINGS = "update_app_settings"
     const val TOOL_MANAGE_SCENARIO = "manage_scenario_rules"
     const val TOOL_BUILD_CUSTOM_CARD = "build_or_repair_custom_card"
     const val TOOL_INVOKE_FEATURE = "invoke_self_feature"
@@ -53,8 +56,43 @@ internal object AgentToolRegistry {
             )
         ),
         spec(
-            TOOL_INSPECT_PANEL, AgentSafetyTier.READ_ONLY, "查看负一屏页面结构、子面板、卡片列表、主题、触发条与情景规则摘要",
-            objSchema(mapOf("pageIndex" to intProp("可选页码索引（从 0 开始），不传则概览全部页面")), emptyList())
+            TOOL_INSPECT_PANEL, AgentSafetyTier.READ_ONLY,
+            "精确读取页面行列坐标(col/row/col1Based/row1Based/posText)、自由坐标(x/y/w/h)、有效网格列数与容器子项",
+            objSchema(
+                mapOf(
+                    "pageIndex" to intProp("可选页码索引（从 0 开始）"),
+                    "subPanelId" to strProp("可选子面板 ID 过滤"),
+                    "includeChildren" to boolProp("是否递归展开容器/文件夹子卡片，默认 true"),
+                    "offset" to intProp("卡片分页起始偏移，默认 0"),
+                    "limit" to intProp("单页最多返回卡片数 1..120，默认 60")
+                ),
+                emptyList()
+            )
+        ),
+        spec(
+            TOOL_INSPECT_ALL_SETTINGS, AgentSafetyTier.READ_ONLY,
+            "读取全部或指定分区的真实设置值与配置方案/情景/卡片源码（自动脱敏密钥）",
+            objSchema(
+                mapOf(
+                    "section" to strProp(
+                        "all / theme / trigger / ball / advanced / screen_assistant / " +
+                            "scenarios / profiles / sub_panels / webdav / browser / custom_cards"
+                    ),
+                    "targetId" to strProp("section=custom_cards 时可选指定卡片 ID 查看 manifest/源码/props/storage/lastError")
+                ),
+                emptyList()
+            )
+        ),
+        spec(
+            TOOL_LOOKUP_CATALOG, AgentSafetyTier.READ_ONLY,
+            "查询内置组件枚举(component_types)、手势动作(gesture_actions)、设置字典(settings_dictionary)或卡片SDK",
+            objSchema(
+                mapOf(
+                    "topic" to strProp("component_types / gesture_actions / settings_dictionary / settings_routes / custom_card_sdk"),
+                    "query" to strProp("可选过滤关键字（如 音量 / grid / 锁定）")
+                ),
+                listOf("topic")
+            )
         ),
         spec(
             TOOL_INSPECT_CONTENT, AgentSafetyTier.READ_ONLY, "查看已授权的自身内容（待办/便签/剪贴板/中转站），未授权项会返回隐私拦截提示",
@@ -73,21 +111,61 @@ internal object AgentToolRegistry {
             )
         ),
         spec(
-            TOOL_UPDATE_LAYOUT, AgentSafetyTier.WRITE_CONFIRM, "在负一屏当前或指定页添加内置卡片，或调整页面布局/列数/间距/主题/触发区",
+            TOOL_UPDATE_LAYOUT, AgentSafetyTier.WRITE_CONFIRM,
+            "编辑负一屏页面、子面板与卡片（增改删单卡/容器子卡、新建页/子面板、调整网格行列/间距/主题/触发区）",
             objSchema(
                 mapOf(
-                    "operation" to strProp("add_card / update_page / update_theme / update_trigger"),
-                    "pageIndex" to intProp("目标页索引，默认当前页"),
-                    "componentType" to strProp("ComponentType 枚举名，如 QUICK_NOTE / SYSTEM_VOLUME_SLIDER / TRANSFER_STASH"),
-                    "title" to strProp("卡片标题或页面标题"),
+                    "operation" to strProp(
+                        "add_card / update_card / delete_card / add_page / update_page / " +
+                            "add_sub_panel / update_sub_panel / update_theme / update_trigger"
+                    ),
+                    "pageIndex" to intProp("目标页索引（从 0 开始），默认当前页"),
+                    "cardId" to strProp("update_card / delete_card 必填卡片 ID"),
+                    "containerId" to strProp("add_card 可选目标容器或文件夹 ID"),
+                    "componentType" to strProp("ComponentType 真实枚举名，如 NOTE_CARD / VOLUME_BAR / TRANSFER_STASH_CARD"),
+                    "title" to strProp("卡片标题、页面标题或子面板名称"),
                     "layoutType" to strProp("LINEAR / FREE / GRID"),
-                    "gridColumns" to intProp("网格列数 2..8"),
-                    "gridItemGapDp" to intProp("横向间距 0..48"),
-                    "gridRowGapDp" to intProp("纵向间距 -1..48"),
+                    "subPanelId" to strProp("子面板 ID（add_page 或 update_sub_panel 使用）"),
+                    "gridColumns" to intProp("网格列数 0(自动) 或 1..12"),
+                    "gridItemGapDp" to intProp("横向间距 -24..48"),
+                    "gridRowGapDp" to intProp("纵向间距 -999(继承) 或 -24..48"),
+                    "gridRowCount" to intProp("手动网格行数 0(自动)..20"),
+                    "gridAutoRows" to boolProp("是否随内容自动增减网格行数"),
+                    "gridFillGaps" to boolProp("网格排布是否回填前方空位"),
+                    "gridIconSizeDp" to intProp("网格图标尺寸 0(自动) 或 16..192 dp"),
+                    "gridCol" to intProp("网格卡片列下标(0-based, -1自动)"),
+                    "gridRow" to intProp("网格卡片行下标(0-based, -1自动)"),
+                    "gridSpanX" to intProp("网格横向跨列(0自动, 99整行)"),
+                    "gridSpanY" to intProp("网格纵向跨行(0自动)"),
+                    "x" to intProp("自由布局 X 网格格数"),
+                    "y" to intProp("自由布局 Y 网格格数"),
+                    "w" to intProp("自由布局宽度格数"),
+                    "h" to intProp("自由布局高度格数"),
+                    "presentationMode" to strProp("INLINE_CARD / POPUP_ICON"),
+                    "cornerRadiusDp" to intProp("单卡圆角 -1(默认) 或 0..32"),
+                    "bgAlphaPercent" to intProp("单卡底色不透明度 -1(默认) 或 0..100"),
                     "darkMode" to boolProp("面板是否暗色模式"),
-                    "triggerWidthDp" to intProp("侧滑热区宽度 8..48")
+                    "touchWidthPercent" to intProp("侧滑热区宽度百分比 1..20"),
+                    "inheritGeometry" to boolProp("子面板是否继承主面板几何"),
+                    "inheritAppearance" to boolProp("子面板是否继承主面板外观"),
+                    "customCardProps" to buildJsonObject {
+                        put("type", "object"); put("description", "update_card 可选传入自定义卡片配置键值对")
+                    }
                 ),
                 listOf("operation")
+            )
+        ),
+        spec(
+            TOOL_UPDATE_SETTINGS, AgentSafetyTier.WRITE_CONFIRM,
+            "按分区批量修改应用设置（需先通过 lookup_app_catalog(topic=\"settings_dictionary\") 确认键名与范围）",
+            objSchema(
+                mapOf(
+                    "section" to strProp("theme / trigger / ball / advanced / screen_assistant"),
+                    "patch" to buildJsonObject {
+                        put("type", "object"); put("description", "键名到新值的 JSON 对象，如 {\"layoutLocked\":false}")
+                    }
+                ),
+                listOf("section", "patch")
             )
         ),
         spec(

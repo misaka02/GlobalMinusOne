@@ -175,6 +175,28 @@ internal class WebCardRuntimeBridge(
             config.repository?.let { it.addTodo(content); true } == true
         override fun toggleTodo(id: String): Boolean =
             config.repository?.let { it.toggleTodo(id); true } == true
+        override fun deleteTodo(id: String): Boolean = config.repository?.let { repo ->
+            if (repo.state.value.todos.any { it.id == id }) {
+                repo.deleteTodo(id)
+                true
+            } else {
+                false
+            }
+        } == true
+        override fun openAiWindow(prompt: String): Boolean {
+            com.example.globalminusone.system.ai.ScreenCaptureAiBridge.openPanelAiWindow(
+                diagnostics = false,
+                prefillPrompt = prompt
+            )
+            return true
+        }
+        override fun performHaptic() {
+            config.scope.launch(Dispatchers.Main) {
+                runCatching {
+                    webView.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+                }
+            }
+        }
     }
 
     private fun sendBridgeResultAsync(requestId: String, result: Result<JsonElement>) {

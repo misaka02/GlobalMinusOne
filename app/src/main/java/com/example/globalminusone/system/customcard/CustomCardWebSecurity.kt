@@ -253,7 +253,8 @@ internal object CustomCardWebSecurity {
                 todos:{
                   list:function(){return call('todos.list',{});},
                   add:function(text){return call('todos.add',{text:String(text==null?'':text)});},
-                  toggle:function(id){return call('todos.toggle',{id:String(id==null?'':id)});}
+                  toggle:function(id){return call('todos.toggle',{id:String(id==null?'':id)});},
+                  delete:function(id){return call('todos.delete',{id:String(id==null?'':id)});}
                 },
                 apps:{
                   list:function(query,limit){return call('apps.list',{query:query?String(query):'',limit:limit||60});},
@@ -262,10 +263,15 @@ internal object CustomCardWebSecurity {
                 usage:{today:function(limit){return call('usage.today',{limit:limit||10});}},
                 media:{
                   status:function(){return call('media.status',{});},
+                  track:function(){return call('media.track',{});},
                   command:function(cmd){return call('media.command',{command:String(cmd==null?'':cmd)});}
+                },
+                panel:{
+                  openAi:function(prompt){return call('panel.openAi',{prompt:String(prompt==null?'':prompt)});}
                 },
                 openUri:function(url){return call('openUri',{url:String(url==null?'':url)});},
                 toast:function(msg){return call('toast',{message:String(msg==null?'':msg)});},
+                haptic:function(){return call('haptic',{});},
                 expandPod:function(){return call('expandPod',{});},
                 onThemeChange:function(fn){if(typeof fn==='function')listeners.push(fn);}
               };

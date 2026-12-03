@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -282,6 +283,12 @@ private fun WorkspaceActiveTabBody(
             onTogglePermissions = { controller.permissionsExpanded = !controller.permissionsExpanded },
             onCollapsePermissions = { controller.permissionsExpanded = false },
             onOpenTab = { controller.activeTab = it },
+            onOpenAiAgent = { diagnostics ->
+                controller.activeTab = MainWorkspaceTab.TOOLS
+                controller.toolsSegment = ToolsSegment.AI_AGENT
+                controller.pendingGroup = if (diagnostics) "DIAGNOSTICS" else ""
+                controller.pendingJumpNonce += 1L
+            },
             onOpenBackupTools = {
                 controller.activeTab = MainWorkspaceTab.TOOLS
                 controller.toolsSegment = ToolsSegment.BACKUP
@@ -381,10 +388,13 @@ private fun WorkspaceToolsTab(
                         jumpNonce = pendingJumpNonce,
                         onBack = onBackRoot
                     )
-                    ToolsSegment.AI_AGENT -> com.example.globalminusone.ui.panel.agent.SelfAgentChatPanel(
-                        repository = repository,
-                        initialShowDiagnostics = pendingGroup == "DIAGNOSTICS"
-                    )
+                    ToolsSegment.AI_AGENT -> Box(Modifier.fillMaxSize().imePadding()) {
+                        com.example.globalminusone.ui.panel.agent.SelfAgentChatPanel(
+                            repository = repository,
+                            initialShowDiagnostics = pendingGroup == "DIAGNOSTICS",
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                     ToolsSegment.EXTEND -> WorkspaceExtendSection(
                         repository = repository,
                         initialGroup = pendingGroup,

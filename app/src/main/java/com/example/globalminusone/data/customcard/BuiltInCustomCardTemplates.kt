@@ -363,4 +363,5 @@ internal object BuiltInCustomCardTemplates {
     )
 
     val all: List<Template> = declarative + web
+    val extendedAll: List<Template> = declarative + BuiltInRichCardTemplates.declarative + web
 }

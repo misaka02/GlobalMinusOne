@@ -115,7 +115,9 @@ internal object SelfAgentReadTools {
     ): String = when (toolName) {
         AgentToolRegistry.TOOL_GET_HEALTH -> getHealthJson(context, repository)
         AgentToolRegistry.TOOL_QUERY_LOGS -> queryLogsJson(args)
-        AgentToolRegistry.TOOL_INSPECT_PANEL -> inspectPanelJson(context, repository, args)
+        AgentToolRegistry.TOOL_INSPECT_PANEL -> SelfAgentLayoutInspector.inspectPanelStructure(context, repository, args)
+        AgentToolRegistry.TOOL_INSPECT_ALL_SETTINGS -> SelfAgentSettingsCatalog.inspectAllSettings(context, repository, args)
+        AgentToolRegistry.TOOL_LOOKUP_CATALOG -> SelfAgentSettingsCatalog.lookupAppCatalog(args)
         AgentToolRegistry.TOOL_INSPECT_CONTENT -> inspectContentJson(context, repository, privacy, args)
         AgentToolRegistry.TOOL_GET_LATEST_CAPTURE -> getLatestCaptureJson(attachedCapture)
         else -> "{\"error\":\"不支持的只读工具：$toolName\"}"
@@ -179,64 +181,6 @@ internal object SelfAgentReadTools {
         }.toString()
     }
 
-    private fun inspectPanelJson(context: Context, repository: MinusOneRepository, args: JsonObject): String {
-        val state = repository.state.value
-        val targetPageIdx = args["pageIndex"]?.jsonPrimitive?.intOrNull
-        val cards = runCatching { CustomCardPackageStore.forAppFilesDir(context.filesDir).listInstalled() }.getOrDefault(emptyList())
-        return buildJsonObject {
-            put("currentPageIndex", state.currentPageIndex)
-            put("layoutLocked", state.advancedConfig.layoutLocked)
-            put("theme", buildThemeJson(state.themeConfig))
-            put("trigger", buildTriggerJson(state.triggerConfig))
-            put("pages", buildPagesJson(state.pages, targetPageIdx))
-            put("scenarioRulesCount", state.advancedConfig.scenarioModes.size)
-            put("installedCustomCards", buildJsonArray {
-                cards.forEach { r ->
-                    add(buildJsonObject {
-                        put("id", r.manifest.id)
-                        put("name", r.manifest.name)
-                        put("runtime", r.manifest.runtime.name)
-                        put("enabled", r.meta.enabled)
-                        if (r.meta.lastError.isNotBlank()) put("lastError", r.meta.lastError)
-                    })
-                }
-            })
-        }.toString()
-    }
-
-    private fun buildThemeJson(t: com.example.globalminusone.data.ThemeConfig) = buildJsonObject {
-        put("isDarkMode", t.isDarkMode)
-        put("panelWidthPercent", t.panelWidthPercent)
-        put("panelHeightPercent", t.panelHeightPercent)
-        put("cardSpacingDp", t.cardSpacingDp)
-        put("cardCornerRadiusDp", t.cardCornerRadiusDp)
-    }
-
-    private fun buildTriggerJson(tr: com.example.globalminusone.data.TriggerConfig) = buildJsonObject {
-        put("way", tr.triggerWay.name)
-        put("position", tr.triggerPosition.name)
-        put("touchWidthPercent", tr.touchWidthPercent)
-        put("touchVisible", tr.touchVisible)
-    }
-
-    private fun buildPagesJson(pages: List<com.example.globalminusone.data.PageConfig>, filterIdx: Int?) = buildJsonArray {
-        pages.forEachIndexed { idx, page ->
-            if (filterIdx != null && idx != filterIdx) return@forEachIndexed
-            add(buildJsonObject {
-                put("index", idx); put("id", page.id); put("name", page.name); put("subPanelId", page.subPanelId)
-                put("layoutType", page.layoutType.name); put("gridColumns", page.gridColumnCount); put("cardCount", page.components.size)
-                put("cards", buildJsonArray {
-                    page.components.take(30).forEach { c ->
-                        add(buildJsonObject {
-                            put("id", c.id); put("type", c.type.name); put("title", c.title)
-                            if (c.packageName.isNotBlank()) put("pkg", c.packageName)
-                        })
-                    }
-                })
-            })
-        }
-    }
-
     private fun inspectContentJson(
         context: Context,
         repository: MinusOneRepository,
@@ -293,7 +237,7 @@ private fun kotlinx.serialization.json.JsonObjectBuilder.putTodosIfAllowed(
         todos.take(40).forEach { t ->
             add(buildJsonObject {
                 put("id", t.id)
-                put("text", t.content.take(120))
+                put("text", AgentLogRedactor.redact(t.content, 120))
                 put("done", t.done)
             })
         }

@@ -16,6 +16,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.lifecycleScope
 import com.example.globalminusone.data.IconClickBehavior
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.state.SettingsThemeSlice
@@ -23,6 +24,7 @@ import com.example.globalminusone.service.OverlayService
 import com.example.globalminusone.theme.SettingsTheme
 import com.example.globalminusone.ui.collectStateSlice
 import com.example.globalminusone.ui.settings.GlobalMinusOneMainApp
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
@@ -81,6 +83,18 @@ class MainActivity : ComponentActivity() {
             }.setNegativeButton("取消") { _, _ -> finishPermissionRequest() }
             .setOnCancelListener { finishPermissionRequest() }.show()
     }
+    override fun onResume() {
+        super.onResume()
+        if (!::repository.isInitialized) return
+        val enabled = repository.state.value.triggerConfig.serviceEnabled
+        val connected = com.example.globalminusone.service.GlobalAccessibilityService.instance != null
+        lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            com.example.globalminusone.system.accessibility.AccessibilityKeepAliveManager.ensureAccessibilityAliveIfOptedIn(
+                this@MainActivity, enabled, connected, allowZombiePulse = true
+            )
+        }
+    }
+
     override fun onStop() {
         if (::repository.isInitialized) repository.flushPendingPersistence()
         super.onStop()

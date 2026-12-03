@@ -81,6 +81,7 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
         cachedPowerManager = getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
         instance = this
         _connectedState.value = true
+        com.example.globalminusone.system.accessibility.AccessibilityKeepAliveStore.resetPulseFailures(this)
         systemController = SystemController(this)
         val repo = MinusOneRepository.getInstance(this)
         applyServiceCapabilities(repo.state.value.advancedConfig, inspectingScreenNow = false)

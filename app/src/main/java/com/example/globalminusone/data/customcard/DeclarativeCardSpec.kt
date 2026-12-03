@@ -1,7 +1,7 @@
 package com.example.globalminusone.data.customcard
 
 import androidx.compose.runtime.Immutable
-import java.util.Locale
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -23,13 +23,37 @@ data class DeclarativeHttpSource(
 
 @Immutable
 @Serializable
+data class DeclarativeToneRule(
+    @SerialName("if") val condition: String = "",
+    val tone: String = "",
+    val textColor: String = "",
+    val bgColor: String = ""
+)
+
+@Immutable
+@Serializable
+data class DeclarativeOptionItem(
+    val label: String,
+    val value: String
+)
+
+@Immutable
+@Serializable
 data class DeclarativeAction(
     val type: String,
     val key: String = "",
     val value: String = "",
     val delta: Double = 1.0,
     val url: String = "",
-    val message: String = ""
+    val message: String = "",
+    @SerialName("when") val whenExpr: String = "",
+    val confirm: String = "",
+    val method: String = "GET",
+    val headers: Map<String, String> = emptyMap(),
+    val body: String = "",
+    val saveToKey: String = "",
+    val responseMap: Map<String, String> = emptyMap(),
+    val failMessage: String = ""
 )
 
 @Immutable
@@ -53,10 +77,41 @@ data class DeclarativeNode(
     val visibleIf: String = "",
     val maxLines: Int = 0,
     val action: DeclarativeAction? = null,
+    val actions: List<DeclarativeAction> = emptyList(),
+    val confirm: String = "",
     val items: String = "",
     val itemTemplate: DeclarativeNode? = null,
     val maxItems: Int = 6,
-    val children: List<DeclarativeNode> = emptyList()
+    val children: List<DeclarativeNode> = emptyList(),
+    // Extended native layout & styling attributes
+    val fontSize: Int = 0,
+    val fontWeight: String = "",
+    val textAlign: String = "",
+    val align: String = "",
+    val justify: String = "",
+    val spacing: Int = -1,
+    val padding: Int = -1,
+    val paddingH: Int = -1,
+    val paddingV: Int = -1,
+    val weight: Float = 0f,
+    val width: Int = 0,
+    val height: Int = 0,
+    val maxHeight: Int = 0,
+    val cornerRadius: Int = -1,
+    val bgColor: String = "",
+    val textColor: String = "",
+    val borderColor: String = "",
+    val borderWidth: Float = 0f,
+    val toneIf: List<DeclarativeToneRule> = emptyList(),
+    val options: List<DeclarativeOptionItem> = emptyList(),
+    val values: String = "",
+    val emptyText: String = "",
+    val filterIf: String = "",
+    val sortBy: String = "",
+    val sortDesc: Boolean = false,
+    val scale: String = "cover",
+    val targetMs: String = "",
+    val expanded: String = ""
 )
 
 @Immutable
@@ -82,68 +137,92 @@ data class DeclarativeEvalContext(
     val data: JsonElement? = null,
     val item: JsonElement? = null,
     val hostLists: Map<String, JsonArray> = emptyMap(),
-    val inputValue: String = ""
+    val inputValue: String = "",
+    val index: Int = -1
 )
 
 internal object DeclarativeTemplateEvaluator {
-    private val PLACEHOLDER_REGEX = Regex("\\{\\{\\s*([a-zA-Z0-9_.-]+)\\s*\\}\\}")
-    private val FALSY_VALUES = setOf("false", "0", "no", "null", "off")
+    private val PLACEHOLDER_REGEX = Regex("\\{\\{(.*?)\\}\\}")
     private val propsJson = Json { ignoreUnknownKeys = true; isLenient = true }
 
     fun renderText(template: String, ctx: DeclarativeEvalContext): String {
         if (!template.contains("{{")) return template
         return PLACEHOLDER_REGEX.replace(template) { match ->
-            resolveToken(match.groupValues[1], ctx)
+            DeclarativeExpressionEngine.evaluateText(match.groupValues[1], ctx)
         }
     }
 
-    fun evaluateCondition(expr: String, ctx: DeclarativeEvalContext): Boolean {
-        val raw = expr.trim()
-        if (raw.isEmpty()) return true
-        val neqIdx = raw.indexOf("!=")
-        if (neqIdx >= 0) {
-            val left = renderText(raw.substring(0, neqIdx).trim(), ctx).trim()
-            val right = renderText(raw.substring(neqIdx + 2).trim(), ctx).trim()
-            return !left.equals(right, ignoreCase = true)
-        }
-        val eqIdx = raw.indexOf("==")
-        if (eqIdx >= 0) {
-            val left = renderText(raw.substring(0, eqIdx).trim(), ctx).trim()
-            val right = renderText(raw.substring(eqIdx + 2).trim(), ctx).trim()
-            return left.equals(right, ignoreCase = true)
-        }
-        if (raw.startsWith("!")) {
-            return !isTruthy(renderText(raw.removePrefix("!").trim(), ctx).trim())
-        }
-        return isTruthy(renderText(raw, ctx).trim())
-    }
-
-    private fun isTruthy(rendered: String): Boolean =
-        rendered.isNotEmpty() && rendered.lowercase(Locale.ROOT) !in FALSY_VALUES
+    fun evaluateCondition(expr: String, ctx: DeclarativeEvalContext): Boolean =
+        DeclarativeExpressionEngine.evaluateCondition(expr, ctx)
 
     fun resolveProgress(expr: String, ctx: DeclarativeEvalContext): Float {
-        val rendered = renderText(expr, ctx).trim().toDoubleOrNull() ?: return 0f
-        val normalized = if (rendered > 1.0) rendered / 100.0 else rendered
+        val raw = expr.trim()
+        if (raw.isEmpty()) return 0f
+        val evaluated = DeclarativeExpressionEngine.evaluate(raw, ctx).asDouble()
+            ?: renderText(raw, ctx).trim().toDoubleOrNull()
+            ?: return 0f
+        val normalized = if (evaluated > 1.0) evaluated / 100.0 else evaluated
         return normalized.toFloat().coerceIn(0f, 1f)
     }
 
-    fun resolveList(path: String, ctx: DeclarativeEvalContext, maxItems: Int): List<JsonElement> {
+    fun resolveList(path: String, ctx: DeclarativeEvalContext, maxItems: Int): List<JsonElement> =
+        resolveRawArray(path, ctx).take(maxItems.coerceIn(1, 50))
+
+    fun resolveListFilteredSorted(
+        node: DeclarativeNode,
+        ctx: DeclarativeEvalContext
+    ): List<IndexedValue<JsonElement>> {
+        var list = resolveRawArray(node.items, ctx)
+        if (node.filterIf.isNotBlank()) {
+            list = list.filter { elem -> evaluateCondition(node.filterIf, ctx.copy(item = elem)) }
+        }
+        if (node.sortBy.isNotBlank()) {
+            val field = node.sortBy.trim().removePrefix("item.")
+            list = list.sortedWith { a, b ->
+                val av = ExprVal.Str(resolveJsonPathText(a, field))
+                val bv = ExprVal.Str(resolveJsonPathText(b, field))
+                compareExprValues(av, bv)
+            }
+            if (node.sortDesc) list = list.asReversed()
+        }
+        return list.take(node.maxItems.coerceIn(1, 50)).mapIndexed { idx, el -> IndexedValue(idx, el) }
+    }
+
+    private fun resolveRawArray(path: String, ctx: DeclarativeEvalContext): List<JsonElement> {
         val trimmed = path.trim()
-        val limit = maxItems.coerceIn(1, 20)
+        if (trimmed.isEmpty()) return emptyList()
         if (trimmed.startsWith("host.")) {
-            val arr = ctx.hostLists[trimmed.removePrefix("host.")] ?: return emptyList()
-            return arr.take(limit)
+            return ctx.hostLists[trimmed.removePrefix("host.")] ?: emptyList()
         }
         if (trimmed.startsWith("storage.")) {
             val raw = ctx.storage[trimmed.removePrefix("storage.")].orEmpty().trim()
-            val arr = runCatching { propsJson.parseToJsonElement(raw) as? JsonArray }.getOrNull()
-                ?: return emptyList()
-            return arr.take(limit)
+            return (runCatching { propsJson.parseToJsonElement(raw) as? JsonArray }.getOrNull()) ?: emptyList()
         }
         val clean = trimmed.removePrefix("data.")
-        val target = resolveJsonPath(ctx.data, clean)
-        val array = target as? JsonArray ?: return emptyList()
-        return array.take(limit)
+        return (stepJsonPath(ctx.data, clean) as? JsonArray)?.toList() ?: emptyList()
+    }
+
+    fun resolveNumericSeries(expr: String, ctx: DeclarativeEvalContext): List<Float> {
+        val trimmed = expr.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val arrayCand = resolveRawArray(trimmed, ctx)
+        if (arrayCand.isNotEmpty()) {
+            return arrayCand.mapNotNull { el ->
+                (el as? JsonPrimitive)?.contentOrNull?.trim()?.toFloatOrNull()
+                    ?: (el as? JsonPrimitive)?.toString()?.toFloatOrNull()
+            }.filter { it.isFinite() }.take(64)
+        }
+        val text = renderText(trimmed, ctx)
+        val parsedJson = runCatching { propsJson.parseToJsonElement(text) as? JsonArray }.getOrNull()
+        if (parsedJson != null) {
+            return parsedJson.mapNotNull { el ->
+                (el as? JsonPrimitive)?.contentOrNull?.trim()?.toFloatOrNull()
+            }.filter { it.isFinite() }.take(64)
+        }
+        return text.split(',', ' ', ';', '|')
+            .mapNotNull { it.trim().toFloatOrNull() }
+            .filter { it.isFinite() }
+            .take(64)
     }
 
     fun mergeProps(manifest: CustomCardManifest, rawPropsJson: String): Map<String, String> {
@@ -152,7 +231,6 @@ internal object DeclarativeTemplateEvaluator {
         if (rawPropsJson.isBlank()) return merged
         val parsed = runCatching { propsJson.parseToJsonElement(rawPropsJson).jsonObject }.getOrNull()
             ?: return merged
-        // Only overwrite keys explicitly declared by the installed manifest's propsSchema.
         for (field in manifest.propsSchema) {
             val primitive = parsed[field.key] as? JsonPrimitive ?: continue
             merged[field.key] = primitive.contentOrNull ?: primitive.toString()
@@ -163,66 +241,5 @@ internal object DeclarativeTemplateEvaluator {
     fun encodeProps(values: Map<String, String>): String {
         val obj = JsonObject(values.mapValues { (_, v) -> JsonPrimitive(v) })
         return propsJson.encodeToString(JsonObject.serializer(), obj)
-    }
-
-    private fun resolveToken(token: String, ctx: DeclarativeEvalContext): String {
-        val parts = token.split('.', limit = 2)
-        val root = parts[0]
-        val rest = parts.getOrNull(1).orEmpty()
-        return when (root) {
-            "props" -> ctx.props[rest].orEmpty()
-            "storage" -> ctx.storage[rest].orEmpty()
-            "host" -> ctx.host[rest].orEmpty()
-            "input", "value" -> ctx.inputValue
-            "data" -> elementToText(resolveJsonPath(ctx.data, rest))
-            "item" -> elementToText(if (rest.isEmpty()) ctx.item else resolveJsonPath(ctx.item, rest))
-            else -> ""
-        }
-    }
-
-    private fun resolveJsonPath(root: JsonElement?, path: String): JsonElement? {
-        if (root == null) return null
-        if (path.isBlank()) return root
-        var cursor: JsonElement? = root
-        for (segment in path.split('.')) {
-            cursor = stepJsonElement(cursor, segment)
-            if (cursor == null) return null
-        }
-        return cursor
-    }
-
-    private fun stepJsonElement(element: JsonElement?, segment: String): JsonElement? = when (element) {
-        is JsonObject -> element[segment]
-        is JsonArray -> segment.toIntOrNull()?.let { idx -> element.getOrNull(idx) }
-        else -> null
-    }
-
-    private fun elementToText(element: JsonElement?): String {
-        val primitive = element as? JsonPrimitive ?: return ""
-        return if (primitive.isString) primitive.content else primitive.toString()
-    }
-}
-
-internal object DeclarativeSpecValidator {
-    const val MAX_TOTAL_NODES = 80
-    const val MAX_TREE_DEPTH = 6
-    const val MAX_CHILDREN_PER_NODE = 24
-
-    fun validate(spec: DeclarativeCardSpec) {
-        require(spec.body.isNotEmpty()) { "声明式卡片 body 不能为空" }
-        var totalNodes = 0
-        fun visit(node: DeclarativeNode, depth: Int) {
-            require(depth <= MAX_TREE_DEPTH) { "声明式布局嵌套层级超过 $MAX_TREE_DEPTH 层上限" }
-            totalNodes++
-            require(totalNodes <= MAX_TOTAL_NODES) { "声明式布局节点总数超过 $MAX_TOTAL_NODES 个上限" }
-            require(node.children.size <= MAX_CHILDREN_PER_NODE) { "单容器子节点超过 $MAX_CHILDREN_PER_NODE 个上限" }
-            require(node.maxItems in 1..20) { "list 节点 maxItems 必须在 1..20 之间" }
-            require(node.columns in 1..6) { "grid 节点 columns 必须在 1..6 之间" }
-            require(node.max >= node.min) { "slider 节点 max 不能小于 min" }
-            node.itemTemplate?.let { visit(it, depth + 1) }
-            node.children.forEach { child -> visit(child, depth + 1) }
-        }
-        spec.body.forEach { visit(it, 1) }
-        spec.expandedBody.forEach { visit(it, 1) }
     }
 }

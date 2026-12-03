@@ -14,6 +14,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.ByteArrayOutputStream
 import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
 
 internal data class ActiveMediaTrack(
@@ -24,7 +26,30 @@ internal data class ActiveMediaTrack(
     val positionMs: Long,
     val durationMs: Long,
     val artBytes: ByteArray? = null
-)
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is ActiveMediaTrack) return false
+        return title == other.title &&
+            artist == other.artist &&
+            packageName == other.packageName &&
+            isPlaying == other.isPlaying &&
+            positionMs == other.positionMs &&
+            durationMs == other.durationMs &&
+            artBytes contentEquals other.artBytes
+    }
+
+    override fun hashCode(): Int {
+        var result = title.hashCode()
+        result = 31 * result + artist.hashCode()
+        result = 31 * result + packageName.hashCode()
+        result = 31 * result + isPlaying.hashCode()
+        result = 31 * result + positionMs.hashCode()
+        result = 31 * result + durationMs.hashCode()
+        result = 31 * result + (artBytes?.contentHashCode() ?: 0)
+        return result
+    }
+}
 
 /**
  * Strictly opt-in MediaSession metadata reader backed by [MediaSessionNotificationListener].
@@ -37,6 +62,11 @@ internal object MediaSessionMetadataBridge {
     private const val MAX_ART_DIM = 160
     private val _activeTrack = MutableStateFlow<ActiveMediaTrack?>(null)
     val activeTrack: StateFlow<ActiveMediaTrack?> = _activeTrack.asStateFlow()
+    private val mediaEncodeExecutor = Executors.newSingleThreadExecutor()
+    private val artEncodeSeq = AtomicLong(0L)
+    private val cacheLock = Any()
+    private var cachedArtKey: String = ""
+    private var cachedArtBytes: ByteArray? = null
 
     fun isNotificationListenerEnabled(context: Context): Boolean {
         val raw = runCatching {
@@ -64,41 +94,87 @@ internal object MediaSessionMetadataBridge {
     }
 
     fun updateFromControllers(controllers: List<MediaController>?) {
-        val chosen = controllers.orEmpty().firstOrNull {
-            val st = it.playbackState?.state
-            st == PlaybackState.STATE_PLAYING || st == PlaybackState.STATE_BUFFERING
-        } ?: controllers.orEmpty().firstOrNull { it.metadata != null }
+        val chosen = pickPreferredController(controllers)
         if (chosen == null) {
+            artEncodeSeq.incrementAndGet()
             _activeTrack.value = null
             return
         }
+        publishControllerTrack(chosen)
+    }
+
+    private fun pickPreferredController(controllers: List<MediaController>?): MediaController? {
+        val list = controllers.orEmpty()
+        return list.firstOrNull { isPlayingState(it.playbackState?.state) }
+            ?: list.firstOrNull { it.metadata != null }
+    }
+
+    private fun isPlayingState(state: Int?): Boolean =
+        state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING
+
+    private fun publishControllerTrack(chosen: MediaController) {
         val meta = chosen.metadata
-        val title = meta?.getString(MediaMetadata.METADATA_KEY_TITLE)
-            ?.trim()?.ifBlank { meta.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)?.trim().orEmpty() }
-            .orEmpty()
-        val artist = meta?.getString(MediaMetadata.METADATA_KEY_ARTIST)
-            ?.trim()?.ifBlank { meta.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)?.trim().orEmpty() }
-            .orEmpty()
+        val title = readMetaField(meta, MediaMetadata.METADATA_KEY_TITLE, MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
+        val artist = readMetaField(meta, MediaMetadata.METADATA_KEY_ARTIST, MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
+        if (title.isBlank() && artist.isBlank()) {
+            artEncodeSeq.incrementAndGet()
+            _activeTrack.value = null
+            return
+        }
         val pb = chosen.playbackState
-        val isPlaying = pb?.state == PlaybackState.STATE_PLAYING || pb?.state == PlaybackState.STATE_BUFFERING
         val duration = (meta?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L).coerceAtLeast(0L)
         val pos = (pb?.position ?: 0L).coerceIn(0L, if (duration > 0L) duration else Long.MAX_VALUE)
-        val rawBmp = meta?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
-            ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_ART)
-        val artBytes = rawBmp?.let(::encodeThumbnailJpeg)
-        if (title.isBlank() && artist.isBlank()) {
-            _activeTrack.value = null
-            return
-        }
+        val pkgName = chosen.packageName.orEmpty()
+        val displayTitle = title.ifBlank { "正在播放" }
+        val rawBmp = readValidArtworkBitmap(meta)
+        val artKey = rawBmp?.let { "$pkgName|$displayTitle|$artist|${it.width}x${it.height}|${it.generationId}" }.orEmpty()
+        val cached = lookupCachedArt(artKey)
         _activeTrack.value = ActiveMediaTrack(
-            title = title.ifBlank { "正在播放" },
+            title = displayTitle,
             artist = artist,
-            packageName = chosen.packageName.orEmpty(),
-            isPlaying = isPlaying,
+            packageName = pkgName,
+            isPlaying = isPlayingState(pb?.state),
             positionMs = pos,
             durationMs = duration,
-            artBytes = artBytes
+            artBytes = cached.bytes
         )
+        if (rawBmp != null && !cached.hit) dispatchArtworkEncode(artKey, rawBmp, pkgName, displayTitle, artist)
+    }
+
+    private fun readMetaField(meta: MediaMetadata?, primaryKey: String, fallbackKey: String): String =
+        meta?.getString(primaryKey)?.trim()?.ifBlank { meta.getString(fallbackKey)?.trim().orEmpty() }.orEmpty()
+
+    private fun readValidArtworkBitmap(meta: MediaMetadata?): Bitmap? =
+        (meta?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART) ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_ART))
+            ?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+
+    private class ArtCacheLookup(val hit: Boolean, val bytes: ByteArray?)
+
+    private fun lookupCachedArt(artKey: String): ArtCacheLookup = synchronized(cacheLock) {
+        if (artKey.isNotEmpty() && artKey == cachedArtKey) ArtCacheLookup(true, cachedArtBytes)
+        else ArtCacheLookup(false, null)
+    }
+
+    private fun dispatchArtworkEncode(
+        artKey: String,
+        rawBmp: Bitmap,
+        pkgName: String,
+        displayTitle: String,
+        artist: String
+    ) {
+        val seq = artEncodeSeq.incrementAndGet()
+        mediaEncodeExecutor.execute {
+            val encoded = encodeThumbnailJpeg(rawBmp) ?: return@execute
+            synchronized(cacheLock) {
+                if (seq != artEncodeSeq.get()) return@execute
+                cachedArtKey = artKey
+                cachedArtBytes = encoded
+            }
+            val cur = _activeTrack.value
+            if (cur != null && cur.packageName == pkgName && cur.title == displayTitle && cur.artist == artist) {
+                _activeTrack.value = cur.copy(artBytes = encoded)
+            }
+        }
     }
 
     fun formatMediaTimeMs(rawMs: Long): String {

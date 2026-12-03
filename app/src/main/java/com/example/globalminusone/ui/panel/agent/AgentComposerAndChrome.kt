@@ -1,21 +1,28 @@
 package com.example.globalminusone.ui.panel.agent
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AssistChip
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -25,11 +32,18 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -43,6 +57,7 @@ import com.example.globalminusone.system.ai.AiCaptureMode
 import com.example.globalminusone.system.ai.CapturedScreenAttachment
 import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.settings.AiModelQuickSwitcherBar
+import kotlinx.coroutines.launch
 
 private val STARTER_ITEMS = listOf(
     "一键体检" to "请全面检查负一屏运行健康度、权限与最近错误日志",
@@ -126,6 +141,7 @@ private fun ModeSegmentTab(label: String, selected: Boolean, onClick: () -> Unit
     }
 }
 
+@Suppress("LongParameterList")
 @Composable
 internal fun AgentConversationArea(
     repository: MinusOneRepository,
@@ -138,9 +154,17 @@ internal fun AgentConversationArea(
     modifier: Modifier = Modifier
 ) {
     val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val isNearBottom by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            info.totalItemsCount == 0 || lastVisible >= info.totalItemsCount - 2
+        }
+    }
     val lastMsg = messages.lastOrNull()
     LaunchedEffect(messages.size, lastMsg?.text?.length, lastMsg?.reasoning?.length) {
-        if (messages.isNotEmpty()) listState.scrollToItem(messages.lastIndex)
+        if (messages.isNotEmpty() && isNearBottom) listState.scrollToItem(messages.lastIndex)
     }
     val lastAssistantIndex = remember(messages) { messages.indexOfLast { it.role == AgentMessageRole.ASSISTANT } }
 
@@ -149,19 +173,49 @@ internal fun AgentConversationArea(
         if (messages.isEmpty()) {
             AgentEmptyStarterGrid(onStarterClick, Modifier.weight(1f))
         } else {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                itemsIndexed(messages, key = { _, m -> m.id }) { idx, msg ->
-                    AgentMessageBubble(
-                        msg = msg,
-                        repository = repository,
-                        actions = bubbleActions.copy(isLastAssistant = idx == lastAssistantIndex, isBusy = busy)
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp),
+                    contentPadding = PaddingValues(vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    itemsIndexed(messages, key = { _, m -> m.id }) { idx, msg ->
+                        AgentMessageBubble(
+                            msg = msg,
+                            repository = repository,
+                            actions = bubbleActions.copy(isLastAssistant = idx == lastAssistantIndex, isBusy = busy)
+                        )
+                    }
+                }
+                if (!isNearBottom) {
+                    ScrollToBottomPill(
+                        onClick = { scope.launch { listState.animateScrollToItem(messages.lastIndex) } },
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp)
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ScrollToBottomPill(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Surface(
+        onClick = onClick,
+        modifier = modifier,
+        shape = RoundedCornerShape(999.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        shadowElevation = 4.dp,
+        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(Icons.Rounded.ArrowDownward, null, Modifier.size(13.dp), tint = MaterialTheme.colorScheme.primary)
+            Text("回到底部", fontSize = 11.sp, fontWeight = FontWeight.Medium)
         }
     }
 }
@@ -194,36 +248,22 @@ private fun UndoActionStrip(title: String, onUndo: () -> Unit) {
 @Composable
 private fun AgentEmptyStarterGrid(onStarterClick: (String) -> Unit, modifier: Modifier = Modifier) {
     Column(
-        modifier = modifier.fillMaxWidth().padding(14.dp),
-        verticalArrangement = Arrangement.Center,
+        modifier = modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(26.dp), tint = MaterialTheme.colorScheme.primary)
-        Text("全局负一屏 AI 管家", fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
+        Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.primary)
+        Text("全局负一屏 AI 管家", fontSize = 14.5.sp, fontWeight = FontWeight.Bold)
         Text(
-            "仅读取/控制负一屏自身状态，支持流式思考链、Markdown 复制、多会话与截屏识图联动",
-            fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 3.dp, bottom = 14.dp)
+            "直接读写自身布局与设置，支持流式思考链、卡片生成与截屏识图联动",
+            fontSize = 11.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(bottom = 4.dp)
         )
-        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            STARTER_ITEMS.chunked(2).forEach { pair ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    pair.forEach { (title, prompt) ->
-                        Surface(
-                            onClick = { onStarterClick(prompt) },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant)
-                        ) {
-                            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(title, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
-                                Text(
-                                    prompt, fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 2, overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
+        STARTER_ITEMS.chunked(2).forEach { pair ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                pair.forEach { (title, prompt) ->
+                    StarterPromptCard(title, prompt, { onStarterClick(prompt) }, Modifier.weight(1f))
                 }
             }
         }
@@ -231,32 +271,145 @@ private fun AgentEmptyStarterGrid(onStarterClick: (String) -> Unit, modifier: Mo
 }
 
 @Composable
+private fun StarterPromptCard(
+    title: String,
+    prompt: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        modifier = modifier,
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(Modifier.padding(9.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+            Text(
+                prompt,
+                fontSize = 10.5.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Suppress("LongParameterList")
+@Composable
 internal fun AgentModernComposer(
     inputText: String,
     onInputChange: (String) -> Unit,
     busy: Boolean,
     attachment: CapturedScreenAttachment?,
     onCaptureAction: (AiCaptureMode?) -> Unit,
-    onPrimaryOrClear: (clearAttachmentOnly: Boolean) -> Unit
+    onPrimaryOrClear: (clearAttachmentOnly: Boolean) -> Unit,
+    onPasteClipboard: () -> Unit = {}
 ) {
+    var attachMenuOpen by remember { mutableStateOf(false) }
+    val canSend = !busy && (inputText.isNotBlank() || attachment != null)
+
     Column(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 5.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         attachment?.let { att -> AttachmentPreviewChip(att) { onPrimaryOrClear(true) } }
-        QuickCaptureStrip(onCaptureAction)
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Bottom) {
+        AnimatedVisibility(visible = attachMenuOpen) {
+            ComposerAttachPopover(
+                onCaptureAction = { mode -> attachMenuOpen = false; onCaptureAction(mode) },
+                onPasteClipboard = { attachMenuOpen = false; onPasteClipboard() }
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.Bottom
+        ) {
+            Surface(
+                onClick = { attachMenuOpen = !attachMenuOpen },
+                shape = CircleShape,
+                color = if (attachMenuOpen) MaterialTheme.colorScheme.primaryContainer
+                else MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.padding(bottom = 4.dp).size(36.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        if (attachMenuOpen) Icons.Rounded.Close else Icons.Rounded.Add,
+                        "更多输入与截屏",
+                        Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
             OutlinedTextField(
                 value = inputText,
                 onValueChange = onInputChange,
-                placeholder = { Text("输入指令或直接问截屏问题…", fontSize = 12.5.sp) },
+                placeholder = { Text("输入指令或直接提问…", fontSize = 12.sp) },
                 maxLines = 4,
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(18.dp),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { if (canSend) onPrimaryOrClear(false) }),
                 modifier = Modifier.weight(1f)
             )
-            ComposerActionCircleButton(busy = busy, enabled = busy || inputText.isNotBlank() || attachment != null) {
+            ComposerActionCircleButton(busy = busy, enabled = busy || canSend) {
                 onPrimaryOrClear(false)
             }
+        }
+    }
+}
+
+@Composable
+private fun ComposerAttachPopover(
+    onCaptureAction: (AiCaptureMode?) -> Unit,
+    onPasteClipboard: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(Modifier.fillMaxWidth().padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                AttachMenuChip(Icons.Rounded.CropFree, "区域截屏发图", {
+                    onCaptureAction(AiCaptureMode.REGION_IMAGE)
+                }, Modifier.weight(1f))
+                AttachMenuChip(Icons.Rounded.Screenshot, "截屏 OCR 提字", {
+                    onCaptureAction(AiCaptureMode.REGION_OCR_TEXT)
+                }, Modifier.weight(1f))
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                AttachMenuChip(Icons.Rounded.Image, "引用上次识屏", {
+                    onCaptureAction(null)
+                }, Modifier.weight(1f))
+                AttachMenuChip(Icons.Rounded.ContentPaste, "粘贴剪贴板", onPasteClipboard, Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun AttachMenuChip(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        modifier = modifier,
+        shape = RoundedCornerShape(9.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(icon, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
+            Text(label, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -282,29 +435,6 @@ private fun AttachmentPreviewChip(attachment: CapturedScreenAttachment, onClear:
 }
 
 @Composable
-private fun QuickCaptureStrip(onCaptureAction: (AiCaptureMode?) -> Unit) {
-    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        item {
-            AssistChip(
-                onClick = { onCaptureAction(AiCaptureMode.REGION_IMAGE) },
-                label = { Text("区域截屏发图", fontSize = 11.sp) },
-                leadingIcon = { Icon(Icons.Rounded.CropFree, null, Modifier.size(14.dp)) }
-            )
-        }
-        item {
-            AssistChip(
-                onClick = { onCaptureAction(AiCaptureMode.REGION_OCR_TEXT) },
-                label = { Text("截屏 OCR 提字", fontSize = 11.sp) },
-                leadingIcon = { Icon(Icons.Rounded.Screenshot, null, Modifier.size(14.dp)) }
-            )
-        }
-        item {
-            AssistChip(onClick = { onCaptureAction(null) }, label = { Text("引用上次识屏", fontSize = 11.sp) })
-        }
-    }
-}
-
-@Composable
 private fun ComposerActionCircleButton(busy: Boolean, enabled: Boolean, onClick: () -> Unit) {
     Surface(
         onClick = onClick,
@@ -315,17 +445,17 @@ private fun ComposerActionCircleButton(busy: Boolean, enabled: Boolean, onClick:
             enabled -> MaterialTheme.colorScheme.primary
             else -> MaterialTheme.colorScheme.surfaceContainerHigh
         },
-        modifier = Modifier.size(44.dp)
+        modifier = Modifier.padding(bottom = 2.dp).size(40.dp)
     ) {
         Box(contentAlignment = Alignment.Center) {
             if (busy) {
-                Box(Modifier.size(14.dp).clip(RoundedCornerShape(3.dp)).background(MaterialTheme.colorScheme.onError))
+                Box(Modifier.size(13.dp).clip(RoundedCornerShape(3.dp)).background(MaterialTheme.colorScheme.onError))
             } else {
                 Icon(
                     Icons.Rounded.ArrowUpward,
                     "发送",
                     tint = if (enabled) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(18.dp)
                 )
             }
         }

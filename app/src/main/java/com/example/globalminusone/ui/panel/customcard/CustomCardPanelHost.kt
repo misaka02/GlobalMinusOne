@@ -9,18 +9,22 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -60,6 +64,7 @@ internal fun CustomCardPanelSlot(
     repository: MinusOneRepository
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val actionScope = rememberCoroutineScope()
     val overlayHost = LocalKeyboardCandidateOverlayHost.current
     val store = remember(context) { CustomCardPackageStore.forAppFilesDir(context.filesDir) }
@@ -74,8 +79,23 @@ internal fun CustomCardPanelSlot(
         }
     }
     var refreshTrigger by remember { mutableIntStateOf(0) }
+    var pendingConfirm by remember { mutableStateOf<Triple<List<DeclarativeAction>, String, DeclarativeEvalContext>?>(null) }
     val isWebReady = loaded?.record?.manifest?.runtime == CustomCardRuntime.WEBVIEW && loaded.record.meta.enabled
     val panelActive = panelExpanded && LocalPageViewportActive.current
+
+    fun launchChain(actions: List<DeclarativeAction>, evalCtx: DeclarativeEvalContext) {
+        val card = loaded ?: return
+        actionScope.launch {
+            handleDeclarativeCardActionChain(
+                context = context, store = store, repository = repository, card = card,
+                actions = actions, evalCtx = evalCtx, cardId = item.customCardId,
+                storeRevision = storeRevision, slotState = slotState,
+                onRequestRefresh = { refreshTrigger++ },
+                onRequestExpandPod = { overlayHost?.requestAutoOpenPod(item.id) },
+                onRequestHaptic = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+            )
+        }
+    }
 
     BindCustomCardDataEffect(
         active = panelActive && loaded?.record?.manifest?.runtime != CustomCardRuntime.WEBVIEW,
@@ -88,20 +108,26 @@ internal fun CustomCardPanelSlot(
             item = item, loaded = loaded, isWebReady = isWebReady, panelActive = panelActive,
             isEditMode = isEditMode, store = store, repository = repository, slotState = slotState,
             onRefresh = { refreshTrigger++ }, onExpandPod = { overlayHost?.requestAutoOpenPod(item.id) },
-            onAction = { action, evalCtx ->
-                val card = loaded ?: return@CustomCardHostArgs
-                actionScope.launch {
-                    handleDeclarativeCardAction(
-                        context = context, store = store, repository = repository, card = card,
-                        action = action, evalCtx = evalCtx, cardId = item.customCardId,
-                        storeRevision = storeRevision, slotState = slotState,
-                        onRequestRefresh = { refreshTrigger++ },
-                        onRequestExpandPod = { overlayHost?.requestAutoOpenPod(item.id) }
-                    )
-                }
+            onAction = { action, evalCtx -> launchChain(listOf(action), evalCtx) },
+            onActionChain = { list, confirmMsg, evalCtx ->
+                if (confirmMsg.isNotBlank()) pendingConfirm = Triple(list, confirmMsg, evalCtx)
+                else launchChain(list, evalCtx)
             }
         )
     )
+    pendingConfirm?.let { (actions, msg, evalCtx) ->
+        com.example.globalminusone.ui.panel.PanelAlertDialog(
+            onDismissRequest = { pendingConfirm = null },
+            title = { Text("确认操作") },
+            text = { Text(msg) },
+            confirmButton = {
+                TextButton(onClick = { pendingConfirm = null; launchChain(actions, evalCtx) }) { Text("确认") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingConfirm = null }) { Text("取消") }
+            }
+        )
+    }
 }
 
 @Composable
@@ -145,7 +171,8 @@ private data class CustomCardHostArgs(
     val slotState: CustomCardSlotState,
     val onRefresh: () -> Unit,
     val onExpandPod: () -> Unit,
-    val onAction: (DeclarativeAction, DeclarativeEvalContext) -> Unit
+    val onAction: (DeclarativeAction, DeclarativeEvalContext) -> Unit,
+    val onActionChain: (List<DeclarativeAction>, String, DeclarativeEvalContext) -> Unit
 )
 
 @Composable
@@ -181,7 +208,7 @@ private fun CustomCardPopOutFrame(
             } else {
                 CustomCardSlotBody(
                     item, loaded, args.slotState.viewState, args.isEditMode, false,
-                    args.onRefresh, args.onExpandPod, args.onAction
+                    args.onRefresh, args.onExpandPod, args.onAction, args.onActionChain
                 )
             }
         },
@@ -195,7 +222,7 @@ private fun CustomCardPopOutFrame(
             } else {
                 CustomCardSlotBody(
                     item, loaded, args.slotState.viewState, false, true,
-                    args.onRefresh, {}, args.onAction
+                    args.onRefresh, {}, args.onAction, args.onActionChain
                 )
             }
         }
@@ -323,7 +350,8 @@ private fun CustomCardSlotBody(
     isPodView: Boolean,
     onReload: () -> Unit,
     onExpandPod: () -> Unit,
-    onAction: (DeclarativeAction, DeclarativeEvalContext) -> Unit
+    onAction: (DeclarativeAction, DeclarativeEvalContext) -> Unit,
+    onActionChain: (List<DeclarativeAction>, String, DeclarativeEvalContext) -> Unit
 ) {
     val colors = LocalCardColors.current
     val fallbackMsg = resolveFallbackMessage(item, loaded)
@@ -374,6 +402,9 @@ private fun CustomCardSlotBody(
         viewState.runtimeError?.takeIf { it.isNotBlank() }?.let { err ->
             Text("异常：$err", color = Color(0xFFDC2626), fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
-        DeclarativeNodeList(nodes = nodes, ctx = evalCtx, colors = colors, isEditMode = isEditMode, onAction = onAction)
+        DeclarativeNodeList(
+            nodes = nodes, ctx = evalCtx, colors = colors, isEditMode = isEditMode,
+            onAction = onAction, cardDir = card.cardDir, onActionChain = onActionChain
+        )
     }
 }

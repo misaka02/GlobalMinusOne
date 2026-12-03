@@ -1,0 +1,250 @@
+package com.example.globalminusone.system.agent
+
+import android.content.Context
+import com.example.globalminusone.data.AdvancedConfig
+import com.example.globalminusone.data.ComponentItem
+import com.example.globalminusone.data.ComponentType
+import com.example.globalminusone.data.MAX_GRID_GAP_DP
+import com.example.globalminusone.data.MIN_GRID_GAP_DP
+import com.example.globalminusone.data.MinusOneRepository
+import com.example.globalminusone.data.PageLayoutType
+import com.example.globalminusone.data.ROW_GAP_INHERIT
+import com.example.globalminusone.data.ScreenAssistantConfig
+import com.example.globalminusone.data.SuspensionBallConfig
+import com.example.globalminusone.data.ThemeConfig
+import com.example.globalminusone.data.TriggerConfig
+import com.example.globalminusone.data.operations.findComponent
+import com.example.globalminusone.data.policy.LauncherCardPresentationMode
+import com.example.globalminusone.data.policy.withCardPresentationMode
+import com.example.globalminusone.system.accessibility.AccessibilityKeepAliveStore
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import java.util.Locale
+
+private val SETTINGS_WRITABLE_SECTIONS = setOf("theme", "trigger", "ball", "advanced", "screen_assistant")
+
+private val LAYOUT_HANDLERS: Map<String, (MinusOneRepository, Int, JsonObject) -> String> = mapOf(
+    "add_card" to ::execAddCard,
+    "update_card" to ::execUpdateCard,
+    "delete_card" to { repo, _, args -> execDeleteCard(repo, args) },
+    "add_page" to { repo, _, args -> execAddPage(repo, args) },
+    "add_sub_panel" to { repo, _, args ->
+        val name = str(args, "title").ifBlank { "子面板" }
+        val inheritGeo = args["inheritGeometry"]?.jsonPrimitive?.booleanOrNull ?: true
+        val layout = PageLayoutType.entries.firstOrNull {
+            it.name == str(args, "layoutType").uppercase(Locale.ROOT)
+        } ?: PageLayoutType.GRID
+        val sp = repo.createSubPanel(name, inheritGeometry = inheritGeo, defaultLayout = layout)
+            ?: error("新建子面板失败（布局可能已锁定）")
+        "已新建子面板「${sp.name}」(ID=${sp.id})"
+    },
+    "update_sub_panel" to { repo, _, args -> execUpdateSubPanel(repo, args) },
+    "update_page" to ::execUpdatePage,
+    "update_theme" to { repo, _, args ->
+        args["darkMode"]?.jsonPrimitive?.booleanOrNull?.let { repo.applyLightDarkPreset(it) }
+        "已更新主题设置"
+    },
+    "update_trigger" to { repo, _, args ->
+        val w = args["touchWidthPercent"]?.jsonPrimitive?.intOrNull
+            ?: args["triggerWidthDp"]?.jsonPrimitive?.intOrNull
+        repo.updateTriggerConfig { cfg ->
+            cfg.withTouchGeometry(widthPercent = w?.coerceIn(1, 20) ?: cfg.touchWidthPercent)
+        }
+        "已更新触发区宽度"
+    }
+)
+
+/** Executes validated structural panel mutations and partitioned settings patches. */
+internal object SelfAgentMutationExecutors {
+
+    fun validateSettingsArgs(args: JsonObject): String? {
+        val section = str(args, "section").lowercase(Locale.ROOT)
+        if (section !in SETTINGS_WRITABLE_SECTIONS) {
+            return "不支持的 section：$section，可选 ${SETTINGS_WRITABLE_SECTIONS.joinToString("/")}"
+        }
+        val patch = args["patch"] as? JsonObject ?: return "patch 必须为 JSON 对象"
+        if (patch.isEmpty()) return "patch 不能为空"
+        return when (section) {
+            "theme" -> runCatching { applyThemePatch(ThemeConfig(), patch) }.exceptionOrNull()?.message
+            "trigger" -> runCatching { applyTriggerPatch(TriggerConfig(), patch) }.exceptionOrNull()?.message
+            "ball" -> runCatching { applyBallPatch(SuspensionBallConfig(), patch) }.exceptionOrNull()?.message
+            "advanced" -> runCatching { applyAdvancedPatch(AdvancedConfig(), patch) }.exceptionOrNull()?.message
+            "screen_assistant" -> runCatching { applyScreenAssistantPatch(ScreenAssistantConfig(), patch) }.exceptionOrNull()?.message
+            else -> null
+        }
+    }
+
+    fun applySettingsMutation(context: Context, repo: MinusOneRepository, args: JsonObject): String {
+        val section = str(args, "section").lowercase(Locale.ROOT)
+        val patch = args["patch"]?.jsonObject ?: error("缺少 patch")
+        val ok = when (section) {
+            "theme" -> repo.updateThemeConfig { applyThemePatch(it, patch) }
+            "trigger" -> repo.updateTriggerConfig { applyTriggerPatch(it, patch) }
+            "ball" -> repo.updateSuspensionBallConfig { applyBallPatch(it, patch) }
+            "advanced" -> {
+                patch["accessibilityKeepAliveEnabled"]?.jsonPrimitive?.booleanOrNull?.let {
+                    AccessibilityKeepAliveStore.setEnabled(context, it)
+                }
+                if ((patch.keys - "accessibilityKeepAliveEnabled").isEmpty()) true
+                else repo.updateAdvancedConfig { applyAdvancedPatch(it, patch) }
+            }
+            "screen_assistant" -> repo.updateAdvancedConfig { adv ->
+                adv.copy(screenAssistantConfig = applyScreenAssistantPatch(adv.screenAssistantConfig, patch))
+            }
+            else -> error("未知设置分区：$section")
+        }
+        check(ok) { "保存设置失败，请检查权限或存储状态" }
+        return "已更新 $section 分区 ${patch.size} 项设置 (${patch.keys.joinToString()})"
+    }
+
+    fun applyLayoutMutation(repo: MinusOneRepository, args: JsonObject): String {
+        val op = str(args, "operation")
+        if (op != "update_theme" && op != "update_trigger") {
+            check(!repo.state.value.advancedConfig.layoutLocked) { "当前已开启布局锁定，无法修改面板或卡片" }
+        }
+        val state = repo.state.value
+        val pageIdx = (args["pageIndex"]?.jsonPrimitive?.intOrNull ?: state.currentPageIndex)
+            .coerceIn(0, (state.pages.size - 1).coerceAtLeast(0))
+        val handler = LAYOUT_HANDLERS[op] ?: error("无效布局操作：$op")
+        return handler(repo, pageIdx, args)
+    }
+}
+
+private fun execAddCard(repo: MinusOneRepository, pageIdx: Int, args: JsonObject): String {
+    val type = ComponentType.valueOf(str(args, "componentType").uppercase(Locale.ROOT))
+    val title = str(args, "title").ifBlank { type.label }
+    var item = ComponentItem(
+        type = type,
+        title = title,
+        gridCol = args["gridCol"]?.jsonPrimitive?.intOrNull ?: -1,
+        gridRow = args["gridRow"]?.jsonPrimitive?.intOrNull ?: -1,
+        gridSpanX = args["gridSpanX"]?.jsonPrimitive?.intOrNull ?: 0,
+        gridSpanY = args["gridSpanY"]?.jsonPrimitive?.intOrNull ?: 0,
+        x = args["x"]?.jsonPrimitive?.intOrNull ?: 0,
+        y = args["y"]?.jsonPrimitive?.intOrNull ?: 0,
+        w = args["w"]?.jsonPrimitive?.intOrNull?.coerceIn(2, 32) ?: type.defaultW,
+        h = args["h"]?.jsonPrimitive?.intOrNull?.coerceIn(2, 60) ?: type.defaultH
+    )
+    val presName = str(args, "presentationMode")
+    LauncherCardPresentationMode.entries.firstOrNull { it.name.equals(presName, ignoreCase = true) }?.let {
+        item = withCardPresentationMode(item, it)
+    }
+    val containerId = str(args, "containerId")
+    return if (containerId.isNotBlank()) {
+        check(repo.addComponentToContainer(pageIdx, containerId, item)) { "向容器添加卡片失败（容器不存在或已锁定）" }
+        "已向容器内添加「${item.title}」"
+    } else {
+        val before = repo.state.value.pages.getOrNull(pageIdx)?.components?.size ?: 0
+        repo.addComponentToPage(pageIdx, item)
+        val after = repo.state.value.pages.getOrNull(pageIdx)?.components?.size ?: 0
+        check(after > before) { "添加卡片失败（布局可能已锁定或页码无效）" }
+        "已在第 ${pageIdx + 1} 页添加「${item.title}」"
+    }
+}
+
+private fun execUpdateCard(repo: MinusOneRepository, fallbackPageIdx: Int, args: JsonObject): String {
+    val cardId = str(args, "cardId").ifBlank { error("缺少 cardId") }
+    val pages = repo.state.value.pages
+    val targetPageIdx = args["pageIndex"]?.jsonPrimitive?.intOrNull?.takeIf { it in pages.indices }
+        ?: pages.indexOfFirst { it.components.findComponent(cardId) != null }.takeIf { it >= 0 }
+        ?: fallbackPageIdx
+    val ok = repo.updateComponent(targetPageIdx, cardId) { cur -> applyCardFieldEdits(cur, args) }
+    check(ok) { "更新卡片失败：$cardId（未找到或布局已锁定）" }
+    return "已更新卡片「$cardId」属性与位置"
+}
+
+private fun applyCardFieldEdits(cur: ComponentItem, args: JsonObject): ComponentItem {
+    var next = cur.copy(
+        title = str(args, "title").ifBlank { cur.title },
+        gridCol = args["gridCol"]?.jsonPrimitive?.intOrNull ?: cur.gridCol,
+        gridRow = args["gridRow"]?.jsonPrimitive?.intOrNull ?: cur.gridRow,
+        gridSpanX = args["gridSpanX"]?.jsonPrimitive?.intOrNull ?: cur.gridSpanX,
+        gridSpanY = args["gridSpanY"]?.jsonPrimitive?.intOrNull ?: cur.gridSpanY,
+        x = args["x"]?.jsonPrimitive?.intOrNull ?: cur.x,
+        y = args["y"]?.jsonPrimitive?.intOrNull ?: cur.y,
+        w = args["w"]?.jsonPrimitive?.intOrNull?.coerceIn(2, 32) ?: cur.w,
+        h = args["h"]?.jsonPrimitive?.intOrNull?.coerceIn(2, 60) ?: cur.h,
+        cornerRadiusDp = args["cornerRadiusDp"]?.jsonPrimitive?.intOrNull?.coerceIn(-1, 32) ?: cur.cornerRadiusDp,
+        bgAlphaPercent = args["bgAlphaPercent"]?.jsonPrimitive?.intOrNull?.coerceIn(-1, 100) ?: cur.bgAlphaPercent
+    )
+    (args["customCardProps"] as? JsonObject)?.let { next = next.copy(customCardPropsJson = it.toString()) }
+    val presName = str(args, "presentationMode")
+    LauncherCardPresentationMode.entries.firstOrNull { it.name.equals(presName, ignoreCase = true) }?.let {
+        next = withCardPresentationMode(next, it)
+    }
+    return next
+}
+
+private fun execDeleteCard(repo: MinusOneRepository, args: JsonObject): String {
+    val cardId = str(args, "cardId").ifBlank { error("缺少 cardId") }
+    val pages = repo.state.value.pages
+    val pageIdx = args["pageIndex"]?.jsonPrimitive?.intOrNull?.takeIf { it in pages.indices }
+        ?: pages.indexOfFirst { it.components.findComponent(cardId) != null }
+    check(pageIdx in pages.indices) { "未找到卡片：$cardId" }
+    check(repo.removeComponent(pageIdx, cardId)) { "删除卡片失败（布局可能已锁定）" }
+    return "已从第 ${pageIdx + 1} 页移除卡片「$cardId」"
+}
+
+private fun execAddPage(repo: MinusOneRepository, args: JsonObject): String {
+    val layout = PageLayoutType.entries.firstOrNull { it.name == str(args, "layoutType").uppercase(Locale.ROOT) } ?: PageLayoutType.GRID
+    val newIdx = repo.addPage(layout, name = str(args, "title").ifBlank { str(args, "pageName") }, subPanelId = str(args, "subPanelId"))
+    check(newIdx >= 0) { "新建页面失败（布局可能已锁定或子面板不存在）" }
+    return "已新建第 ${newIdx + 1} 页（${layout.label}）"
+}
+
+private fun execUpdateSubPanel(repo: MinusOneRepository, args: JsonObject): String {
+    val id = str(args, "subPanelId").ifBlank { str(args, "id") }.ifBlank { error("缺少 subPanelId") }
+    val ok = repo.updateSubPanel(id) { sp ->
+        sp.copy(
+            name = str(args, "title").ifBlank { sp.name },
+            inheritGeometry = args["inheritGeometry"]?.jsonPrimitive?.booleanOrNull ?: sp.inheritGeometry,
+            inheritAppearance = args["inheritAppearance"]?.jsonPrimitive?.booleanOrNull ?: sp.inheritAppearance
+        )
+    }
+    check(ok) { "更新子面板失败：$id" }
+    return "已更新子面板「$id」"
+}
+
+private fun execUpdatePage(repo: MinusOneRepository, pageIdx: Int, args: JsonObject): String {
+    val layout = str(args, "layoutType").uppercase(Locale.ROOT).let { n -> PageLayoutType.entries.firstOrNull { it.name == n } }
+    layout?.let { repo.setPageLayoutType(pageIdx, it) }
+    applyPageGridProps(repo, pageIdx, args)
+    val title = str(args, "title").ifBlank { str(args, "pageName") }
+    val fillGaps = args["gridFillGaps"]?.jsonPrimitive?.booleanOrNull
+    if (title.isNotBlank() || fillGaps != null) {
+        check(
+            repo.updatePageConfig(pageIdx) { p ->
+                p.copy(name = if (title.isNotBlank()) title.take(24) else p.name, gridFillGaps = fillGaps ?: p.gridFillGaps)
+            }
+        ) { "更新第 ${pageIdx + 1} 页配置失败" }
+    }
+    return "已更新第 ${pageIdx + 1} 页排版"
+}
+
+private fun applyPageGridProps(repo: MinusOneRepository, pageIdx: Int, args: JsonObject) {
+    val cols = args["gridColumns"]?.jsonPrimitive?.intOrNull
+    val gap = args["gridItemGapDp"]?.jsonPrimitive?.intOrNull
+    val rowGap = args["gridRowGapDp"]?.jsonPrimitive?.intOrNull
+    val iconSize = args["gridIconSizeDp"]?.jsonPrimitive?.intOrNull
+    val rowCount = args["gridRowCount"]?.jsonPrimitive?.intOrNull
+    val autoRows = args["gridAutoRows"]?.jsonPrimitive?.booleanOrNull
+    val hasAny = listOf(cols, gap, rowGap, iconSize, rowCount, autoRows).any { it != null }
+    if (!hasAny) return
+    val rowGapClamped = rowGap?.let { if (it == ROW_GAP_INHERIT) ROW_GAP_INHERIT else it.coerceIn(MIN_GRID_GAP_DP, MAX_GRID_GAP_DP) }
+    val ok = repo.updatePageGridStyle(
+        pageIdx,
+        itemGapDp = gap?.coerceIn(MIN_GRID_GAP_DP, MAX_GRID_GAP_DP),
+        columnCount = cols?.coerceIn(0, 12),
+        iconSizeDp = iconSize?.coerceIn(0, 192),
+        rowGapDp = rowGapClamped,
+        rowCount = rowCount?.coerceIn(0, 20),
+        autoRows = autoRows
+    )
+    check(ok) { "更新第 ${pageIdx + 1} 页网格样式失败" }
+}
+
+private fun str(obj: JsonObject, key: String): String = obj[key]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()

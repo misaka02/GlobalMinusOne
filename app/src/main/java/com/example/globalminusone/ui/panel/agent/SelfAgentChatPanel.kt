@@ -37,7 +37,12 @@ internal fun SelfAgentChatPanel(
     initialShowDiagnostics: Boolean = false,
     compact: Boolean = false,
     returnTarget: AiCaptureReturnTarget = AiCaptureReturnTarget.SETTINGS_AI,
-    callbacks: AgentChatCallbacks = AgentChatCallbacks()
+    callbacks: AgentChatCallbacks = AgentChatCallbacks(),
+    hideTopBar: Boolean = false,
+    externalShowDiagnostics: Boolean? = null,
+    onDiagnosticsChange: (Boolean) -> Unit = {},
+    externalOverlay: AgentActiveOverlay? = null,
+    onOverlayChange: (AgentActiveOverlay) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -51,17 +56,21 @@ internal fun SelfAgentChatPanel(
     val deliveredCapture by ScreenCaptureAiBridge.deliveredAttachment.collectAsState()
     val panelAiWindow by ScreenCaptureAiBridge.panelAiWindow.collectAsState()
 
-    var showDiagnostics by remember(initialShowDiagnostics) { mutableStateOf(initialShowDiagnostics) }
-    var activeOverlay by remember { mutableStateOf(AgentActiveOverlay.NONE) }
+    var internalShowDiagnostics by remember(initialShowDiagnostics) { mutableStateOf(initialShowDiagnostics) }
+    var internalOverlay by remember { mutableStateOf(AgentActiveOverlay.NONE) }
+    val showDiagnostics = externalShowDiagnostics ?: internalShowDiagnostics
+    val activeOverlay = externalOverlay ?: internalOverlay
+    val setDiag: (Boolean) -> Unit = { internalShowDiagnostics = it; onDiagnosticsChange(it) }
+    val setOverlay: (AgentActiveOverlay) -> Unit = { internalOverlay = it; onOverlayChange(it) }
     var inputText by remember { mutableStateOf("") }
     var pendingAttachment by remember { mutableStateOf<CapturedScreenAttachment?>(null) }
 
     LaunchedEffect(context) { SelfAgentOrchestrator.ensureSessionsLoaded(context); SelfAgentOrchestrator.loadPrivacy(context) }
     LaunchedEffect(deliveredCapture) {
-        if (deliveredCapture != null) { pendingAttachment = ScreenCaptureAiBridge.consumeDeliveredAttachment(); showDiagnostics = false }
+        if (deliveredCapture != null) { pendingAttachment = ScreenCaptureAiBridge.consumeDeliveredAttachment(); setDiag(false) }
     }
     LaunchedEffect(panelAiWindow.requestToken) {
-        ScreenCaptureAiBridge.consumePanelAiPrefill().takeIf { it.isNotEmpty() }?.let { inputText = it; showDiagnostics = false }
+        ScreenCaptureAiBridge.consumePanelAiPrefill().takeIf { it.isNotEmpty() }?.let { inputText = it; setDiag(false) }
     }
 
     fun submitQuery(prompt: String) {
@@ -73,29 +82,21 @@ internal fun SelfAgentChatPanel(
 
     Box(modifier = modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
-            AgentSlimTopBar(
-                saConfig = saConfig, showDiagnostics = showDiagnostics,
-                onSelectMode = { showDiagnostics = it },
-                onNewChat = { SelfAgentOrchestrator.startNewSession(context) },
-                onOpenOverlay = { activeOverlay = it },
-                onPopOutLarge = callbacks.onPopOutLargeWindow
-            )
+            if (!hideTopBar) {
+                AgentSlimTopBar(
+                    saConfig, showDiagnostics, setDiag,
+                    { SelfAgentOrchestrator.startNewSession(context) }, setOverlay, callbacks.onPopOutLargeWindow
+                )
+            }
             SelfAgentMainStage(
-                repository = repository,
-                showDiagnostics = showDiagnostics,
-                compact = compact,
-                returnTarget = returnTarget,
-                callbacks = callbacks,
-                uiState = AgentStageUiState(inputText, pendingAttachment, messages, busy, undoSnap?.description),
-                onInputChange = { inputText = it },
-                onAttachmentChange = { pendingAttachment = it },
-                onSubmit = { showDiagnostics = false; submitQuery(it) },
-                modifier = Modifier.weight(1f)
+                repository, showDiagnostics, compact, returnTarget, callbacks,
+                AgentStageUiState(inputText, pendingAttachment, messages, busy, undoSnap?.description),
+                { inputText = it }, { pendingAttachment = it }, { setDiag(false); submitQuery(it) }, Modifier.weight(1f)
             )
         }
         if (activeOverlay != AgentActiveOverlay.NONE) {
             AgentActiveOverlayHost(context, activeOverlay, sessions, activeSessionId, privacy, saConfig) {
-                activeOverlay = AgentActiveOverlay.NONE
+                setOverlay(AgentActiveOverlay.NONE)
             }
         }
     }
@@ -134,27 +135,28 @@ private fun SelfAgentMainStage(
         )
         return
     }
+    val actions = remember(uiState.busy, repository, callbacks) {
+        AgentBubbleActions(
+            onConfirmActions = { id ->
+                scope.launch { SelfAgentOrchestrator.confirmMessageActions(context, repository, id, callbacks.onOpenPanelPod) }
+            },
+            onDismissActions = SelfAgentOrchestrator::dismissMessageActions,
+            onRegenerateLast = { scope.launch { SelfAgentOrchestrator.regenerateLastReply(context, repository) } },
+            isLastAssistant = false,
+            isBusy = uiState.busy,
+            onEditPrompt = { onInputChange(it) }
+        )
+    }
     Column(modifier = modifier.fillMaxSize()) {
         AgentConversationArea(
-            repository = repository,
-            messages = uiState.messages,
-            busy = uiState.busy,
-            undoTitle = uiState.undoTitle,
-            onStarterClick = onSubmit,
+            repository, uiState.messages, uiState.busy, uiState.undoTitle, onSubmit,
             onUndo = {
-                val res = SelfAgentOrchestrator.undoLastMutation(context, repository)
-                Toast.makeText(context, res.getOrElse { it.message ?: "撤销失败" }, Toast.LENGTH_SHORT).show()
+                scope.launch {
+                    val res = SelfAgentOrchestrator.undoLastMutation(context, repository)
+                    Toast.makeText(context, res.getOrElse { it.message ?: "撤销失败" }, Toast.LENGTH_SHORT).show()
+                }
             },
-            bubbleActions = AgentBubbleActions(
-                onConfirmActions = { id ->
-                    scope.launch { SelfAgentOrchestrator.confirmMessageActions(context, repository, id, callbacks.onOpenPanelPod) }
-                },
-                onDismissActions = SelfAgentOrchestrator::dismissMessageActions,
-                onRegenerateLast = { scope.launch { SelfAgentOrchestrator.regenerateLastReply(context, repository) } },
-                isLastAssistant = false,
-                isBusy = uiState.busy
-            ),
-            modifier = Modifier.weight(1f)
+            bubbleActions = actions, modifier = Modifier.weight(1f)
         )
         AgentModernComposer(
             inputText = uiState.inputText,
@@ -162,16 +164,17 @@ private fun SelfAgentMainStage(
             busy = uiState.busy,
             attachment = uiState.pendingAttachment,
             onCaptureAction = { mode ->
-                handleAgentCaptureAction(context, mode, returnTarget, callbacks.onBeforeCaptureLaunch) {
-                    onAttachmentChange(it)
-                }
+                handleAgentCaptureAction(context, mode, returnTarget, callbacks.onBeforeCaptureLaunch, onAttachmentChange)
             },
-            onPrimaryOrClear = { clearOnly ->
-                when {
-                    clearOnly -> onAttachmentChange(null)
-                    uiState.busy -> SelfAgentOrchestrator.stopActiveGeneration()
-                    else -> onSubmit(uiState.inputText)
-                }
+            onPrimaryOrClear = { clear ->
+                if (clear) onAttachmentChange(null)
+                else if (uiState.busy) SelfAgentOrchestrator.stopActiveGeneration()
+                else onSubmit(uiState.inputText)
+            },
+            onPasteClipboard = {
+                val clip = com.example.globalminusone.system.readPrimaryClipTextSafely(context).trim()
+                if (clip.isEmpty()) Toast.makeText(context, "剪贴板为空", Toast.LENGTH_SHORT).show()
+                else onInputChange(if (uiState.inputText.isBlank()) clip else "${uiState.inputText}\n$clip")
             }
         )
     }

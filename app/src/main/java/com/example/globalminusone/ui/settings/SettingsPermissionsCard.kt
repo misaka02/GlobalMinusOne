@@ -347,6 +347,10 @@ internal fun PermissionsChecklistContent(
                 }
             )
 
+            AccessibilityKeepAliveCard(
+                modifier = Modifier.padding(top = 6.dp, bottom = 4.dp),
+                compact = true
+            )
             TextButton(
                 onClick = onCollapse,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)

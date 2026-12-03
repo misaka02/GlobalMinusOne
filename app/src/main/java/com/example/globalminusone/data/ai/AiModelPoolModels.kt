@@ -190,3 +190,13 @@ internal object AiModelPoolPolicy {
         return host.startsWith("169.254.") || host == "metadata.google.internal"
     }
 }
+
+internal fun filterModelChoices(choices: List<ResolvedAiTarget>, query: String): List<ResolvedAiTarget> {
+    val q = query.trim()
+    if (q.isEmpty()) return choices
+    return choices.filter {
+        it.model.contains(q, ignoreCase = true) ||
+            it.profile.name.contains(q, ignoreCase = true) ||
+            it.profile.baseUrl.contains(q, ignoreCase = true)
+    }
+}

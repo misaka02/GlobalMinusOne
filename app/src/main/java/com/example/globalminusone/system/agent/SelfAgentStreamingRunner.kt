@@ -129,9 +129,13 @@ private suspend fun invokeStreamingStep(
             )
         }
     }.getOrElse { err ->
-        AppRuntimeLogStore.error(RuntimeLogCategory.AI_AGENT, "LLM_ERR", err.message ?: "请求失败")
+        val safeErr = com.example.globalminusone.data.diagnostics.AgentLogRedactor.redact(
+            err.message ?: "请求失败",
+            240
+        )
+        AppRuntimeLogStore.error(RuntimeLogCategory.AI_AGENT, "LLM_ERR", safeErr)
         patchBubble(assistantId) {
-            it.copy(text = "调用模型失败：${err.message}", isStreaming = false, isThinkingNow = false, streamingStatus = "", isError = true)
+            it.copy(text = "调用模型失败：$safeErr", isStreaming = false, isThinkingNow = false, streamingStatus = "", isError = true)
         }
         null
     }

@@ -264,6 +264,10 @@ class OverlayService : Service() {
             )
         }
         if (!panelWindowBinding.hasParams) setupPanelOverlayWindow() else recoverPanelWindow()
+        serviceScope.launch(Dispatchers.IO) {
+            com.example.globalminusone.system.accessibility.AccessibilityKeepAliveManager.ensureAccessibilityAliveIfOptedIn(
+                this@OverlayService, repository.state.value.triggerConfig.serviceEnabled, GlobalAccessibilityService.instance != null, true)
+        }
         if (!packageReceiverRegistered) {
             val filter = IntentFilter().apply {
                 addAction(Intent.ACTION_PACKAGE_ADDED)
@@ -384,28 +388,12 @@ class OverlayService : Service() {
         )
         if (!accepted) return START_NOT_STICKY
         when (action) {
-            ACTION_OPEN_PANEL -> {
-                animateOpenPanel()
-            }
-            ACTION_CLOSE_PANEL -> {
-                animateClosePanel()
-            }
-            ACTION_TOGGLE_PANEL -> {
-                if (openProgressState.floatValue > 0.3f) {
-                    animateClosePanel()
-                } else {
-                    animateOpenPanel()
-                }
-            }
-            ACTION_ENTER_EDIT_MODE -> {
-                if (repository.setEditMode(true)) animateOpenPanel()
-            }
-            ACTION_REGION_SCREENSHOT, ACTION_SCREEN_ASSISTANT -> {
-                requestCapture(action)
-            }
-            ACTION_BREENO_TOUCH -> {
-                startBreenoTouch()
-            }
+            ACTION_OPEN_PANEL -> animateOpenPanel()
+            ACTION_CLOSE_PANEL -> animateClosePanel()
+            ACTION_TOGGLE_PANEL -> if (openProgressState.floatValue > 0.3f) animateClosePanel() else animateOpenPanel()
+            ACTION_ENTER_EDIT_MODE -> if (repository.setEditMode(true)) animateOpenPanel()
+            ACTION_REGION_SCREENSHOT, ACTION_SCREEN_ASSISTANT -> requestCapture(action)
+            ACTION_BREENO_TOUCH -> startBreenoTouch()
             ACTION_START -> {
                 // 启动并保持运行
             }

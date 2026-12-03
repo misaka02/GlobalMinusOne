@@ -66,7 +66,8 @@ internal fun MainOverviewTab(
     onOpenTab: (MainWorkspaceTab) -> Unit,
     onOpenBackupTools: () -> Unit,
     onOpenTutorial: () -> Unit,
-    onOpenAbout: () -> Unit
+    onOpenAbout: () -> Unit,
+    onOpenAiAgent: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val serviceEnabled by repository.collectStateSlice { it.triggerConfig.serviceEnabled }
@@ -91,6 +92,12 @@ internal fun MainOverviewTab(
     ) {
         item {
             OverviewServiceHeroCard(isServiceRunning, serviceEnabled, permissions.canDrawOverlays, onToggleService, onPrimaryAction)
+        }
+        item {
+            OverviewAiQuickRow(
+                onOpenChat = { onOpenAiAgent(false) },
+                onOpenDiagnostics = { onOpenAiAgent(true) }
+            )
         }
         item {
             OverviewPermissionsHealthCard(permissions, permissionsExpanded, onTogglePermissions, onCollapsePermissions)
@@ -187,6 +194,45 @@ private fun resolveHeroLabels(
     serviceEnabled -> Triple("缺少悬浮窗权限", "授予悬浮窗权限后即可正常覆盖层展示", "前往授予悬浮窗权限")
     canDrawOverlays -> Triple("面板服务已停用", "开启右上角总开关以启用全局负一屏", "启动并呼出面板")
     else -> Triple("面板服务已停用", "开启右上角总开关以启用全局负一屏", "前往授予悬浮窗权限")
+}
+
+@Composable
+private fun OverviewAiQuickRow(
+    onOpenChat: () -> Unit,
+    onOpenDiagnostics: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        OverviewAiPill(Icons.Rounded.AutoAwesome, "AI 管家对话", onOpenChat, Modifier.weight(1f))
+        OverviewAiPill(Icons.Rounded.Memory, "运行诊断与自修", onOpenDiagnostics, Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun OverviewAiPill(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        modifier = modifier.heightIn(min = 44.dp),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.78f),
+        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
+        ) {
+            Icon(icon, null, Modifier.size(17.dp), tint = MaterialTheme.colorScheme.primary)
+            Text(label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSecondaryContainer)
+        }
+    }
 }
 
 @Composable

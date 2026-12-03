@@ -127,6 +127,7 @@ internal fun RuntimeDiagnosticsPanel(
             brokenCards = brokenCards,
             onCardChange = { cardRefreshNonce++ }
         )
+        com.example.globalminusone.ui.settings.AccessibilityKeepAliveCard(compact = true)
         lastCrash?.let { CrashBannerCard(it) { AppRuntimeLogStore.clearLastCrash() } }
         DiagnosticsFilterStrip(
             filterLevel = filterLevel,

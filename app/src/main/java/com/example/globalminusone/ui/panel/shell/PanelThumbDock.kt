@@ -67,7 +67,8 @@ internal fun PanelThumbDock(
     onOpenBrowser: () -> Unit,
     onOpenFiles: () -> Unit,
     onOpenAddComponent: () -> Unit,
-    onEnterEditMode: () -> Unit
+    onEnterEditMode: () -> Unit,
+    onOpenAiAgent: () -> Unit = {}
 ) {
     val baseTokens = panelOverlayTokens(palette)
     val (dockStyle, tokens) = rememberDockTokens(palette, baseTokens)
@@ -99,6 +100,7 @@ internal fun PanelThumbDock(
                     accent = palette.accent,
                     tokens = tokens,
                     onDismiss = { onQuickToolsToggle(false) },
+                    onOpenAiAgent = guarded { onQuickToolsToggle(false); onOpenAiAgent() },
                     onOpenBrowser = guarded { onQuickToolsToggle(false); onOpenBrowser() },
                     onOpenFiles = guarded { onQuickToolsToggle(false); onOpenFiles() },
                     onOpenAdd = guarded { onQuickToolsToggle(false); onOpenAddComponent() },
@@ -117,6 +119,7 @@ internal fun PanelThumbDock(
                 dockStyle = dockStyle,
                 tokens = tokens,
                 onOpenCommandSheet = guarded { onQuickToolsToggle(false); onOpenCommandSheet() },
+                onOpenAiAgent = guarded { onQuickToolsToggle(false); onOpenAiAgent() },
                 onOpenBrowser = guarded { onQuickToolsToggle(false); onOpenBrowser() },
                 onOpenFiles = guarded { onQuickToolsToggle(false); onOpenFiles() },
                 onTogglePopup = guarded { onQuickToolsToggle(!quickToolsExpanded) },
@@ -169,6 +172,7 @@ private fun ThumbDockBarSurface(
     dockStyle: DockVisualStyle,
     tokens: PanelOverlayTokens,
     onOpenCommandSheet: () -> Unit,
+    onOpenAiAgent: () -> Unit,
     onOpenBrowser: () -> Unit,
     onOpenFiles: () -> Unit,
     onTogglePopup: () -> Unit,
@@ -196,11 +200,13 @@ private fun ThumbDockBarSurface(
                     ThumbDockPagePill(realPage, pages, layoutLocked, compactPrimary, accent, tokens, onOpenCommandSheet)
                 }
                 ThumbQuickToolsCluster(
-                    inlineTools, quickToolsExpanded, buttonSize, accent, tokens, onOpenBrowser, onOpenFiles, onTogglePopup
+                    inlineTools, quickToolsExpanded, buttonSize, accent, tokens,
+                    onOpenAiAgent, onOpenBrowser, onOpenFiles, onTogglePopup
                 )
             } else {
                 ThumbQuickToolsCluster(
-                    inlineTools, quickToolsExpanded, buttonSize, accent, tokens, onOpenBrowser, onOpenFiles, onTogglePopup
+                    inlineTools, quickToolsExpanded, buttonSize, accent, tokens,
+                    onOpenAiAgent, onOpenBrowser, onOpenFiles, onTogglePopup
                 )
                 Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                     ThumbDockPagePill(realPage, pages, layoutLocked, compactPrimary, accent, tokens, onOpenCommandSheet)
@@ -306,12 +312,14 @@ private fun ThumbQuickToolsCluster(
     buttonSize: androidx.compose.ui.unit.Dp,
     accent: Color,
     tokens: PanelOverlayTokens,
+    onOpenAiAgent: () -> Unit,
     onOpenBrowser: () -> Unit,
     onOpenFiles: () -> Unit,
     onTogglePopup: () -> Unit
 ) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
         if (inlineTools) {
+            DockIconAction(Icons.Rounded.AutoAwesome, "AI 管家", accent, buttonSize, onOpenAiAgent)
             DockIconAction(Icons.Rounded.Language, "浏览器", accent, buttonSize, onOpenBrowser)
             DockIconAction(Icons.Rounded.Folder, "文件浏览", accent, buttonSize, onOpenFiles)
         } else {
@@ -369,6 +377,7 @@ private fun NarrowPanelQuickToolsPopup(
     accent: Color,
     tokens: PanelOverlayTokens,
     onDismiss: () -> Unit,
+    onOpenAiAgent: () -> Unit,
     onOpenBrowser: () -> Unit,
     onOpenFiles: () -> Unit,
     onOpenAdd: () -> Unit,
@@ -391,6 +400,7 @@ private fun NarrowPanelQuickToolsPopup(
         ) {
             if (includeAddAndEdit) {
                 Column(Modifier.padding(horizontal = 6.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    NarrowToolChip(Icons.Rounded.AutoAwesome, "AI 管家", accent, tokens, onOpenAiAgent)
                     NarrowToolChip(Icons.Rounded.Language, "浏览器", accent, tokens, onOpenBrowser)
                     NarrowToolChip(Icons.Rounded.Folder, "文件", accent, tokens, onOpenFiles)
                     NarrowToolChip(Icons.Rounded.Add, "添加", editTint, tokens, onOpenAdd)
@@ -398,6 +408,8 @@ private fun NarrowPanelQuickToolsPopup(
                 }
             } else {
                 Row(Modifier.padding(horizontal = 6.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    NarrowToolChip(Icons.Rounded.AutoAwesome, "AI 管家", accent, tokens, onOpenAiAgent)
+                    Box(Modifier.width(0.8.dp).height(20.dp).align(Alignment.CenterVertically).background(tokens.divider))
                     NarrowToolChip(Icons.Rounded.Language, "浏览器", accent, tokens, onOpenBrowser)
                     Box(Modifier.width(0.8.dp).height(20.dp).align(Alignment.CenterVertically).background(tokens.divider))
                     NarrowToolChip(Icons.Rounded.Folder, "文件", accent, tokens, onOpenFiles)

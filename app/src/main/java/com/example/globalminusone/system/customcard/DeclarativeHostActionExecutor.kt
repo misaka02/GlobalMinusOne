@@ -1,20 +1,24 @@
 package com.example.globalminusone.system.customcard
 
 import android.content.Context
+import com.example.globalminusone.data.customcard.CustomCardManifest
 import com.example.globalminusone.data.customcard.CustomCardPackageStore
 import com.example.globalminusone.data.customcard.CustomCardPermission
-import com.example.globalminusone.data.customcard.CustomCardManifest
 import com.example.globalminusone.data.customcard.DeclarativeAction
 import com.example.globalminusone.data.customcard.DeclarativeEvalContext
 import com.example.globalminusone.data.customcard.DeclarativeTemplateEvaluator
-import java.util.Locale
+import com.example.globalminusone.data.customcard.resolveJsonPathText
+import com.example.globalminusone.system.SystemAccessibilityActions
+import com.example.globalminusone.system.SystemAccessibilityActionsOwner
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import java.util.Locale
 
 internal interface DeclarativeHostCallbacks {
     fun readNoteText(): String = ""
@@ -22,13 +26,26 @@ internal interface DeclarativeHostCallbacks {
     fun readTodos(): JsonArray = JsonArray(emptyList())
     fun addTodo(content: String): Boolean = false
     fun toggleTodo(id: String): Boolean = false
+    fun deleteTodo(id: String): Boolean = false
     fun readClipboardHistory(limit: Int): JsonArray = JsonArray(emptyList())
+    fun openPanelPage(target: String): Boolean = false
+    fun openAiWindow(prompt: String): Boolean = false
 }
 
 internal data class DeclarativeHostSnapshot(
     val extras: Map<String, String> = emptyMap(),
     val lists: Map<String, JsonArray> = emptyMap()
 )
+
+private typealias ExtendedActionFn = (
+    Context?,
+    CustomCardPackageStore,
+    String,
+    Set<CustomCardPermission>,
+    DeclarativeAction,
+    DeclarativeEvalContext,
+    DeclarativeHostCallbacks?
+) -> CustomCardActionOutcome
 
 internal object DeclarativeHostActionExecutor {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -47,10 +64,9 @@ internal object DeclarativeHostActionExecutor {
             val todos = callbacks.readTodos()
             lists["todos"] = todos
             extras["todosCount"] = todos.size.toString()
-            val doneCount = todos.count { elem ->
-                (elem as? JsonObject)?.get("done")?.jsonPrimitive?.booleanOrNull == true
-            }
-            extras["todosDoneCount"] = doneCount.toString()
+            extras["todosDoneCount"] = todos.count {
+                (it as? JsonObject)?.get("done")?.jsonPrimitive?.booleanOrNull == true
+            }.toString()
         }
         if (CustomCardPermission.CLIPBOARD_READ in perms && callbacks != null) {
             lists["clipboardHistory"] = callbacks.readClipboardHistory(20)
@@ -78,68 +94,86 @@ internal object DeclarativeHostActionExecutor {
         safeCtx: DeclarativeEvalContext,
         callbacks: DeclarativeHostCallbacks?
     ): CustomCardActionOutcome? {
-        return when (action.type.trim().lowercase(Locale.ROOT)) {
-            "storage_toggle" -> executeStorageToggle(store, cardId, perms, action)
-            "storage_list_add" -> executeStorageListAdd(store, cardId, perms, action, safeCtx)
-            "storage_list_remove" -> executeStorageListRemove(store, cardId, perms, action, safeCtx)
-            "notes_set" -> {
-                require(CustomCardPermission.NOTES_WRITE in perms) { "缺少 notes.write 权限" }
-                val text = DeclarativeTemplateEvaluator.renderText(action.value, safeCtx)
-                check(callbacks?.writeNoteText(text) == true) { "无法写入随手便签" }
-                CustomCardActionOutcome(requestRefresh = true)
-            }
-            "todo_add" -> {
-                require(CustomCardPermission.NOTES_WRITE in perms) { "缺少 notes.write 权限" }
-                val text = DeclarativeTemplateEvaluator.renderText(action.value, safeCtx).trim()
-                require(text.isNotEmpty()) { "待办内容不能为空" }
-                check(callbacks?.addTodo(text) == true) { "无法添加待办" }
-                CustomCardActionOutcome(message = "已添加待办", requestRefresh = true)
-            }
-            "todo_toggle" -> {
-                require(CustomCardPermission.NOTES_WRITE in perms) { "缺少 notes.write 权限" }
-                val id = DeclarativeTemplateEvaluator.renderText(action.value.ifBlank { action.key }, safeCtx).trim()
-                require(id.isNotEmpty()) { "待办标识为空" }
-                check(callbacks?.toggleTodo(id) == true) { "无法更新待办状态" }
-                CustomCardActionOutcome(requestRefresh = true)
-            }
-            "launch_app" -> {
-                require(CustomCardPermission.APPS_LAUNCH in perms) { "缺少 apps.launch 权限" }
-                val pkg = DeclarativeTemplateEvaluator.renderText(action.value.ifBlank { action.key }, safeCtx).trim()
-                require(pkg.isNotEmpty()) { "应用包名为空" }
-                check(context != null && CustomCardHostDataProviders.launchInstalledApp(context, pkg)) {
-                    "无法启动应用：$pkg"
-                }
-                CustomCardActionOutcome()
-            }
-            "media_control" -> {
-                require(CustomCardPermission.MEDIA_CONTROL in perms) { "缺少 media.control 权限" }
-                val cmd = DeclarativeTemplateEvaluator.renderText(action.value.ifBlank { action.key }, safeCtx).trim()
-                require(cmd.isNotEmpty()) { "媒体控制指令为空" }
-                check(context != null && CustomCardHostDataProviders.dispatchMediaCommand(context, cmd)) {
-                    "不支持的媒体指令：$cmd"
-                }
-                CustomCardActionOutcome(requestRefresh = true)
-            }
-            else -> null
-        }
+        val handler = ACTION_HANDLERS[action.type.trim().lowercase(Locale.ROOT)] ?: return null
+        return handler(context, store, cardId, perms, action, safeCtx, callbacks)
     }
 
-    private fun executeStorageToggle(
-        store: CustomCardPackageStore,
-        cardId: String,
-        perms: Set<CustomCardPermission>,
-        action: DeclarativeAction
-    ): CustomCardActionOutcome {
-        require(CustomCardPermission.STORAGE in perms) { "缺少 storage 权限" }
-        val key = action.key.trim()
-        require(key.isNotEmpty()) { "storage_toggle 操作缺少 key" }
-        val updated = store.mutateStorage(cardId) { current ->
-            val prev = current[key].orEmpty().trim().lowercase(Locale.ROOT)
-            val next = !(prev == "true" || prev == "1" || prev == "yes" || prev == "on")
-            current[key] = next.toString()
-        }.getOrThrow()
-        return CustomCardActionOutcome(updatedStorage = updated)
+    internal fun parseJsonList(raw: String?): List<JsonElement> {
+        val text = raw?.trim().orEmpty()
+        if (text.isEmpty()) return emptyList()
+        return (runCatching { json.parseToJsonElement(text) as? JsonArray }.getOrNull())?.toList().orEmpty()
     }
+
+    private val ACTION_HANDLERS: Map<String, ExtendedActionFn> = mapOf(
+        "storage_toggle" to { _, store, cardId, perms, action, _, _ ->
+            require(CustomCardPermission.STORAGE in perms) { "缺少 storage 权限" }
+            val key = action.key.trim().ifEmpty { error("storage_toggle 操作缺少 key") }
+            val updated = store.mutateStorage(cardId) { cur ->
+                val prev = cur[key].orEmpty().trim().lowercase(Locale.ROOT)
+                cur[key] = (!(prev == "true" || prev == "1" || prev == "yes" || prev == "on")).toString()
+            }.getOrThrow()
+            CustomCardActionOutcome(updatedStorage = updated)
+        },
+        "storage_remove" to { _, store, cardId, perms, action, _, _ ->
+            require(CustomCardPermission.STORAGE in perms) { "缺少 storage 权限" }
+            val key = action.key.trim().ifEmpty { error("storage_remove 操作缺少 key") }
+            val updated = store.mutateStorage(cardId) { it.remove(key) }.getOrThrow()
+            CustomCardActionOutcome(updatedStorage = updated)
+        },
+        "storage_clear" to { _, store, cardId, perms, _, _, _ ->
+            require(CustomCardPermission.STORAGE in perms) { "缺少 storage 权限" }
+            val updated = store.mutateStorage(cardId) { it.clear() }.getOrThrow()
+            CustomCardActionOutcome(updatedStorage = updated)
+        },
+        "storage_list_add" to { _, store, cardId, perms, action, ctx, _ -> executeStorageListAdd(store, cardId, perms, action, ctx) },
+        "storage_push" to { _, store, cardId, perms, action, ctx, _ -> executeStorageListAdd(store, cardId, perms, action, ctx) },
+        "storage_list_remove" to { _, store, cardId, perms, action, ctx, _ -> executeStorageListRemove(store, cardId, perms, action, ctx) },
+        "storage_remove_at" to { _, store, cardId, perms, action, ctx, _ -> executeStorageListRemove(store, cardId, perms, action, ctx) },
+        "storage_list_update" to { _, store, cardId, perms, action, ctx, _ -> executeStorageListUpdate(store, cardId, perms, action, ctx) },
+        "notes_set" to { _, _, _, perms, action, ctx, cb ->
+            require(CustomCardPermission.NOTES_WRITE in perms) { "缺少 notes.write 权限" }
+            check(cb?.writeNoteText(DeclarativeTemplateEvaluator.renderText(action.value, ctx)) == true) { "无法写入便签" }
+            CustomCardActionOutcome(requestRefresh = true)
+        },
+        "todo_add" to { _, _, _, perms, action, ctx, cb ->
+            require(CustomCardPermission.NOTES_WRITE in perms) { "缺少 notes.write 权限" }
+            val text = DeclarativeTemplateEvaluator.renderText(action.value, ctx).trim().ifEmpty { error("待办内容不能为空") }
+            check(cb?.addTodo(text) == true) { "无法添加待办" }
+            CustomCardActionOutcome(message = "已添加待办", requestRefresh = true)
+        },
+        "todo_toggle" to { _, _, _, perms, action, ctx, cb ->
+            require(CustomCardPermission.NOTES_WRITE in perms) { "缺少 notes.write 权限" }
+            val id = DeclarativeTemplateEvaluator.renderText(action.value.ifBlank { action.key }, ctx).trim().ifEmpty { error("待办 ID 为空") }
+            check(cb?.toggleTodo(id) == true) { "无法切换待办状态" }
+            CustomCardActionOutcome(requestRefresh = true)
+        },
+        "todo_delete" to { _, _, _, perms, action, ctx, cb ->
+            require(CustomCardPermission.NOTES_WRITE in perms) { "缺少 notes.write 权限" }
+            val id = DeclarativeTemplateEvaluator.renderText(action.value.ifBlank { action.key }, ctx).trim().ifEmpty { error("待办 ID 为空") }
+            check(cb?.deleteTodo(id) == true) { "无法删除待办" }
+            CustomCardActionOutcome(requestRefresh = true)
+        },
+        "launch_app" to { context, _, _, perms, action, ctx, _ -> executeLaunchApp(context, perms, action, ctx) },
+        "open_app" to { context, _, _, perms, action, ctx, _ -> executeLaunchApp(context, perms, action, ctx) },
+        "media_control" to { context, _, _, perms, action, ctx, _ ->
+            require(CustomCardPermission.MEDIA_CONTROL in perms) { "缺少 media.control 权限" }
+            val cmd = DeclarativeTemplateEvaluator.renderText(action.value.ifBlank { action.key }, ctx).trim().ifEmpty { error("媒体指令为空") }
+            check(context != null && CustomCardHostDataProviders.dispatchMediaCommand(context, cmd)) { "不支持的媒体指令：$cmd" }
+            CustomCardActionOutcome(requestRefresh = true)
+        },
+        "open_panel_page" to { _, _, _, _, action, ctx, cb ->
+            val target = DeclarativeTemplateEvaluator.renderText(action.value.ifBlank { action.key }, ctx).trim()
+            check(cb?.openPanelPage(target) == true) { "无法跳转到指定页：$target" }
+            CustomCardActionOutcome()
+        },
+        "open_ai" to { _, _, _, _, action, ctx, cb ->
+            val prompt = DeclarativeTemplateEvaluator.renderText(action.message.ifBlank { action.value }, ctx)
+            check(cb?.openAiWindow(prompt) == true) { "无法打开 AI 管家" }
+            CustomCardActionOutcome()
+        },
+        "haptic" to { _, _, _, _, _, _, _ -> CustomCardActionOutcome(requestHaptic = true) },
+        "trigger_gesture" to { context, _, _, perms, action, ctx, _ -> executeSystemGesture(context, perms, action, ctx) }
+    )
 
     private fun executeStorageListAdd(
         store: CustomCardPackageStore,
@@ -149,14 +183,13 @@ internal object DeclarativeHostActionExecutor {
         safeCtx: DeclarativeEvalContext
     ): CustomCardActionOutcome {
         require(CustomCardPermission.STORAGE in perms) { "缺少 storage 权限" }
-        val key = action.key.trim()
-        require(key.isNotEmpty()) { "storage_list_add 操作缺少 key" }
-        val item = DeclarativeTemplateEvaluator.renderText(action.value, safeCtx).trim()
-        require(item.isNotEmpty()) { "添加条目内容不能为空" }
+        val key = action.key.trim().ifEmpty { error("storage_list_add 操作缺少 key") }
+        val rawItem = DeclarativeTemplateEvaluator.renderText(action.value, safeCtx).trim().ifEmpty { error("添加条目内容不能为空") }
+        val element = runCatching { json.parseToJsonElement(rawItem) }.getOrElse { JsonPrimitive(rawItem) }
         val updated = store.mutateStorage(cardId) { current ->
             val existing = parseJsonList(current[key]).toMutableList()
             if (existing.size >= MAX_STORAGE_LIST_ITEMS) existing.removeAt(0)
-            existing.add(JsonPrimitive(item))
+            existing.add(element)
             current[key] = json.encodeToString(JsonArray.serializer(), JsonArray(existing))
         }.getOrThrow()
         return CustomCardActionOutcome(updatedStorage = updated)
@@ -170,37 +203,80 @@ internal object DeclarativeHostActionExecutor {
         safeCtx: DeclarativeEvalContext
     ): CustomCardActionOutcome {
         require(CustomCardPermission.STORAGE in perms) { "缺少 storage 权限" }
-        val key = action.key.trim()
-        require(key.isNotEmpty()) { "storage_list_remove 操作缺少 key" }
+        val key = action.key.trim().ifEmpty { error("storage_list_remove 操作缺少 key") }
         val target = DeclarativeTemplateEvaluator.renderText(action.value, safeCtx).trim()
         val updated = store.mutateStorage(cardId) { current ->
             val existing = parseJsonList(current[key]).toMutableList()
-            val matchPos = existing.indexOfFirst { elem ->
-                (elem as? JsonPrimitive)?.content == target || elem.toString() == target
-            }
-            if (matchPos >= 0) {
-                existing.removeAt(matchPos)
-            } else {
-                val idx = target.toIntOrNull()
-                if (idx != null && idx in existing.indices) existing.removeAt(idx)
-            }
+            val matchPos = existing.indexOfFirst { (it as? JsonPrimitive)?.content == target || it.toString() == target }
+            if (matchPos >= 0) existing.removeAt(matchPos)
+            else target.toIntOrNull()?.takeIf { it in existing.indices }?.let { existing.removeAt(it) }
             current[key] = json.encodeToString(JsonArray.serializer(), JsonArray(existing))
         }.getOrThrow()
         return CustomCardActionOutcome(updatedStorage = updated)
     }
 
-    internal fun parseJsonList(raw: String?): List<JsonElement> {
-        val text = raw?.trim().orEmpty()
-        if (text.isEmpty()) return emptyList()
-        return (runCatching { json.parseToJsonElement(text) as? JsonArray }.getOrNull())?.toList().orEmpty()
+    private fun executeStorageListUpdate(
+        store: CustomCardPackageStore,
+        cardId: String,
+        perms: Set<CustomCardPermission>,
+        action: DeclarativeAction,
+        safeCtx: DeclarativeEvalContext
+    ): CustomCardActionOutcome {
+        require(CustomCardPermission.STORAGE in perms) { "缺少 storage 权限" }
+        val key = action.key.trim().ifEmpty { error("storage_list_update 操作缺少 key") }
+        val rendered = DeclarativeTemplateEvaluator.renderText(action.value, safeCtx).trim()
+        val updated = store.mutateStorage(cardId) { current ->
+            val existing = parseJsonList(current[key]).toMutableList()
+            val idx = action.delta.toInt().let { if (it in existing.indices) it else safeCtx.index }
+            if (idx in existing.indices) {
+                val curElem = existing[idx]
+                val patchObj = runCatching { json.parseToJsonElement(rendered).jsonObject }.getOrNull()
+                existing[idx] = if (curElem is JsonObject && patchObj != null) {
+                    JsonObject(curElem + patchObj)
+                } else JsonPrimitive(rendered)
+                current[key] = json.encodeToString(JsonArray.serializer(), JsonArray(existing))
+            }
+        }.getOrThrow()
+        return CustomCardActionOutcome(updatedStorage = updated)
+    }
+
+    private fun executeLaunchApp(
+        context: Context?,
+        perms: Set<CustomCardPermission>,
+        action: DeclarativeAction,
+        safeCtx: DeclarativeEvalContext
+    ): CustomCardActionOutcome {
+        require(CustomCardPermission.APPS_LAUNCH in perms) { "缺少 apps.launch 权限" }
+        val pkg = DeclarativeTemplateEvaluator.renderText(action.value.ifBlank { action.key }, safeCtx).trim().ifEmpty { error("应用包名为空") }
+        check(context != null && CustomCardHostDataProviders.launchInstalledApp(context, pkg)) { "无法启动应用：$pkg" }
+        return CustomCardActionOutcome()
+    }
+
+    private fun executeSystemGesture(
+        context: Context?,
+        perms: Set<CustomCardPermission>,
+        action: DeclarativeAction,
+        ctx: DeclarativeEvalContext
+    ): CustomCardActionOutcome {
+        require(CustomCardPermission.SYSTEM_CONTROL in perms) { "缺少 system.control 权限" }
+        val a11y = (context?.applicationContext as? SystemAccessibilityActionsOwner)?.currentSystemAccessibilityActions()
+            ?: error("无障碍服务未连接")
+        val target = DeclarativeTemplateEvaluator.renderText(action.value.ifBlank { action.key }, ctx).trim().uppercase(Locale.ROOT)
+        val ok = when (target) {
+            "BACK" -> a11y.performBack()
+            "HOME" -> a11y.performHome()
+            "RECENT", "RECENTS" -> a11y.performRecents()
+            "NOTIFICATIONS" -> a11y.performNotifications()
+            "QUICK_SETTINGS" -> a11y.performQuickSettings()
+            else -> false
+        }
+        check(ok) { "不支持或无法执行手势：$target" }
+        return CustomCardActionOutcome()
     }
 
     private val IO_ACTIONS = setOf(
-        "storage_set",
-        "storage_inc",
-        "storage_toggle",
-        "storage_list_add",
-        "storage_list_remove",
-        "stash"
+        "storage_set", "storage_inc", "storage_toggle", "storage_remove", "storage_clear",
+        "storage_list_add", "storage_push", "storage_list_remove", "storage_remove_at",
+        "storage_list_update", "stash", "http_request"
     )
 }

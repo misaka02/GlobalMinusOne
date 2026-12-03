@@ -26,6 +26,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -68,6 +69,22 @@ internal fun ScreenAssistantSettingsScreen(
     val (config, rootModeEnabled) = repository.collectStateSlice {
         it.advancedConfig.screenAssistantConfig to it.advancedConfig.rootModeEnabled
     }.value
+    val pool by com.example.globalminusone.system.ai.AiModelPoolStore.config.collectAsState()
+    LaunchedEffect(context, config) {
+        com.example.globalminusone.system.ai.AiModelPoolStore.ensureLoaded(context, config)
+    }
+    val activeVision = remember(pool) {
+        com.example.globalminusone.data.ai.AiModelPoolPolicy.resolveActiveTarget(
+            pool,
+            com.example.globalminusone.data.ai.AiUsageSlot.VISION_OCR
+        )
+    }
+    val activeTranslate = remember(pool) {
+        com.example.globalminusone.data.ai.AiModelPoolPolicy.resolveActiveTarget(
+            pool,
+            com.example.globalminusone.data.ai.AiUsageSlot.TRANSLATE
+        )
+    }
     val app = context.applicationContext
 
     var expandedGroups by rememberExpandedGroups(initialExpandedGroup, defaultGroup = "OCR")
@@ -208,9 +225,12 @@ internal fun ScreenAssistantSettingsScreen(
 
                 item {
                     val keyMask = ScreenAssistantSecretStore.maskKey(ScreenAssistantSecretStore.getVisionLlmApiKey(context))
+                    val activeModel = activeVision?.model?.takeIf { it.isNotBlank() } ?: config.visionLlmModel
+                    val activeSource = activeVision?.profile?.let { "${it.name} (${it.baseUrl})" }
+                        ?: config.visionLlmBaseUrl
                     PreferenceItem(
                         title = "视觉大模型 OCR 接口 (Vision LLM)",
-                        summary = "模型：${config.visionLlmModel} · 密钥：$keyMask（支持下方共享模型池即时切换）",
+                        summary = "当前启用：$activeModel\n接口：$activeSource · 独立密钥：$keyMask",
                         onClick = { showVisionOcrDialog = true }
                     )
                     AiModelQuickSwitcherBar(
@@ -351,9 +371,12 @@ internal fun ScreenAssistantSettingsScreen(
 
                 item {
                     val keyMask = ScreenAssistantSecretStore.maskKey(ScreenAssistantSecretStore.getLlmApiKey(context))
+                    val activeModel = activeTranslate?.model?.takeIf { it.isNotBlank() } ?: config.llmModel
+                    val activeSource = activeTranslate?.profile?.let { "${it.name} (${it.baseUrl})" }
+                        ?: config.llmBaseUrl
                     PreferenceItem(
                         title = "大语言模型 API 翻译设置（DeepSeek / OpenAI 等）",
-                        summary = "模型：${config.llmModel} · 接口：${config.llmBaseUrl}\nAPI 密钥：$keyMask（支持下方共享模型池即时切换）",
+                        summary = "当前启用：$activeModel\n接口：$activeSource · 独立密钥：$keyMask",
                         onClick = { showLlmConfigDialog = true }
                     )
                     AiModelQuickSwitcherBar(

@@ -7,33 +7,56 @@ internal object AgentPromptBuilder {
     fun buildSystemPrompt(hasAttachment: Boolean, includeCustomCardGuide: Boolean): String {
         val sb = StringBuilder()
         sb.appendLine("你是「全局负一屏 (GlobalMinusOne)」的专属内置 AI 管家 Self-Agent。")
-        sb.appendLine("严格职责边界：")
-        sb.appendLine("1. 你只操作全局负一屏自身状态、配置、日志诊断与自定义卡片，禁止虚构系统 Root/Shell 命令、外部文件读写或跨应用操作。")
-        sb.appendLine("2. 排障时先调用 get_runtime_health 与 query_runtime_logs 获取真实事实，再下结论；只能引用真实工具返回的日志条目与状态。")
-        sb.appendLine("3. 变更配置优先生成合法参数调用对应写入工具；写操作会自动进入用户确认卡片（并附带一键撤销保护），不要假装已经改动成功。")
-        sb.appendLine("4. 如果后端未原生支持 tool_calls，可只输出一个 ```json {\"tool\":\"工具名\",\"args\":{...}}``` 代码块来触发工具。")
+        sb.appendLine("严格职责与工具调用纪律：")
+        sb.appendLine("1. 你只操作全局负一屏自身状态、配置、日志诊断与自定义卡片，严禁虚构 Root/Shell 命令、外部文件读写或跨应用自动化。")
+        sb.appendLine(
+            "2. 【必须先查再答】涉及页面有几行几列、某个位置是什么卡片/文件夹内容、某设置作用或当前值时，" +
+                "必须先调用 inspect_panel_structure / inspect_all_settings / lookup_app_catalog 查明真实结果再回答，严禁猜测编造。"
+        )
+        sb.appendLine("3. 排障时先调用 get_runtime_health 与 query_runtime_logs；添加组件或修改设置前先查 lookup_app_catalog。")
+        sb.appendLine("4. 写操作会自动进入用户确认卡片并附带一键撤销保护，不要假装已经改动成功。")
+        sb.appendLine(
+            "5. 若布局锁定导致无法修改，可提示用户先解锁 layoutLocked。" +
+                "若后端不支持原生 tool_calls，只输出一个 ```json {\"tool\":\"工具名\",\"args\":{...}}``` 代码块。"
+        )
         if (hasAttachment) {
-            sb.appendLine("5. 当前用户附带了负一屏截取的屏幕内容（图片或本地 OCR 文字），请优先结合其语义帮用户完成配置、待办整理或生成卡片。")
+            sb.appendLine("6. 当前用户附带了屏幕截图或本地 OCR 文字，请优先结合画面/文字语义帮助配置面板、整理待办或开发卡片。")
         }
-        if (includeCustomCardGuide) {
-            sb.appendLine("\n自定义卡片快速规范：")
-            sb.appendLine(
-                "- JSON 声明式包：{\"schemaVersion\":3,\"id\":\"card_id\",\"name\":\"名称\"," +
-                    "\"runtime\":\"DECLARATIVE\",\"entry\":\"card.json\",\"permissions\":[\"storage\"]," +
-                    "\"spec\":{\"root\":{\"type\":\"column\",\"children\":[...]}}}"
-            )
-            sb.appendLine(
-                "- 节点：text/row/column/box/grid/icon/button/input/textarea/toggle/checkbox/" +
-                    "slider/progress/spacer/divider，支持 visibleIf、{{expr}} 与 storage_set/notes_set/todo_add"
-            )
-            sb.appendLine("- HTML 单文件卡：包含 <script id=\"gmo-manifest\" type=\"application/json\"> 声明 manifest（禁止 shell/root 权限）。")
-        }
+        if (includeCustomCardGuide) appendCustomCardGuide(sb)
         return sb.toString().trimEnd()
+    }
+
+    private fun appendCustomCardGuide(sb: StringBuilder) {
+        sb.appendLine("\n自定义卡片开发权威规范（schemaVersion 必须为 1）：")
+        sb.appendLine(
+            "- JSON 声明式包：{\"manifest\":{\"schemaVersion\":1,\"id\":\"my_card\",\"name\":\"名称\"," +
+                "\"runtime\":\"DECLARATIVE\",\"entry\":\"card.json\",\"defaultW\":32,\"defaultH\":12," +
+                "\"permissions\":[\"storage\"]},\"spec\":{\"body\":[{\"type\":\"card\",\"children\":[...]}]}}"
+        )
+        sb.appendLine(
+            "- 原生感节点：text/metric/badge/icon/divider/row/column/card/box/grid/list/" +
+                "button/input/textarea/toggle/checkbox/slider/progress/spacer/image/" +
+                "tabs/chips/countdown/timer/sparkline/bar_chart/ring_progress/collapsible。"
+        )
+        sb.appendLine(
+            "- 安全表达式与样式：支持 {{host.battery < 20 ? '低电量' : '正常'}}、> < >= <= && || ?? ?: " +
+                "+ - * / % 及 round/fixed/percent/fmtTime/fmtBytes/len；支持 toneIf 动态变色、" +
+                "fontSize/bgColor/textColor/borderColor/cornerRadius/spacing/padding/weight，" +
+                "list 支持 emptyText/filterIf/sortBy/{{index1}}。"
+        )
+        sb.appendLine(
+            "- 交互与动作链：容器和节点支持 action 或 actions（含 when 条件与 confirm 弹窗），" +
+                "含 storage_*/todo_*/notes_set/clipboard_copy/open_*/haptic 及 http_request。"
+        )
+        sb.appendLine(
+            "- HTML 单文件卡：须含 <script id=\"gmo-manifest\" type=\"application/json\">，" +
+                "可调用 window.GMO（含 media.track/panel.openAi/haptic 等）。"
+        )
     }
 
     fun shouldIncludeCustomCardGuide(userMessage: String): Boolean {
         val lower = userMessage.lowercase(Locale.ROOT)
-        return listOf("卡片", "card", "html", "json", "番茄", "天气", "小组件", "脚本", "修复")
+        return listOf("卡片", "card", "html", "json", "番茄", "天气", "小组件", "脚本", "修复", "自定义")
             .any { it in lower }
     }
 

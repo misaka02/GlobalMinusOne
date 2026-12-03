@@ -12,20 +12,28 @@ import com.example.globalminusone.system.ai.AiModelPoolStore
 import com.example.globalminusone.system.ai.CapturedScreenAttachment
 import com.example.globalminusone.system.ai.SharedAiLlmClient
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.net.URI
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 
 private const val PREFS_NAME = "gmo_ai_agent_prefs_v1"
 private const val MAX_CACHED_ATTACHMENTS = 12
 private val msgIdGen = AtomicLong(1L)
+private val sessionMutationSeq = AtomicLong(0L)
+private val sessionIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 private val turnMutex = Mutex()
 private val confirmLock = Any()
 private val _messages = MutableStateFlow<List<AgentChatUiMessage>>(emptyList())
@@ -59,11 +67,15 @@ internal object SelfAgentOrchestrator {
     val sessions: StateFlow<List<AgentSessionSummary>> = _sessions.asStateFlow()
     val activeSessionId: StateFlow<String> = _activeSessionId.asStateFlow()
 
-    fun ensureSessionsLoaded(context: Context) {
+    suspend fun ensureSessionsLoaded(
+        context: Context,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    ) {
         if (sessionsLoaded) return
+        val seq = sessionMutationSeq.get()
+        val (activeId, all) = withContext(ioDispatcher) { SelfAgentSessionStore.loadState(context) }
         synchronized(confirmLock) {
-            if (sessionsLoaded) return
-            val (activeId, all) = SelfAgentSessionStore.loadState(context)
+            if (sessionsLoaded || seq != sessionMutationSeq.get()) return
             _activeSessionId.value = activeId
             _sessions.value = SelfAgentSessionStore.toSummaries(all)
             all.firstOrNull { it.id == activeId }?.let { session ->
@@ -78,48 +90,73 @@ internal object SelfAgentOrchestrator {
 
     fun startNewSession(context: Context) {
         activeJob?.cancel()
+        sessionMutationSeq.incrementAndGet()
         synchronized(confirmLock) {
             val nextId = UUID.randomUUID().toString()
             deletedSessions.remove(nextId)
             _activeSessionId.value = nextId
             _messages.value = emptyList()
             _undoSnapshot.value = null
-            SelfAgentSessionStore.setActiveSessionId(context, nextId)
+            sessionIoScope.launch {
+                SelfAgentActionRunner.clearUndoStashCache(context)
+                SelfAgentSessionStore.setActiveSessionId(context, nextId)
+            }
         }
     }
 
-    fun switchSession(context: Context, sessionId: String) {
+    fun switchSession(
+        context: Context,
+        sessionId: String,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    ) {
         if (sessionId == _activeSessionId.value) return
         activeJob?.cancel()
-        val (_, all) = SelfAgentSessionStore.loadState(context)
-        val target = all.firstOrNull { it.id == sessionId } ?: return
-        synchronized(confirmLock) {
-            deletedSessions.remove(target.id)
-            _activeSessionId.value = target.id
-            val uiMsgs = SelfAgentSessionStore.toUiMessages(target.messages)
-            _messages.value = uiMsgs
-            val maxId = uiMsgs.maxOfOrNull { it.id } ?: 0L
-            if (maxId >= msgIdGen.get()) msgIdGen.set(maxId + 1L)
-            _undoSnapshot.value = null
-            SelfAgentSessionStore.setActiveSessionId(context, target.id)
+        val seq = sessionMutationSeq.incrementAndGet()
+        sessionIoScope.launch(ioDispatcher) {
+            val (_, all) = SelfAgentSessionStore.loadState(context)
+            val target = all.firstOrNull { it.id == sessionId } ?: return@launch
+            synchronized(confirmLock) {
+                if (seq != sessionMutationSeq.get()) return@synchronized
+                deletedSessions.remove(target.id)
+                _activeSessionId.value = target.id
+                val uiMsgs = SelfAgentSessionStore.toUiMessages(target.messages)
+                _messages.value = uiMsgs
+                val maxId = uiMsgs.maxOfOrNull { it.id } ?: 0L
+                if (maxId >= msgIdGen.get()) msgIdGen.set(maxId + 1L)
+                _undoSnapshot.value = null
+                SelfAgentActionRunner.clearUndoStashCache(context)
+                SelfAgentSessionStore.setActiveSessionId(context, target.id)
+            }
         }
     }
 
-    fun deleteSession(context: Context, sessionId: String) {
+    fun deleteSession(
+        context: Context,
+        sessionId: String,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    ) {
         if (sessionId == _activeSessionId.value) activeJob?.cancel()
-        val next = SelfAgentSessionStore.deleteSession(context, sessionId)
-        synchronized(confirmLock) {
-            deletedSessions.add(sessionId)
-            _sessions.value = SelfAgentSessionStore.toSummaries(next)
-            if (_activeSessionId.value != sessionId) return
-            val fallback = next.firstOrNull()
-            if (fallback != null) {
-                deletedSessions.remove(fallback.id)
-                _activeSessionId.value = fallback.id
-                _messages.value = SelfAgentSessionStore.toUiMessages(fallback.messages)
-                SelfAgentSessionStore.setActiveSessionId(context, fallback.id)
-            } else {
-                startNewSession(context)
+        val seq = sessionMutationSeq.incrementAndGet()
+        sessionIoScope.launch(ioDispatcher) {
+            val next = SelfAgentSessionStore.deleteSession(context, sessionId)
+            synchronized(confirmLock) {
+                deletedSessions.add(sessionId)
+                _sessions.value = SelfAgentSessionStore.toSummaries(next)
+                if (seq != sessionMutationSeq.get() || _activeSessionId.value != sessionId) return@synchronized
+                val fallback = next.firstOrNull()
+                if (fallback != null) {
+                    deletedSessions.remove(fallback.id)
+                    _activeSessionId.value = fallback.id
+                    _messages.value = SelfAgentSessionStore.toUiMessages(fallback.messages)
+                    SelfAgentSessionStore.setActiveSessionId(context, fallback.id)
+                } else {
+                    val freshId = UUID.randomUUID().toString()
+                    deletedSessions.remove(freshId)
+                    _activeSessionId.value = freshId
+                    _messages.value = emptyList()
+                    _undoSnapshot.value = null
+                    SelfAgentSessionStore.setActiveSessionId(context, freshId)
+                }
             }
         }
     }
@@ -218,7 +255,8 @@ internal object SelfAgentOrchestrator {
         context: Context,
         repository: MinusOneRepository,
         messageId: Long,
-        onOpenPanelPod: (String) -> Unit
+        onOpenPanelPod: (String) -> Unit,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO
     ) {
         val actionsToRun = synchronized(confirmLock) {
             val msg = _messages.value.firstOrNull { it.id == messageId } ?: return@synchronized null
@@ -228,16 +266,20 @@ internal object SelfAgentOrchestrator {
             }
             msg.pendingActions
         } ?: return
-        val res = SelfAgentActionRunner.executeConfirmedBatch(context, repository, actionsToRun, onOpenPanelPod)
+        val res = withContext(ioDispatcher) {
+            SelfAgentActionRunner.executeConfirmedBatch(context, repository, actionsToRun, onOpenPanelPod)
+        }
         res.undoSnapshot?.let { _undoSnapshot.value = it }
-        synchronized(confirmLock) {
+        val (activeId, nextMsgs) = synchronized(confirmLock) {
             val updated = if (res.succeededCount > 0) _messages.value
             else _messages.value.map { if (it.id == messageId) it.copy(actionsConfirmed = false) else it }
-            _messages.value = updated + AgentChatUiMessage(
+            val next = updated + AgentChatUiMessage(
                 msgIdGen.getAndIncrement(), AgentMessageRole.SYSTEM_NOTICE, "已执行：${res.summary}"
             )
-            persistSessionQuietly(context, _activeSessionId.value, _messages.value, _sessions)
+            _messages.value = next
+            _activeSessionId.value to next
         }
+        withContext(ioDispatcher) { persistSessionQuietly(context, activeId, nextMsgs, _sessions) }
     }
 
     fun dismissMessageActions(messageId: Long) {
@@ -246,15 +288,25 @@ internal object SelfAgentOrchestrator {
         }
     }
 
-    fun undoLastMutation(context: Context, repository: MinusOneRepository): Result<String> {
+    suspend fun undoLastMutation(
+        context: Context,
+        repository: MinusOneRepository,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    ): Result<String> {
         val snap = _undoSnapshot.value ?: return Result.failure(IllegalStateException("暂无可撤销的操作快照"))
-        val res = SelfAgentActionRunner.undoSnapshot(context, repository, snap)
+        val res = withContext(ioDispatcher) {
+            SelfAgentActionRunner.undoSnapshot(context, repository, snap)
+        }
         if (res.isSuccess) {
-            _undoSnapshot.value = null
-            _messages.value = _messages.value + AgentChatUiMessage(
-                msgIdGen.getAndIncrement(), AgentMessageRole.SYSTEM_NOTICE, res.getOrThrow()
-            )
-            persistSessionQuietly(context, _activeSessionId.value, _messages.value, _sessions)
+            val (activeId, nextMsgs) = synchronized(confirmLock) {
+                _undoSnapshot.value = null
+                val next = _messages.value + AgentChatUiMessage(
+                    msgIdGen.getAndIncrement(), AgentMessageRole.SYSTEM_NOTICE, res.getOrThrow()
+                )
+                _messages.value = next
+                _activeSessionId.value to next
+            }
+            withContext(ioDispatcher) { persistSessionQuietly(context, activeId, nextMsgs, _sessions) }
         }
         return res
     }
@@ -387,4 +439,9 @@ private fun persistSessionQuietly(
     }
 }
 
-private fun isLocalHostUrl(raw: String): Boolean = raw.contains("127.0.0.1") || raw.contains("localhost")
+internal fun isLocalHostUrl(raw: String): Boolean {
+    val host = runCatching { URI(raw.trim()).host?.lowercase(Locale.ROOT) }.getOrNull() ?: return false
+    return host in LOCAL_HOST_NAMES
+}
+
+private val LOCAL_HOST_NAMES = setOf("localhost", "127.0.0.1", "::1", "[::1]")

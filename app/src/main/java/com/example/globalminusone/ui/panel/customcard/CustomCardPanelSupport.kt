@@ -36,6 +36,7 @@ import com.example.globalminusone.data.customcard.DeclarativeCardSpec
 import com.example.globalminusone.data.customcard.DeclarativeEvalContext
 import com.example.globalminusone.data.customcard.DeclarativeNode
 import com.example.globalminusone.data.customcard.LoadedCustomCard
+import com.example.globalminusone.system.ai.ScreenCaptureAiBridge
 import com.example.globalminusone.system.customcard.CustomCardHostGateway
 import com.example.globalminusone.system.customcard.DeclarativeHostCallbacks
 import com.example.globalminusone.ui.AppIcons as Icons
@@ -100,6 +101,25 @@ internal fun buildDeclarativeHostCallbacks(repository: MinusOneRepository?): Dec
             repo.toggleTodo(id)
             return true
         }
+        override fun deleteTodo(id: String): Boolean {
+            val repo = repository ?: return false
+            if (repo.state.value.todos.none { it.id == id }) return false
+            repo.deleteTodo(id)
+            return true
+        }
+        override fun openPanelPage(target: String): Boolean {
+            val repo = repository ?: return false
+            val pages = repo.state.value.pages
+            val idx = target.toIntOrNull()?.let { raw -> if (raw in 1..pages.size) raw - 1 else raw }
+                ?: pages.indexOfFirst { it.id == target || it.name == target }
+            if (idx !in pages.indices) return false
+            repo.setCurrentPageIndex(idx)
+            return true
+        }
+        override fun openAiWindow(prompt: String): Boolean {
+            ScreenCaptureAiBridge.openPanelAiWindow(diagnostics = false, prefillPrompt = prompt)
+            return true
+        }
         override fun readClipboardHistory(limit: Int): JsonArray = buildJsonArray {
             repository?.state?.value?.clipboardHistory.orEmpty().take(limit.coerceIn(1, 50)).forEach { rec ->
                 add(buildJsonObject {
@@ -111,6 +131,54 @@ internal fun buildDeclarativeHostCallbacks(repository: MinusOneRepository?): Dec
             }
         }
     }
+
+@Suppress("LongParameterList")
+internal suspend fun handleDeclarativeCardActionChain(
+    context: Context,
+    store: CustomCardPackageStore,
+    repository: MinusOneRepository?,
+    card: LoadedCustomCard,
+    actions: List<DeclarativeAction>,
+    evalCtx: DeclarativeEvalContext,
+    cardId: String,
+    storeRevision: Long,
+    slotState: CustomCardSlotState,
+    onRequestRefresh: () -> Unit,
+    onRequestExpandPod: () -> Unit,
+    onRequestHaptic: () -> Unit
+) {
+    if (actions.isEmpty()) return
+    slotState.actionMutex.withLock {
+        val latestCtx = evalCtx.copy(storage = slotState.viewState.storageValues)
+        CustomCardHostGateway.executeActionChain(
+            context = context,
+            store = store,
+            manifest = card.record.effectiveManifest(),
+            actions = actions,
+            evalCtx = latestCtx,
+            hostCallbacks = buildDeclarativeHostCallbacks(repository)
+        )
+            .onSuccess { out ->
+                val isStash = actions.any { it.type.trim().equals("stash", ignoreCase = true) }
+                if (isStash && out.message.isNotEmpty()) {
+                    Toast.makeText(context, "已存入临时中转站", Toast.LENGTH_SHORT).show()
+                } else if (out.message.isNotBlank()) {
+                    Toast.makeText(context, out.message, Toast.LENGTH_SHORT).show()
+                }
+                out.updatedStorage?.let { updated ->
+                    slotState.viewState = slotState.viewState.copy(storageValues = updated)
+                    CustomCardPanelMemoryCache.put(cardId, storeRevision, card, updated)
+                }
+                if (out.requestHaptic) onRequestHaptic()
+                if (out.requestRefresh) onRequestRefresh()
+                if (out.requestExpandPod) onRequestExpandPod()
+            }
+            .onFailure {
+                if (it is CancellationException) throw it
+                Toast.makeText(context, it.message ?: "动作执行失败", Toast.LENGTH_SHORT).show()
+            }
+    }
+}
 
 @Suppress("LongParameterList")
 internal suspend fun handleDeclarativeCardAction(
@@ -126,32 +194,10 @@ internal suspend fun handleDeclarativeCardAction(
     onRequestRefresh: () -> Unit,
     onRequestExpandPod: () -> Unit
 ) {
-    slotState.actionMutex.withLock {
-        val latestCtx = evalCtx.copy(storage = slotState.viewState.storageValues)
-        CustomCardHostGateway.executeActionAsync(
-            context = context,
-            store = store,
-            manifest = card.record.effectiveManifest(),
-            action = action,
-            evalCtx = latestCtx,
-            hostCallbacks = buildDeclarativeHostCallbacks(repository)
-        )
-            .onSuccess { out ->
-                if (action.type.trim().equals("stash", ignoreCase = true) && out.message.isNotEmpty()) {
-                    Toast.makeText(context, "已存入临时中转站", Toast.LENGTH_SHORT).show()
-                }
-                out.updatedStorage?.let { updated ->
-                    slotState.viewState = slotState.viewState.copy(storageValues = updated)
-                    CustomCardPanelMemoryCache.put(cardId, storeRevision, card, updated)
-                }
-                if (out.requestRefresh) onRequestRefresh()
-                if (out.requestExpandPod) onRequestExpandPod()
-            }
-            .onFailure {
-                if (it is CancellationException) throw it
-                Toast.makeText(context, it.message ?: "动作执行失败", Toast.LENGTH_SHORT).show()
-            }
-    }
+    handleDeclarativeCardActionChain(
+        context, store, repository, card, listOf(action), evalCtx, cardId,
+        storeRevision, slotState, onRequestRefresh, onRequestExpandPod, onRequestHaptic = {}
+    )
 }
 
 @Composable

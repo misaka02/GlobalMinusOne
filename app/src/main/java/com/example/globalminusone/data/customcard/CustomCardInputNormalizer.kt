@@ -52,7 +52,11 @@ internal object CustomCardInputNormalizer {
         "usage" to CustomCardPermission.USAGE_READ.key,
         "usage_read" to CustomCardPermission.USAGE_READ.key,
         "media" to CustomCardPermission.MEDIA_CONTROL.key,
-        "media_control" to CustomCardPermission.MEDIA_CONTROL.key
+        "media_control" to CustomCardPermission.MEDIA_CONTROL.key,
+        "system_control" to CustomCardPermission.SYSTEM_CONTROL.key,
+        "gesture" to CustomCardPermission.SYSTEM_CONTROL.key,
+        "system.gesture" to CustomCardPermission.SYSTEM_CONTROL.key,
+        "accessibility" to CustomCardPermission.SYSTEM_CONTROL.key
     )
 
     fun stripMarkdownAndProse(rawText: String): String {

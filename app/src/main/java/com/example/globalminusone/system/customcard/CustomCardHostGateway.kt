@@ -11,6 +11,7 @@ import com.example.globalminusone.data.customcard.DeclarativeAction
 import com.example.globalminusone.data.customcard.DeclarativeEvalContext
 import com.example.globalminusone.data.customcard.DeclarativeHttpSource
 import com.example.globalminusone.data.customcard.DeclarativeTemplateEvaluator
+import com.example.globalminusone.data.customcard.resolveJsonPathText
 import com.example.globalminusone.data.storage.TransferStashStore
 import com.example.globalminusone.system.SystemMonitor
 import com.example.globalminusone.system.copyTextWithToast
@@ -20,6 +21,7 @@ import java.net.InetAddress
 import java.net.URL
 import java.util.Calendar
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -31,6 +33,7 @@ internal data class CustomCardActionOutcome(
     val message: String = "",
     val requestRefresh: Boolean = false,
     val requestExpandPod: Boolean = false,
+    val requestHaptic: Boolean = false,
     val updatedStorage: Map<String, String>? = null
 )
 
@@ -42,6 +45,7 @@ internal data class CustomCardHttpResponse(
 internal object CustomCardHostGateway {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val metricsLock = Any()
+    private val httpGuardsByCard = ConcurrentHashMap<String, CustomCardBridgeGuard>()
     @Volatile
     private var cachedSnapshotAtMs: Long = -1L
     private var cachedSnapshot: com.example.globalminusone.system.HardwareStatus? = null
@@ -168,6 +172,45 @@ internal object CustomCardHostGateway {
         fresh to extras
     }
 
+    suspend fun executeActionChain(
+        context: Context,
+        store: CustomCardPackageStore,
+        manifest: CustomCardManifest,
+        actions: List<DeclarativeAction>,
+        evalCtx: DeclarativeEvalContext,
+        hostCallbacks: DeclarativeHostCallbacks? = null,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    ): Result<CustomCardActionOutcome> {
+        var curCtx = evalCtx
+        var lastStorage: Map<String, String>? = null
+        var needRefresh = false
+        var needExpand = false
+        var needHaptic = false
+        var lastMsg = ""
+        for (act in actions) {
+            if (!DeclarativeTemplateEvaluator.evaluateCondition(act.whenExpr, curCtx)) continue
+            val res = executeActionAsync(context, store, manifest, act, curCtx, hostCallbacks, ioDispatcher)
+            val outcome = res.getOrElse { return Result.failure(it) }
+            outcome.updatedStorage?.let { st ->
+                lastStorage = st
+                curCtx = curCtx.copy(storage = st)
+            }
+            if (outcome.message.isNotBlank()) lastMsg = outcome.message
+            needRefresh = needRefresh || outcome.requestRefresh
+            needExpand = needExpand || outcome.requestExpandPod
+            needHaptic = needHaptic || outcome.requestHaptic
+        }
+        return Result.success(
+            CustomCardActionOutcome(
+                message = lastMsg,
+                requestRefresh = needRefresh,
+                requestExpandPod = needExpand,
+                requestHaptic = needHaptic,
+                updatedStorage = lastStorage
+            )
+        )
+    }
+
     suspend fun executeActionAsync(
         context: Context,
         store: CustomCardPackageStore,
@@ -179,6 +222,9 @@ internal object CustomCardHostGateway {
     ): Result<CustomCardActionOutcome> {
         val perms = manifest.parsedPermissions()
         val type = action.type.trim().lowercase(Locale.ROOT)
+        if (type == "http_request") {
+            return executeHttpRequestAction(store, manifest, perms, action, evalCtx, ioDispatcher)
+        }
         if (type == "clipboard_to_storage") {
             return runCatching {
                 require(CustomCardPermission.CLIPBOARD_READ in perms) { "缺少 clipboard.read 权限" }
@@ -201,6 +247,48 @@ internal object CustomCardHostGateway {
         return executeAction(context, store, manifest, action, evalCtx, hostCallbacks)
     }
 
+    private suspend fun executeHttpRequestAction(
+        store: CustomCardPackageStore,
+        manifest: CustomCardManifest,
+        perms: Set<CustomCardPermission>,
+        action: DeclarativeAction,
+        evalCtx: DeclarativeEvalContext,
+        ioDispatcher: CoroutineDispatcher
+    ): Result<CustomCardActionOutcome> = runCatching {
+        require(CustomCardPermission.NETWORK in perms) { "缺少 network 权限" }
+        val guard = httpGuardsByCard.getOrPut(manifest.id) { CustomCardBridgeGuard() }
+        guard.checkAndConsume("fetch").getOrThrow()
+        val resolvedUrl = DeclarativeTemplateEvaluator.renderText(action.url, evalCtx).trim()
+        val resolvedHeaders = action.headers.mapValues { (_, v) -> DeclarativeTemplateEvaluator.renderText(v, evalCtx) }
+        val resolvedBody = DeclarativeTemplateEvaluator.renderText(action.body, evalCtx)
+        val src = DeclarativeHttpSource(
+            url = resolvedUrl,
+            method = action.method.ifBlank { "GET" },
+            headers = resolvedHeaders,
+            body = resolvedBody
+        )
+        val resp = guard.withFetchSlot { fetchHttpsText(src, manifest, resolvedUrl, ioDispatcher).getOrThrow() }
+        var nextStorage: Map<String, String>? = null
+        if (CustomCardPermission.STORAGE in perms && (action.saveToKey.isNotBlank() || action.responseMap.isNotEmpty())) {
+            val parsedJson = if (action.responseMap.isNotEmpty()) runCatching { json.parseToJsonElement(resp.body) }.getOrNull() else null
+            nextStorage = withContext(ioDispatcher) {
+                store.mutateStorage(manifest.id) { cur ->
+                    if (action.saveToKey.isNotBlank()) cur[action.saveToKey.trim()] = resp.body
+                    if (parsedJson != null) {
+                        action.responseMap.forEach { (storeKey, jsonPath) ->
+                            cur[storeKey] = resolveJsonPathText(parsedJson, jsonPath.removePrefix("data."))
+                        }
+                    }
+                }.getOrThrow()
+            }
+        }
+        val msg = DeclarativeTemplateEvaluator.renderText(action.message, evalCtx)
+        CustomCardActionOutcome(message = msg, requestRefresh = true, updatedStorage = nextStorage)
+    }.recoverCatching { err ->
+        val customMsg = action.failMessage.takeIf { it.isNotBlank() }
+        throw IllegalStateException(customMsg ?: err.message ?: "请求失败", err)
+    }
+
     fun executeAction(
         context: Context,
         store: CustomCardPackageStore,
@@ -219,9 +307,9 @@ internal object CustomCardHostGateway {
                 if (msg.isNotBlank()) Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                 CustomCardActionOutcome(message = msg)
             }
-            "copy" -> executeCopyAction(context, perms, action, safeCtx)
+            "copy", "clipboard_copy" -> executeCopyAction(context, perms, action, safeCtx)
             "stash" -> executeStashAction(context, perms, action, safeCtx)
-            "open_uri" -> executeOpenUriAction(context, perms, action, safeCtx)
+            "open_uri", "open_url" -> executeOpenUriAction(context, perms, action, safeCtx)
             "storage_set", "storage_inc" -> executeStorageMutation(store, manifest.id, perms, action, safeCtx)
             "clipboard_to_storage" -> executeClipboardToStorage(context, store, manifest.id, perms, action)
             else -> DeclarativeHostActionExecutor.tryExecuteExtendedAction(
@@ -234,47 +322,6 @@ internal object CustomCardHostGateway {
                 callbacks = hostCallbacks
             ) ?: error("不支持的卡片动作类型：${action.type}")
         }
-    }
-
-    private fun executeCopyAction(
-        context: Context,
-        perms: Set<CustomCardPermission>,
-        action: DeclarativeAction,
-        evalCtx: DeclarativeEvalContext
-    ): CustomCardActionOutcome {
-        require(CustomCardPermission.CLIPBOARD_WRITE in perms) { "缺少 clipboard.write 权限" }
-        val payload = DeclarativeTemplateEvaluator.renderText(action.value, evalCtx)
-        copyTextWithToast(context, "custom_card", payload, "已复制卡片内容")
-        return CustomCardActionOutcome(message = "已复制")
-    }
-
-    private fun executeStashAction(
-        context: Context,
-        perms: Set<CustomCardPermission>,
-        action: DeclarativeAction,
-        evalCtx: DeclarativeEvalContext
-    ): CustomCardActionOutcome {
-        require(CustomCardPermission.STASH_WRITE in perms) { "缺少 stash.write 权限" }
-        val payload = DeclarativeTemplateEvaluator.renderText(action.value, evalCtx).trim()
-        require(payload.isNotEmpty()) { "写入中转站的内容为空" }
-        TransferStashStore.addText(context, payload)
-        return CustomCardActionOutcome(message = "已存入中转站")
-    }
-
-    private fun executeOpenUriAction(
-        context: Context,
-        perms: Set<CustomCardPermission>,
-        action: DeclarativeAction,
-        evalCtx: DeclarativeEvalContext
-    ): CustomCardActionOutcome {
-        require(CustomCardPermission.OPEN_URI in perms) { "缺少 open.uri 权限" }
-        val target = DeclarativeTemplateEvaluator.renderText(action.url, evalCtx).trim()
-        val parsed = runCatching { Uri.parse(target) }.getOrNull()
-        val scheme = parsed?.scheme?.lowercase(Locale.ROOT)
-        require(scheme == "https" || scheme == "http") { "仅允许打开 http/https 链接" }
-        val ok = startActivitySafely(context, Intent(Intent.ACTION_VIEW, parsed))
-        require(ok) { "无法打开目标链接" }
-        return CustomCardActionOutcome()
     }
 
     internal fun executeStorageMutation(
@@ -328,6 +375,47 @@ internal object CustomCardHostGateway {
         val key = action.key.trim().ifEmpty { "clip" }
         return applyClipboardToStorage(store, cardId, perms, key, readPrimaryClipTextSafely(context))
     }
+}
+
+private fun executeCopyAction(
+    context: Context,
+    perms: Set<CustomCardPermission>,
+    action: DeclarativeAction,
+    evalCtx: DeclarativeEvalContext
+): CustomCardActionOutcome {
+    require(CustomCardPermission.CLIPBOARD_WRITE in perms) { "缺少 clipboard.write 权限" }
+    val payload = DeclarativeTemplateEvaluator.renderText(action.value, evalCtx)
+    copyTextWithToast(context, "custom_card", payload, "已复制卡片内容")
+    return CustomCardActionOutcome(message = "已复制")
+}
+
+private fun executeStashAction(
+    context: Context,
+    perms: Set<CustomCardPermission>,
+    action: DeclarativeAction,
+    evalCtx: DeclarativeEvalContext
+): CustomCardActionOutcome {
+    require(CustomCardPermission.STASH_WRITE in perms) { "缺少 stash.write 权限" }
+    val payload = DeclarativeTemplateEvaluator.renderText(action.value, evalCtx).trim()
+    require(payload.isNotEmpty()) { "写入中转站的内容为空" }
+    TransferStashStore.addText(context, payload)
+    return CustomCardActionOutcome(message = "已存入中转站")
+}
+
+private fun executeOpenUriAction(
+    context: Context,
+    perms: Set<CustomCardPermission>,
+    action: DeclarativeAction,
+    evalCtx: DeclarativeEvalContext
+): CustomCardActionOutcome {
+    require(CustomCardPermission.OPEN_URI in perms) { "缺少 open.uri 权限" }
+    val target = DeclarativeTemplateEvaluator.renderText(action.url, evalCtx).trim()
+    val parsed = runCatching { Uri.parse(target) }.getOrNull()
+    val scheme = parsed?.scheme?.lowercase(Locale.ROOT)
+    require(scheme == "https" || scheme == "http") { "仅允许打开 http/https 链接" }
+    val ok = startActivitySafely(context, Intent(Intent.ACTION_VIEW, parsed))
+    require(ok) { "无法打开目标链接" }
+    return CustomCardActionOutcome()
 }
 
 private fun formatOneDecimal(value: Float): String =

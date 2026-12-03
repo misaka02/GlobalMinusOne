@@ -1,25 +1,24 @@
 package com.example.globalminusone.ui.settings
 
-import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -40,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -47,25 +47,10 @@ import com.example.globalminusone.data.ScreenAssistantConfig
 import com.example.globalminusone.data.ai.AiModelPoolPolicy
 import com.example.globalminusone.data.ai.AiProviderProfile
 import com.example.globalminusone.data.ai.AiUsageSlot
-import com.example.globalminusone.data.ai.ResolvedAiTarget
 import com.example.globalminusone.system.ai.AiModelPoolStore
-import com.example.globalminusone.system.ai.SharedAiLlmClient
 import com.example.globalminusone.ui.AppIcons as Icons
 import kotlinx.coroutines.launch
-import java.util.UUID
 
-private data class AiProfileDraft(
-    val editingId: String = "",
-    val name: String = "DeepSeek",
-    val baseUrl: String = "https://api.deepseek.com/v1",
-    val apiKey: String = "",
-    val modelsText: String = "deepseek-chat, deepseek-reasoner",
-    val selectedModel: String = "deepseek-chat",
-    val supportsVision: Boolean = false,
-    val supportsTools: Boolean = true
-)
-
-/** Compact dynamic model switcher bar usable in AI chat header, Screen Assistant settings, or floating pods. */
 @Composable
 internal fun AiModelQuickSwitcherBar(
     slot: AiUsageSlot,
@@ -79,64 +64,46 @@ internal fun AiModelQuickSwitcherBar(
     LaunchedEffect(context, fallbackSaConfig) { AiModelPoolStore.ensureLoaded(context, fallbackSaConfig) }
     val active = remember(pool, slot) { AiModelPoolPolicy.resolveActiveTarget(pool, slot) }
     val allChoices = remember(pool, slot) { AiModelPoolPolicy.buildFlatModelChoices(pool, slot) }
-    var menuExpanded by remember { mutableStateOf(false) }
-    val padV = if (compact) 6.dp else 8.dp
-    val label = active?.let { "${it.model} · ${it.profile.name}" } ?: "未配置模型（点此添加接口）"
+    var pickerOpen by remember { mutableStateOf(false) }
 
     Row(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(modifier = Modifier.weight(1f)) {
-            Surface(
-                onClick = { if (allChoices.isEmpty()) onOpenManagePool() else menuExpanded = true },
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant)
+        Surface(
+            modifier = Modifier.weight(1f).clickable { pickerOpen = true },
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = if (compact) 6.dp else 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = padV),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        label, fontSize = if (compact) 11.5.sp else 12.5.sp, fontWeight = FontWeight.SemiBold,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
-                    )
-                    Icon(Icons.Rounded.ArrowDropDown, "切换模型", modifier = Modifier.size(18.dp))
-                }
-            }
-            AiModelSwitcherMenu(menuExpanded, allChoices, active, { menuExpanded = false }, onOpenManagePool) { c ->
-                AiModelPoolStore.selectActiveModel(context, slot, c.profile.id, c.model)
-                menuExpanded = false
+                Text(
+                    text = active?.let { "${it.profile.name} · ${it.model}" } ?: "未配置${slot.label}模型（点此选择）",
+                    fontSize = if (compact) 11.5.sp else 12.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(Icons.Rounded.ArrowDropDown, "切换模型", Modifier.size(16.dp))
             }
         }
-        OutlinedButton(onClick = onOpenManagePool) { Text(if (compact) "模型池" else "配置模型池", fontSize = 11.5.sp) }
+        TextButton(onClick = onOpenManagePool) {
+            Text("模型池", fontSize = if (compact) 11.sp else 12.sp)
+        }
     }
-}
-
-@Composable
-private fun AiModelSwitcherMenu(
-    expanded: Boolean,
-    choices: List<ResolvedAiTarget>,
-    active: ResolvedAiTarget?,
-    onDismiss: () -> Unit,
-    onManage: () -> Unit,
-    onSelect: (ResolvedAiTarget) -> Unit
-) {
-    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
-        choices.forEach { choice ->
-            val selected = active?.profile?.id == choice.profile.id && active.model == choice.model
-            val mark = if (selected) "✓ " else ""
-            DropdownMenuItem(
-                text = { Text("$mark${choice.model} (${choice.profile.name})", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                onClick = { onSelect(choice) }
-            )
-        }
-        DropdownMenuItem(
-            text = { Text("+ 管理接口与模型池…", color = MaterialTheme.colorScheme.primary) },
-            onClick = { onDismiss(); onManage() }
+    if (pickerOpen) {
+        SearchableAiModelPickerModal(
+            slot = slot,
+            choices = allChoices,
+            active = active,
+            onDismiss = { pickerOpen = false },
+            onManage = onOpenManagePool,
+            onSelect = { target -> AiModelPoolStore.selectActiveModel(context, slot, target.profile.id, target.model) }
         )
     }
 }
@@ -168,76 +135,56 @@ internal fun AiModelPoolEditorBody(
     LaunchedEffect(context, fallbackSaConfig) { AiModelPoolStore.ensureLoaded(context, fallbackSaConfig) }
 
     var draft by remember { mutableStateOf(AiProfileDraft()) }
-    var fetchBusy by remember { mutableStateOf(false) }
-    var statusMsg by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var statusBanner by remember { mutableStateOf("") }
 
-    Column(
-        modifier = modifier.fillMaxWidth().heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        SavedProfilesList(pool.profiles, pool.activeAgentProfileId,
-            onEdit = { p ->
-                draft = AiProfileDraft(
-                    p.id, p.name, p.baseUrl, AiModelPoolStore.getApiKey(context, p.id),
-                    p.models.joinToString(", "), p.selectedModel, p.supportsVision, p.supportsTools
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyColumn(
+            modifier = Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 400.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            item {
+                SavedProfilesList(
+                    profiles = pool.profiles, activeId = pool.activeAgentProfileId,
+                    onEdit = { p -> draft = profileToDraft(p); statusBanner = "正在编辑：${p.name}" },
+                    onEnable = { p ->
+                        val m = p.selectedModel.ifBlank { p.models.firstOrNull().orEmpty() }
+                        AiModelPoolStore.selectActiveModel(context, AiUsageSlot.AGENT, p.id, m)
+                        statusBanner = "已切换当前 AI 管家为 ${p.name} · $m"
+                    },
+                    onDelete = { p -> AiModelPoolStore.deleteProfile(context, p.id); statusBanner = "已删除：${p.name}" }
                 )
-                statusMsg = null
-            },
-            onEnable = { p ->
-                val m = p.selectedModel.ifBlank { p.models.firstOrNull().orEmpty() }
-                AiModelPoolStore.selectActiveModel(context, AiUsageSlot.AGENT, p.id, m)
-                Toast.makeText(context, "AI 管家已切为 ${m.ifBlank { p.name }}", Toast.LENGTH_SHORT).show()
-            },
-            onDelete = { p -> AiModelPoolStore.deleteProfile(context, p.id) }
-        )
-        AiProfileDraftFields(draft = draft, onDraftChange = { draft = it })
-        AiProfileEditorActions(
-            fetchEnabled = !fetchBusy && draft.baseUrl.isNotBlank(),
-            onFetch = {
-                fetchBusy = true; statusMsg = "正在拉取 /models…"
-                scope.launch {
-                    val res = SharedAiLlmClient.fetchAvailableModels(draft.baseUrl, draft.apiKey)
-                    fetchBusy = false
-                    res.onSuccess { list ->
-                        if (list.isEmpty()) statusMsg = "接口返回空列表，请手动填写模型名"
-                        else {
-                            draft = draft.copy(
-                                modelsText = list.joinToString(", "),
-                                selectedModel = draft.selectedModel.ifBlank { list.first() }
-                            )
-                            statusMsg = "已拉取 ${list.size} 个模型"
-                        }
-                    }.onFailure { statusMsg = "拉取失败：${it.message}" }
-                }
-            },
-            onSave = {
-                saveDraftProfile(context, draft, onSaved = { next, msg -> draft = next; statusMsg = msg })
             }
-        )
-        statusMsg?.let { Text(it, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.primary) }
-    }
-}
-
-private fun saveDraftProfile(
-    context: android.content.Context,
-    draft: AiProfileDraft,
-    onSaved: (AiProfileDraft, String) -> Unit
-) {
-    val urlCheck = AiModelPoolPolicy.validateEndpointSyntactic(draft.baseUrl)
-    if (urlCheck.isFailure) {
-        onSaved(draft, urlCheck.exceptionOrNull()?.message ?: "接口地址无效")
-        return
-    }
-    val parsed = draft.modelsText.split(',', '\n', ';').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-    val sel = draft.selectedModel.trim().ifBlank { parsed.firstOrNull().orEmpty() }
-    val id = draft.editingId.ifBlank { "ai_${UUID.randomUUID().toString().take(8)}" }
-    val allModels = (parsed + sel).filter { it.isNotBlank() }.distinct()
-    val prof = AiProviderProfile(id, draft.name, draft.baseUrl, allModels, sel, draft.supportsVision, draft.supportsTools)
-    if (AiModelPoolStore.upsertProfile(context, prof, draft.apiKey)) {
-        AiModelPoolStore.selectActiveModel(context, AiUsageSlot.AGENT, id, sel)
-        onSaved(draft.copy(editingId = id), "已保存并设为当前：$sel")
-    } else {
-        onSaved(draft, "加密保存 API Key 失败")
+            item { HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant) }
+            item { AiProfileDraftFields(draft, onDraftChange = { draft = it }) }
+            item {
+                AiProfileEditorActions(
+                    busy = busy,
+                    onFetch = {
+                        scope.launch {
+                            busy = true
+                            val r = applyFetchModelsForDraft(context, draft)
+                            draft = r.first ?: draft; statusBanner = r.second; busy = false
+                        }
+                    },
+                    onTest = {
+                        scope.launch {
+                            busy = true
+                            val key = draft.apiKey.ifBlank { AiModelPoolStore.getApiKey(context, draft.editingId) }
+                            statusBanner = testAiEndpointConnectivity(draft.baseUrl, key, resolveDraftTargetModel(draft))
+                            busy = false
+                        }
+                    },
+                    onSave = {
+                        scope.launch {
+                            val r = saveDraftProfileAction(context, draft)
+                            draft = r.first ?: draft; statusBanner = r.second
+                        }
+                    }
+                )
+            }
+        }
+        if (statusBanner.isNotBlank()) AiPoolStatusBanner(statusBanner)
     }
 }
 
@@ -252,32 +199,107 @@ private fun SavedProfilesList(
     if (profiles.isEmpty()) return
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("已保存接口 (${profiles.size})", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-        profiles.forEach { prof ->
-            SavedProfileCard(prof, activeId == prof.id, { onEdit(prof) }, { onEnable(prof) }, { onDelete(prof) })
+        profiles.forEach { p ->
+            SavedProfileCard(p, p.id == activeId, { onEdit(p) }, { onEnable(p) }, { onDelete(p) })
         }
     }
 }
 
 @Composable
-private fun AiProfileEditorActions(fetchEnabled: Boolean, onFetch: () -> Unit, onSave: () -> Unit) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(enabled = fetchEnabled, onClick = onFetch) { Text("拉取 /models") }
-        FilledTonalButton(onClick = onSave) { Text("保存并设为当前") }
+private fun AiProfileEditorActions(
+    busy: Boolean,
+    onFetch: () -> Unit,
+    onTest: () -> Unit,
+    onSave: () -> Unit
+) {
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        OutlinedButton(enabled = !busy, onClick = onFetch, modifier = Modifier.weight(1f)) {
+            Text(if (busy) "处理中" else "拉取 /models", fontSize = 11.5.sp, maxLines = 1)
+        }
+        OutlinedButton(enabled = !busy, onClick = onTest, modifier = Modifier.weight(1f)) {
+            Text("测试连通", fontSize = 11.5.sp, maxLines = 1)
+        }
+        FilledTonalButton(enabled = !busy, onClick = onSave, modifier = Modifier.weight(1.1f)) {
+            Text("保存并设为当前", fontSize = 11.5.sp, maxLines = 1)
+        }
     }
 }
 
 @Composable
 private fun AiProfileDraftFields(draft: AiProfileDraft, onDraftChange: (AiProfileDraft) -> Unit) {
+    var keyVisible by remember { mutableStateOf(false) }
+    val parsedModels = remember(draft.modelsText) {
+        draft.modelsText.split(',', '\n').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("快速预设 / 新增编辑接口", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        AiProfilePresetBar(draft, onDraftChange)
+        OutlinedTextField(
+            value = draft.name,
+            onValueChange = { onDraftChange(draft.copy(name = it)) },
+            label = { Text("显示名称", fontSize = 11.5.sp) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        OutlinedTextField(
+            value = draft.baseUrl,
+            onValueChange = { onDraftChange(draft.copy(baseUrl = it)) },
+            label = { Text("Base URL (https://.../v1)", fontSize = 11.5.sp) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        OutlinedTextField(
+            value = draft.apiKey,
+            onValueChange = { onDraftChange(draft.copy(apiKey = it)) },
+            label = { Text(if (draft.editingId.isNotEmpty()) "API Key（留空保持原密钥）" else "API Key", fontSize = 11.5.sp) },
+            singleLine = true,
+            visualTransformation = if (keyVisible) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = {
+                IconButton(onClick = { keyVisible = !keyVisible }, modifier = Modifier.size(32.dp)) {
+                    Icon(if (keyVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility, "显示/隐藏密钥", Modifier.size(16.dp))
+                }
+            },
+            modifier = Modifier.fillMaxWidth()
+        )
+        OutlinedTextField(
+            value = draft.modelsText,
+            onValueChange = { onDraftChange(draft.copy(modelsText = it)) },
+            label = { Text("模型列表（逗号或换行分隔）", fontSize = 11.5.sp) },
+            maxLines = 3,
+            modifier = Modifier.fillMaxWidth()
+        )
+        AiProfileModelChipsRow(parsedModels, draft.selectedModel) { picked ->
+            onDraftChange(draft.copy(selectedModel = picked))
+        }
+        AiProfileCapabilityToggles(draft, onDraftChange)
+    }
+}
+
+@Composable
+private fun AiProfilePresetBar(draft: AiProfileDraft, onDraftChange: (AiProfileDraft) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("快速预设 / 新增编辑接口", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            TextButton(onClick = {
+                onDraftChange(
+                    AiProfileDraft(
+                        editingId = "", name = "", baseUrl = "https://", apiKey = "",
+                        modelsText = "", selectedModel = "", supportsVision = true
+                    )
+                )
+            }) { Text("+ 新建空白接口", fontSize = 11.5.sp) }
+        }
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             items(AiModelPoolPolicy.providerPresets, key = { it.id }) { preset ->
                 FilterChip(
                     selected = draft.baseUrl.trim().equals(preset.baseUrl, true),
                     onClick = {
                         onDraftChange(
-                            draft.copy(
-                                editingId = "", name = preset.name, baseUrl = preset.baseUrl,
+                            AiProfileDraft(
+                                editingId = "", name = preset.name, baseUrl = preset.baseUrl, apiKey = "",
                                 modelsText = preset.suggestedModels.joinToString(", "),
                                 selectedModel = preset.suggestedModels.firstOrNull().orEmpty(),
                                 supportsVision = preset.supportsVision, supportsTools = preset.supportsTools
@@ -288,32 +310,36 @@ private fun AiProfileDraftFields(draft: AiProfileDraft, onDraftChange: (AiProfil
                 )
             }
         }
-        OutlinedTextField(
-            draft.name, { onDraftChange(draft.copy(name = it)) },
-            label = { Text("接口名称") }, singleLine = true, modifier = Modifier.fillMaxWidth()
-        )
-        OutlinedTextField(
-            draft.baseUrl, { onDraftChange(draft.copy(baseUrl = it)) },
-            label = { Text("Base URL") }, singleLine = true, modifier = Modifier.fillMaxWidth()
-        )
-        OutlinedTextField(
-            draft.apiKey, { onDraftChange(draft.copy(apiKey = it)) }, label = { Text("API Key（本地加密存储）") },
-            singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth()
-        )
-        OutlinedTextField(
-            draft.modelsText, { onDraftChange(draft.copy(modelsText = it)) },
-            label = { Text("可选模型列表（逗号分隔）") }, modifier = Modifier.fillMaxWidth()
-        )
-        OutlinedTextField(
-            draft.selectedModel, { onDraftChange(draft.copy(selectedModel = it)) },
-            label = { Text("默认模型名（支持手填）") }, singleLine = true, modifier = Modifier.fillMaxWidth()
-        )
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("支持图片多模态 (Vision)", fontSize = 12.sp)
+    }
+}
+
+@Composable
+private fun AiProfileModelChipsRow(
+    models: List<String>,
+    selectedModel: String,
+    onSelect: (String) -> Unit
+) {
+    if (models.isEmpty()) return
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        items(models, key = { it }) { m ->
+            FilterChip(
+                selected = m == selectedModel,
+                onClick = { onSelect(m) },
+                label = { Text(m, fontSize = 11.sp) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun AiProfileCapabilityToggles(draft: AiProfileDraft, onDraftChange: (AiProfileDraft) -> Unit) {
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("视觉识图", fontSize = 11.5.sp)
             Switch(checked = draft.supportsVision, onCheckedChange = { onDraftChange(draft.copy(supportsVision = it)) })
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("支持原生 Tool Calling", fontSize = 12.sp)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("工具调用", fontSize = 11.5.sp)
             Switch(checked = draft.supportsTools, onCheckedChange = { onDraftChange(draft.copy(supportsTools = it)) })
         }
     }
@@ -331,23 +357,47 @@ private fun SavedProfileCard(
     Surface(
         shape = RoundedCornerShape(10.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(0.6.dp, border)
+        border = BorderStroke(0.7.dp, border)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text("${profile.name} (${profile.models.size} 模型)", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                Text(
-                    profile.baseUrl, fontSize = 10.5.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis
-                )
+        Column(modifier = Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(profile.name, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        "${profile.selectedModel.ifBlank { profile.models.firstOrNull().orEmpty() }} · ${profile.baseUrl}",
+                        fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (isAgentActive) {
+                    Surface(shape = RoundedCornerShape(999.dp), color = MaterialTheme.colorScheme.primaryContainer) {
+                        Text(
+                            "当前使用",
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
+                }
             }
-            TextButton(onClick = onUseForAgent) { Text(if (isAgentActive) "当前" else "启用", fontSize = 11.sp) }
-            TextButton(onClick = onEdit) { Text("编辑", fontSize = 11.sp) }
-            TextButton(onClick = onDelete) { Text("删", fontSize = 11.sp, color = MaterialTheme.colorScheme.error) }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FilledTonalButton(onClick = onUseForAgent, modifier = Modifier.weight(1f)) {
+                    Text("设为当前", fontSize = 11.sp)
+                }
+                OutlinedButton(onClick = onEdit, modifier = Modifier.weight(1f)) {
+                    Text("编辑", fontSize = 11.sp)
+                }
+                OutlinedButton(
+                    onClick = onDelete,
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.weight(0.9f)
+                ) {
+                    Text("删除", fontSize = 11.sp)
+                }
+            }
         }
     }
 }

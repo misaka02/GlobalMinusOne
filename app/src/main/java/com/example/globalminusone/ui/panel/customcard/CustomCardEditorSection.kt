@@ -227,7 +227,7 @@ private fun CustomCardInstalledList(
 ) {
     val missingSamples = remember(cards) {
         val ids = cards.map { it.manifest.id }.toSet()
-        BuiltInCustomCardTemplates.all.any { it.id !in ids }
+        BuiltInCustomCardTemplates.extendedAll.any { it.id !in ids }
     }
     LazyColumn(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         items(cards, key = { it.manifest.id }) { record ->
@@ -478,7 +478,7 @@ private fun addCustomCardComponent(m: CustomCardManifest, onAdd: (ComponentItem,
 
 internal fun installBuiltInTemplates(store: CustomCardPackageStore): Int {
     var count = 0
-    for (tpl in BuiltInCustomCardTemplates.all) {
+    for (tpl in BuiltInCustomCardTemplates.extendedAll) {
         val staged = store.inspectPackage(tpl.rawContent.toByteArray(Charsets.UTF_8), tpl.fileName).getOrNull() ?: continue
         if (store.commitImport(staged).isSuccess) count++
     }

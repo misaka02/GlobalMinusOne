@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.example.globalminusone.data.backup.INDEPENDENT_BROWSER_PREFS_NAME
 import java.util.UUID
 
 internal class BrowserTab(initialUrl: String = "about:blank") {
@@ -35,7 +36,7 @@ internal class IndependentBrowserSession(
     sharedPrefsOverride: SharedPreferences? = null
 ) {
     private val prefs: SharedPreferences? = sharedPrefsOverride
-        ?: context?.applicationContext?.getSharedPreferences("independent_browser_prefs", Context.MODE_PRIVATE)
+        ?: context?.applicationContext?.getSharedPreferences(INDEPENDENT_BROWSER_PREFS_NAME, Context.MODE_PRIVATE)
     val tabs = mutableStateListOf(BrowserTab())
     var activeId by mutableStateOf(tabs.first().id)
 

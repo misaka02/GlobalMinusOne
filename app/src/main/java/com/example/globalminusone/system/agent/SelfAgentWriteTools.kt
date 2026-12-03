@@ -9,12 +9,14 @@ import com.example.globalminusone.data.agent.PendingAgentAction
 import com.example.globalminusone.data.customcard.CustomCardPackageStore
 import com.example.globalminusone.data.customcard.StagedCustomCardPackage
 import com.example.globalminusone.data.policy.ScenarioSystemCondition
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import java.util.Locale
 import java.util.UUID
 
@@ -25,8 +27,6 @@ internal data class AgentActionStagingResult(
 
 /** Validates and stages Tier 1 / Tier 2 self-mutations into confirmable [PendingAgentAction] plans. */
 internal object SelfAgentWriteTools {
-    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
-
     fun stageWriteAction(
         context: Context,
         repository: MinusOneRepository,
@@ -34,16 +34,17 @@ internal object SelfAgentWriteTools {
         args: JsonObject
     ): AgentActionStagingResult {
         val spec = AgentToolRegistry.findSpec(toolName)
-            ?: return AgentActionStagingResult("{\"error\":\"工具不在白名单内：$toolName\"}")
+            ?: return err("工具不在白名单内：$toolName")
         return when (toolName) {
             AgentToolRegistry.TOOL_MANAGE_CONTENT -> stageContentAction(args, spec.tier)
             AgentToolRegistry.TOOL_UPDATE_LAYOUT -> stageLayoutAction(repository, args, spec.tier)
+            AgentToolRegistry.TOOL_UPDATE_SETTINGS -> stageSettingsAction(args, spec.tier)
             AgentToolRegistry.TOOL_MANAGE_SCENARIO -> stageScenarioAction(repository, args, spec.tier)
             AgentToolRegistry.TOOL_BUILD_CUSTOM_CARD -> stageCustomCardAction(context, repository, args, spec.tier)
             AgentToolRegistry.TOOL_INVOKE_FEATURE -> stageFeatureAction(args, spec.tier)
-            AgentToolRegistry.TOOL_DELETE_ITEM -> stageDeleteAction(args, spec.tier)
+            AgentToolRegistry.TOOL_DELETE_ITEM -> stageDeleteAction(repository, args, spec.tier)
             AgentToolRegistry.TOOL_APPLY_PROFILE -> stageProfileAction(repository, args, spec.tier)
-            else -> AgentActionStagingResult("{\"error\":\"未知写入工具：$toolName\"}")
+            else -> err("未知写入工具：$toolName")
         }
     }
 
@@ -63,19 +64,35 @@ internal object SelfAgentWriteTools {
 
     private fun stageLayoutAction(repo: MinusOneRepository, args: JsonObject, tier: AgentSafetyTier): AgentActionStagingResult {
         val op = str(args, "operation")
-        val pageIdx = args["pageIndex"]?.jsonPrimitive?.intOrNull ?: repo.state.value.currentPageIndex
-        val summary = when (op) {
-            "add_card" -> {
-                val typeName = str(args, "componentType").uppercase(Locale.ROOT)
-                val type = ComponentType.entries.firstOrNull { it.name == typeName } ?: return err("未知 ComponentType：$typeName")
-                "向第 ${pageIdx + 1} 页添加「${str(args, "title").ifBlank { type.label }}」"
-            }
-            "update_page" -> "更新第 ${pageIdx + 1} 页排版参数"
-            "update_theme" -> "更新面板主题视觉参数"
-            "update_trigger" -> "更新侧滑触发区灵敏度/宽度"
-            else -> return err("不支持的 operation：$op")
+        if (op != "update_theme" && op != "update_trigger" && repo.state.value.advancedConfig.layoutLocked) {
+            return err("当前已开启「布局锁定」，请先解锁布局后再调整面板或卡片")
         }
+        val pageIdx = args["pageIndex"]?.jsonPrimitive?.intOrNull ?: repo.state.value.currentPageIndex
+        val summary = describeLayoutStageOp(op, pageIdx, args) ?: return err("无效或缺少参数的布局操作：$op")
         return staged(AgentToolRegistry.TOOL_UPDATE_LAYOUT, "面板结构调整", summary, tier, args)
+    }
+
+    private fun describeLayoutStageOp(op: String, pageIdx: Int, args: JsonObject): String? = when (op) {
+        "add_card" -> {
+            val typeName = str(args, "componentType").uppercase(Locale.ROOT)
+            val type = ComponentType.entries.firstOrNull { it.name == typeName } ?: return null
+            "向第 ${pageIdx + 1} 页添加「${str(args, "title").ifBlank { type.label }}」"
+        }
+        "update_card" -> str(args, "cardId").takeIf { it.isNotBlank() }?.let { "修改卡片「$it」属性与位置" }
+        "delete_card" -> str(args, "cardId").takeIf { it.isNotBlank() }?.let { "删除卡片「$it」" }
+        "add_page" -> "新建面板页面「${str(args, "title").ifBlank { "新页面" }}」"
+        "add_sub_panel" -> "新建子面板「${str(args, "title").ifBlank { "子面板" }}」"
+        "update_sub_panel" -> str(args, "subPanelId").ifBlank { str(args, "id") }.takeIf { it.isNotBlank() }?.let { "修改子面板「$it」" }
+        "update_page" -> "更新第 ${pageIdx + 1} 页排版参数"
+        "update_theme" -> "更新面板主题视觉参数"
+        "update_trigger" -> "更新侧滑触发区灵敏度/宽度"
+        else -> null
+    }
+
+    private fun stageSettingsAction(args: JsonObject, tier: AgentSafetyTier): AgentActionStagingResult {
+        SelfAgentMutationExecutors.validateSettingsArgs(args)?.let { return err(it) }
+        val section = str(args, "section")
+        return staged(AgentToolRegistry.TOOL_UPDATE_SETTINGS, "应用设置变更", "更新 $section 分区设置", tier, args)
     }
 
     private fun stageScenarioAction(repo: MinusOneRepository, args: JsonObject, tier: AgentSafetyTier): AgentActionStagingResult {
@@ -93,10 +110,11 @@ internal object SelfAgentWriteTools {
         val targetId = str(args, "targetPageId").let { raw ->
             if (raw.equals("current", true)) repo.state.value.pages.getOrNull(repo.state.value.currentPageIndex)?.id.orEmpty() else raw
         }
-        val normalizedArgs = JsonObject(
-            args + mapOf("packageName" to json.parseToJsonElement("\"$pkg\"")) +
-                if (targetId.isNotBlank()) mapOf("resolvedPageId" to json.parseToJsonElement("\"$targetId\"")) else emptyMap()
-        )
+        val extra = buildMap<String, kotlinx.serialization.json.JsonElement> {
+            put("packageName", JsonPrimitive(pkg))
+            if (targetId.isNotBlank()) put("resolvedPageId", JsonPrimitive(targetId))
+        }
+        val normalizedArgs = JsonObject(args + extra)
         return staged(AgentToolRegistry.TOOL_MANAGE_SCENARIO, "情景规则变更", summary, tier, normalizedArgs)
     }
 
@@ -106,6 +124,9 @@ internal object SelfAgentWriteTools {
         args: JsonObject,
         tier: AgentSafetyTier
     ): AgentActionStagingResult {
+        if (repo.state.value.advancedConfig.layoutLocked) {
+            return err("当前已开启「布局锁定」，请先解锁布局后再安装并放置自定义卡片")
+        }
         val code = str(args, "code")
         if (code.isBlank()) return err("code 不能为空")
         val format = str(args, "format").lowercase(Locale.ROOT)
@@ -116,7 +137,11 @@ internal object SelfAgentWriteTools {
         val inspected = CustomCardPackageStore.forAppFilesDir(context.filesDir)
             .inspectPackage(code.toByteArray(Charsets.UTF_8), fileName)
         val stagedPkg: StagedCustomCardPackage = inspected.getOrElse { failure ->
-            return AgentActionStagingResult("{\"valid\":false,\"error\":${jsonString(failure.message ?: "自定义卡片校验未通过")}}")
+            val errJson = buildJsonObject {
+                put("valid", false)
+                put("error", failure.message ?: "自定义卡片校验未通过")
+            }.toString()
+            return AgentActionStagingResult(errJson)
         }
         val rawPage = str(args, "targetPageId")
         val targetPageId = when {
@@ -134,8 +159,12 @@ internal object SelfAgentWriteTools {
             stagedCustomCard = stagedPkg,
             targetPageId = targetPageId
         )
-        val out = "{\"valid\":true,\"cardId\":${jsonString(stagedPkg.manifest.id)}," +
-            "\"name\":${jsonString(stagedPkg.manifest.name)},\"awaitingUserConfirmation\":true}"
+        val out = buildJsonObject {
+            put("valid", true)
+            put("cardId", stagedPkg.manifest.id)
+            put("name", stagedPkg.manifest.name)
+            put("awaitingUserConfirmation", true)
+        }.toString()
         return AgentActionStagingResult(out, action)
     }
 
@@ -153,8 +182,11 @@ internal object SelfAgentWriteTools {
         return staged(AgentToolRegistry.TOOL_INVOKE_FEATURE, "调用负一屏功能", desc, tier, args)
     }
 
-    private fun stageDeleteAction(args: JsonObject, tier: AgentSafetyTier): AgentActionStagingResult {
+    private fun stageDeleteAction(repo: MinusOneRepository, args: JsonObject, tier: AgentSafetyTier): AgentActionStagingResult {
         val target = str(args, "target")
+        if ((target == "page" || target == "sub_panel") && repo.state.value.advancedConfig.layoutLocked) {
+            return err("当前已开启「布局锁定」，请先解锁布局后再删除页面或子面板")
+        }
         val desc = when (target) {
             "page" -> "永久删除第 ${(args["pageIndex"]?.jsonPrimitive?.intOrNull ?: 0) + 1} 页"
             "sub_panel" -> "永久删除子面板 (${str(args, "id")})"
@@ -172,11 +204,14 @@ internal object SelfAgentWriteTools {
 
     private fun staged(tool: String, title: String, summary: String, tier: AgentSafetyTier, args: JsonObject) =
         AgentActionStagingResult(
-            "{\"staged\":true,\"summary\":${jsonString(summary)},\"awaitingUserConfirmation\":true}",
+            buildJsonObject {
+                put("staged", true)
+                put("summary", summary)
+                put("awaitingUserConfirmation", true)
+            }.toString(),
             PendingAgentAction(UUID.randomUUID().toString(), tool, title, summary, tier, args.toString())
         )
 
-    private fun err(msg: String) = AgentActionStagingResult("{\"error\":${jsonString(msg)}}")
+    private fun err(msg: String) = AgentActionStagingResult(buildJsonObject { put("error", msg) }.toString())
     private fun str(obj: JsonObject, key: String): String = obj[key]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-    private fun jsonString(value: String): String = "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n") + "\""
 }

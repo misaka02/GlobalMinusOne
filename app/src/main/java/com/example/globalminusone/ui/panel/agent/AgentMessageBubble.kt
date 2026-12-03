@@ -51,7 +51,7 @@ internal fun AgentMessageBubble(
     Box(modifier = Modifier.fillMaxWidth()) {
         when (msg.role) {
             AgentMessageRole.SYSTEM_NOTICE -> SystemNoticePill(msg.text)
-            AgentMessageRole.USER -> UserChatBubble(msg)
+            AgentMessageRole.USER -> UserChatBubble(msg, actions.onEditPrompt)
             AgentMessageRole.ASSISTANT -> AssistantChatBubble(msg, repository, actions)
         }
     }
@@ -74,7 +74,7 @@ private fun SystemNoticePill(text: String) {
 }
 
 @Composable
-private fun UserChatBubble(msg: AgentChatUiMessage) {
+private fun UserChatBubble(msg: AgentChatUiMessage, onEditPrompt: (String) -> Unit) {
     val context = LocalContext.current
     Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
         Surface(
@@ -97,7 +97,11 @@ private fun UserChatBubble(msg: AgentChatUiMessage) {
                     SelectionContainer {
                         Text(msg.text, fontSize = 13.sp, lineHeight = 19.sp, color = MaterialTheme.colorScheme.onPrimaryContainer)
                     }
-                    Row(modifier = Modifier.align(Alignment.End)) {
+                    Row(
+                        modifier = Modifier.align(Alignment.End),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        SmallActionChip(Icons.Rounded.Edit, "编辑重填") { onEditPrompt(msg.text) }
                         SmallCopyChip("复制") { copyTextWithToast(context, "UserMessage", msg.text, "已复制消息") }
                     }
                 }
@@ -170,6 +174,7 @@ private fun AssistantReasoningAndTraces(msg: AgentChatUiMessage) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (msg.reasoning.isNotBlank() || msg.isThinkingNow) {
             ThinkingChainCard(
+                msgId = msg.id,
                 reasoning = msg.reasoning,
                 isThinkingNow = msg.isThinkingNow,
                 durationMs = msg.thinkingDurationMs,
@@ -211,12 +216,14 @@ private fun AssistantHeaderRow(msg: AgentChatUiMessage) {
 
 @Composable
 private fun ThinkingChainCard(
+    msgId: Long,
     reasoning: String,
     isThinkingNow: Boolean,
     durationMs: Long,
     onCopyReasoning: () -> Unit
 ) {
-    var expanded by remember(isThinkingNow) { mutableStateOf(isThinkingNow) }
+    var userToggled by remember(msgId) { mutableStateOf<Boolean?>(null) }
+    val expanded = userToggled ?: isThinkingNow
     val secText = if (durationMs > 0L) String.format(Locale.ROOT, "%.1fs", durationMs / 1000f) else ""
     val title = resolveThinkingTitle(isThinkingNow, secText)
     Surface(
@@ -226,7 +233,10 @@ private fun ThinkingChainCard(
     ) {
         Column(Modifier.fillMaxWidth()) {
             Row(
-                modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(horizontal = 10.dp, vertical = 7.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { userToggled = !expanded }
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -337,13 +347,22 @@ private fun AssistantFooterActions(msg: AgentChatUiMessage, actions: AgentBubble
 
 @Composable
 private fun SmallCopyChip(label: String, onClick: () -> Unit) {
+    SmallActionChip(Icons.Rounded.ContentCopy, label, onClick)
+}
+
+@Composable
+private fun SmallActionChip(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    onClick: () -> Unit
+) {
     Surface(onClick = onClick, shape = RoundedCornerShape(7.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
         Row(
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(3.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(Icons.Rounded.ContentCopy, null, Modifier.size(11.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(icon, null, Modifier.size(11.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(label, fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }

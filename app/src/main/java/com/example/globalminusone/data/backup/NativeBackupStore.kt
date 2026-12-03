@@ -15,11 +15,13 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.util.UUID
 
+internal const val INDEPENDENT_BROWSER_PREFS_NAME = "independent_browser_prefs"
+
 /** Call from Dispatchers.IO. Reads only this app's configuration, browser preferences and images. */
 class NativeBackupStore(context: Context, private val repository: MinusOneRepository) {
     private val context = context.applicationContext
     private val library = this.context.getSharedPreferences("independent_browser", Context.MODE_PRIVATE)
-    private val settings = this.context.getSharedPreferences("independent_browser_prefs", Context.MODE_PRIVATE)
+    private val settings = this.context.getSharedPreferences(INDEPENDENT_BROWSER_PREFS_NAME, Context.MODE_PRIVATE)
 
     fun capture(): DecodedNativeBackup = captureScoped(
         BackupExportMode.FULL,

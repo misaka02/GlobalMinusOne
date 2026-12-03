@@ -50,12 +50,14 @@ internal data class AgentDeletedCardBackup(
 internal data class AgentUndoSnapshot(
     val description: String,
     val preMutationConfigJson: String,
-    val installedCardIdToRemove: String? = null,
+    val installedCardIdsToRemove: List<String> = emptyList(),
     val hadPreviousLayoutLock: Boolean = false,
     val postMutationConfigHash: String = "",
     val preTransferStashJson: String? = null,
-    val preTransferStashFiles: Map<String, ByteArray> = emptyMap(),
-    val deletedCards: List<AgentDeletedCardBackup> = emptyList()
+    val preTransferStashFilePaths: Map<String, String> = emptyMap(),
+    val stashBinarySkippedCount: Int = 0,
+    val deletedCards: List<AgentDeletedCardBackup> = emptyList(),
+    val preAccessibilityKeepAlive: Boolean? = null
 )
 
 enum class AgentMessageRole {
@@ -95,7 +97,8 @@ internal data class AgentBubbleActions(
     val onDismissActions: (Long) -> Unit,
     val onRegenerateLast: () -> Unit,
     val isLastAssistant: Boolean,
-    val isBusy: Boolean
+    val isBusy: Boolean,
+    val onEditPrompt: (String) -> Unit = {}
 )
 
 internal data class AgentSessionSummary(

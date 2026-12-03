@@ -58,13 +58,16 @@ internal object WebDavAutoSyncCoordinator {
         ioDispatcher: CoroutineDispatcher = Dispatchers.IO
     ) {
         val app = context.applicationContext
+        if (!WebDavSyncCredentialsStore.isAutoSyncWifiEnabledFast(app)) return
+        if (!WebDavSyncCredentialsStore.isPendingAutoSync(app)) return
         val cfg = runCatching { WebDavSyncCredentialsStore.load(app) }.getOrNull() ?: return
-        if (!isEligibleConfig(cfg) || !WebDavSyncCredentialsStore.isPendingAutoSync(app)) return
+        if (!isEligibleConfig(cfg)) return
         scheduleSync(app, debounceMs = 4_000L, ioDispatcher = ioDispatcher)
     }
 
     private fun scheduleSync(context: Context, debounceMs: Long, ioDispatcher: CoroutineDispatcher) {
         val app = context.applicationContext
+        if (!WebDavSyncCredentialsStore.isAutoSyncWifiEnabledFast(app)) return
         val cfg = runCatching { WebDavSyncCredentialsStore.load(app) }.getOrNull() ?: return
         if (!isEligibleConfig(cfg)) return
         runCatching { WebDavSyncCredentialsStore.markPendingAutoSync(app, true) }
@@ -142,7 +145,7 @@ internal object WebDavAutoSyncCoordinator {
             "${p.getString("bookmarks", "")}|${p.getString("history", "")}"
         }.getOrDefault("")
         val browserSettings = runCatching {
-            val s = context.getSharedPreferences("browser_settings", Context.MODE_PRIVATE)
+            val s = context.getSharedPreferences(INDEPENDENT_BROWSER_PREFS_NAME, Context.MODE_PRIVATE)
             s.all.entries.sortedBy { it.key }.joinToString("&") { "${it.key}=${it.value}" }
         }.getOrDefault("")
         return sha256Hex("$repoConfigJson\n$browserPref\n$browserSettings".toByteArray(Charsets.UTF_8))

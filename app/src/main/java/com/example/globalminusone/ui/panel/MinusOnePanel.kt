@@ -918,6 +918,12 @@ internal fun MinusOneOverlayContainer(
                                             repository.setEditMode(true)
                                             Toast.makeText(context, "已进入编辑模式，长按卡片拖动", Toast.LENGTH_SHORT).show()
                                         }
+                                    },
+                                    onOpenAiAgent = {
+                                        showQuickToolsPopup = false
+                                        com.example.globalminusone.system.ai.ScreenCaptureAiBridge.openPanelAiWindow(
+                                            diagnostics = false
+                                        )
                                     }
                                 )
                             } else {
@@ -941,59 +947,28 @@ internal fun MinusOneOverlayContainer(
                             }
                     )
                 }
-                val darkBrowser = browserSession.nightMode
-                val browserWindowPalette = remember(palette, darkBrowser) {
-                    palette.copy(
-                        isDark = darkBrowser,
-                        cardBackground = Color(if (darkBrowser) 0xFF181B22 else 0xFFFFFFFF),
-                        cardBorder = Color(if (darkBrowser) 0xFF3E4756 else 0xFFDDE2EA),
-                        textPrimary = Color(if (darkBrowser) 0xFFF2F5FA else 0xFF1F2329),
-                        textSecondary = Color(if (darkBrowser) 0xFFB5BFCE else 0xFF606975),
-                        accent = Color(if (darkBrowser) 0xFF8AB4F8 else 0xFF246BCC)
-                    )
-                }
                 val overlayAnimMs = themeConfig.resolvedModalMenuMs()
                 val containerAnimMs = themeConfig.resolvedContainerPopupMs()
                 // Floating workspaces use the full overlay, independent of panel width, offset and clipping.
-                Box(Modifier.fillMaxSize().graphicsLayer {
-                    val windowAlpha = latestOpenProgress().coerceIn(0f, 1f)
-                    alpha = windowAlpha
-                    compositingStrategy = resolveTransitionCompositingStrategy(windowAlpha)
-                }) {
-                    AnimatedOverlayPresence(visible = showBrowser, animMs = containerAnimMs) {
-                        CompositionLocalProvider(LocalPanelPalette provides browserWindowPalette) {
-                            FloatingPanelWindow(
-                                windowId = "chrome",
-                                title = "浏览器",
-                                initialWidthFraction = browserSession.windowWidthFraction,
-                                initialHeightFraction = browserSession.windowHeightFraction,
-                                initialXFraction = browserSession.windowXFraction,
-                                initialYFraction = browserSession.windowYFraction,
-                                onClose = { showBrowser = false },
-                                onGeometryCommitted = { w, h, x, y ->
-                                    browserSession.updateWindowGeometry(w, h, x, y)
-                                }
-                            ) {
-                                BrowserPanel(browserSession, visible = isPanelOpen,
-                                    onHostInputAllowed = onBrowserHostInputAllowed,
-                                    onClose = { showBrowser = false })
-                            }
-                        }
-                    }
-                    AnimatedOverlayPresence(visible = showFileBrowser, animMs = containerAnimMs) {
-                        FloatingFileBrowser(repository = repository,
-                            onContentVisibilityChanged = { fileWindowContentVisible = it },
-                            initialFile = state.pages.firstNotNullOfOrNull { it.components.findComponent(previewFileShortcut?.id.orEmpty()) } ?: previewFileShortcut,
-                            onDismiss = { showFileBrowser = false; previewFileShortcut = null })
-                    }
-                    AnimatedOverlayPresence(visible = showAiAgent, animMs = containerAnimMs) {
-                        com.example.globalminusone.ui.panel.agent.FloatingAiAgentWindow(
-                            repository = repository, initialShowDiagnostics = aiWindowState.initialDiagnostics,
-                            onClosePanel = onRequestClose,
-                            onDismiss = { com.example.globalminusone.system.ai.ScreenCaptureAiBridge.closePanelAiWindow() }
-                        )
-                    }
-                }
+                com.example.globalminusone.ui.panel.shell.PanelFloatingWorkspacesHost(
+                    repository = repository,
+                    state = state,
+                    palette = palette,
+                    browserSession = browserSession,
+                    showBrowser = showBrowser,
+                    showFileBrowser = showFileBrowser,
+                    showAiAgent = showAiAgent,
+                    aiInitialDiagnostics = aiWindowState.initialDiagnostics,
+                    previewFileShortcut = previewFileShortcut,
+                    isPanelOpen = isPanelOpen,
+                    containerAnimMs = containerAnimMs,
+                    latestOpenProgress = { latestOpenProgress() },
+                    onBrowserHostInputAllow = onBrowserHostInputAllowed,
+                    onFileContentVisibilityChange = { fileWindowContentVisible = it },
+                    onCloseBrowser = { showBrowser = false },
+                    onCloseFileBrowser = { showFileBrowser = false; previewFileShortcut = null },
+                    onClosePanel = onRequestClose
+                )
                 PanelOverlayPortalHost(overlayPortal)
 
                 // Editing tools and panel handles share root coordinates, never the content Column.
@@ -1343,7 +1318,9 @@ internal fun MinusOneOverlayContainer(
                         screenHeightPx = screenHeightPx,
                         modifier = Modifier.zIndex(25f)
                     )
-                    val modalPalette = if (showBrowser) browserWindowPalette else palette
+                    val modalPalette = if (showBrowser) {
+                        com.example.globalminusone.ui.panel.shell.resolveBrowserWindowPalette(palette, browserSession.nightMode)
+                    } else palette
                     CompositionLocalProvider(LocalPanelPalette provides modalPalette) {
                         com.example.globalminusone.theme.SettingsTheme(darkTheme = modalPalette.isDark) {
                             CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides androidx.compose.material3.MaterialTheme.colorScheme.onSurface) {

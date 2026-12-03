@@ -149,6 +149,14 @@ internal class CustomCardPackageStore(private val rootDir: File) {
         LoadedCustomCard(record, spec, dir)
     }
 
+    fun readEntrySource(cardId: String, maxChars: Int = 8192): String = synchronized(storeLock) {
+        val dir = safeCardDir(cardId) ?: return@synchronized ""
+        val record = readInstallRecordFromDir(dir, json) ?: return@synchronized ""
+        val entryFile = CustomCardFileOps.resolveContainedFile(dir, record.manifest.entry) ?: return@synchronized ""
+        if (!entryFile.isFile) return@synchronized ""
+        runCatching { entryFile.readText(Charsets.UTF_8).take(maxChars) }.getOrDefault("")
+    }
+
     fun setEnabled(cardId: String, enabled: Boolean): Boolean =
         updateInstallMeta(cardId) { it.copy(enabled = enabled) }
 
