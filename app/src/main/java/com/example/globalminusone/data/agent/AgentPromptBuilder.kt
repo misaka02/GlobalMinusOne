@@ -20,7 +20,7 @@ internal object AgentPromptBuilder {
                 "若后端不支持原生 tool_calls，只输出一个 ```json {\"tool\":\"工具名\",\"args\":{...}}``` 代码块。"
         )
         if (hasAttachment) {
-            sb.appendLine("6. 当前用户附带了屏幕截图或本地 OCR 文字，请优先结合画面/文字语义帮助配置面板、整理待办或开发卡片。")
+            sb.appendLine("6. 当前用户附带了图片、文件或截屏文字，请优先结合附件画面或文件内容帮助分析、配置面板或开发卡片。")
         }
         if (includeCustomCardGuide) appendCustomCardGuide(sb)
         return sb.toString().trimEnd()
@@ -62,10 +62,15 @@ internal object AgentPromptBuilder {
 
     fun buildAttachmentContextPrefix(sourceLabel: String, width: Int, height: Int, ocrText: String): String {
         val sb = StringBuilder()
-        sb.appendLine("[来自全局负一屏的屏幕附件：$sourceLabel · ${width}×${height}]")
+        val hasImageDim = width > 0 && height > 0
+        if (hasImageDim) {
+            sb.appendLine("[来自全局负一屏的图片附件：$sourceLabel · ${width}×${height}]")
+        } else {
+            sb.appendLine("[来自全局负一屏的文件/文本附件：$sourceLabel]")
+        }
         if (ocrText.isNotBlank()) {
-            sb.appendLine("提取文字：")
-            sb.appendLine(ocrText.take(2500))
+            sb.appendLine(if (hasImageDim) "提取文字：" else "附带文本/文件内容：")
+            sb.appendLine(ocrText.take(12_000))
         }
         return sb.toString().trimEnd()
     }

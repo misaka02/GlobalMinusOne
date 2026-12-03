@@ -18,15 +18,25 @@ import com.example.globalminusone.data.awaitFilePickerPanelRelease
 import com.example.globalminusone.data.backup.PanelBackupPageImportBridge
 import com.example.globalminusone.data.customcard.CustomCardPanelImportBridge
 import com.example.globalminusone.service.OverlayService
+import com.example.globalminusone.system.ai.AiCaptureReturnTarget
+import com.example.globalminusone.system.ai.ScreenCaptureAiBridge
+import com.example.globalminusone.system.ai.importAiAttachmentFromUri
 import com.example.globalminusone.system.file.PanelFileBrowser
+import com.example.globalminusone.system.file.dispatchAiAttachmentPickCompletion
 import com.example.globalminusone.system.file.inspectBackupPageUriForPanel
 import com.example.globalminusone.system.file.inspectCustomCardUriForPanel
+import com.example.globalminusone.system.file.isAiAttachmentPickAction
 import com.example.globalminusone.system.file.isOneShotPanelImportAction
+import com.example.globalminusone.system.file.readAiCaptureReturnTarget
 import com.example.globalminusone.system.file.readCustomCardImportTarget
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private fun releasePersistedQuietly(resolver: android.content.ContentResolver, uri: Uri, flags: Int) {
+    if (flags != 0) runCatching { resolver.releasePersistableUriPermission(uri, flags) }
+}
 
 /** Only hosts system permission UI. Directory browsing always stays in the overlay. */
 class FileAccessActivity : ComponentActivity() {
@@ -35,10 +45,6 @@ class FileAccessActivity : ComponentActivity() {
     private var completed = false
     private var pendingDocument: PendingDocumentAccess? = null
     private var documentProcessing = false
-
-    private fun releasePersistedQuietly(uri: Uri, flags: Int) {
-        if (flags != 0) runCatching { contentResolver.releasePersistableUriPermission(uri, flags) }
-    }
 
     private val treePicker = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val data = result.data
@@ -75,7 +81,7 @@ class FileAccessActivity : ComponentActivity() {
                         val targetPage = intent.getStringExtra(EXTRA_PAGE_ID) ?: error("目标页面已失效")
                         val targetCard = intent.getStringExtra(EXTRA_COMPONENT_ID) ?: error("目标卡片已失效")
                         val saved = repository.bindNoteCardMarkdownFile(targetPage, targetCard, "目录 · ${root.title}", root.uri)
-                        if (!saved && persistedNow && !alreadyPersisted) releasePersistedQuietly(uri, grantedFlags)
+                        if (!saved && persistedNow && !alreadyPersisted) releasePersistedQuietly(contentResolver, uri, grantedFlags)
                         val writable = contentResolver.persistedUriPermissions.any { it.uri.toString() == root.uri && it.isWritePermission }
                         finishAccess(if (saved) "已绑定日记目录：${root.title}${if (writable) "" else "（仅只读；未授写入）"}" else "布局已锁定或目标卡片已删除，未保存")
                         return@launch
@@ -85,7 +91,7 @@ class FileAccessActivity : ComponentActivity() {
                         config.copy(roots = com.example.globalminusone.data.mergeGrantedFileRoot(config.roots, root, replace))
                     }
                     if (!accepted) {
-                        if (persistedNow && !alreadyPersisted) releasePersistedQuietly(uri, grantedFlags)
+                        if (persistedNow && !alreadyPersisted) releasePersistedQuietly(contentResolver, uri, grantedFlags)
                         finishAccess("目录配置未保存，请重试；原有目录配置已保留")
                         return@launch
                     }
@@ -96,15 +102,15 @@ class FileAccessActivity : ComponentActivity() {
                             (if (perm.isReadPermission) Intent.FLAG_GRANT_READ_URI_PERMISSION else 0) or
                                 (if (perm.isWritePermission) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
                         } ?: (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-                        releasePersistedQuietly(Uri.parse(replace), heldFlags)
+                        releasePersistedQuietly(contentResolver, Uri.parse(replace), heldFlags)
                     }
                     val writable = contentResolver.persistedUriPermissions.any { it.uri.toString() == root.uri && it.isWritePermission }
                     finishAccess("已添加${if (writable) "可管理" else "只读"}目录：${root.title}")
                 } catch (e: CancellationException) {
-                    if (persistedNow && !alreadyPersisted) releasePersistedQuietly(uri, grantedFlags)
+                    if (persistedNow && !alreadyPersisted) releasePersistedQuietly(contentResolver, uri, grantedFlags)
                     throw e
                 } catch (e: Exception) {
-                    if (persistedNow && !alreadyPersisted) releasePersistedQuietly(uri, grantedFlags)
+                    if (persistedNow && !alreadyPersisted) releasePersistedQuietly(contentResolver, uri, grantedFlags)
                     finishAccess("目录授权失败：${e.message ?: "请重新选择目录"}")
                 }
             }
@@ -115,18 +121,46 @@ class FileAccessActivity : ComponentActivity() {
         val data = result.data
         val uri = data?.data
         val isPanelImport = isOneShotPanelImportAction(intent.action)
+        val isAiAttach = isAiAttachmentPickAction(intent.action)
         if (result.resultCode != RESULT_OK || uri == null) {
-            if (isPanelImport) {
-                publishPanelImportCancelled()
-                finishAccess("", silent = true)
-            } else {
-                finishAccess("已取消选择文件")
+            when {
+                isAiAttach -> { ScreenCaptureAiBridge.consumePendingRequest(); finishAiAttachmentPick("") }
+                isPanelImport -> { publishPanelImportCancelled(); finishAccess("", silent = true) }
+                else -> finishAccess("已取消选择文件")
             }
+        } else if (isAiAttach) {
+            processAiAttachmentSelection(uri)
         } else if (isPanelImport) {
             processOneShotPanelImport(uri)
         } else if (!completed) {
             pendingDocument = PendingDocumentAccess(uri.toString(), data?.flags ?: 0)
             processPendingDocument()
+        }
+    }
+
+    private fun finishAiAttachmentPick(toast: String) {
+        if (completed) return
+        completed = true
+        pendingDocument = null
+        finishAndRemoveTask()
+        dispatchAiAttachmentPickCompletion(this, readAiCaptureReturnTarget(intent), toast)
+    }
+
+    private fun processAiAttachmentSelection(uri: Uri) {
+        if (completed || documentProcessing) return
+        documentProcessing = true
+        val preferImage = intent.action == ACTION_PICK_AI_IMAGE
+        lifecycleScope.launch {
+            try {
+                val res = withContext(Dispatchers.IO) { importAiAttachmentFromUri(this@FileAccessActivity, uri, preferImage) }
+                ScreenCaptureAiBridge.consumePendingRequest()
+                val att = res.getOrNull()
+                val msg = att?.let { "已附加：${it.sourceLabel}" }
+                    ?: (res.exceptionOrNull()?.message ?: "读取文件失败")
+                finishAiAttachmentPick(msg)
+            } finally {
+                documentProcessing = false
+            }
         }
     }
 
@@ -199,20 +233,20 @@ class FileAccessActivity : ComponentActivity() {
                     name
                 }
                 if (completed) {
-                    if (persistedNow && !alreadyPersisted) releasePersistedQuietly(uri, grantFlags)
+                    if (persistedNow && !alreadyPersisted) releasePersistedQuietly(contentResolver, uri, grantFlags)
                     return@launch
                 }
                 val saved = saveValidatedDocument(uri, title)
-                if (!saved && persistedNow && !alreadyPersisted) releasePersistedQuietly(uri, grantFlags)
+                if (!saved && persistedNow && !alreadyPersisted) releasePersistedQuietly(contentResolver, uri, grantFlags)
                 val writable = contentResolver.persistedUriPermissions.any { it.uri == uri && it.isWritePermission }
                 val isFileTarget = intent.action == ACTION_PICK_FILE || intent.action == ACTION_PICK_NOTE_MARKDOWN
                 finishAccess(if (saved) if (intent.action in setOf(ACTION_PICK_COMPONENT_ICON, ACTION_PICK_APP_ICON)) "已更新图标" else "已保存文件：$title${if (isFileTarget) if (writable) "（已授读写，实际写入由提供方决定）" else "（仅只读；提供方未授写入）" else ""}"
                     else "布局已锁定或目标页面/卡片已删除，未保存")
             } catch (e: CancellationException) {
-                if (persistedNow && !alreadyPersisted) releasePersistedQuietly(uri, grantFlags)
+                if (persistedNow && !alreadyPersisted) releasePersistedQuietly(contentResolver, uri, grantFlags)
                 throw e
             } catch (e: Exception) {
-                if (persistedNow && !alreadyPersisted) releasePersistedQuietly(uri, grantFlags)
+                if (persistedNow && !alreadyPersisted) releasePersistedQuietly(contentResolver, uri, grantFlags)
                 finishAccess("文件选择失败：${e.message ?: "请重新选择"}")
             } finally { documentProcessing = false }
         }
@@ -266,11 +300,16 @@ class FileAccessActivity : ComponentActivity() {
             }
         }
         onBackPressedDispatcher.addCallback(this) {
-            if (isOneShotPanelImportAction(intent.action)) {
-                publishPanelImportCancelled()
-                finishAccess("", silent = true)
-            } else {
-                finishAccess("已取消文件访问授权")
+            when {
+                isAiAttachmentPickAction(intent.action) -> {
+                    ScreenCaptureAiBridge.consumePendingRequest()
+                    finishAiAttachmentPick("")
+                }
+                isOneShotPanelImportAction(intent.action) -> {
+                    publishPanelImportCancelled()
+                    finishAccess("", silent = true)
+                }
+                else -> finishAccess("已取消文件访问授权")
             }
         }
         if (pendingDocument != null) {
@@ -283,11 +322,18 @@ class FileAccessActivity : ComponentActivity() {
 
     private fun launchAfterPanelClose() {
         lifecycleScope.launch {
-            if (repository.isOverlayServiceRunning.value) {
+            val skipPanelClose = isAiAttachmentPickAction(intent.action) &&
+                readAiCaptureReturnTarget(intent) != AiCaptureReturnTarget.PANEL_AI_POD
+            if (!skipPanelClose && repository.isOverlayServiceRunning.value) {
                 val previousClose = repository.panelCloseGeneration.value
                 OverlayService.start(this@FileAccessActivity, OverlayService.ACTION_CLOSE_PANEL)
                 if (!awaitFilePickerPanelRelease(repository.isPanelExpanded, repository.panelCloseGeneration, previousClose)) {
-                    finishAccess("面板尚未收起，已取消打开选择器，请重试")
+                    if (isAiAttachmentPickAction(intent.action)) {
+                        ScreenCaptureAiBridge.consumePendingRequest()
+                        finishAiAttachmentPick("面板尚未收起，请重试")
+                    } else {
+                        finishAccess("面板尚未收起，已取消打开选择器，请重试")
+                    }
                     return@launch
                 }
             }
@@ -299,13 +345,9 @@ class FileAccessActivity : ComponentActivity() {
 
     private fun dispatchInitialAction() {
         when (intent.action) {
-            ACTION_PICK_FILE,
-            ACTION_PICK_IMAGE,
-            ACTION_PICK_COMPONENT_ICON,
-            ACTION_PICK_APP_ICON,
-            ACTION_PICK_NOTE_MARKDOWN,
-            ACTION_PICK_CUSTOM_CARD_FILE,
-            ACTION_PICK_BACKUP_PAGE_FILE -> launchDocumentPicker()
+            ACTION_PICK_FILE, ACTION_PICK_IMAGE, ACTION_PICK_COMPONENT_ICON, ACTION_PICK_APP_ICON,
+            ACTION_PICK_NOTE_MARKDOWN, ACTION_PICK_CUSTOM_CARD_FILE, ACTION_PICK_BACKUP_PAGE_FILE,
+            ACTION_PICK_AI_IMAGE, ACTION_PICK_AI_FILE -> launchDocumentPicker()
             ACTION_ALL_FILES -> launchAllFilesSettings()
             ACTION_ADD_DIRECTORY, ACTION_ADD_WRITABLE_DIRECTORY, ACTION_PICK_NOTE_MARKDOWN_TREE -> launchTreePicker()
             else -> finishAccess("文件访问请求无效")
@@ -325,25 +367,31 @@ class FileAccessActivity : ComponentActivity() {
         try {
             documentPicker.launch(buildDocumentPickerIntent())
         } catch (_: Exception) {
-            if (isOneShotPanelImportAction(intent.action)) {
-                val msg = "此设备无法打开文件选择器"
-                if (intent.action == ACTION_PICK_CUSTOM_CARD_FILE) {
-                    CustomCardPanelImportBridge.publish(target = readCustomCardImportTarget(intent), errorMessage = msg)
-                } else {
-                    PanelBackupPageImportBridge.publish(errorMessage = msg)
+            when {
+                isAiAttachmentPickAction(intent.action) -> {
+                    ScreenCaptureAiBridge.consumePendingRequest()
+                    finishAiAttachmentPick("此设备无法打开文件选择器")
                 }
-                finishAccess("", silent = true)
-            } else {
-                finishAccess("此设备无法打开文件选择器")
+                isOneShotPanelImportAction(intent.action) -> {
+                    val msg = "此设备无法打开文件选择器"
+                    if (intent.action == ACTION_PICK_CUSTOM_CARD_FILE) {
+                        CustomCardPanelImportBridge.publish(target = readCustomCardImportTarget(intent), errorMessage = msg)
+                    } else {
+                        PanelBackupPageImportBridge.publish(errorMessage = msg)
+                    }
+                    finishAccess("", silent = true)
+                }
+                else -> finishAccess("此设备无法打开文件选择器")
             }
         }
     }
 
     private fun buildDocumentPickerIntent(): Intent {
         val actionName = intent.action
-        val isImage = actionName in setOf(ACTION_PICK_IMAGE, ACTION_PICK_COMPONENT_ICON, ACTION_PICK_APP_ICON)
+        val isImage = actionName in setOf(ACTION_PICK_IMAGE, ACTION_PICK_COMPONENT_ICON, ACTION_PICK_APP_ICON, ACTION_PICK_AI_IMAGE)
         val wantsWrite = actionName == ACTION_PICK_FILE || actionName == ACTION_PICK_NOTE_MARKDOWN
-        val persistFlag = if (isOneShotPanelImportAction(actionName)) 0 else Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+        val persistFlag = if (isOneShotPanelImportAction(actionName) || isAiAttachmentPickAction(actionName)) 0
+        else Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
         return Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             type = if (isImage) "image/*" else "*/*"
             if (actionName == ACTION_PICK_NOTE_MARKDOWN) {
@@ -428,6 +476,9 @@ class FileAccessActivity : ComponentActivity() {
         const val ACTION_PICK_NOTE_MARKDOWN_TREE = "com.example.globalminusone.action.PICK_NOTE_MARKDOWN_TREE"
         const val ACTION_PICK_CUSTOM_CARD_FILE = "com.example.globalminusone.action.PICK_CUSTOM_CARD_FILE"
         const val ACTION_PICK_BACKUP_PAGE_FILE = "com.example.globalminusone.action.PICK_BACKUP_PAGE_FILE"
+        const val ACTION_PICK_AI_IMAGE = "com.example.globalminusone.action.PICK_AI_IMAGE"
+        const val ACTION_PICK_AI_FILE = "com.example.globalminusone.action.PICK_AI_FILE"
+        const val EXTRA_AI_RETURN_TARGET = "ai_return_target"
         const val EXTRA_PAGE_ID = "file_shortcut_page_id"
         const val EXTRA_COMPONENT_ID = "file_shortcut_component_id"
         const val ACTION_ADD_WRITABLE_DIRECTORY = "com.example.globalminusone.action.ADD_WRITABLE_FILE_DIRECTORY"

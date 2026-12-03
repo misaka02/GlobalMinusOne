@@ -110,9 +110,10 @@ internal fun Modifier.cardPickupVisuals(
     controller: CardSlotMotionController,
     rotationDeg: Float,
     isDragging: Boolean = false,
+    alwaysAttachLayer: Boolean = false,
     maxLiftScale: Float = 0.032f,
     maxShadowDp: Float = 11f
-): Modifier = if (!isDragging && rotationDeg == 0f && !controller.isLiftActive) {
+): Modifier = if (!alwaysAttachLayer && !isDragging && rotationDeg == 0f && !controller.isLiftActive) {
     this
 } else {
     graphicsLayer {

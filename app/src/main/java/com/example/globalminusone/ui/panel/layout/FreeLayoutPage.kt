@@ -212,13 +212,14 @@ fun FreeLayoutPage(
         val scrollState = remember(page.id, viewportRevision) { initialFreeViewport(viewportMemory) }
         val scrollTarget = rememberPanelScrollTarget(scrollState)
         FreePageViewportObserver(page.id, viewportMemory, viewportRevision, scrollState)
-        var dragCanvasEnd by remember(page.id) { mutableFloatStateOf(0f) }
+        val dragCanvasEndState = remember(page.id) { mutableFloatStateOf(0f) }
         val dragViewport = rememberEditDragViewport(scrollBy = { scrollState.scrollBy(it) }, growDown = { delta ->
             if (scrollState.value >= scrollState.maxValue - 2) {
-                dragCanvasEnd = maxOf(dragCanvasEnd, scrollState.value + constraints.maxHeight + delta + stepY * 3)
+                val nextEnd = scrollState.value + constraints.maxHeight + delta + stepY * 3
+                dragCanvasEndState.floatValue = maxOf(dragCanvasEndState.floatValue, nextEnd)
             }
         })
-        LaunchedEffect(dragViewport.pointer == null) { if (dragViewport.pointer == null) dragCanvasEnd = 0f }
+        LaunchedEffect(dragViewport.pointer == null) { if (dragViewport.pointer == null) dragCanvasEndState.floatValue = 0f }
         // A smaller last-card footprint must not clamp scroll and move the released card away
         // from its live preview. This display floor shrinks naturally when the user scrolls up.
         val bottomSafePx = with(density) { 44.dp.toPx() }
@@ -232,10 +233,10 @@ fun FreeLayoutPage(
         val viewportMaxHeightPx = constraints.maxHeight.toFloat()
         val overflowClearancePx = with(density) { 16.dp.toPx() }
         val canvasHeightPxState = remember(
-            scrollState, dragCanvasEnd, baseCanvasHeightPx, viewportMaxHeightPx, isEditMode, overflowClearancePx
+            scrollState, dragCanvasEndState, baseCanvasHeightPx, viewportMaxHeightPx, isEditMode, overflowClearancePx
         ) {
             derivedStateOf {
-                maxOf(dragCanvasEnd, resolveFreeCanvasViewportExtentPx(
+                maxOf(dragCanvasEndState.floatValue, resolveFreeCanvasViewportExtentPx(
                     baseCanvasHeightPx, scrollState.value, viewportMaxHeightPx, isEditMode, overflowClearancePx
                 ))
             }
@@ -304,6 +305,7 @@ fun FreeLayoutPage(
                             gridCols = gridCols, stepX = stepX, stepY = stepY,
                             pageWidthPx = pageWidthPx, canvasHeightPx = canvasHeightPx, maxResizeRows = 120,
                             isEditMode = isEditMode, isSelected = isSelected, displayBoundsPx = displayBounds,
+                            allowImmediateHorizontalDrag = isEditMode,
                             onSelect = {
                                 if (isSelected && item.type == ComponentType.FOLDER) folderReturn?.openNow(item.id)
                                 else repository.selectComponent(item.id)
@@ -373,6 +375,7 @@ fun FreeLayoutComponentSlot(
     displayBoundsPx: androidx.compose.ui.geometry.Rect? = null,
     onDragPreviewPx: ((Float, Float) -> Unit)? = null,
     onRemoveByTrash: (() -> Unit)? = null,
+    allowImmediateHorizontalDrag: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val layoutLocked = LocalLayoutLocked.current
@@ -562,7 +565,7 @@ fun FreeLayoutComponentSlot(
             .zIndex(if (isDragging || isResizing) 2f else if (isSelected) 1f else 0f)
             // The edit detector claims scrolling only after a stationary hold.
             // An ordinary swipe on a card must still scroll or change pages.
-            .cardPickupVisuals(motionController, item.rotationDeg.toFloat(), isDragging = isDragging)
+            .cardPickupVisuals(motionController, item.rotationDeg.toFloat(), isDragging = isDragging, alwaysAttachLayer = dragEnabled)
     ) {
         // 1. 卡片主体内容（底层渲染，普通模式下长按可唤起编辑模式）
         CardSlotBodyLayer(
@@ -584,10 +587,12 @@ fun FreeLayoutComponentSlot(
                 modifier = Modifier
                     .then(if (effectiveEditMode) cardEditDragTarget(item) else Modifier.fillMaxSize())
                     .onGloballyPositioned { dragTargetCoordinates[0] = it }
-                    .pointerInput(item.id, onStationaryLongPress != null) {
+                    .pointerInput(item.id, onStationaryLongPress != null, effectiveEditMode, allowImmediateHorizontalDrag) {
                         detectStationaryDragGestures(
                             ownership = holdOwnership,
                             positionInStableSpaceFactory = stableScreenPositionFactory(dragHostView) { dragTargetCoordinates[0] },
+                            editModeDrag = effectiveEditMode,
+                            allowImmediateHorizontalDrag = effectiveEditMode && allowImmediateHorizontalDrag,
                             onTap = { if (currentEditMode) currentOnSelect() else currentOnContentTap?.invoke() },
                             onStationaryLongPress = onStationaryLongPress?.let { { currentOnStationaryLongPress?.invoke() } },
                             onLongPressPreview = onLongPressPreview?.let { { currentOnLongPressPreview?.invoke() } },

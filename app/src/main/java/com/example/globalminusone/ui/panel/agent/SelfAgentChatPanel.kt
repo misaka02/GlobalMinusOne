@@ -24,12 +24,16 @@ import com.example.globalminusone.data.ScreenAssistantConfig
 import com.example.globalminusone.data.agent.AgentBubbleActions
 import com.example.globalminusone.data.agent.AgentPrivacySettings
 import com.example.globalminusone.data.agent.AgentSessionSummary
+import com.example.globalminusone.data.ai.AiModelPoolPolicy
+import com.example.globalminusone.data.ai.AiUsageSlot
 import com.example.globalminusone.service.OverlayService
 import com.example.globalminusone.system.agent.SelfAgentOrchestrator
 import com.example.globalminusone.system.ai.AiCaptureMode
 import com.example.globalminusone.system.ai.AiCaptureReturnTarget
+import com.example.globalminusone.system.ai.AiModelPoolStore
 import com.example.globalminusone.system.ai.CapturedScreenAttachment
 import com.example.globalminusone.system.ai.ScreenCaptureAiBridge
+import com.example.globalminusone.system.ai.launchAiAttachmentPicker
 import com.example.globalminusone.ui.collectStateSlice
 import com.example.globalminusone.ui.panel.PanelModalBackHandler
 import com.example.globalminusone.ui.panel.cards.LocalPanelOpen
@@ -243,37 +247,39 @@ private fun SelfAgentMainStage(
             onEditPrompt = { onInputChange(it) }
         )
     }
+    val pool by AiModelPoolStore.config.collectAsState()
+    val visionOn = remember(pool) { AiModelPoolPolicy.resolveActiveTarget(pool, AiUsageSlot.AGENT)?.profile?.supportsVision == true }
     Column(modifier = modifier.fillMaxSize()) {
         AgentConversationArea(
             repository, uiState.messages, uiState.busy, uiState.undoTitle, onSubmit,
-            onUndo = {
-                scope.launch {
-                    val res = SelfAgentOrchestrator.undoLastMutation(context, repository)
-                    Toast.makeText(context, res.getOrElse { it.message ?: "撤销失败" }, Toast.LENGTH_SHORT).show()
-                }
-            },
+            onUndo = { scope.launch {
+                val res = SelfAgentOrchestrator.undoLastMutation(context, repository)
+                Toast.makeText(context, res.getOrElse { it.message ?: "撤销失败" }, Toast.LENGTH_SHORT).show()
+            } },
             bubbleActions = actions, modifier = Modifier.weight(1f)
         )
         AgentModernComposer(
-            inputText = uiState.inputText,
-            onInputChange = onInputChange,
-            busy = uiState.busy,
+            inputText = uiState.inputText, onInputChange = onInputChange, busy = uiState.busy,
             attachment = uiState.pendingAttachment,
-            onCaptureAction = { mode ->
-                handleAgentCaptureAction(context, mode, returnTarget, callbacks.onBeforeCaptureLaunch, onAttachmentChange)
-            },
-            onPrimaryOrClear = { clear ->
-                if (clear) onAttachmentChange(null)
-                else if (uiState.busy) SelfAgentOrchestrator.stopActiveGeneration()
-                else onSubmit(uiState.inputText)
-            },
-            onPasteClipboard = {
-                val clip = com.example.globalminusone.system.readPrimaryClipTextSafely(context).trim()
-                if (clip.isEmpty()) Toast.makeText(context, "剪贴板为空", Toast.LENGTH_SHORT).show()
-                else onInputChange(if (uiState.inputText.isBlank()) clip else "${uiState.inputText}\n$clip")
-            }
+            onCaptureAction = { handleAgentCaptureAction(context, it, returnTarget, callbacks.onBeforeCaptureLaunch, onAttachmentChange) },
+            onPrimaryOrClear = { submitOrStopComposer(it, uiState.busy, uiState.inputText, onAttachmentChange, onSubmit) },
+            supportsVision = visionOn,
+            onPasteClipboard = { pasteClipboardToComposer(context, uiState.inputText, onInputChange) }
         )
     }
+}
+
+private fun submitOrStopComposer(
+    clearOnly: Boolean, busy: Boolean, text: String,
+    onAttach: (CapturedScreenAttachment?) -> Unit, onSubmit: (String) -> Unit
+) {
+    if (clearOnly) onAttach(null) else if (busy) SelfAgentOrchestrator.stopActiveGeneration() else onSubmit(text)
+}
+
+private fun pasteClipboardToComposer(context: Context, currentText: String, onInputChange: (String) -> Unit) {
+    val clip = com.example.globalminusone.system.readPrimaryClipTextSafely(context).trim()
+    if (clip.isEmpty()) Toast.makeText(context, "剪贴板为空", Toast.LENGTH_SHORT).show()
+    else onInputChange(if (currentText.isBlank()) clip else "$currentText\n$clip")
 }
 
 private fun handleAgentCaptureAction(
@@ -283,14 +289,21 @@ private fun handleAgentCaptureAction(
     onBeforeCaptureLaunch: () -> Unit,
     onAttach: (CapturedScreenAttachment) -> Unit
 ) {
-    if (mode == null) {
-        val snap = ScreenCaptureAiBridge.latestSnapshot.value
-        if (snap == null) Toast.makeText(context, "暂无近期截屏或识屏结果", Toast.LENGTH_SHORT).show()
-        else onAttach(snap)
-    } else {
-        ScreenCaptureAiBridge.requestCapture(mode, returnTarget)
-        onBeforeCaptureLaunch()
-        OverlayService.start(context, OverlayService.ACTION_REGION_SCREENSHOT)
+    when (mode) {
+        null -> {
+            val snap = ScreenCaptureAiBridge.latestSnapshot.value
+            if (snap == null) Toast.makeText(context, "暂无近期截屏或识屏结果", Toast.LENGTH_SHORT).show()
+            else onAttach(snap)
+        }
+        AiCaptureMode.LOCAL_IMAGE, AiCaptureMode.LOCAL_FILE -> {
+            if (returnTarget == AiCaptureReturnTarget.PANEL_AI_POD) onBeforeCaptureLaunch()
+            launchAiAttachmentPicker(context, isImage = mode == AiCaptureMode.LOCAL_IMAGE, returnTarget = returnTarget)
+        }
+        AiCaptureMode.REGION_IMAGE, AiCaptureMode.REGION_OCR_TEXT -> {
+            ScreenCaptureAiBridge.requestCapture(mode, returnTarget)
+            onBeforeCaptureLaunch()
+            OverlayService.start(context, OverlayService.ACTION_REGION_SCREENSHOT)
+        }
     }
 }
 

@@ -31,6 +31,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,6 +51,7 @@ import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.settings.AiModelPoolEditorBody
 import com.example.globalminusone.ui.settings.SearchableAiModelPickerModal
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -62,6 +64,8 @@ internal fun ActiveModelSelectorPill(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val appContext = context.applicationContext
+    val scope = rememberCoroutineScope()
     val pool by AiModelPoolStore.config.collectAsState()
     LaunchedEffect(context, saConfig) { withContext(Dispatchers.IO) { AiModelPoolStore.ensureLoaded(context, saConfig) } }
     val active = remember(pool) { AiModelPoolPolicy.resolveActiveTarget(pool, AiUsageSlot.AGENT) }
@@ -98,7 +102,13 @@ internal fun ActiveModelSelectorPill(
             active = active,
             onDismiss = { pickerOpen = false },
             onManage = onOpenModelPool,
-            onSelect = { t -> AiModelPoolStore.selectActiveModel(context, AiUsageSlot.AGENT, t.profile.id, t.model) }
+            onSelect = { t ->
+                scope.launch {
+                    withContext(Dispatchers.IO) {
+                        AiModelPoolStore.selectActiveModel(appContext, AiUsageSlot.AGENT, t.profile.id, t.model)
+                    }
+                }
+            }
         )
     }
 }

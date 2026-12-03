@@ -640,14 +640,15 @@ internal fun ScreenAssistantSettingsScreen(
     }
 
     fun saveEndpointSecret(key: String?, label: String, writer: (android.content.Context, String) -> Boolean) {
+        val appContext = context.applicationContext
         if (key == null) {
-            Toast.makeText(context, "已保存${label}地址（本机密钥保持不变）", Toast.LENGTH_SHORT).show()
+            Toast.makeText(appContext, "已保存${label}地址（本机密钥保持不变）", Toast.LENGTH_SHORT).show()
             return
         }
-        ScreenAssistantSecretStore.enqueueWrite(context, { appCtx -> writer(appCtx, key) }) { saved ->
+        ScreenAssistantSecretStore.enqueueWrite(appContext, { appCtx -> writer(appCtx, key) }) { saved ->
             secretRefreshTick++
             val msg = if (saved) "已保存${label}配置与加密本机密钥" else "接口配置已保存，但密钥加密存储失败，请检查系统密钥库状态"
-            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            Toast.makeText(appContext, msg, Toast.LENGTH_SHORT).show()
         }
     }
 

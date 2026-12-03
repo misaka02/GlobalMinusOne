@@ -11,7 +11,9 @@ import kotlin.math.max
 
 enum class AiCaptureMode(val label: String) {
     REGION_IMAGE("区域截屏发图"),
-    REGION_OCR_TEXT("截屏 OCR 提字")
+    REGION_OCR_TEXT("截屏 OCR 提字"),
+    LOCAL_IMAGE("选择图片"),
+    LOCAL_FILE("选择文件")
 }
 
 enum class AiCaptureReturnTarget {
@@ -101,13 +103,14 @@ internal object ScreenCaptureAiBridge {
         height: Int,
         engineUsed: String = "",
         deliverToChat: Boolean = true,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        maxTextChars: Int = 6000
     ): CapturedScreenAttachment {
         val item = CapturedScreenAttachment(
             id = nextId.getAndIncrement(),
             capturedAtMs = nowMs,
             sourceLabel = sourceLabel,
-            ocrText = ocrText.trim().take(6000),
+            ocrText = ocrText.trim().take(maxTextChars.coerceIn(1000, 24000)),
             imageBase64Jpeg = imageBase64Jpeg,
             width = width,
             height = height,

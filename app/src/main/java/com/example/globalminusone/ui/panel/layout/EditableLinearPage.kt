@@ -131,11 +131,9 @@ internal fun EditableLinearPage(page: PageConfig, pageIndex: Int, state: GlobalM
             moving = null; previewOrder = null; reorderSession = null; viewport.end(); dragTrash?.cancelDrag()
         }
     }
-    Box(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize()) {
         if (selected != null) Row(
             Modifier
-                .align(Alignment.BottomCenter)
-                .zIndex(10f)
                 .padding(horizontal = 8.dp, vertical = 4.dp)
                 .fillMaxWidth()
                 .background(palette.cardBackground.copy(alpha = 0.96f), RoundedCornerShape(12.dp))
@@ -209,7 +207,7 @@ internal fun EditableLinearPage(page: PageConfig, pageIndex: Int, state: GlobalM
                 Text("✕", fontSize = 11.sp, maxLines = 1)
             }
         }
-        BoxWithConstraints(Modifier.fillMaxSize()) {
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             val padding = with(density) { 12.dp.toPx() }
             val gap = with(density) {
                 state.themeConfig.cardSpacingDp.coerceIn(
@@ -313,7 +311,7 @@ internal fun EditableLinearPage(page: PageConfig, pageIndex: Int, state: GlobalM
                             Box(cardEditDragTarget(item)
                                 .onGloballyPositioned { dragTargetCoordinates = it }
                                 .pointerInput(page.id, item.id) {
-                                    detectStationaryDragGestures(ownership, onTap = { repository.selectComponent(item.id) }, onDragStart = start@{ point ->
+                                    detectStationaryDragGestures(ownership, editModeDrag = true, onTap = { repository.selectComponent(item.id) }, onDragStart = start@{ point ->
                                         reorderSession = repository.beginLinearReorder(page.id)
                                         if (reorderSession == null) return@start
                                         origin = latestStarts.getValue(item.id)

@@ -15,6 +15,8 @@ import com.example.globalminusone.data.customcard.CustomCardPanelImportBridge
 import com.example.globalminusone.data.customcard.PanelCustomCardImportTarget
 import com.example.globalminusone.data.panels.PanelsBackupImporter
 import com.example.globalminusone.data.panels.SafeZipReader
+import com.example.globalminusone.system.ai.AiCaptureReturnTarget
+import com.example.globalminusone.system.ai.ScreenCaptureAiBridge
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -103,6 +105,29 @@ internal fun fileAccessPickerFlags(): Int =
 internal fun isOneShotPanelImportAction(action: String?): Boolean =
     action == FileAccessActivity.ACTION_PICK_CUSTOM_CARD_FILE ||
         action == FileAccessActivity.ACTION_PICK_BACKUP_PAGE_FILE
+
+internal fun isAiAttachmentPickAction(action: String?): Boolean =
+    action == FileAccessActivity.ACTION_PICK_AI_IMAGE ||
+        action == FileAccessActivity.ACTION_PICK_AI_FILE
+
+internal fun readAiCaptureReturnTarget(intent: Intent): AiCaptureReturnTarget =
+    AiCaptureReturnTarget.entries.firstOrNull {
+        it.name == intent.getStringExtra(FileAccessActivity.EXTRA_AI_RETURN_TARGET)
+    } ?: AiCaptureReturnTarget.SETTINGS_AI
+
+internal fun dispatchAiAttachmentPickCompletion(
+    context: Context,
+    target: AiCaptureReturnTarget,
+    toast: String
+) {
+    if (toast.isNotBlank()) {
+        android.widget.Toast.makeText(context.applicationContext, toast, android.widget.Toast.LENGTH_SHORT).show()
+    }
+    if (target == AiCaptureReturnTarget.PANEL_AI_POD) {
+        ScreenCaptureAiBridge.requestReopenPanelPod()
+        PanelFileBrowser.completeAccess(context, "", returnToBrowser = false)
+    }
+}
 
 internal fun readCustomCardImportTarget(intent: Intent): PanelCustomCardImportTarget {
     val gc = intent.getIntExtra("target_grid_col", -1)

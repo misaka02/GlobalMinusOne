@@ -61,7 +61,7 @@ class V2240OverlaySafetyAndAuditFixTest {
         val root = resolveSourceRoot()
         val scanDirs = listOf(File(root, "ui/panel"), File(root, "browser"))
         val dialogAllowlist = setOf("CustomCardGuideDialog.kt")
-        val dialogRegex = Regex("""(?<![A-Za-z0-9_])(AlertDialog|Dialog)\(""")
+        val dialogRegex = Regex("""(?<![A-Za-z0-9_])(AlertDialog|Dialog|ModalBottomSheet)\(""")
         val backRegex = Regex("""(?<![A-Za-z0-9_])BackHandler\(""")
 
         scanDirs.forEach { dir ->

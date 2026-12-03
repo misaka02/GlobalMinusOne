@@ -306,6 +306,18 @@ private fun StarterPromptCard(
     }
 }
 
+internal fun formatAttachmentPreviewText(att: CapturedScreenAttachment, supportsVision: Boolean): String {
+    val hasImage = att.imageBase64Jpeg.isNotBlank() && att.width > 0 && att.height > 0
+    val hasText = att.ocrText.isNotBlank()
+    return when {
+        hasImage && hasText -> "已附带：${att.sourceLabel} (${att.width}×${att.height} · ${att.ocrText.length} 字)" +
+            if (!supportsVision) " · 仅发文字" else ""
+        hasImage -> "已附带：${att.sourceLabel} (${att.width}×${att.height})" +
+            if (!supportsVision) " · 当前模型未开识图" else ""
+        else -> "已附带：${att.sourceLabel} (${att.ocrText.length} 字)"
+    }
+}
+
 @Suppress("LongParameterList")
 @Composable
 internal fun AgentModernComposer(
@@ -315,6 +327,7 @@ internal fun AgentModernComposer(
     attachment: CapturedScreenAttachment?,
     onCaptureAction: (AiCaptureMode?) -> Unit,
     onPrimaryOrClear: (clearAttachmentOnly: Boolean) -> Unit,
+    supportsVision: Boolean = true,
     onPasteClipboard: () -> Unit = {}
 ) {
     var attachMenuOpen by remember { mutableStateOf(false) }
@@ -324,7 +337,7 @@ internal fun AgentModernComposer(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 5.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        attachment?.let { att -> AttachmentPreviewChip(att) { onPrimaryOrClear(true) } }
+        attachment?.let { att -> AttachmentPreviewChip(att, supportsVision) { onPrimaryOrClear(true) } }
         AnimatedVisibility(visible = attachMenuOpen) {
             ComposerAttachPopover(
                 onCaptureAction = { mode -> attachMenuOpen = false; onCaptureAction(mode) },
@@ -381,6 +394,14 @@ private fun ComposerAttachPopover(
     ) {
         Column(Modifier.fillMaxWidth().padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                AttachMenuChip(Icons.Rounded.PhotoLibrary, "选择图片", {
+                    onCaptureAction(AiCaptureMode.LOCAL_IMAGE)
+                }, Modifier.weight(1f))
+                AttachMenuChip(Icons.Rounded.Folder, "选择文件", {
+                    onCaptureAction(AiCaptureMode.LOCAL_FILE)
+                }, Modifier.weight(1f))
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 AttachMenuChip(Icons.Rounded.CropFree, "区域截屏发图", {
                     onCaptureAction(AiCaptureMode.REGION_IMAGE)
                 }, Modifier.weight(1f))
@@ -424,7 +445,7 @@ private fun AttachMenuChip(
 }
 
 @Composable
-private fun AttachmentPreviewChip(attachment: CapturedScreenAttachment, onClear: () -> Unit) {
+private fun AttachmentPreviewChip(attachment: CapturedScreenAttachment, supportsVision: Boolean, onClear: () -> Unit) {
     Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.primaryContainer) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
@@ -432,7 +453,7 @@ private fun AttachmentPreviewChip(attachment: CapturedScreenAttachment, onClear:
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                "已附带：${attachment.sourceLabel} (${attachment.ocrText.length} 字)",
+                formatAttachmentPreviewText(attachment, supportsVision),
                 fontSize = 11.sp, color = MaterialTheme.colorScheme.onPrimaryContainer,
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
             )

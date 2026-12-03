@@ -228,7 +228,9 @@ class WidgetPickerActivity : ComponentActivity() {
             pendingAppWidgetId = null
             pendingProviderInfo = null
             systemPickerAllocatedId = null
-            Toast.makeText(this, if (resultCode == RESULT_OK) "已更新小部件配置" else "已取消小部件配置", Toast.LENGTH_SHORT).show()
+            if (resultCode == RESULT_OK) {
+                Toast.makeText(this, "已更新小部件配置", Toast.LENGTH_SHORT).show()
+            }
             finishAndRemoveTask()
             return
         }

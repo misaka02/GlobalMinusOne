@@ -174,32 +174,9 @@ public final class ShizukuPrivilegedService extends Binder {
             int maxBytes
     ) throws Exception {
         ParcelFileDescriptor outPfd = ParcelFileDescriptor.CREATOR.createFromParcel(data);
-        java.lang.Process proc = null;
-        int exit = -1;
+        int exit;
         try (OutputStream out = new ParcelFileDescriptor.AutoCloseOutputStream(outPfd)) {
-            proc = new ProcessBuilder(command).start();
-            byte[] buf = new byte[16384];
-            int total = 0;
-            try (InputStream in = proc.getInputStream()) {
-                int n;
-                while ((n = in.read(buf)) >= 0) {
-                    if (n == 0) continue;
-                    total += n;
-                    if (total > maxBytes) {
-                        proc.destroy();
-                        break;
-                    }
-                    out.write(buf, 0, n);
-                }
-            }
-            out.flush();
-            if (proc.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
-                exit = proc.exitValue();
-            } else {
-                proc.destroy();
-            }
-        } finally {
-            if (proc != null) proc.destroy();
+            exit = ShizukuPipeExecutor.executePipe(command, out, timeoutMs, maxBytes);
         }
         reply.writeNoException();
         reply.writeInt(exit);

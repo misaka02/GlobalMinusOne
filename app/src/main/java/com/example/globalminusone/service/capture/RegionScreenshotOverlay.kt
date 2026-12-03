@@ -794,6 +794,8 @@ internal class RegionScreenshotOverlay(
         val aiChipLabel = when (com.example.globalminusone.system.ai.ScreenCaptureAiBridge.peekPendingRequest()?.mode) {
             com.example.globalminusone.system.ai.AiCaptureMode.REGION_IMAGE -> "截屏发图"
             com.example.globalminusone.system.ai.AiCaptureMode.REGION_OCR_TEXT -> "OCR发AI"
+            com.example.globalminusone.system.ai.AiCaptureMode.LOCAL_IMAGE,
+            com.example.globalminusone.system.ai.AiCaptureMode.LOCAL_FILE,
             null -> "发 AI"
         }
         val aiBtn = makeActionChip(aiChipLabel, accentActive = true) { launchSendToAi() }

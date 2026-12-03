@@ -243,6 +243,30 @@ fun GridLayoutPage(
         val selectedPlacement = selectedId?.let { placementsById[it] }
 
         Column(modifier = Modifier.fillMaxSize()) {
+            if (isEditMode && selectedPlacement != null) {
+                PageGridSelectedCardBar(
+                    placement = selectedPlacement,
+                    totalColumns = metrics.columns,
+                    onClearSelection = { repository.selectComponent(null) },
+                    onApplySpan = { spanX, spanY ->
+                        repository.updateComponent(pageIndex, selectedPlacement.id) { comp ->
+                            comp.copy(gridSpanX = spanX, gridSpanY = spanY, autoHeight = if (spanY > 0) false else comp.autoHeight)
+                        }
+                    },
+                    onNudgeCell = { dCol, dRow ->
+                        repository.nudgeComponentInPageGrid(
+                            pageIndex, selectedPlacement.id, dCol, dRow, availableWidthDp, density.fontScale
+                        )
+                    },
+                    onCompactGrid = {
+                        repository.compactPageGridPlacements(pageIndex, availableWidthDp, density.fontScale)
+                    },
+                    onOpenFolder = if (selectedPlacement.item.type == ComponentType.FOLDER) {
+                        { folderReturn?.openNow(selectedPlacement.id) }
+                    } else null,
+                    onOpenProperties = { onOpenEditDialog(selectedPlacement.item) }
+                )
+            }
             val canScrollVertically by remember(scrollState) {
                 derivedStateOf { scrollState.maxValue > 0 || scrollState.value > 0 }
             }
@@ -529,49 +553,7 @@ fun GridLayoutPage(
                     }
                 }
 
-                Spacer(
-                    Modifier.height(
-                        when {
-                            isEditMode && selectedPlacement != null -> 60.dp
-                            isEditMode -> 12.dp
-                            else -> 0.dp
-                        }
-                    )
-                )
-            }
-
-            if (isEditMode && selectedPlacement != null) {
-                PageGridSelectedCardBar(
-                    placement = selectedPlacement,
-                    totalColumns = metrics.columns,
-                    onClearSelection = { repository.selectComponent(null) },
-                    onApplySpan = { spanX, spanY ->
-                        repository.updateComponent(pageIndex, selectedPlacement.id) { comp ->
-                            comp.copy(
-                                gridSpanX = spanX,
-                                gridSpanY = spanY,
-                                autoHeight = if (spanY > 0) false else comp.autoHeight
-                            )
-                        }
-                    },
-                    onNudgeCell = { dCol, dRow ->
-                        repository.nudgeComponentInPageGrid(
-                            pageIndex = pageIndex,
-                            movedId = selectedPlacement.id,
-                            deltaCol = dCol,
-                            deltaRow = dRow,
-                            availableWidthDp = availableWidthDp,
-                            fontScale = density.fontScale
-                        )
-                    },
-                    onCompactGrid = {
-                        repository.compactPageGridPlacements(pageIndex, availableWidthDp, density.fontScale)
-                    },
-                    onOpenFolder = if (selectedPlacement.item.type == ComponentType.FOLDER) ({
-                        folderReturn?.openNow(selectedPlacement.id)
-                    }) else null,
-                    onOpenProperties = { onOpenEditDialog(selectedPlacement.item) }
-                )
+                Spacer(Modifier.height(if (isEditMode) 72.dp else 0.dp))
             }
         }
     }
@@ -731,8 +713,7 @@ private fun PageGridSelectedCardBar(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 4.dp)
-            .navigationBarsPadding(),
+            .padding(horizontal = 8.dp, vertical = 4.dp),
         shape = RoundedCornerShape(14.dp),
         color = sheetBg,
         border = BorderStroke(0.8.dp, palette.cardBorder.copy(alpha = 0.72f)),
@@ -1063,7 +1044,10 @@ private fun PageGridComponentSlot(
                 layout(w, h) { placeable.placeRelative(0, 0) }
             }
             .zIndex(if (isDragging || isResizing) 3f else if (isSelected) 1.5f else 0f)
-            .cardPickupVisuals(motionController, placement.item.rotationDeg.toFloat(), isDragging = isDragging)
+            .cardPickupVisuals(
+                motionController, placement.item.rotationDeg.toFloat(),
+                isDragging = isDragging, alwaysAttachLayer = dragEnabled
+            )
     ) {
         CardSlotBodyLayer(
             item = placement.item,
@@ -1082,10 +1066,12 @@ private fun PageGridComponentSlot(
                 modifier = Modifier
                     .then(if (effectiveEditMode) cardEditDragTarget(placement.item) else Modifier.fillMaxSize())
                     .onGloballyPositioned { dragTargetCoords[0] = it }
-                    .pointerInput(placement.id, onStationaryLongPress != null, onLongPressPreview != null) {
+                    .pointerInput(placement.id, onStationaryLongPress != null, onLongPressPreview != null, effectiveEditMode) {
                         detectStationaryDragGestures(
                             ownership = holdOwnership,
                             positionInStableSpaceFactory = stableScreenPositionFactory(dragHostView) { dragTargetCoords[0] },
+                            editModeDrag = effectiveEditMode,
+                            allowImmediateHorizontalDrag = effectiveEditMode,
                             onTap = {
                                 if (currentEditMode) currentOnSelect()
                                 else currentOnContentTap?.invoke()
