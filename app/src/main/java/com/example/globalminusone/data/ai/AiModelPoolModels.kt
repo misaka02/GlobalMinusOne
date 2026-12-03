@@ -3,6 +3,7 @@ package com.example.globalminusone.data.ai
 import com.example.globalminusone.data.policy.EndpointUrlPolicy
 import kotlinx.serialization.Serializable
 import java.net.InetAddress
+import java.net.URI
 import java.net.URL
 import java.util.Locale
 
@@ -189,6 +190,13 @@ internal object AiModelPoolPolicy {
         val host = rawHost.orEmpty().trim().trimStart('[').trimEnd(']').lowercase(Locale.ROOT)
         return host.startsWith("169.254.") || host == "metadata.google.internal"
     }
+
+    fun isLocalHostUrl(rawUrl: String): Boolean {
+        val host = runCatching { URI(rawUrl.trim()).host?.lowercase(Locale.ROOT) }.getOrNull() ?: return false
+        return host in LOCAL_HOST_NAMES
+    }
+
+    private val LOCAL_HOST_NAMES = setOf("localhost", "127.0.0.1", "::1", "[::1]")
 }
 
 internal fun filterModelChoices(choices: List<ResolvedAiTarget>, query: String): List<ResolvedAiTarget> {

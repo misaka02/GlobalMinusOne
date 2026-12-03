@@ -36,12 +36,16 @@ class BootReceiver : BroadcastReceiver() {
         val appContext = context.applicationContext
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                AccessibilityKeepAliveManager.ensureAccessibilityAliveIfOptedIn(
-                    context = appContext,
-                    serviceEnabled = triggerCfg.serviceEnabled,
-                    isConnected = GlobalAccessibilityService.instance != null,
-                    allowZombiePulse = true
-                )
+                runCatching {
+                    AccessibilityKeepAliveManager.ensureAccessibilityAliveIfOptedIn(
+                        context = appContext,
+                        serviceEnabled = triggerCfg.serviceEnabled,
+                        isConnected = GlobalAccessibilityService.instance != null,
+                        allowZombiePulse = true
+                    )
+                }.onFailure { err ->
+                    Log.w("BootReceiver", "Accessibility keep-alive failed", err)
+                }
             } finally {
                 pending.finish()
             }

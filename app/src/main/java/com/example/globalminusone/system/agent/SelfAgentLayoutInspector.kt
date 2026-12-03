@@ -118,6 +118,7 @@ internal object SelfAgentLayoutInspector {
             put("limit", limit)
             put("truncated", offset + slice.size < total)
             putPageGridMetadata(state, page, gridLayout)
+            val effectiveCols = gridLayout?.metrics?.columns ?: state.advancedConfig.gridColumns.coerceIn(8, 64)
             put("cards", buildJsonArray {
                 slice.forEachIndexed { relIdx, card ->
                     add(
@@ -126,7 +127,7 @@ internal object SelfAgentLayoutInspector {
                             orderIdx = offset + relIdx,
                             layoutType = page.layoutType,
                             placement = placementById[card.id],
-                            freeCols = state.advancedConfig.gridColumns,
+                            freeCols = effectiveCols,
                             includeChildren = includeChildren,
                             availWidthDp = availWidthDp,
                             depth = 0
@@ -176,7 +177,17 @@ internal object SelfAgentLayoutInspector {
         putCardGeometry(card, orderIdx, layoutType, placement, freeCols)
         putCardAssociations(card)
         if (card.containerComponents.isNotEmpty() || card.containerActions.isNotEmpty()) {
-            putContainerMetadata(card, includeChildren, freeCols, availWidthDp, depth)
+            val cols = freeCols.coerceAtLeast(1)
+            val cardWidthDp = when (layoutType) {
+                PageLayoutType.GRID -> {
+                    val spanX = (placement?.spanX ?: card.gridSpanX.coerceAtLeast(1)).coerceIn(1, cols)
+                    availWidthDp * (spanX.toFloat() / cols)
+                }
+                PageLayoutType.FREE -> availWidthDp * (card.w.coerceIn(1, cols).toFloat() / cols)
+                PageLayoutType.LINEAR -> availWidthDp
+            }
+            val innerWidthDp = (cardWidthDp - 16f).coerceAtLeast(96f)
+            putContainerMetadata(card, includeChildren, freeCols, innerWidthDp, depth)
         }
     }
 
@@ -246,6 +257,7 @@ internal object SelfAgentLayoutInspector {
         val subPlacements = computeContainerSubPlacements(card, availWidthDp)
         if (card.containerComponents.isNotEmpty()) {
             val childLayout = if (card.containerLayout == ContainerLayoutType.GRID) PageLayoutType.GRID else PageLayoutType.FREE
+            val childCols = if (childLayout == PageLayoutType.GRID) card.containerColumns.coerceIn(1, 12) else freeCols
             put("children", buildJsonArray {
                 card.containerComponents.forEachIndexed { idx, child ->
                     add(
@@ -254,7 +266,7 @@ internal object SelfAgentLayoutInspector {
                             orderIdx = idx,
                             layoutType = childLayout,
                             placement = subPlacements[child.id],
-                            freeCols = freeCols,
+                            freeCols = childCols,
                             includeChildren = true,
                             availWidthDp = availWidthDp,
                             depth = depth + 1
@@ -275,7 +287,7 @@ internal object SelfAgentLayoutInspector {
         }
         return arrangePageGridComponents(
             components = card.containerComponents,
-            availableWidthDp = availWidthDp.coerceAtLeast(180f),
+            availableWidthDp = availWidthDp.coerceAtLeast(96f),
             itemSizeDp = card.containerItemSizeDp.takeIf { it > 0 } ?: 54,
             itemGapDp = card.containerItemGapDp.takeIf { it >= 0 } ?: 6,
             columnCount = card.containerColumns.coerceIn(1, 12)

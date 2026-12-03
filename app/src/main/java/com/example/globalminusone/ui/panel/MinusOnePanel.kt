@@ -277,6 +277,9 @@ internal fun MinusOneOverlayContainer(
             cardDragTrashState.cancelDrag()
             PanelFileBrowser.consumeReturnToBrowser()
             showQuickToolsPopup = false
+            if (com.example.globalminusone.system.ai.ScreenCaptureAiBridge.peekPendingRequest() == null) {
+                com.example.globalminusone.system.ai.ScreenCaptureAiBridge.closePanelAiWindow()
+            }
             subPanelNav.onPanelClosed()
         }
     }

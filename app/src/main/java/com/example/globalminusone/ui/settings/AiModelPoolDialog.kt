@@ -137,6 +137,12 @@ internal fun AiModelPoolEditorBody(
     var draft by remember { mutableStateOf(AiProfileDraft()) }
     var busy by remember { mutableStateOf(false) }
     var statusBanner by remember { mutableStateOf("") }
+    fun runAsync(block: suspend () -> Unit) {
+        scope.launch {
+            busy = true
+            try { block() } finally { busy = false }
+        }
+    }
 
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         LazyColumn(
@@ -161,24 +167,19 @@ internal fun AiModelPoolEditorBody(
                 AiProfileEditorActions(
                     busy = busy,
                     onFetch = {
-                        scope.launch {
-                            busy = true
-                            val r = applyFetchModelsForDraft(context, draft)
-                            draft = r.first ?: draft; statusBanner = r.second; busy = false
+                        runAsync {
+                            applyFetchModelsForDraft(context, draft).let { draft = it.first ?: draft; statusBanner = it.second }
                         }
                     },
                     onTest = {
-                        scope.launch {
-                            busy = true
+                        runAsync {
                             val key = draft.apiKey.ifBlank { AiModelPoolStore.getApiKey(context, draft.editingId) }
                             statusBanner = testAiEndpointConnectivity(draft.baseUrl, key, resolveDraftTargetModel(draft))
-                            busy = false
                         }
                     },
                     onSave = {
-                        scope.launch {
-                            val r = saveDraftProfileAction(context, draft)
-                            draft = r.first ?: draft; statusBanner = r.second
+                        runAsync {
+                            saveDraftProfileAction(context, draft).let { draft = it.first ?: draft; statusBanner = it.second }
                         }
                     }
                 )

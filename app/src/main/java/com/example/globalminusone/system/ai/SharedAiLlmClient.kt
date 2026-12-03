@@ -32,11 +32,7 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.resume
 
-data class AiToolCallChunk(
-    val id: String,
-    val name: String,
-    val argumentsJson: String
-)
+data class AiToolCallChunk(val id: String, val name: String, val argumentsJson: String)
 
 data class AiChatMessage(
     val role: String,
@@ -44,7 +40,8 @@ data class AiChatMessage(
     val imageBase64Jpeg: String? = null,
     val toolCalls: List<AiToolCallChunk> = emptyList(),
     val toolCallId: String? = null,
-    val toolName: String? = null
+    val toolName: String? = null,
+    val reasoningContent: String? = null
 )
 
 data class AiChatRequest(
@@ -57,18 +54,9 @@ data class AiChatRequest(
     val timeoutMs: Int = 35_000
 )
 
-data class AiChatResponse(
-    val text: String,
-    val toolCalls: List<AiToolCallChunk>,
-    val rawBody: String,
-    val reasoning: String = ""
-)
+data class AiChatResponse(val text: String, val toolCalls: List<AiToolCallChunk>, val rawBody: String, val reasoning: String = "")
 
-data class AiStreamDelta(
-    val reasoning: String,
-    val text: String,
-    val isThinking: Boolean
-)
+data class AiStreamDelta(val reasoning: String, val text: String, val isThinking: Boolean)
 
 /**
  * Pure HttpURLConnection OpenAI-compatible client shared by Self-Agent, Screen Translation, and Vision OCR.
@@ -187,6 +175,7 @@ internal object SharedAiLlmClient {
         } else {
             put("content", msg.text)
         }
+        if (msg.role == "assistant" && msg.reasoningContent != null) put("reasoning_content", msg.reasoningContent)
         if (msg.toolCalls.isNotEmpty()) {
             put("tool_calls", buildJsonArray {
                 msg.toolCalls.forEach { tc ->

@@ -5,6 +5,7 @@ import android.util.Log
 import com.example.globalminusone.data.ScreenAssistantConfig
 import com.example.globalminusone.data.ScreenTranslateEngine
 import com.example.globalminusone.data.TraditionalTranslateProvider
+import com.example.globalminusone.data.ai.AiModelPoolPolicy
 import com.example.globalminusone.data.ai.AiUsageSlot
 import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
 import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
@@ -101,12 +102,18 @@ internal object ScreenTranslateEngineImpl {
         targetLang: String
     ): Result<List<ScreenTextBlock>> {
         val poolTarget = AiModelPoolStore.resolveCredentialedTarget(context, AiUsageSlot.TRANSLATE, config)
-            ?.takeIf { (target, key) -> key.isNotBlank() || ScreenAssistantPolicy.isBilibiliIndexEndpoint(target.profile.baseUrl) }
+            ?.takeIf { (target, key) ->
+                key.isNotBlank() ||
+                    ScreenAssistantPolicy.isBilibiliIndexEndpoint(target.profile.baseUrl) ||
+                    AiModelPoolPolicy.isLocalHostUrl(target.profile.baseUrl)
+            }
         val baseUrl = (poolTarget?.first?.profile?.baseUrl ?: config.llmBaseUrl).trim().trimEnd('/').ifBlank { "https://api.openai.com/v1" }
         val isBilibili = ScreenAssistantPolicy.isBilibiliIndexEndpoint(baseUrl)
         val rawKey = poolTarget?.second ?: ScreenAssistantSecretStore.getLlmApiKey(context)
         val apiKey = if (isBilibili && rawKey.isBlank()) "index" else rawKey
-        if (apiKey.isBlank()) return Result.failure(IllegalStateException("尚未配置翻译大模型 API Key"))
+        if (apiKey.isBlank() && !AiModelPoolPolicy.isLocalHostUrl(baseUrl)) {
+            return Result.failure(IllegalStateException("尚未配置翻译大模型 API Key"))
+        }
         val endpoint = if (baseUrl.endsWith("/chat/completions")) baseUrl else "$baseUrl/chat/completions"
         val model = (poolTarget?.first?.model ?: config.llmModel).ifBlank {
             if (isBilibili) ScreenAssistantPolicy.BILIBILI_INDEX_MODEL else "gpt-4o-mini"

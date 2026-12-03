@@ -24,11 +24,14 @@ private val INFIX_WORD_OPS = setOf("contains", "startswith", "endswith")
  */
 internal object DeclarativeExpressionEngine {
     const val MAX_EXPR_LENGTH = 512
+    const val MAX_RAW_EXPR_LENGTH = 1024
     const val MAX_AST_DEPTH = 16
     const val MAX_EVAL_STEPS = 256
 
     fun validateExpression(raw: String): String? {
-        val normalized = normalizeConditionBraces(raw.trim())
+        val trimmed = raw.trim()
+        if (trimmed.length > MAX_RAW_EXPR_LENGTH) return "表达式源码超过 $MAX_RAW_EXPR_LENGTH 字符上限"
+        val normalized = normalizeConditionBraces(trimmed)
         if (normalized.isEmpty()) return null
         if (normalized.length > MAX_EXPR_LENGTH) return "表达式超过 $MAX_EXPR_LENGTH 字符上限"
         return runCatching {
@@ -41,7 +44,9 @@ internal object DeclarativeExpressionEngine {
     }
 
     fun evaluate(raw: String, ctx: DeclarativeEvalContext): ExprVal {
-        val normalized = normalizeConditionBraces(raw.trim())
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed.length > MAX_RAW_EXPR_LENGTH) return ExprVal.Str("")
+        val normalized = normalizeConditionBraces(trimmed)
         if (normalized.isEmpty() || normalized.length > MAX_EXPR_LENGTH) return ExprVal.Str("")
         return runCatching {
             val tokens = tokenize(normalized)
@@ -349,7 +354,12 @@ private fun evalAddSub(op: String, left: ExprVal, right: ExprVal): ExprVal {
     return if (lNum != null && rNum != null) {
         ExprVal.Num(lNum + rNum)
     } else {
-        ExprVal.Str(left.asText() + right.asText())
+        val lText = left.asText()
+        val rText = right.asText()
+        if (lText.length + rText.length > MAX_EXPR_RESULT_CHARS) {
+            throw ExprSyntaxException("表达式文本结果超过 $MAX_EXPR_RESULT_CHARS 字符上限")
+        }
+        ExprVal.Str(lText + rText)
     }
 }
 

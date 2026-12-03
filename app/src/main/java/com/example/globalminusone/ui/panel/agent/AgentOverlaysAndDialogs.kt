@@ -26,9 +26,16 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -36,11 +43,141 @@ import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.ScreenAssistantConfig
 import com.example.globalminusone.data.agent.AgentPrivacySettings
 import com.example.globalminusone.data.agent.AgentSessionSummary
+import com.example.globalminusone.data.ai.AiModelPoolPolicy
+import com.example.globalminusone.data.ai.AiUsageSlot
+import com.example.globalminusone.system.ai.AiModelPoolStore
 import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.settings.AiModelPoolEditorBody
+import com.example.globalminusone.ui.settings.SearchableAiModelPickerModal
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+@Composable
+internal fun ActiveModelSelectorPill(
+    saConfig: ScreenAssistantConfig,
+    onOpenModelPool: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val pool by AiModelPoolStore.config.collectAsState()
+    LaunchedEffect(context, saConfig) { AiModelPoolStore.ensureLoaded(context, saConfig) }
+    val active = remember(pool) { AiModelPoolPolicy.resolveActiveTarget(pool, AiUsageSlot.AGENT) }
+    val allChoices = remember(pool) { AiModelPoolPolicy.buildFlatModelChoices(pool, AiUsageSlot.AGENT) }
+    var pickerOpen by remember { mutableStateOf(false) }
+
+    Surface(
+        onClick = { pickerOpen = true },
+        modifier = modifier,
+        shape = RoundedCornerShape(999.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = active?.let { "${it.profile.name} · ${it.model}" } ?: "配置模型",
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Icon(Icons.Rounded.ArrowDropDown, "切换模型", Modifier.size(16.dp))
+        }
+    }
+    if (pickerOpen) {
+        SearchableAiModelPickerModal(
+            slot = AiUsageSlot.AGENT,
+            choices = allChoices,
+            active = active,
+            onDismiss = { pickerOpen = false },
+            onManage = onOpenModelPool,
+            onSelect = { t -> AiModelPoolStore.selectActiveModel(context, AiUsageSlot.AGENT, t.profile.id, t.model) }
+        )
+    }
+}
+
+@Composable
+internal fun AgentMoreActionSheet(
+    windowActions: AgentWindowChromeActions,
+    onOpenOverlay: (AgentActiveOverlay) -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.28f))
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss),
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {}),
+            shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                MoreActionSheetRow(Icons.Rounded.History, "历史对话", "查看、切换或删除过往会话") {
+                    onDismiss(); onOpenOverlay(AgentActiveOverlay.SESSIONS)
+                }
+                MoreActionSheetRow(Icons.Rounded.Tune, "模型池与接口设置", "新增接口、拉取 /models 与连通测试") {
+                    onDismiss(); onOpenOverlay(AgentActiveOverlay.MODEL_POOL)
+                }
+                MoreActionSheetRow(Icons.Rounded.Shield, "隐私读取授权", "管理便签、待办、剪贴板与中转站读取") {
+                    onDismiss(); onOpenOverlay(AgentActiveOverlay.PRIVACY)
+                }
+                windowActions.onToggleExpand?.let { toggle ->
+                    MoreActionSheetRow(
+                        icon = if (windowActions.isExpanded) Icons.Rounded.SwapVert else Icons.Rounded.GridView,
+                        title = if (windowActions.isExpanded) "还原悬浮尺寸" else "展开为大窗",
+                        subtitle = if (windowActions.isExpanded) "恢复上次悬浮窗大小" else "在面板内放大操作空间",
+                        onClick = { onDismiss(); toggle() }
+                    )
+                }
+                windowActions.onPopOutLarge?.let { popOut ->
+                    MoreActionSheetRow(Icons.Rounded.OpenInNew, "在设置独立全屏页打开", "切换到主设置全屏工作区", { onDismiss(); popOut() })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MoreActionSheetRow(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = 10.dp, vertical = 7.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(icon, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+            Column(Modifier.weight(1f)) {
+                Text(title, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                Text(
+                    subtitle,
+                    fontSize = 10.5.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
 
 @Composable
 internal fun AgentOverlayScrimCard(
@@ -53,7 +190,7 @@ internal fun AgentOverlayScrimCard(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.42f))
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss),
-        contentAlignment = Alignment.Center
+        contentAlignment = Alignment.BottomCenter
     ) {
         Surface(
             modifier = Modifier

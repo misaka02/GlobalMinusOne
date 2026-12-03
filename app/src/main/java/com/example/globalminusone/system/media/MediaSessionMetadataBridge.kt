@@ -128,7 +128,12 @@ internal object MediaSessionMetadataBridge {
         val displayTitle = title.ifBlank { "正在播放" }
         val rawBmp = readValidArtworkBitmap(meta)
         val artKey = rawBmp?.let { "$pkgName|$displayTitle|$artist|${it.width}x${it.height}|${it.generationId}" }.orEmpty()
+        if (rawBmp == null) {
+            artEncodeSeq.incrementAndGet()
+            synchronized(cacheLock) { cachedArtKey = ""; cachedArtBytes = null }
+        }
         val cached = lookupCachedArt(artKey)
+        if (rawBmp != null && cached.hit) artEncodeSeq.incrementAndGet()
         _activeTrack.value = ActiveMediaTrack(
             title = displayTitle,
             artist = artist,
@@ -170,6 +175,7 @@ internal object MediaSessionMetadataBridge {
                 cachedArtKey = artKey
                 cachedArtBytes = encoded
             }
+            if (seq != artEncodeSeq.get()) return@execute
             val cur = _activeTrack.value
             if (cur != null && cur.packageName == pkgName && cur.title == displayTitle && cur.artist == artist) {
                 _activeTrack.value = cur.copy(artBytes = encoded)

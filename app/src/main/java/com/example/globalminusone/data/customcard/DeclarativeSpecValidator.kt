@@ -4,6 +4,7 @@ internal object DeclarativeSpecValidator {
     const val MAX_TOTAL_NODES = 80
     const val MAX_TREE_DEPTH = 6
     const val MAX_CHILDREN_PER_NODE = 32
+    const val MAX_ACTION_CHAIN = 16
     private val TEMPLATE_EXPR_REGEX = Regex("\\{\\{(.*?)\\}\\}")
 
     fun validate(spec: DeclarativeCardSpec) {
@@ -14,6 +15,7 @@ internal object DeclarativeSpecValidator {
             totalNodes++
             require(totalNodes <= MAX_TOTAL_NODES) { "声明式布局节点总数超过 $MAX_TOTAL_NODES 个上限" }
             require(node.children.size <= MAX_CHILDREN_PER_NODE) { "$path 子节点超过 $MAX_CHILDREN_PER_NODE 个上限" }
+            require(node.actions.size <= MAX_ACTION_CHAIN) { "$path.actions 动作链超过 $MAX_ACTION_CHAIN 个上限" }
             require(node.maxItems in 1..50) { "$path.maxItems 必须在 1..50 之间" }
             require(node.columns in 1..6) { "$path.columns 必须在 1..6 之间" }
             require(node.max >= node.min) { "$path slider 的 max 不能小于 min" }

@@ -231,7 +231,7 @@ fun FreeLayoutPage(
         )
         val viewportMaxHeightPx = constraints.maxHeight.toFloat()
         val overflowClearancePx = with(density) { 16.dp.toPx() }
-        val canvasHeightPx by remember(
+        val canvasHeightPxState = remember(
             scrollState, dragCanvasEnd, baseCanvasHeightPx, viewportMaxHeightPx, isEditMode, overflowClearancePx
         ) {
             derivedStateOf {
@@ -240,12 +240,13 @@ fun FreeLayoutPage(
                 ))
             }
         }
+        val canvasHeightPx = canvasHeightPxState.value
         val maxRow = kotlin.math.ceil(canvasHeightPx / stepY.coerceAtLeast(1f)).toInt().coerceAtLeast(1)
         val canvasHeightDp = with(density) { canvasHeightPx.toDp() }
-        val canScrollVertically by remember(scrollState, viewportMaxHeightPx) {
+        val canScrollVertically by remember(scrollState, viewportMaxHeightPx, canvasHeightPxState) {
             derivedStateOf {
                 canFreeCanvasScrollVertically(
-                    scrollState.maxValue, scrollState.value, canvasHeightPx, viewportMaxHeightPx
+                    scrollState.maxValue, scrollState.value, canvasHeightPxState.value, viewportMaxHeightPx
                 )
             }
         }

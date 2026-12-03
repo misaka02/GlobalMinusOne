@@ -96,7 +96,7 @@
 
 所有方法均返回 `Promise`（除 `onThemeChange` 注册主题监听器外）：
 
-- `GMO.getCapabilities()` / `GMO.getProps()` / `GMO.getTheme()` / `GMO.getMetrics()`
+- `GMO.capabilities()` / `GMO.getProps()` / `GMO.getTheme()` / `GMO.metrics()`
 - `GMO.storage.get(key?)` / `GMO.storage.set(key, value)` / `GMO.storage.remove(key)`
 - `GMO.copy(text)` / `GMO.readClipboard()` / `GMO.clipboardHistory(limit?)`
 - `GMO.stash(text)` / `GMO.stashList(limit?)`
@@ -104,6 +104,6 @@
 - `GMO.todos.list()` / `GMO.todos.add(text)` / `GMO.todos.toggle(id)` / `GMO.todos.delete(id)`
 - `GMO.apps.list(query?, limit?)` / `GMO.apps.launch(packageName)` / `GMO.usage.today(limit?)`
 - `GMO.media.status()` / `GMO.media.track()` / `GMO.media.command(cmd)`
-- `GMO.fetch({ url, method, headers, body, timeoutSec })`
+- `GMO.fetch(url, { method, headers, body, timeoutSec })`
 - `GMO.panel.openAi(prompt?)` / `GMO.openUri(url)` / `GMO.toast(msg)` / `GMO.haptic()` / `GMO.expandPod()`
 - `GMO.onThemeChange(fn)`

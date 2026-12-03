@@ -78,20 +78,14 @@ internal object SelfAgentMutationExecutors {
         }
     }
 
-    fun applySettingsMutation(context: Context, repo: MinusOneRepository, args: JsonObject): String {
+    fun applySettingsMutation(context: Context?, repo: MinusOneRepository, args: JsonObject): String {
         val section = str(args, "section").lowercase(Locale.ROOT)
         val patch = args["patch"]?.jsonObject ?: error("缺少 patch")
         val ok = when (section) {
             "theme" -> repo.updateThemeConfig { applyThemePatch(it, patch) }
             "trigger" -> repo.updateTriggerConfig { applyTriggerPatch(it, patch) }
             "ball" -> repo.updateSuspensionBallConfig { applyBallPatch(it, patch) }
-            "advanced" -> {
-                patch["accessibilityKeepAliveEnabled"]?.jsonPrimitive?.booleanOrNull?.let {
-                    AccessibilityKeepAliveStore.setEnabled(context, it)
-                }
-                if ((patch.keys - "accessibilityKeepAliveEnabled").isEmpty()) true
-                else repo.updateAdvancedConfig { applyAdvancedPatch(it, patch) }
-            }
+            "advanced" -> applyAdvancedSettingsPatch(context, repo, patch)
             "screen_assistant" -> repo.updateAdvancedConfig { adv ->
                 adv.copy(screenAssistantConfig = applyScreenAssistantPatch(adv.screenAssistantConfig, patch))
             }
@@ -99,6 +93,30 @@ internal object SelfAgentMutationExecutors {
         }
         check(ok) { "保存设置失败，请检查权限或存储状态" }
         return "已更新 $section 分区 ${patch.size} 项设置 (${patch.keys.joinToString()})"
+    }
+
+    private fun applyAdvancedSettingsPatch(context: Context?, repo: MinusOneRepository, patch: JsonObject): Boolean {
+        val keepAliveVal = patch["accessibilityKeepAliveEnabled"]?.jsonPrimitive?.booleanOrNull
+        val layoutLockedVal = patch["layoutLocked"]?.jsonPrimitive?.booleanOrNull
+        val keepAliveCtx = if (keepAliveVal != null) checkNotNull(context) { "缺少 Context" } else null
+        if (layoutLockedVal == true && repo.state.value.editMode && repo.hasPanelEditChanges()) return false
+        val prevAdv = repo.state.value.advancedConfig
+        if (layoutLockedVal == false && !repo.setLayoutLocked(false)) return false
+        val remainingKeys = patch.keys - setOf("accessibilityKeepAliveEnabled", "layoutLocked")
+        val cfgOk = if (remainingKeys.isEmpty()) true else {
+            val subPatch = JsonObject(patch.filterKeys { it in remainingKeys })
+            repo.updateAdvancedConfig { applyAdvancedPatch(it, subPatch) }
+        }
+        if (!cfgOk) {
+            if (layoutLockedVal == false) repo.setLayoutLocked(prevAdv.layoutLocked)
+            return false
+        }
+        if (layoutLockedVal == true && !repo.setLayoutLocked(true)) {
+            if (remainingKeys.isNotEmpty()) repo.updateAdvancedConfig { prevAdv }
+            return false
+        }
+        keepAliveVal?.let { AccessibilityKeepAliveStore.setEnabled(keepAliveCtx!!, it) }
+        return true
     }
 
     fun applyLayoutMutation(repo: MinusOneRepository, args: JsonObject): String {
@@ -120,12 +138,12 @@ private fun execAddCard(repo: MinusOneRepository, pageIdx: Int, args: JsonObject
     var item = ComponentItem(
         type = type,
         title = title,
-        gridCol = args["gridCol"]?.jsonPrimitive?.intOrNull ?: -1,
-        gridRow = args["gridRow"]?.jsonPrimitive?.intOrNull ?: -1,
-        gridSpanX = args["gridSpanX"]?.jsonPrimitive?.intOrNull ?: 0,
-        gridSpanY = args["gridSpanY"]?.jsonPrimitive?.intOrNull ?: 0,
-        x = args["x"]?.jsonPrimitive?.intOrNull ?: 0,
-        y = args["y"]?.jsonPrimitive?.intOrNull ?: 0,
+        gridCol = (args["gridCol"]?.jsonPrimitive?.intOrNull ?: -1).coerceIn(-1, 64),
+        gridRow = (args["gridRow"]?.jsonPrimitive?.intOrNull ?: -1).coerceIn(-1, 64),
+        gridSpanX = (args["gridSpanX"]?.jsonPrimitive?.intOrNull ?: 0).coerceIn(0, 99),
+        gridSpanY = (args["gridSpanY"]?.jsonPrimitive?.intOrNull ?: 0).coerceIn(0, 20),
+        x = (args["x"]?.jsonPrimitive?.intOrNull ?: 0).coerceIn(0, 200),
+        y = (args["y"]?.jsonPrimitive?.intOrNull ?: 0).coerceIn(0, 200),
         w = args["w"]?.jsonPrimitive?.intOrNull?.coerceIn(2, 32) ?: type.defaultW,
         h = args["h"]?.jsonPrimitive?.intOrNull?.coerceIn(2, 60) ?: type.defaultH
     )
@@ -160,12 +178,12 @@ private fun execUpdateCard(repo: MinusOneRepository, fallbackPageIdx: Int, args:
 private fun applyCardFieldEdits(cur: ComponentItem, args: JsonObject): ComponentItem {
     var next = cur.copy(
         title = str(args, "title").ifBlank { cur.title },
-        gridCol = args["gridCol"]?.jsonPrimitive?.intOrNull ?: cur.gridCol,
-        gridRow = args["gridRow"]?.jsonPrimitive?.intOrNull ?: cur.gridRow,
-        gridSpanX = args["gridSpanX"]?.jsonPrimitive?.intOrNull ?: cur.gridSpanX,
-        gridSpanY = args["gridSpanY"]?.jsonPrimitive?.intOrNull ?: cur.gridSpanY,
-        x = args["x"]?.jsonPrimitive?.intOrNull ?: cur.x,
-        y = args["y"]?.jsonPrimitive?.intOrNull ?: cur.y,
+        gridCol = (args["gridCol"]?.jsonPrimitive?.intOrNull ?: cur.gridCol).coerceIn(-1, 64),
+        gridRow = (args["gridRow"]?.jsonPrimitive?.intOrNull ?: cur.gridRow).coerceIn(-1, 64),
+        gridSpanX = (args["gridSpanX"]?.jsonPrimitive?.intOrNull ?: cur.gridSpanX).coerceIn(0, 99),
+        gridSpanY = (args["gridSpanY"]?.jsonPrimitive?.intOrNull ?: cur.gridSpanY).coerceIn(0, 20),
+        x = (args["x"]?.jsonPrimitive?.intOrNull ?: cur.x).coerceIn(0, 200),
+        y = (args["y"]?.jsonPrimitive?.intOrNull ?: cur.y).coerceIn(0, 200),
         w = args["w"]?.jsonPrimitive?.intOrNull?.coerceIn(2, 32) ?: cur.w,
         h = args["h"]?.jsonPrimitive?.intOrNull?.coerceIn(2, 60) ?: cur.h,
         cornerRadiusDp = args["cornerRadiusDp"]?.jsonPrimitive?.intOrNull?.coerceIn(-1, 32) ?: cur.cornerRadiusDp,
@@ -181,11 +199,24 @@ private fun applyCardFieldEdits(cur: ComponentItem, args: JsonObject): Component
 
 private fun execDeleteCard(repo: MinusOneRepository, args: JsonObject): String {
     val cardId = str(args, "cardId").ifBlank { error("缺少 cardId") }
+    val requestedIdx = args["pageIndex"]?.jsonPrimitive?.intOrNull
     val pages = repo.state.value.pages
-    val pageIdx = args["pageIndex"]?.jsonPrimitive?.intOrNull?.takeIf { it in pages.indices }
-        ?: pages.indexOfFirst { it.components.findComponent(cardId) != null }
-    check(pageIdx in pages.indices) { "未找到卡片：$cardId" }
+    val actualIdx = pages.indexOfFirst { it.components.findComponent(cardId) != null }
+    val pageIdx = if (requestedIdx != null) {
+        check(requestedIdx in pages.indices) { "页码越界：pageIndex=$requestedIdx" }
+        check(actualIdx == requestedIdx) {
+            if (actualIdx >= 0) "卡片「$cardId」不在第 ${requestedIdx + 1} 页，实际位于第 ${actualIdx + 1} 页"
+            else "第 ${requestedIdx + 1} 页未找到卡片：$cardId"
+        }
+        requestedIdx
+    } else {
+        check(actualIdx in pages.indices) { "未找到卡片：$cardId" }
+        actualIdx
+    }
     check(repo.removeComponent(pageIdx, cardId)) { "删除卡片失败（布局可能已锁定）" }
+    check(repo.state.value.pages.getOrNull(pageIdx)?.components?.findComponent(cardId) == null) {
+        "删除卡片后校验未通过：$cardId 仍存在于第 ${pageIdx + 1} 页"
+    }
     return "已从第 ${pageIdx + 1} 页移除卡片「$cardId」"
 }
 

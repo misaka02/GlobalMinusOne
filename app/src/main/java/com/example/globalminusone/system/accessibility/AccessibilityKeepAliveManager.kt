@@ -10,9 +10,11 @@ import com.example.globalminusone.data.policy.ShellExecutionMode
 import com.example.globalminusone.system.privilege.AppShellExecutor
 import com.example.globalminusone.system.privilege.ShizukuPermissions
 import com.example.globalminusone.system.privilege.UserRootSession
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 internal enum class KeepAliveCheckResult(val label: String) {
     SKIP_DISABLED("保活未开启或总开关关闭"),
@@ -157,12 +159,21 @@ internal object AccessibilityKeepAliveManager {
         val step1Ok = runCatching {
             Settings.Secure.putString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, stripped)
         }.getOrDefault(false)
-        delay(PULSE_REBIND_DELAY_MS)
-        val merged = mergeAccessibilityServiceEntry(stripped, full, short)
-        val step2Ok = runCatching {
-            Settings.Secure.putString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, merged) &&
-                Settings.Secure.putInt(cr, Settings.Secure.ACCESSIBILITY_ENABLED, 1)
-        }.getOrDefault(false)
+        var step2Ok = false
+        try {
+            delay(PULSE_REBIND_DELAY_MS)
+        } finally {
+            step2Ok = withContext(NonCancellable) {
+                val latestCur = runCatching {
+                    Settings.Secure.getString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
+                }.getOrNull() ?: stripped
+                val merged = mergeAccessibilityServiceEntry(latestCur, full, short)
+                runCatching {
+                    Settings.Secure.putString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, merged) &&
+                        Settings.Secure.putInt(cr, Settings.Secure.ACCESSIBILITY_ENABLED, 1)
+                }.getOrDefault(false)
+            }
+        }
         return if (step1Ok && step2Ok) {
             val msg = "检测到无障碍假开启断连，已触发系统重绑脉冲"
             AccessibilityKeepAliveStore.recordAttempt(app, msg, incrementFailure = true, nowMs = nowMs)
@@ -176,30 +187,35 @@ internal object AccessibilityKeepAliveManager {
 
     suspend fun tryGrantWriteSecureSettingsViaPrivilegedChannel(context: Context): Result<String> {
         val app = context.applicationContext
-        if (hasWriteSecureSettings(app)) {
-            return Result.success("已拥有 WRITE_SECURE_SETTINGS 权限")
-        }
+        if (hasWriteSecureSettings(app)) return Result.success("已拥有 WRITE_SECURE_SETTINGS 权限")
         val cmd = "pm grant ${app.packageName} android.permission.WRITE_SECURE_SETTINGS"
-        val hasRoot = UserRootSession.authorizedEpoch() != null || UserRootSession.requestAuthorization().succeeded
-        if (hasRoot) {
+        if (UserRootSession.authorizedEpoch() != null) {
             UserRootSession.runBoundedCommand(cmd, maxBytes = 8192, timeoutMs = 8_000L)
             if (hasWriteSecureSettings(app)) {
                 AppRuntimeLogStore.info(RuntimeLogCategory.OVERLAY, "A11Y_PERM_ROOT", "已通过 Root 授予 WRITE_SECURE_SETTINGS")
                 return Result.success("已通过 Root 一键授予 WRITE_SECURE_SETTINGS")
             }
         }
+        var shizukuOut = ""
         if (ShizukuPermissions.isServiceAvailable()) {
-            val res = AppShellExecutor.execute(app, cmd, ShellExecutionMode.SHIZUKU, timeoutSec = 10)
+            shizukuOut = AppShellExecutor.execute(app, cmd, ShellExecutionMode.SHIZUKU, timeoutSec = 10).output.trim()
             if (hasWriteSecureSettings(app)) {
                 AppRuntimeLogStore.info(RuntimeLogCategory.OVERLAY, "A11Y_PERM_SHIZUKU", "已通过 Shizuku 授予 WRITE_SECURE_SETTINGS")
                 return Result.success("已通过 Shizuku 一键授予 WRITE_SECURE_SETTINGS")
             }
-            if (res.output.isNotBlank()) {
-                return Result.failure(IllegalStateException("Shizuku 授权未生效：${res.output.trim()}\n备用 ADB：${adbGrantCommand(app)}"))
+        }
+        if (UserRootSession.authorizedEpoch() == null && UserRootSession.requestAuthorization().succeeded) {
+            UserRootSession.runBoundedCommand(cmd, maxBytes = 8192, timeoutMs = 8_000L)
+            if (hasWriteSecureSettings(app)) {
+                AppRuntimeLogStore.info(RuntimeLogCategory.OVERLAY, "A11Y_PERM_ROOT", "已通过 Root 授予 WRITE_SECURE_SETTINGS")
+                return Result.success("已通过 Root 一键授予 WRITE_SECURE_SETTINGS")
             }
         }
-        return Result.failure(
-            IllegalStateException("未检测到已授权的 Root 或 Shizuku 服务。请在电脑连接 ADB 执行：\n${adbGrantCommand(app)}")
-        )
+        val errMsg = if (shizukuOut.isNotEmpty()) {
+            "Shizuku 授权未生效：$shizukuOut\n备用 ADB：${adbGrantCommand(app)}"
+        } else {
+            "未检测到已授权的 Root 或 Shizuku 服务。请在电脑连接 ADB 执行：\n${adbGrantCommand(app)}"
+        }
+        return Result.failure(IllegalStateException(errMsg))
     }
 }

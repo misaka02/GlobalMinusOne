@@ -13,6 +13,7 @@ import com.example.globalminusone.data.agent.AgentToolExecutionTrace
 import com.example.globalminusone.data.agent.AgentToolRegistry
 import com.example.globalminusone.data.agent.PendingAgentAction
 import com.example.globalminusone.data.ai.AiProviderProfile
+import com.example.globalminusone.data.diagnostics.AgentLogRedactor
 import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
 import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.system.ai.AiChatMessage
@@ -23,19 +24,25 @@ import com.example.globalminusone.system.ai.AiToolCallChunk
 import com.example.globalminusone.system.ai.CapturedScreenAttachment
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.put
+import java.io.File
 
 internal typealias AgentStreamExecutor = suspend (AiChatRequest, (AiStreamDelta) -> Unit) -> Result<AiChatResponse>
 
 internal data class AgentStreamConfig(
-    val context: Context,
+    val context: Context?,
     val repo: MinusOneRepository,
     val privacy: AgentPrivacySettings,
     val profile: AiProviderProfile,
     val model: String,
     val apiKey: String,
     val latestUserText: String,
-    val attachment: CapturedScreenAttachment?
+    val attachment: CapturedScreenAttachment?,
+    val customCardFilesDir: File? = null,
+    val readToolExecutor: ((String, JsonObject, AgentPrivacySettings, CapturedScreenAttachment?) -> String)? = null
 )
 
 private data class AgentToolLoopState(
@@ -71,7 +78,11 @@ private class StreamTimingTracker(val reasoningAcc: StringBuilder = StringBuilde
 }
 
 private val streamArgsJson = Json { ignoreUnknownKeys = true; isLenient = true }
-private const val STREAM_MAX_TOOL_STEPS = 4
+private val fallbackCardFenceRegex = Regex(
+    """```(?:json|html)?\s*\r?\n(.*?)```""",
+    setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+)
+private const val STREAM_MAX_TOOL_STEPS = 6
 private const val STREAM_MAX_HISTORY_TURNS = 8
 
 internal suspend fun runStreamingAgentLoop(
@@ -93,23 +104,32 @@ internal suspend fun runStreamingAgentLoop(
     val tracker = StreamTimingTracker()
 
     for (step in 0 until STREAM_MAX_TOOL_STEPS) {
-        val resp = invokeStreamingStep(cfg, llmHistory, toolsArray, tracker, assistantId, streamExecutor, patchBubble)
+        val resp = invokeStreamingStep(cfg, llmHistory, toolsArray, tracker, loopState, assistantId, streamExecutor, patchBubble)
             ?: return
         tracker.onStepCompleted(resp.reasoning)
         val parsedCalls = parseToolCalls(resp.toolCalls, resp.text)
-        if (parsedCalls.isEmpty() || step == STREAM_MAX_TOOL_STEPS - 1) {
-            finishLoopSuccess(assistantId, resp, parsedCalls.isNotEmpty(), tracker, traces, stagedActions, patchBubble)
+        if (parsedCalls.isEmpty()) {
+            if (stagedActions.isEmpty()) tryStageFallbackCardFromReply(cfg, resp.text, loopState)
+            finishLoopSuccess(assistantId, resp, hitStepLimit = false, tracker, traces, stagedActions, patchBubble)
             return
         }
-        executeToolStep(cfg, llmHistory, resp.text, parsedCalls, tracker, assistantId, loopState, patchBubble)
+        executeToolStep(
+            cfg, llmHistory, resp.text, resp.reasoning, parsedCalls, tracker, assistantId, loopState, patchBubble
+        )
+        if (step == STREAM_MAX_TOOL_STEPS - 1) {
+            finishLoopSuccess(assistantId, resp, hitStepLimit = true, tracker, traces, stagedActions, patchBubble)
+            return
+        }
     }
 }
 
+@Suppress("LongParameterList")
 private suspend fun invokeStreamingStep(
     cfg: AgentStreamConfig,
     llmHistory: List<AiChatMessage>,
     toolsArray: kotlinx.serialization.json.JsonArray?,
     tracker: StreamTimingTracker,
+    loopState: AgentToolLoopState,
     assistantId: Long,
     streamExecutor: AgentStreamExecutor,
     patchBubble: (Long, (AgentChatUiMessage) -> AgentChatUiMessage) -> Unit
@@ -129,13 +149,22 @@ private suspend fun invokeStreamingStep(
             )
         }
     }.getOrElse { err ->
-        val safeErr = com.example.globalminusone.data.diagnostics.AgentLogRedactor.redact(
-            err.message ?: "请求失败",
-            240
-        )
+        val safeErr = AgentLogRedactor.redact(err.message ?: "请求失败", 240)
         AppRuntimeLogStore.error(RuntimeLogCategory.AI_AGENT, "LLM_ERR", safeErr)
-        patchBubble(assistantId) {
-            it.copy(text = "调用模型失败：$safeErr", isStreaming = false, isThinkingNow = false, streamingStatus = "", isError = true)
+        val keepActions = loopState.stagedActions.isNotEmpty()
+        patchBubble(assistantId) { cur ->
+            cur.copy(
+                reasoning = tracker.reasoningAcc.toString().trim().ifBlank { cur.reasoning },
+                thinkingDurationMs = tracker.finalThinkMs.takeIf { it > 0L } ?: cur.thinkingDurationMs,
+                traces = loopState.traces.toList(),
+                pendingActions = loopState.stagedActions.toList(),
+                text = if (keepActions) "后续模型请求异常（$safeErr），已保留已生成的卡片预览与待确认方案："
+                else "调用模型失败：$safeErr",
+                isStreaming = false,
+                isThinkingNow = false,
+                streamingStatus = "",
+                isError = !keepActions
+            )
         }
         null
     }
@@ -147,6 +176,7 @@ private fun resolveStreamingStatus(isThinking: Boolean, answerText: String): Str
     else -> ""
 }
 
+@Suppress("LongParameterList")
 private fun finishLoopSuccess(
     assistantId: Long,
     resp: AiChatResponse,
@@ -156,9 +186,11 @@ private fun finishLoopSuccess(
     stagedActions: List<PendingAgentAction>,
     patchBubble: (Long, (AgentChatUiMessage) -> AgentChatUiMessage) -> Unit
 ) {
-    val fallback = if (hitStepLimit && stagedActions.isNotEmpty()) "已生成待确认方案，请确认下方预览内容："
-    else if (hitStepLimit) "已完成工具调用。"
-    else "已完成检查。"
+    val fallback = when {
+        stagedActions.isNotEmpty() -> "已生成待确认方案与实时预览，请查看下方卡片并确认执行："
+        hitStepLimit -> "已达到单轮工具调用上限，如需继续请回复「继续」。"
+        else -> "已完成检查。"
+    }
     patchBubble(assistantId) {
         it.copy(
             reasoning = tracker.reasoningAcc.toString().trim(),
@@ -173,10 +205,12 @@ private fun finishLoopSuccess(
     }
 }
 
+@Suppress("LongParameterList")
 private fun executeToolStep(
     cfg: AgentStreamConfig,
     llmHistory: MutableList<AiChatMessage>,
     replyText: String,
+    stepReasoning: String,
     calls: List<AgentToolCall>,
     tracker: StreamTimingTracker,
     assistantId: Long,
@@ -186,18 +220,26 @@ private fun executeToolStep(
     llmHistory += AiChatMessage(
         role = "assistant",
         text = replyText,
-        toolCalls = calls.map { AiToolCallChunk(it.id, it.name, it.argumentsJson) }
+        toolCalls = calls.map { AiToolCallChunk(it.id, it.name, it.argumentsJson) },
+        reasoningContent = stepReasoning.takeIf { it.isNotBlank() }
     )
     calls.forEach { call ->
         patchBubble(assistantId) {
             it.copy(
                 reasoning = tracker.reasoningAcc.toString().trim(),
                 traces = loopState.traces.toList(),
+                pendingActions = loopState.stagedActions.toList(),
                 streamingStatus = "正在执行 ${call.name}…"
             )
         }
-        val out = dispatchToolCall(cfg.context, cfg.repo, call, loopState)
+        val out = dispatchToolCall(cfg, call, loopState)
         llmHistory += AiChatMessage(role = "tool", text = out, toolCallId = call.id, toolName = call.name)
+        patchBubble(assistantId) {
+            it.copy(
+                traces = loopState.traces.toList(),
+                pendingActions = loopState.stagedActions.toList()
+            )
+        }
     }
 }
 
@@ -244,8 +286,7 @@ private fun parseToolCalls(nativeCalls: List<AiToolCallChunk>, text: String): Li
     else AgentToolRegistry.parseFallbackToolCalls(text)
 
 private fun dispatchToolCall(
-    context: Context,
-    repo: MinusOneRepository,
+    cfg: AgentStreamConfig,
     call: AgentToolCall,
     loopState: AgentToolLoopState
 ): String {
@@ -254,20 +295,84 @@ private fun dispatchToolCall(
         loopState.traces += AgentToolExecutionTrace(call.name, "拒绝未在白名单内的工具", isError = true)
         return "{\"error\":\"拒绝执行未授权工具：${call.name}\"}"
     }
-    val args = runCatching { streamArgsJson.parseToJsonElement(call.argumentsJson).jsonObject }.getOrNull() ?: JsonObject(emptyMap())
-    return if (spec.tier == AgentSafetyTier.READ_ONLY) {
-        val res = SelfAgentReadTools.executeReadTool(context, repo, loopState.privacy, call.name, args, loopState.attachment)
-        loopState.traces += AgentToolExecutionTrace(call.name, "已读取 (${res.length} chars)")
-        res
-    } else {
-        val staged = SelfAgentWriteTools.stageWriteAction(context, repo, call.name, args)
-        val action = staged.pendingAction
-        if (action != null) {
-            loopState.stagedActions += action
-            loopState.traces += AgentToolExecutionTrace(call.name, "待确认：${action.title}")
-        } else {
-            loopState.traces += AgentToolExecutionTrace(call.name, "校验未通过，等待自修", isError = true)
-        }
-        staged.toolOutputJson
+    val args = parseToolArgsObject(call.argumentsJson)
+    if (args == null) {
+        loopState.traces += AgentToolExecutionTrace(call.name, "工具参数 JSON 不完整或格式错误", isError = true)
+        return "{\"error\":\"工具参数不是合法 JSON 对象（可能被截断），请重新输出完整 JSON 参数\"}"
     }
+    return runCatching {
+        if (spec.tier == AgentSafetyTier.READ_ONLY) {
+            val res = cfg.readToolExecutor?.invoke(call.name, args, loopState.privacy, loopState.attachment)
+                ?: SelfAgentReadTools.executeReadTool(
+                    checkNotNull(cfg.context) { "缺少 Context" },
+                    cfg.repo,
+                    loopState.privacy,
+                    call.name,
+                    args,
+                    loopState.attachment
+                )
+            loopState.traces += AgentToolExecutionTrace(call.name, "已读取 (${res.length} chars)")
+            res
+        } else {
+            val filesDir = cfg.customCardFilesDir ?: checkNotNull(cfg.context) { "缺少 Context" }.filesDir
+            val staged = SelfAgentWriteTools.stageWriteAction(filesDir, cfg.repo, call.name, args)
+            val action = staged.pendingAction
+            if (action != null) {
+                loopState.stagedActions += action
+                loopState.traces += AgentToolExecutionTrace(call.name, "待确认：${action.title}")
+            } else {
+                val reason = extractToolErrorSummary(staged.toolOutputJson)
+                loopState.traces += AgentToolExecutionTrace(call.name, reason, isError = true)
+            }
+            staged.toolOutputJson
+        }
+    }.getOrElse { err ->
+        val safeErr = AgentLogRedactor.redact(err.message ?: "工具执行异常", 180)
+        loopState.traces += AgentToolExecutionTrace(call.name, "执行异常：$safeErr", isError = true)
+        buildJsonObject { put("error", safeErr) }.toString()
+    }
+}
+
+private fun parseToolArgsObject(raw: String): JsonObject? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return JsonObject(emptyMap())
+    return runCatching { streamArgsJson.parseToJsonElement(trimmed) as? JsonObject }.getOrNull()
+}
+
+private fun extractToolErrorSummary(outputJson: String): String {
+    val obj = runCatching { streamArgsJson.parseToJsonElement(outputJson) as? JsonObject }.getOrNull()
+    val err = (obj?.get("error") as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+    return err.take(80).ifBlank { "校验未通过，等待自修" }
+}
+
+private fun tryStageFallbackCardFromReply(
+    cfg: AgentStreamConfig,
+    replyText: String,
+    loopState: AgentToolLoopState
+) {
+    if (replyText.isBlank()) return
+    val blocks = fallbackCardFenceRegex.findAll(replyText).map { it.groupValues[1].trim() }.toList().ifEmpty {
+        val trimmed = replyText.trim()
+        if (trimmed.startsWith("{") && trimmed.endsWith("}")) listOf(trimmed) else emptyList()
+    }
+    val action = blocks.firstNotNullOfOrNull { block -> stageFallbackCardBlock(cfg, block) } ?: return
+    loopState.stagedActions += action
+    loopState.traces += AgentToolExecutionTrace(
+        AgentToolRegistry.TOOL_BUILD_CUSTOM_CARD,
+        "已从正文代码块提取预览：${action.title}"
+    )
+}
+
+private fun stageFallbackCardBlock(cfg: AgentStreamConfig, block: String): PendingAgentAction? {
+    val isHtml = block.contains("gmo-manifest", ignoreCase = true)
+    val obj = if (!isHtml) runCatching { streamArgsJson.parseToJsonElement(block) as? JsonObject }.getOrNull() else null
+    val isCardJson = obj != null && obj["manifest"] is JsonObject && (obj["spec"] != null || obj["runtime"] != null)
+    if (!isHtml && !isCardJson) return null
+    val args = buildJsonObject {
+        put("code", block)
+        put("format", if (isHtml) "html" else "json")
+    }
+    val filesDir = cfg.customCardFilesDir ?: checkNotNull(cfg.context) { "缺少 Context" }.filesDir
+    return SelfAgentWriteTools.stageWriteAction(filesDir, cfg.repo, AgentToolRegistry.TOOL_BUILD_CUSTOM_CARD, args)
+        .pendingAction
 }

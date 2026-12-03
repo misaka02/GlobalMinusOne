@@ -2,16 +2,19 @@ package com.example.globalminusone.ui.panel.agent
 
 import android.content.Context
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -27,9 +30,12 @@ import com.example.globalminusone.system.ai.AiCaptureReturnTarget
 import com.example.globalminusone.system.ai.CapturedScreenAttachment
 import com.example.globalminusone.system.ai.ScreenCaptureAiBridge
 import com.example.globalminusone.ui.collectStateSlice
+import com.example.globalminusone.ui.panel.PanelModalBackHandler
+import com.example.globalminusone.ui.panel.cards.LocalPanelOpen
 import kotlinx.coroutines.launch
 
 /** Ground-up editorial Self-Agent & Offline Diagnostics workspace shared across Settings, Window & SubPanel. */
+@Suppress("LongParameterList")
 @Composable
 internal fun SelfAgentChatPanel(
     repository: MinusOneRepository,
@@ -38,7 +44,7 @@ internal fun SelfAgentChatPanel(
     compact: Boolean = false,
     returnTarget: AiCaptureReturnTarget = AiCaptureReturnTarget.SETTINGS_AI,
     callbacks: AgentChatCallbacks = AgentChatCallbacks(),
-    hideTopBar: Boolean = false,
+    windowActions: AgentWindowChromeActions = AgentWindowChromeActions(),
     externalShowDiagnostics: Boolean? = null,
     onDiagnosticsChange: (Boolean) -> Unit = {},
     externalOverlay: AgentActiveOverlay? = null,
@@ -58,6 +64,7 @@ internal fun SelfAgentChatPanel(
 
     var internalShowDiagnostics by remember(initialShowDiagnostics) { mutableStateOf(initialShowDiagnostics) }
     var internalOverlay by remember { mutableStateOf(AgentActiveOverlay.NONE) }
+    var moreMenuOpen by remember { mutableStateOf(false) }
     val showDiagnostics = externalShowDiagnostics ?: internalShowDiagnostics
     val activeOverlay = externalOverlay ?: internalOverlay
     val setDiag: (Boolean) -> Unit = { internalShowDiagnostics = it; onDiagnosticsChange(it) }
@@ -72,34 +79,120 @@ internal fun SelfAgentChatPanel(
     LaunchedEffect(panelAiWindow.requestToken) {
         ScreenCaptureAiBridge.consumePanelAiPrefill().takeIf { it.isNotEmpty() }?.let { inputText = it; setDiag(false) }
     }
+    AgentInternalBackEffect(
+        activeOverlay != AgentActiveOverlay.NONE, moreMenuOpen,
+        { setOverlay(AgentActiveOverlay.NONE) }, { moreMenuOpen = false }
+    )
+    AgentPanelFrame(
+        repository = repository, showDiagnostics = showDiagnostics, compact = compact, returnTarget = returnTarget,
+        callbacks = callbacks, windowActions = windowActions, saConfig = saConfig,
+        uiState = AgentStageUiState(inputText, pendingAttachment, messages, busy, undoSnap?.description),
+        activeOverlay = activeOverlay, moreMenuOpen = moreMenuOpen, sessions = sessions,
+        activeSessionId = activeSessionId, privacy = privacy, onInputChange = { inputText = it },
+        onAttachmentChange = { pendingAttachment = it },
+        onSubmit = { prompt ->
+            launchAgentPromptSubmit(prompt, busy, pendingAttachment, context, repository, scope) {
+                pendingAttachment = null; inputText = ""; setDiag(false)
+            }
+        },
+        onSelectMode = { moreMenuOpen = false; setDiag(it) },
+        onNewChat = {
+            moreMenuOpen = false; setDiag(false); setOverlay(AgentActiveOverlay.NONE)
+            SelfAgentOrchestrator.startNewSession(context)
+        },
+        onMoreMenuChange = { moreMenuOpen = it }, onOverlayChange = setOverlay, modifier = modifier
+    )
+}
 
-    fun submitQuery(prompt: String) {
-        val text = prompt.trim()
-        if (busy || (text.isEmpty() && pendingAttachment == null)) return
-        val att = pendingAttachment; pendingAttachment = null; inputText = ""
-        scope.launch { SelfAgentOrchestrator.sendUserMessage(context, repository, text, att) }
-    }
+@Suppress("LongParameterList")
+private fun launchAgentPromptSubmit(
+    prompt: String,
+    busy: Boolean,
+    pendingAttachment: CapturedScreenAttachment?,
+    context: Context,
+    repository: MinusOneRepository,
+    scope: kotlinx.coroutines.CoroutineScope,
+    onBeforeLaunch: () -> Unit
+) {
+    val text = prompt.trim()
+    if (busy || (text.isEmpty() && pendingAttachment == null)) return
+    onBeforeLaunch()
+    scope.launch { SelfAgentOrchestrator.sendUserMessage(context, repository, text, pendingAttachment) }
+}
 
+@Suppress("LongParameterList")
+@Composable
+private fun AgentPanelFrame(
+    repository: MinusOneRepository,
+    showDiagnostics: Boolean,
+    compact: Boolean,
+    returnTarget: AiCaptureReturnTarget,
+    callbacks: AgentChatCallbacks,
+    windowActions: AgentWindowChromeActions,
+    saConfig: ScreenAssistantConfig,
+    uiState: AgentStageUiState,
+    activeOverlay: AgentActiveOverlay,
+    moreMenuOpen: Boolean,
+    sessions: List<AgentSessionSummary>,
+    activeSessionId: String,
+    privacy: AgentPrivacySettings,
+    onInputChange: (String) -> Unit,
+    onAttachmentChange: (CapturedScreenAttachment?) -> Unit,
+    onSubmit: (String) -> Unit,
+    onSelectMode: (Boolean) -> Unit,
+    onNewChat: () -> Unit,
+    onMoreMenuChange: (Boolean) -> Unit,
+    onOverlayChange: (AgentActiveOverlay) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
     Box(modifier = modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
-            if (!hideTopBar) {
-                AgentSlimTopBar(
-                    saConfig, showDiagnostics, setDiag,
-                    { SelfAgentOrchestrator.startNewSession(context) }, setOverlay, callbacks.onPopOutLargeWindow
-                )
-            }
             SelfAgentMainStage(
-                repository, showDiagnostics, compact, returnTarget, callbacks,
-                AgentStageUiState(inputText, pendingAttachment, messages, busy, undoSnap?.description),
-                { inputText = it }, { pendingAttachment = it }, { setDiag(false); submitQuery(it) }, Modifier.weight(1f)
+                repository, showDiagnostics, compact, returnTarget, callbacks, uiState,
+                onInputChange, onAttachmentChange, onSubmit, Modifier.weight(1f)
+            )
+            AgentBottomDockBar(
+                saConfig = saConfig, showDiagnostics = showDiagnostics, moreMenuOpen = moreMenuOpen,
+                onSelectMode = onSelectMode, onNewChat = onNewChat,
+                onToggleMoreMenu = { onOverlayChange(AgentActiveOverlay.NONE); onMoreMenuChange(!moreMenuOpen) },
+                onOpenModelPool = { onMoreMenuChange(false); onOverlayChange(AgentActiveOverlay.MODEL_POOL) }
             )
         }
+        if (moreMenuOpen) AgentMoreActionSheet(windowActions, onOverlayChange, onDismiss = { onMoreMenuChange(false) })
         if (activeOverlay != AgentActiveOverlay.NONE) {
             AgentActiveOverlayHost(context, activeOverlay, sessions, activeSessionId, privacy, saConfig) {
-                setOverlay(AgentActiveOverlay.NONE)
+                onOverlayChange(AgentActiveOverlay.NONE)
             }
         }
     }
+}
+
+@Composable
+private fun AgentInternalBackEffect(
+    hasOverlay: Boolean,
+    hasMoreMenu: Boolean,
+    onDismissOverlay: () -> Unit,
+    onDismissMoreMenu: () -> Unit
+) {
+    val active = hasOverlay || hasMoreMenu
+    val panelOpen = LocalPanelOpen.current
+    val owner = remember { Any() }
+    val handleDismiss by rememberUpdatedState {
+        if (hasOverlay) onDismissOverlay() else onDismissMoreMenu()
+    }
+    DisposableEffect(panelOpen, active) {
+        if (panelOpen && active) {
+            PanelModalBackHandler.register(owner, PanelModalBackHandler.PRIORITY_DIALOG - 1) {
+                handleDismiss()
+                true
+            }
+        } else {
+            PanelModalBackHandler.unregister(owner)
+        }
+        onDispose { PanelModalBackHandler.unregister(owner) }
+    }
+    BackHandler(enabled = !panelOpen && active) { handleDismiss() }
 }
 
 private data class AgentStageUiState(
@@ -192,8 +285,8 @@ private fun handleAgentCaptureAction(
         if (snap == null) Toast.makeText(context, "暂无近期截屏或识屏结果", Toast.LENGTH_SHORT).show()
         else onAttach(snap)
     } else {
-        onBeforeCaptureLaunch()
         ScreenCaptureAiBridge.requestCapture(mode, returnTarget)
+        onBeforeCaptureLaunch()
         OverlayService.start(context, OverlayService.ACTION_REGION_SCREENSHOT)
     }
 }

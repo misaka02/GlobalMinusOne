@@ -48,6 +48,7 @@ import com.example.globalminusone.data.customcard.DeclarativeAction
 import com.example.globalminusone.data.customcard.DeclarativeEvalContext
 import com.example.globalminusone.data.customcard.DeclarativeNode
 import com.example.globalminusone.data.customcard.DeclarativeTemplateEvaluator
+import com.example.globalminusone.data.customcard.parseTargetEpochMs
 import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.panel.cards.CardColorPalette
 import com.example.globalminusone.ui.panel.cards.LocalPanelOpen
@@ -59,6 +60,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 
 private const val MAX_INLINE_IMAGE_BYTES = 256 * 1024
+private const val MAX_DECODE_SIDE_PX = 1024
+private const val MAX_RAW_IMAGE_SIDE_PX = 8192
+private const val MAX_RAW_IMAGE_PIXELS = 36_000_000L
 
 @Composable
 internal fun RenderCardOrBoxNode(
@@ -138,18 +142,52 @@ internal fun RenderImageNode(
     }
 }
 
+internal fun computeSafeImageSampleSize(
+    width: Int,
+    height: Int,
+    maxSidePx: Int = MAX_DECODE_SIDE_PX,
+    maxPixels: Long = MAX_RAW_IMAGE_PIXELS
+): Int? {
+    if (width <= 0 || height <= 0) return null
+    if (maxOf(width, height) > MAX_RAW_IMAGE_SIDE_PX) return null
+    if (width.toLong() * height.toLong() > maxPixels) return null
+    var sample = 1
+    val halfW = width / 2
+    val halfH = height / 2
+    while (maxOf(halfW / sample, halfH / sample) >= maxSidePx) {
+        sample *= 2
+    }
+    return sample
+}
+
+private fun decodeSampledImageBytes(bytes: ByteArray): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    val sample = computeSafeImageSampleSize(bounds.outWidth, bounds.outHeight) ?: return null
+    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+}
+
+private fun decodeSampledImageFile(file: File): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(file.absolutePath, bounds)
+    val sample = computeSafeImageSampleSize(bounds.outWidth, bounds.outHeight) ?: return null
+    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+    return BitmapFactory.decodeFile(file.absolutePath, opts)
+}
+
 private fun decodeCardImageSafely(rawSrc: String, cardDir: File?): Bitmap? = runCatching {
     if (rawSrc.startsWith("data:image/", ignoreCase = true)) {
         val b64 = rawSrc.substringAfter("base64,", "")
         if (b64.isEmpty() || b64.length > MAX_INLINE_IMAGE_BYTES * 2) return@runCatching null
         val bytes = Base64.decode(b64, Base64.DEFAULT)
         if (bytes.size > MAX_INLINE_IMAGE_BYTES) return@runCatching null
-        return@runCatching BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        return@runCatching decodeSampledImageBytes(bytes)
     }
     val dir = cardDir ?: return@runCatching null
     val resolved = CustomCardFileOps.resolveContainedFile(dir, rawSrc) ?: return@runCatching null
     if (!resolved.isFile || resolved.length() > MAX_INLINE_IMAGE_BYTES * 4L) return@runCatching null
-    BitmapFactory.decodeFile(resolved.absolutePath)
+    decodeSampledImageFile(resolved)
 }.getOrNull()
 
 @Composable
@@ -240,7 +278,7 @@ internal fun RenderCountdownOrTimerNode(
         node.targetMs.ifBlank { node.value.ifBlank { if (node.key.isNotBlank()) "{{storage.${node.key}}}" else "" } },
         ctx
     ).trim()
-    val targetEpochMs = rawTarget.toLongOrNull() ?: rawTarget.toDoubleOrNull()?.toLong() ?: 0L
+    val targetEpochMs = parseTargetEpochMs(rawTarget)
     val remainSec = if (targetEpochMs > 1_000_000_000L) {
         ((targetEpochMs - nowMs) / 1000L).coerceAtLeast(0L)
     } else {
@@ -257,10 +295,16 @@ internal fun RenderCountdownOrTimerNode(
 }
 
 private fun formatClockSec(sec: Long): String {
-    val h = sec / 3600L
-    val m = (sec % 3600L) / 60L
-    val s = sec % 60L
-    return if (h > 0L) String.format(Locale.ROOT, "%02d:%02d:%02d", h, m, s) else String.format(Locale.ROOT, "%02d:%02d", m, s)
+    val days = sec / 86_400L
+    val rem = sec % 86_400L
+    val h = rem / 3600L
+    val m = (rem % 3600L) / 60L
+    val s = rem % 60L
+    return when {
+        days > 0L -> String.format(Locale.ROOT, "%d天 %02d:%02d:%02d", days, h, m, s)
+        h > 0L -> String.format(Locale.ROOT, "%02d:%02d:%02d", h, m, s)
+        else -> String.format(Locale.ROOT, "%02d:%02d", m, s)
+    }
 }
 
 @Composable

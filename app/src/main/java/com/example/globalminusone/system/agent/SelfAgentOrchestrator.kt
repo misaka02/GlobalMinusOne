@@ -24,7 +24,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.net.URI
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
@@ -224,6 +223,14 @@ internal object SelfAgentOrchestrator {
             runStreamingAgentLoop(cfg, assistantId, sessionMessages, streamExecutor) { id, transform ->
                 sessionMessages = applyTurnDelta(runSessionId, sessionMessages, id, transform)
             }
+        } catch (c: kotlinx.coroutines.CancellationException) {
+            throw c
+        } catch (e: IllegalArgumentException) {
+            sessionMessages = recordTurnCrash(runSessionId, sessionMessages, assistantId, e)
+        } catch (e: IllegalStateException) {
+            sessionMessages = recordTurnCrash(runSessionId, sessionMessages, assistantId, e)
+        } catch (e: kotlinx.serialization.SerializationException) {
+            sessionMessages = recordTurnCrash(runSessionId, sessionMessages, assistantId, e)
         } finally {
             completeSessionTurnState(context, runSessionId, sessionMessages, assistantId)
         }
@@ -387,7 +394,7 @@ private fun resolveTurnTargetHelper(
     val saCfg = repository.state.value.advancedConfig.screenAssistantConfig
     val resolved = AiModelPoolStore.resolveCredentialedTarget(context, AiUsageSlot.AGENT, saCfg)
     if (resolved == null) {
-        appendTurnError(context, cleanText, attachment, "尚未配置 AI 模型，请先点击顶部模型胶囊完成配置。")
+        appendTurnError(context, cleanText, attachment, "尚未配置 AI 模型，请先点击底部模型栏完成配置。")
         return null
     }
     val (target, apiKey) = resolved
@@ -403,6 +410,28 @@ private data class ResolvedTurnTarget(
     val model: String,
     val apiKey: String
 )
+
+private fun recordTurnCrash(
+    runSessionId: String,
+    current: List<AgentChatUiMessage>,
+    assistantId: Long,
+    error: Throwable
+): List<AgentChatUiMessage> {
+    val safeErr = com.example.globalminusone.data.diagnostics.AgentLogRedactor.redact(error.message ?: "执行异常", 220)
+    com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.error(
+        com.example.globalminusone.data.diagnostics.RuntimeLogCategory.AI_AGENT, "AGENT_TURN_CRASH", safeErr
+    )
+    return applyTurnDelta(runSessionId, current, assistantId) { cur ->
+        val keepActions = cur.pendingActions.isNotEmpty()
+        cur.copy(
+            text = if (keepActions) "后续处理异常（$safeErr），已保留已生成的待确认方案：" else "执行异常：$safeErr",
+            isStreaming = false,
+            isThinkingNow = false,
+            streamingStatus = "",
+            isError = !keepActions
+        )
+    }
+}
 
 private fun rememberAttachment(
     cache: LinkedHashMap<Long, CapturedScreenAttachment>,
@@ -439,9 +468,5 @@ private fun persistSessionQuietly(
     }
 }
 
-internal fun isLocalHostUrl(raw: String): Boolean {
-    val host = runCatching { URI(raw.trim()).host?.lowercase(Locale.ROOT) }.getOrNull() ?: return false
-    return host in LOCAL_HOST_NAMES
-}
-
-private val LOCAL_HOST_NAMES = setOf("localhost", "127.0.0.1", "::1", "[::1]")
+internal fun isLocalHostUrl(raw: String): Boolean =
+    com.example.globalminusone.data.ai.AiModelPoolPolicy.isLocalHostUrl(raw)

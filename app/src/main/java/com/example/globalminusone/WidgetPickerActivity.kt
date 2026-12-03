@@ -3,13 +3,17 @@ package com.example.globalminusone
 import com.example.globalminusone.data.operations.savedWidgetIds
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProviderInfo
+import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.IntentSender
 import android.content.pm.PackageManager
 import android.graphics.drawable.Drawable
 import android.os.Build
 import android.os.Bundle
 import android.widget.ImageView
 import android.widget.Toast
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -170,13 +174,28 @@ class WidgetPickerActivity : ComponentActivity() {
         }
     }
 
-    // 小部件配置结果回调 (ACTION_APPWIDGET_CONFIGURE)
+    private companion object {
+        const val REQ_CONFIGURE_WIDGET = 10042
+    }
+
+    // 小部件配置结果回调 (ACTION_APPWIDGET_CONFIGURE 降级路径)
     private val configureWidgetLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
+        handleConfigureResult(result.resultCode)
+    }
+
+    @Suppress("DEPRECATION")
+    @Deprecated("Required to receive AppWidgetHost.startAppWidgetConfigureActivityForResult callbacks")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_CONFIGURE_WIDGET) handleConfigureResult(resultCode)
+    }
+
+    private fun handleConfigureResult(resultCode: Int) {
         val id = pendingAppWidgetId
         val provider = pendingProviderInfo
-        if (result.resultCode == RESULT_OK && id != null && provider != null) {
+        if (resultCode == RESULT_OK && id != null && provider != null) {
             saveWidgetAndFinish(id, provider)
         } else {
             releasePendingWidgetIds()
@@ -244,19 +263,44 @@ class WidgetPickerActivity : ComponentActivity() {
     private fun checkConfigureAndSave(appWidgetId: Int, providerInfo: AppWidgetProviderInfo) {
         pendingAppWidgetId = appWidgetId
         pendingProviderInfo = providerInfo
-        if (providerInfo.configure != null) {
-            val configureIntent = Intent(AppWidgetManager.ACTION_APPWIDGET_CONFIGURE).apply {
-                component = providerInfo.configure
-                putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
-            }
-            try {
-                configureWidgetLauncher.launch(configureIntent)
-            } catch (e: Exception) {
-                releasePendingWidgetIds()
-                Toast.makeText(this, "无法打开小部件配置页面", Toast.LENGTH_SHORT).show()
-            }
-        } else {
+        val features = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) providerInfo.widgetFeatures else 0
+        if (WidgetBindingPolicy.shouldSkipInitialConfigure(Build.VERSION.SDK_INT, features, providerInfo.configure != null)) {
             saveWidgetAndFinish(appWidgetId, providerInfo)
+            return
+        }
+        val options = WidgetBindingPolicy.buildWidgetConfigureOptions(Build.VERSION.SDK_INT)
+        try {
+            widgetHostManager.appWidgetHost.startAppWidgetConfigureActivityForResult(
+                this, appWidgetId, 0, REQ_CONFIGURE_WIDGET, options
+            )
+        } catch (e: ActivityNotFoundException) {
+            AppRuntimeLogStore.warn(RuntimeLogCategory.OVERLAY, "WIDGET_CFG_HOST_FALLBACK", "${providerInfo.provider}: ${e.message}")
+            launchRawConfigureIntent(appWidgetId, providerInfo)
+        } catch (e: IntentSender.SendIntentException) {
+            AppRuntimeLogStore.warn(RuntimeLogCategory.OVERLAY, "WIDGET_CFG_HOST_FALLBACK", "${providerInfo.provider}: ${e.message}")
+            launchRawConfigureIntent(appWidgetId, providerInfo)
+        } catch (e: SecurityException) {
+            AppRuntimeLogStore.error(RuntimeLogCategory.OVERLAY, "WIDGET_CFG_SEC", "${providerInfo.provider}: ${e.message}")
+            releasePendingWidgetIds(); Toast.makeText(this, "无法打开小部件配置页面", Toast.LENGTH_SHORT).show()
+        } catch (e: IllegalStateException) {
+            AppRuntimeLogStore.error(RuntimeLogCategory.OVERLAY, "WIDGET_CFG_STATE", "${providerInfo.provider}: ${e.message}")
+            releasePendingWidgetIds(); Toast.makeText(this, "无法打开小部件配置页面", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun launchRawConfigureIntent(appWidgetId: Int, providerInfo: AppWidgetProviderInfo) {
+        val configureIntent = Intent(AppWidgetManager.ACTION_APPWIDGET_CONFIGURE).apply {
+            component = providerInfo.configure
+            putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
+        }
+        try {
+            configureWidgetLauncher.launch(configureIntent)
+        } catch (e: ActivityNotFoundException) {
+            AppRuntimeLogStore.error(RuntimeLogCategory.OVERLAY, "WIDGET_CFG_OPEN_ERR", "${providerInfo.provider}: ${e.message}")
+            releasePendingWidgetIds(); Toast.makeText(this, "无法打开小部件配置页面", Toast.LENGTH_SHORT).show()
+        } catch (e: SecurityException) {
+            AppRuntimeLogStore.error(RuntimeLogCategory.OVERLAY, "WIDGET_CFG_OPEN_ERR", "${providerInfo.provider}: ${e.message}")
+            releasePendingWidgetIds(); Toast.makeText(this, "无法打开小部件配置页面", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -324,6 +368,8 @@ class WidgetPickerActivity : ComponentActivity() {
                 }
 
                 val items = installed.mapNotNull { provider ->
+                    val features = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) provider.widgetFeatures else 0
+                    if (WidgetBindingPolicy.shouldHideFromWidgetPicker(Build.VERSION.SDK_INT, features)) return@mapNotNull null
                     try {
                         val pkgName = provider.provider.packageName
                         val appInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -333,26 +379,12 @@ class WidgetPickerActivity : ComponentActivity() {
                             packageManager.getApplicationInfo(pkgName, 0)
                         }
                         val appName = packageManager.getApplicationLabel(appInfo).toString()
-                        val widgetLabel = try {
-                            provider.loadLabel(packageManager).ifBlank { appName }
-                        } catch (_: Exception) {
-                            appName
-                        }
-
-                        WidgetItem(
-                            providerInfo = provider,
-                            widgetLabel = widgetLabel,
-                            appName = appName,
-                            packageName = pkgName,
-                            iconDrawable = null,
-                            minWidthDp = provider.minWidth,
-                            minHeightDp = provider.minHeight
-                        )
+                        val widgetLabel = try { provider.loadLabel(packageManager).ifBlank { appName } } catch (_: Exception) { appName }
+                        WidgetItem(provider, widgetLabel, appName, pkgName, null, provider.minWidth, provider.minHeight)
                     } catch (_: Exception) {
                         null
                     }
                 }.sortedWith(compareBy({ it.appName }, { it.widgetLabel }))
-
                 items
             }
             widgetItems = items
@@ -362,107 +394,53 @@ class WidgetPickerActivity : ComponentActivity() {
         Scaffold(
             topBar = {
                 TopAppBar(
-                    title = {
-                        Text(
-                            text = "选择小部件",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 18.sp
-                        )
-                    },
+                    title = { Text("选择小部件", fontWeight = FontWeight.Bold, fontSize = 18.sp) },
                     navigationIcon = {
                         IconButton(onClick = onNavigateBack) {
-                            Icon(
-                                imageVector = Icons.Default.ArrowBack,
-                                contentDescription = "返回"
-                            )
+                            Icon(imageVector = Icons.Default.ArrowBack, contentDescription = "返回")
                         }
                     },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.surface
-                    )
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface)
                 )
             }
         ) { innerPadding ->
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp)
-                ) {
+            Column(Modifier.fillMaxSize().padding(innerPadding)) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
                     OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        modifier = Modifier.fillMaxWidth(),
+                        value = searchQuery, onValueChange = { searchQuery = it }, modifier = Modifier.fillMaxWidth(),
                         placeholder = { Text("搜索小部件...") },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Default.Search,
-                                contentDescription = "搜索"
-                            )
-                        },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = "搜索") },
                         trailingIcon = {
                             if (searchQuery.isNotEmpty()) {
-                                IconButton(onClick = { searchQuery = "" }) {
-                                    Icon(
-                                        imageVector = Icons.Default.Clear,
-                                        contentDescription = "清空"
-                                    )
-                                }
+                                IconButton(onClick = { searchQuery = "" }) { Icon(Icons.Default.Clear, "清空") }
                             }
                         },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp)
+                        singleLine = true, shape = RoundedCornerShape(12.dp)
                     )
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    OutlinedButton(
-                        onClick = onUseSystemPicker,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Widgets,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(onClick = onUseSystemPicker, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp)) {
+                        Icon(Icons.Default.Widgets, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
                         Text("系统原生选择器")
                     }
                 }
-
                 if (isLoading) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .weight(1f),
-                        contentAlignment = Alignment.Center
-                    ) {
+                    Box(Modifier.fillMaxSize().weight(1f), contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             CircularProgressIndicator()
-                            Spacer(modifier = Modifier.height(12.dp))
+                            Spacer(Modifier.height(12.dp))
                             Text(
-                                text = "正在加载小部件...",
+                                "正在加载小部件...",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
                 } else if (widgetItems.isEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .weight(1f),
-                        contentAlignment = Alignment.Center
-                    ) {
+                    Box(Modifier.fillMaxSize().weight(1f), contentAlignment = Alignment.Center) {
                         Text(
                             text = if (searchQuery.isBlank()) "未检测到支持的小部件" else "未找到与「$searchQuery」匹配的小部件",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 } else {
@@ -473,10 +451,7 @@ class WidgetPickerActivity : ComponentActivity() {
                         queryOverride = searchQuery,
                         modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp)
                     ) { item ->
-                            WidgetListItemCard(
-                                item = item,
-                                onClick = { onWidgetSelected(item.providerInfo) }
-                            )
+                        WidgetListItemCard(item = item, onClick = { onWidgetSelected(item.providerInfo) })
                     }
                 }
             }
@@ -493,93 +468,41 @@ class WidgetPickerActivity : ComponentActivity() {
             iconDrawable = com.example.globalminusone.system.AppAndIntentLauncher.getAppInfoCached(this@WidgetPickerActivity, item.packageName)?.icon
         }
         Card(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .clickable { onClick() },
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable { onClick() },
             shape = RoundedCornerShape(14.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-            )
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(MaterialTheme.colorScheme.surface),
+                    Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surface),
                     contentAlignment = Alignment.Center
                 ) {
                     if (iconDrawable != null) {
                         AndroidView(
-                            factory = { context ->
-                                ImageView(context).apply {
-                                    scaleType = ImageView.ScaleType.FIT_CENTER
-                                }
-                            },
-                            update = { imageView ->
-                                imageView.setImageDrawable(iconDrawable)
-                            },
+                            factory = { context -> ImageView(context).apply { scaleType = ImageView.ScaleType.FIT_CENTER } },
+                            update = { imageView -> imageView.setImageDrawable(iconDrawable) },
                             modifier = Modifier.size(32.dp)
                         )
                     } else {
-                        Icon(
-                            imageVector = Icons.Default.Widgets,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(24.dp)
-                        )
+                        Icon(Icons.Default.Widgets, null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.primary)
                     }
                 }
-
-                Spacer(modifier = Modifier.width(12.dp))
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = item.widgetLabel,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 15.sp,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = item.appName,
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = item.packageName,
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(item.widgetLabel, fontWeight = FontWeight.SemiBold, fontSize = 15.sp,
+                        color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.height(2.dp))
+                    Text(item.appName, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.height(2.dp))
+                    Text(item.packageName, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-
-                Spacer(modifier = Modifier.width(8.dp))
-
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
-                        .padding(horizontal = 6.dp, vertical = 3.dp)
-                ) {
-                    Text(
-                        text = "${item.minWidthDp}×${item.minHeightDp}dp",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
+                Spacer(Modifier.width(8.dp))
+                Box(Modifier.clip(RoundedCornerShape(6.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
+                    .padding(horizontal = 6.dp, vertical = 3.dp)) {
+                    Text("${item.minWidthDp}×${item.minHeightDp}dp", fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary)
                 }
             }
         }

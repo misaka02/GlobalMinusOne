@@ -6,6 +6,7 @@ import android.util.Base64
 import android.util.Log
 import com.example.globalminusone.data.ScreenAssistantConfig
 import com.example.globalminusone.data.ScreenOcrEngine
+import com.example.globalminusone.data.ai.AiModelPoolPolicy
 import com.example.globalminusone.data.ai.AiUsageSlot
 import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
 import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
@@ -198,7 +199,7 @@ internal object ScreenOcrCoordinator {
         diagnostics += nativeAttempt.note
 
         val hasPoolVision = AiModelPoolStore.resolveCredentialedTarget(context, AiUsageSlot.VISION_OCR, config)
-            ?.second?.isNotBlank() == true
+            ?.let { (target, key) -> key.isNotBlank() || AiModelPoolPolicy.isLocalHostUrl(target.profile.baseUrl) } == true
         if (hasPoolVision || ScreenAssistantSecretStore.getVisionLlmApiKey(context).isNotBlank()) {
             val vRes = runVisionLlmOcr(context, bitmap, config)
             if (vRes.blocks.isNotEmpty()) {
@@ -240,12 +241,14 @@ internal object ScreenOcrCoordinator {
         config: ScreenAssistantConfig
     ): OcrRecognitionResult = withContext(Dispatchers.IO) {
         val poolTarget = AiModelPoolStore.resolveCredentialedTarget(context, AiUsageSlot.VISION_OCR, config)
-            ?.takeIf { (_, key) -> key.isNotBlank() }
+            ?.takeIf { (target, key) -> key.isNotBlank() || AiModelPoolPolicy.isLocalHostUrl(target.profile.baseUrl) }
         val apiKey = poolTarget?.second ?: ScreenAssistantSecretStore.getVisionLlmApiKey(context)
-        if (apiKey.isBlank()) return@withContext OcrRecognitionResult(emptyList(), "视觉大模型 OCR", "尚未配置视觉大模型 API Key")
         val rawBaseUrl = poolTarget?.first?.profile?.baseUrl ?: config.visionLlmBaseUrl
         val model = (poolTarget?.first?.model ?: config.visionLlmModel).ifBlank { "gpt-4o-mini" }
         val baseUrl = rawBaseUrl.trim().trimEnd('/').ifBlank { "https://api.openai.com/v1" }
+        if (apiKey.isBlank() && !AiModelPoolPolicy.isLocalHostUrl(baseUrl)) {
+            return@withContext OcrRecognitionResult(emptyList(), "视觉大模型 OCR", "尚未配置视觉大模型 API Key")
+        }
         val endpoint = if (baseUrl.endsWith("/chat/completions")) baseUrl else "$baseUrl/chat/completions"
         val b64 = encodeBitmapJpegBase64(bitmap, maxDim = 1440, quality = 85)
         val prompt = """

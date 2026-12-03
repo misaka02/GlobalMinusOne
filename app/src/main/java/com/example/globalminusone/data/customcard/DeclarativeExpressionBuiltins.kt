@@ -1,5 +1,7 @@
 package com.example.globalminusone.data.customcard
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import java.text.SimpleDateFormat
 import java.util.Locale
 import kotlin.math.abs
@@ -9,6 +11,17 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.round
+
+internal const val MAX_EXPR_RESULT_CHARS = 4096
+private val EXPR_LEN_JSON = Json { isLenient = true }
+private val DATE_TARGET_PATTERNS = listOf("yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm", "yyyy-MM-dd")
+
+internal fun enforceExprTextLimit(text: String): String {
+    if (text.length > MAX_EXPR_RESULT_CHARS) {
+        throw ExprSyntaxException("表达式文本结果超过 $MAX_EXPR_RESULT_CHARS 字符上限")
+    }
+    return text
+}
 
 internal sealed interface ExprVal {
     data class Num(val value: Double) : ExprVal
@@ -118,7 +131,7 @@ internal object DeclarativeExpressionBuiltins {
             val src = args.getOrNull(0)?.asText().orEmpty()
             val oldVal = args.getOrNull(1)?.asText().orEmpty()
             val newVal = args.getOrNull(2)?.asText().orEmpty()
-            ExprVal.Str(if (oldVal.isEmpty()) src else src.replace(oldVal, newVal))
+            ExprVal.Str(safeBoundedReplace(src, oldVal, newVal))
         },
         "nowms" to { _ -> ExprVal.Num(System.currentTimeMillis().toDouble()) },
         "elapsedsec" to { args ->
@@ -158,9 +171,32 @@ private fun formatByteSize(bytes: Double): String {
     }
 }
 
+private fun safeBoundedReplace(src: String, oldVal: String, newVal: String): String {
+    if (oldVal.isEmpty()) return enforceExprTextLimit(src)
+    val sb = StringBuilder(min(src.length, MAX_EXPR_RESULT_CHARS))
+    var start = 0
+    var idx = src.indexOf(oldVal, start)
+    while (idx >= 0) {
+        val tailLen = idx - start
+        if (sb.length + tailLen + newVal.length > MAX_EXPR_RESULT_CHARS) {
+            throw ExprSyntaxException("表达式文本结果超过 $MAX_EXPR_RESULT_CHARS 字符上限")
+        }
+        sb.append(src, start, idx).append(newVal)
+        start = idx + oldVal.length
+        idx = src.indexOf(oldVal, start)
+    }
+    val remLen = src.length - start
+    if (sb.length + remLen > MAX_EXPR_RESULT_CHARS) {
+        throw ExprSyntaxException("表达式文本结果超过 $MAX_EXPR_RESULT_CHARS 字符上限")
+    }
+    return sb.append(src, start, src.length).toString()
+}
+
 private fun computeLengthValue(raw: String): Int {
     val trimmed = raw.trim()
     if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+        val jsonSize = runCatching { (EXPR_LEN_JSON.parseToJsonElement(trimmed) as? JsonArray)?.size }.getOrNull()
+        if (jsonSize != null) return jsonSize
         val count = trimmed.removeSurrounding("[", "]").trim().let { inner ->
             if (inner.isEmpty()) 0 else inner.split(',').size
         }
@@ -169,10 +205,16 @@ private fun computeLengthValue(raw: String): Int {
     return raw.length
 }
 
-private fun parseTargetEpochMs(raw: String): Long {
+internal fun parseTargetEpochMs(raw: String): Long {
     val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return 0L
     trimmed.toLongOrNull()?.let { return it }
     trimmed.toDoubleOrNull()?.let { return it.toLong() }
-    val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT)
-    return runCatching { fmt.parse(trimmed)?.time ?: 0L }.getOrDefault(0L)
+    for (pattern in DATE_TARGET_PATTERNS) {
+        val parsed = runCatching {
+            SimpleDateFormat(pattern, Locale.ROOT).apply { isLenient = false }.parse(trimmed)?.time
+        }.getOrNull()
+        if (parsed != null) return parsed
+    }
+    return 0L
 }

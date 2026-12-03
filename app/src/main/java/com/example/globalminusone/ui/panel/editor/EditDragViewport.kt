@@ -31,6 +31,14 @@ internal fun dragEdgeVelocity(y: Float, height: Float, edge: Float, maximum: Flo
     return amount * kotlin.math.abs(amount) * maximum
 }
 
+internal fun effectiveDragEdgeVelocity(
+    y: Float,
+    height: Float,
+    edge: Float,
+    maximum: Float,
+    hoveringTrash: Boolean
+): Float = if (hoveringTrash) 0f else dragEdgeVelocity(y, height, edge, maximum)
+
 @Composable
 internal fun rememberEditDragViewport(
     scrollBy: suspend (Float) -> Float,
@@ -39,6 +47,7 @@ internal fun rememberEditDragViewport(
     val viewport = remember { EditDragViewport() }
     val currentScroll by rememberUpdatedState(scrollBy)
     val currentGrow by rememberUpdatedState(growDown)
+    val currentTrash by rememberUpdatedState(LocalCardDragTrashState.current)
     val density = LocalDensity.current
     val edge = with(density) { 64.dp.toPx() }
     val speed = with(density) { 620.dp.toPx() }
@@ -53,7 +62,13 @@ internal fun rememberEditDragViewport(
                 val seconds = ((now - previous) / 1_000_000_000f).coerceIn(0f, .032f)
                 previous = now
                 val pointer = viewport.pointer ?: return@let
-                val velocity = dragEdgeVelocity(pointer.y - viewport.bounds.top, viewport.bounds.height, edge, speed)
+                val velocity = effectiveDragEdgeVelocity(
+                    pointer.y - viewport.bounds.top,
+                    viewport.bounds.height,
+                    edge,
+                    speed,
+                    currentTrash?.isHoveringTrash == true
+                )
                 val delta = velocity * seconds
                 if (delta > 0f) currentGrow(delta)
                 if (delta != 0f) viewport.consumedScroll += currentScroll(delta)

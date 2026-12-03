@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -52,11 +53,9 @@ import com.example.globalminusone.data.ScreenAssistantConfig
 import com.example.globalminusone.data.agent.AgentBubbleActions
 import com.example.globalminusone.data.agent.AgentChatUiMessage
 import com.example.globalminusone.data.agent.AgentMessageRole
-import com.example.globalminusone.data.ai.AiUsageSlot
 import com.example.globalminusone.system.ai.AiCaptureMode
 import com.example.globalminusone.system.ai.CapturedScreenAttachment
 import com.example.globalminusone.ui.AppIcons as Icons
-import com.example.globalminusone.ui.settings.AiModelQuickSwitcherBar
 import kotlinx.coroutines.launch
 
 private val STARTER_ITEMS = listOf(
@@ -70,57 +69,67 @@ internal enum class AgentActiveOverlay { NONE, SESSIONS, PRIVACY, MODEL_POOL }
 
 internal data class AgentChatCallbacks(
     val onOpenPanelPod: (String) -> Unit = {},
-    val onBeforeCaptureLaunch: () -> Unit = {},
-    val onPopOutLargeWindow: (() -> Unit)? = null
+    val onBeforeCaptureLaunch: () -> Unit = {}
 )
 
+internal data class AgentWindowChromeActions(
+    val isExpanded: Boolean = false,
+    val onToggleExpand: (() -> Unit)? = null,
+    val onPopOutLarge: (() -> Unit)? = null
+)
+
+@Suppress("LongParameterList")
 @Composable
-internal fun AgentSlimTopBar(
+internal fun AgentBottomDockBar(
     saConfig: ScreenAssistantConfig,
     showDiagnostics: Boolean,
+    moreMenuOpen: Boolean,
     onSelectMode: (Boolean) -> Unit,
     onNewChat: () -> Unit,
-    onOpenOverlay: (AgentActiveOverlay) -> Unit,
-    onPopOutLarge: (() -> Unit)?
+    onToggleMoreMenu: () -> Unit,
+    onOpenModelPool: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    Column(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(5.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Surface(shape = RoundedCornerShape(999.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                Row(Modifier.padding(2.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    ModeSegmentTab("AI 管家", !showDiagnostics) { onSelectMode(false) }
-                    ModeSegmentTab("运行诊断", showDiagnostics) { onSelectMode(true) }
+    Surface(modifier = modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+        Column(Modifier.fillMaxWidth()) {
+            HorizontalDivider(thickness = 0.6.dp, color = MaterialTheme.colorScheme.outlineVariant)
+            Row(
+                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = 8.dp, vertical = 5.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(shape = RoundedCornerShape(999.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                    Row(Modifier.padding(2.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        ModeSegmentTab("AI", !showDiagnostics) { onSelectMode(false) }
+                        ModeSegmentTab("诊断", showDiagnostics) { onSelectMode(true) }
+                    }
                 }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onNewChat, modifier = Modifier.size(30.dp)) {
-                    Icon(Icons.Rounded.Add, "新对话", Modifier.size(16.dp))
+                ActiveModelSelectorPill(
+                    saConfig = saConfig,
+                    onOpenModelPool = onOpenModelPool,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = onNewChat, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Rounded.Add, "新对话", Modifier.size(18.dp))
                 }
-                IconButton(onClick = { onOpenOverlay(AgentActiveOverlay.SESSIONS) }, modifier = Modifier.size(30.dp)) {
-                    Icon(Icons.Rounded.History, "历史对话", Modifier.size(16.dp))
-                }
-                IconButton(onClick = { onOpenOverlay(AgentActiveOverlay.PRIVACY) }, modifier = Modifier.size(30.dp)) {
-                    Icon(Icons.Rounded.Shield, "隐私权限", Modifier.size(16.dp))
-                }
-                if (onPopOutLarge != null) {
-                    IconButton(onClick = onPopOutLarge, modifier = Modifier.size(30.dp)) {
-                        Icon(Icons.Rounded.OpenInNew, "设置大窗", Modifier.size(15.dp))
+                Surface(
+                    onClick = onToggleMoreMenu,
+                    shape = CircleShape,
+                    color = if (moreMenuOpen) MaterialTheme.colorScheme.primaryContainer
+                    else MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Rounded.MoreHoriz,
+                            "更多菜单",
+                            Modifier.size(18.dp),
+                            tint = if (moreMenuOpen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                        )
                     }
                 }
             }
         }
-        AiModelQuickSwitcherBar(
-            slot = AiUsageSlot.AGENT,
-            fallbackSaConfig = saConfig,
-            onOpenManagePool = { onOpenOverlay(AgentActiveOverlay.MODEL_POOL) },
-            compact = true
-        )
     }
 }
 

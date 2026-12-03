@@ -167,7 +167,7 @@ internal object DeclarativeHostActionExecutor {
             CustomCardActionOutcome()
         },
         "open_ai" to { _, _, _, _, action, ctx, cb ->
-            val prompt = DeclarativeTemplateEvaluator.renderText(action.message.ifBlank { action.value }, ctx)
+            val prompt = DeclarativeTemplateEvaluator.renderText(action.message.ifBlank { action.value }, ctx).take(2000)
             check(cb?.openAiWindow(prompt) == true) { "无法打开 AI 管家" }
             CustomCardActionOutcome()
         },

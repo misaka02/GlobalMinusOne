@@ -43,6 +43,8 @@ import com.example.globalminusone.system.ai.SharedAiLlmClient
 import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.panel.PanelAlertDialog
 import com.example.globalminusone.ui.panel.cards.LocalPanelOpen
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 internal object AiModelPoolPickerDialog
@@ -101,8 +103,15 @@ internal suspend fun saveDraftProfileAction(
     val built = buildSavedDraftProfile(draft)
     if (built.isFailure) return null to (built.exceptionOrNull()?.message ?: "接口配置无效")
     val prof = built.getOrThrow()
-    return if (AiModelPoolStore.upsertProfile(context, prof, resolveApiKeyUpdate(draft.editingId, draft.apiKey))) {
-        AiModelPoolStore.selectActiveModel(context, AiUsageSlot.AGENT, prof.id, prof.selectedModel)
+    val saved = withContext(Dispatchers.IO) {
+        if (AiModelPoolStore.upsertProfile(context, prof, resolveApiKeyUpdate(draft.editingId, draft.apiKey))) {
+            AiModelPoolStore.selectActiveModel(context, AiUsageSlot.AGENT, prof.id, prof.selectedModel)
+            true
+        } else {
+            false
+        }
+    }
+    return if (saved) {
         val msg = "已保存并启用 ${prof.name} · ${prof.selectedModel}"
         Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
         draft.copy(editingId = prof.id, apiKey = "", selectedModel = prof.selectedModel) to msg

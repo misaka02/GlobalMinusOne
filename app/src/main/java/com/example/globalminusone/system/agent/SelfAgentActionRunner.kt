@@ -243,14 +243,19 @@ internal object SelfAgentActionRunner {
         }
     }
 
-    private fun applyCustomCardInstall(context: Context, repo: MinusOneRepository, action: PendingAgentAction): String {
-        check(!repo.state.value.advancedConfig.layoutLocked) { "当前已开启布局锁定，无法安装并添加自定义卡片" }
+    private fun applyCustomCardInstall(context: Context, repo: MinusOneRepository, action: PendingAgentAction): String =
+        applyCustomCardInstallForDir(context.filesDir, repo, action)
+
+    internal fun applyCustomCardInstallForDir(filesDir: java.io.File, repo: MinusOneRepository, action: PendingAgentAction): String {
         val pkg = action.stagedCustomCard ?: error("缺少已校验卡片包")
-        val pageId = action.targetPageId
-        val targetIdx = if (pageId != null) repo.state.value.pages.indexOfFirst { it.id == pageId }.takeIf { it >= 0 } else null
-        val pageIdx = targetIdx ?: repo.state.value.currentPageIndex
-        check(pageIdx in repo.state.value.pages.indices) { "目标页面不存在，无法放置自定义卡片" }
-        val installed = CustomCardPackageStore.forAppFilesDir(context.filesDir).commitImport(pkg).getOrThrow()
+        val locked = repo.state.value.advancedConfig.layoutLocked
+        val pageIdx = if (locked) -1 else resolveTargetCardPageIndex(repo, action.targetPageId)
+        val store = CustomCardPackageStore.forAppFilesDir(filesDir)
+        val existedBefore = store.listInstalled().any { it.manifest.id == pkg.manifest.id }
+        val installed = store.commitImport(pkg).getOrThrow()
+        if (locked) {
+            return "已安装自定义卡片「${installed.manifest.name}」至本地卡片库（当前布局已锁定，未自动放入页面）"
+        }
         val item = ComponentItem(
             type = ComponentType.CUSTOM_CARD,
             title = installed.manifest.name,
@@ -261,8 +266,18 @@ internal object SelfAgentActionRunner {
         val beforeCount = repo.state.value.pages.getOrNull(pageIdx)?.components?.size ?: 0
         repo.addComponentToPage(pageIdx, item)
         val afterCount = repo.state.value.pages.getOrNull(pageIdx)?.components?.size ?: 0
-        check(afterCount > beforeCount) { "自定义卡片写入页面失败（可能已被锁定）" }
+        if (afterCount <= beforeCount) {
+            if (!existedBefore) runCatching { store.deleteCard(installed.manifest.id) }
+            error("自定义卡片写入页面失败（可能已被锁定）")
+        }
         return "已安装自定义卡片「${installed.manifest.name}」并添加到第 ${pageIdx + 1} 页"
+    }
+
+    private fun resolveTargetCardPageIndex(repo: MinusOneRepository, pageId: String?): Int {
+        val targetIdx = if (pageId != null) repo.state.value.pages.indexOfFirst { it.id == pageId }.takeIf { it >= 0 } else null
+        val pageIdx = targetIdx ?: repo.state.value.currentPageIndex
+        check(pageIdx in repo.state.value.pages.indices) { "目标页面不存在，无法放置自定义卡片" }
+        return pageIdx
     }
 
     private suspend fun applyFeatureAction(
