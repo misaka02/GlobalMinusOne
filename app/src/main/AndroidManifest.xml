@@ -70,6 +70,7 @@
         <package android:name="moe.shizuku.privileged.api" />
     </queries>
 
+    <!-- usesCleartextTraffic intentionally remains true so the built-in browser can open http:// and LAN (192.168.x.x) pages; app APIs enforce HTTPS/loopback in code. -->
     <application
         android:name=".GlobalMinusOneApplication"
         android:allowBackup="false"

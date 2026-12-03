@@ -49,7 +49,9 @@ import com.example.globalminusone.data.ai.AiProviderProfile
 import com.example.globalminusone.data.ai.AiUsageSlot
 import com.example.globalminusone.system.ai.AiModelPoolStore
 import com.example.globalminusone.ui.AppIcons as Icons
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 internal fun AiModelQuickSwitcherBar(
@@ -60,8 +62,12 @@ internal fun AiModelQuickSwitcherBar(
     compact: Boolean = false
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val pool by AiModelPoolStore.config.collectAsState()
-    LaunchedEffect(context, fallbackSaConfig) { AiModelPoolStore.ensureLoaded(context, fallbackSaConfig) }
+    AiModelPoolStore.rememberFallbackSaConfig(fallbackSaConfig)
+    LaunchedEffect(context, fallbackSaConfig) {
+        withContext(Dispatchers.IO) { AiModelPoolStore.ensureLoaded(context, fallbackSaConfig) }
+    }
     val active = remember(pool, slot) { AiModelPoolPolicy.resolveActiveTarget(pool, slot) }
     val allChoices = remember(pool, slot) { AiModelPoolPolicy.buildFlatModelChoices(pool, slot) }
     var pickerOpen by remember { mutableStateOf(false) }
@@ -103,7 +109,13 @@ internal fun AiModelQuickSwitcherBar(
             active = active,
             onDismiss = { pickerOpen = false },
             onManage = onOpenManagePool,
-            onSelect = { target -> AiModelPoolStore.selectActiveModel(context, slot, target.profile.id, target.model) }
+            onSelect = { target ->
+                scope.launch {
+                    withContext(Dispatchers.IO) {
+                        AiModelPoolStore.selectActiveModel(context, slot, target.profile.id, target.model)
+                    }
+                }
+            }
         )
     }
 }
@@ -132,7 +144,10 @@ internal fun AiModelPoolEditorBody(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val pool by AiModelPoolStore.config.collectAsState()
-    LaunchedEffect(context, fallbackSaConfig) { AiModelPoolStore.ensureLoaded(context, fallbackSaConfig) }
+    AiModelPoolStore.rememberFallbackSaConfig(fallbackSaConfig)
+    LaunchedEffect(context, fallbackSaConfig) {
+        withContext(Dispatchers.IO) { AiModelPoolStore.ensureLoaded(context, fallbackSaConfig) }
+    }
 
     var draft by remember { mutableStateOf(AiProfileDraft()) }
     var busy by remember { mutableStateOf(false) }
@@ -150,15 +165,15 @@ internal fun AiModelPoolEditorBody(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             item {
-                SavedProfilesList(
-                    profiles = pool.profiles, activeId = pool.activeAgentProfileId,
+                PoolSavedProfilesSection(
+                    profiles = pool.profiles,
+                    activeId = pool.activeAgentProfileId,
                     onEdit = { p -> draft = profileToDraft(p); statusBanner = "正在编辑：${p.name}" },
-                    onEnable = { p ->
-                        val m = p.selectedModel.ifBlank { p.models.firstOrNull().orEmpty() }
-                        AiModelPoolStore.selectActiveModel(context, AiUsageSlot.AGENT, p.id, m)
-                        statusBanner = "已切换当前 AI 管家为 ${p.name} · $m"
+                    runPoolAction = { status, block ->
+                        runAsync { withContext(Dispatchers.IO) { block() }; statusBanner = status }
                     },
-                    onDelete = { p -> AiModelPoolStore.deleteProfile(context, p.id); statusBanner = "已删除：${p.name}" }
+                    onEnableModel = { p, m -> AiModelPoolStore.selectActiveModel(context, AiUsageSlot.AGENT, p.id, m) },
+                    onDeleteProfile = { p -> AiModelPoolStore.deleteProfile(context, p.id) }
                 )
             }
             item { HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant) }
@@ -173,7 +188,9 @@ internal fun AiModelPoolEditorBody(
                     },
                     onTest = {
                         runAsync {
-                            val key = draft.apiKey.ifBlank { AiModelPoolStore.getApiKey(context, draft.editingId) }
+                            val key = draft.apiKey.ifBlank {
+                                withContext(Dispatchers.IO) { AiModelPoolStore.getApiKey(context, draft.editingId) }
+                            }
                             statusBanner = testAiEndpointConnectivity(draft.baseUrl, key, resolveDraftTargetModel(draft))
                         }
                     },
@@ -187,6 +204,27 @@ internal fun AiModelPoolEditorBody(
         }
         if (statusBanner.isNotBlank()) AiPoolStatusBanner(statusBanner)
     }
+}
+
+@Composable
+private fun PoolSavedProfilesSection(
+    profiles: List<AiProviderProfile>,
+    activeId: String,
+    onEdit: (AiProviderProfile) -> Unit,
+    runPoolAction: (String, () -> Unit) -> Unit,
+    onEnableModel: (AiProviderProfile, String) -> Unit,
+    onDeleteProfile: (AiProviderProfile) -> Unit
+) {
+    SavedProfilesList(
+        profiles = profiles,
+        activeId = activeId,
+        onEdit = onEdit,
+        onEnable = { p ->
+            val m = p.selectedModel.ifBlank { p.models.firstOrNull().orEmpty() }
+            runPoolAction("已切换当前 AI 管家为 ${p.name} · $m") { onEnableModel(p, m) }
+        },
+        onDelete = { p -> runPoolAction("已删除：${p.name}") { onDeleteProfile(p) } }
+    )
 }
 
 @Composable

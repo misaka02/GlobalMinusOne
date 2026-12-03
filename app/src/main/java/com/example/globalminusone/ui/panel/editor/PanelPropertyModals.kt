@@ -26,6 +26,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.globalminusone.WidgetBindingPolicy
+import com.example.globalminusone.WidgetPickerActivity
 import com.example.globalminusone.data.*
 import com.example.globalminusone.data.state.toPanelRenderSnapshot
 import com.example.globalminusone.system.file.PanelFileBrowser
@@ -52,6 +54,7 @@ import com.example.globalminusone.data.policy.supportsVerticalOrientation
 import com.example.globalminusone.data.policy.withCardPresentationMode
 import com.example.globalminusone.ui.panel.gesture.LocalAddAboveComponent
 import com.example.globalminusone.ui.panel.container.LocalFolderReturnState
+import com.example.globalminusone.ui.panel.LocalPanelActions
 import com.example.globalminusone.ui.panel.LocalPanelModalHost
 import com.example.globalminusone.ui.panel.LocalPanelPalette
 import com.example.globalminusone.ui.panel.PanelAlertDialog
@@ -158,12 +161,14 @@ fun ComponentEditModal(
     val context = LocalContext.current
     val folderReturn = LocalFolderReturnState.current
     val addAbove = LocalAddAboveComponent.current
+    val panelActions = LocalPanelActions.current
     val liveState by repository.collectStateSlice { it.toPanelRenderSnapshot() }
     val originalPageId = remember(repository, item.id) { repository.state.value.pages.getOrNull(pageIndex)?.id.orEmpty() }
     val resolvedPageIndex = liveState.pages.indexOfFirst { it.id == originalPageId }
     val propertyTarget = remember(originalPageId, item.id) { PropertyCardTarget(originalPageId, item.id) }
     var pendingDraft by remember(repository, item.id) { mutableStateOf(false) }
     var exitConfirmation by remember(repository, item.id) { mutableStateOf(false) }
+    var pendingExitAction by remember(repository, item.id) { mutableStateOf<(() -> Unit)?>(null) }
     fun reportWriteResult(result: LayoutMutationResult) {
         if (result != LayoutMutationResult.APPLIED) {
             Toast.makeText(
@@ -309,6 +314,25 @@ fun ComponentEditModal(
                                     }
                                 }
                             }
+                            fun launchReconfigure(widgetId: Int) {
+                                folderReturn?.clear()
+                                onDismiss()
+                                panelActions.closePanelForExternalApp?.invoke()
+                                runCatching {
+                                    context.startActivity(WidgetPickerActivity.createReconfigureIntent(context, widgetId))
+                                }.onFailure {
+                                    Toast.makeText(context, "无法打开小部件配置页面", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                            WidgetReconfigureRow(
+                                item = item,
+                                pendingDraft = pendingDraft,
+                                onRequireConfirmExit = {
+                                    pendingExitAction = { launchReconfigure(item.widgetId) }
+                                    exitConfirmation = true
+                                },
+                                onLaunchReconfigure = ::launchReconfigure
+                            )
                         }
                         "位置与尺寸" -> {
                             ComponentEditGeometrySection(
@@ -429,12 +453,18 @@ fun ComponentEditModal(
         )
     }
     if (exitConfirmation) {
+        val finishExit: () -> Unit = {
+            val next = pendingExitAction
+            pendingExitAction = null
+            exitConfirmation = false
+            next?.invoke() ?: onDismiss()
+        }
         PanelAlertDialog(
-            onDismissRequest = { exitConfirmation = false },
+            onDismissRequest = { pendingExitAction = null; exitConfirmation = false },
             title = { Text("仍有未应用的更改") },
             text = { Text("输入已保留。可以重试保存，或放弃尚未应用的输入。此前已应用的更改会保留。") },
-            confirmButton = { TextButton(onClick = { if (syncLive()) { exitConfirmation = false; onDismiss() } }) { Text("重试并关闭") } },
-            dismissButton = { TextButton(onClick = { exitConfirmation = false; onDismiss() }) { Text("放弃未应用输入") } }
+            confirmButton = { TextButton(onClick = { if (syncLive()) finishExit() }) { Text("重试并继续") } },
+            dismissButton = { TextButton(onClick = finishExit) { Text("放弃未应用输入") } }
         )
     }
 }
@@ -633,6 +663,33 @@ internal fun PropertySectionCard(title: String? = null, content: @Composable Col
             }
             content()
         }
+    }
+}
+
+@Composable
+private fun WidgetReconfigureRow(
+    item: ComponentItem,
+    pendingDraft: Boolean,
+    onRequireConfirmExit: () -> Unit,
+    onLaunchReconfigure: (Int) -> Unit
+) {
+    if (item.type != ComponentType.APP_WIDGET || item.widgetId <= 0) return
+    val context = LocalContext.current
+    val canReconfigure by produceState(false, context, item.widgetId) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val info = runCatching {
+                android.appwidget.AppWidgetManager.getInstance(context).getAppWidgetInfo(item.widgetId)
+            }.getOrNull()
+            WidgetBindingPolicy.canReconfigureWidget(item.widgetId, info?.configure != null)
+        }
+    }
+    if (!canReconfigure) return
+    PropertyCategoryRow(
+        title = "重新配置小部件",
+        description = "打开该小部件自带的配置页面以修改内容或样式",
+        icon = Icons.Rounded.Tune
+    ) {
+        if (pendingDraft) onRequireConfirmExit() else onLaunchReconfigure(item.widgetId)
     }
 }
 

@@ -49,6 +49,8 @@ import com.example.globalminusone.system.ai.AiModelPoolStore
 import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.settings.AiModelPoolEditorBody
 import com.example.globalminusone.ui.settings.SearchableAiModelPickerModal
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -61,7 +63,7 @@ internal fun ActiveModelSelectorPill(
 ) {
     val context = LocalContext.current
     val pool by AiModelPoolStore.config.collectAsState()
-    LaunchedEffect(context, saConfig) { AiModelPoolStore.ensureLoaded(context, saConfig) }
+    LaunchedEffect(context, saConfig) { withContext(Dispatchers.IO) { AiModelPoolStore.ensureLoaded(context, saConfig) } }
     val active = remember(pool) { AiModelPoolPolicy.resolveActiveTarget(pool, AiUsageSlot.AGENT) }
     val allChoices = remember(pool) { AiModelPoolPolicy.buildFlatModelChoices(pool, AiUsageSlot.AGENT) }
     var pickerOpen by remember { mutableStateOf(false) }

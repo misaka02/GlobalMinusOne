@@ -129,13 +129,17 @@ private fun commitDragPosition(
     headerPx: Float,
     contentVisible: Boolean
 ) {
-    val curW = (state.widthFraction * availableW).coerceIn(minW, availableW)
-    val curH = if (contentVisible) (state.heightFraction * availableH).coerceIn(minH, availableH)
-    else headerPx.coerceAtMost(availableH)
-    val newX = (state.xFraction * availableW + state.dragTranslation.x).coerceIn(0f, availableW - curW)
-    val newY = (state.yFraction * availableH + state.dragTranslation.y).coerceIn(0f, availableH - curH)
-    state.xFraction = newX / availableW
-    state.yFraction = newY / availableH
+    val safeW = availableW.coerceAtLeast(1f)
+    val safeH = availableH.coerceAtLeast(1f)
+    val effMinW = minW.coerceIn(1f, safeW)
+    val effMinH = minH.coerceIn(1f, safeH)
+    val curW = (state.widthFraction * safeW).coerceIn(effMinW, safeW)
+    val curH = if (contentVisible) (state.heightFraction * safeH).coerceIn(effMinH, safeH)
+    else headerPx.coerceIn(1f, safeH)
+    val newX = (state.xFraction * safeW + state.dragTranslation.x).coerceIn(0f, (safeW - curW).coerceAtLeast(0f))
+    val newY = (state.yFraction * safeH + state.dragTranslation.y).coerceIn(0f, (safeH - curH).coerceAtLeast(0f))
+    state.xFraction = newX / safeW
+    state.yFraction = newY / safeH
     state.dragTranslation = Offset.Zero
 }
 
@@ -150,13 +154,19 @@ private fun applyDragStep(
     headerPx: Float,
     contentVisible: Boolean
 ) {
-    val curW = (state.widthFraction * availableW).coerceIn(minW, availableW)
-    val curH = if (contentVisible) (state.heightFraction * availableH).coerceIn(minH, availableH)
-    else headerPx.coerceAtMost(availableH)
-    val baseX = (state.xFraction * availableW).coerceIn(0f, availableW - curW)
-    val baseY = (state.yFraction * availableH).coerceIn(0f, availableH - curH)
-    val nextX = (baseX + state.dragTranslation.x + amount.x).coerceIn(0f, availableW - curW)
-    val nextY = (baseY + state.dragTranslation.y + amount.y).coerceIn(0f, availableH - curH)
+    val safeW = availableW.coerceAtLeast(1f)
+    val safeH = availableH.coerceAtLeast(1f)
+    val effMinW = minW.coerceIn(1f, safeW)
+    val effMinH = minH.coerceIn(1f, safeH)
+    val curW = (state.widthFraction * safeW).coerceIn(effMinW, safeW)
+    val curH = if (contentVisible) (state.heightFraction * safeH).coerceIn(effMinH, safeH)
+    else headerPx.coerceIn(1f, safeH)
+    val maxX = (safeW - curW).coerceAtLeast(0f)
+    val maxY = (safeH - curH).coerceAtLeast(0f)
+    val baseX = (state.xFraction * safeW).coerceIn(0f, maxX)
+    val baseY = (state.yFraction * safeH).coerceIn(0f, maxY)
+    val nextX = (baseX + state.dragTranslation.x + amount.x).coerceIn(0f, maxX)
+    val nextY = (baseY + state.dragTranslation.y + amount.y).coerceIn(0f, maxY)
     state.dragTranslation = Offset(nextX - baseX, nextY - baseY)
 }
 
@@ -168,12 +178,16 @@ private fun applyResizeStep(
     minW: Float,
     minH: Float
 ) {
-    val curX = (state.xFraction * availableW).coerceIn(0f, availableW - minW)
-    val curY = (state.yFraction * availableH).coerceIn(0f, availableH - minH)
-    state.widthFraction = ((state.widthFraction * availableW).coerceIn(minW, availableW) + amount.x)
-        .coerceIn(minW, availableW - curX) / availableW
-    state.heightFraction = ((state.heightFraction * availableH).coerceIn(minH, availableH) + amount.y)
-        .coerceIn(minH, availableH - curY) / availableH
-    state.xFraction = curX / availableW
-    state.yFraction = curY / availableH
+    val safeW = availableW.coerceAtLeast(1f)
+    val safeH = availableH.coerceAtLeast(1f)
+    val effMinW = minW.coerceIn(1f, safeW)
+    val effMinH = minH.coerceIn(1f, safeH)
+    val curX = (state.xFraction * safeW).coerceIn(0f, (safeW - effMinW).coerceAtLeast(0f))
+    val curY = (state.yFraction * safeH).coerceIn(0f, (safeH - effMinH).coerceAtLeast(0f))
+    val maxW = (safeW - curX).coerceAtLeast(effMinW)
+    val maxH = (safeH - curY).coerceAtLeast(effMinH)
+    state.widthFraction = ((state.widthFraction * safeW).coerceIn(effMinW, safeW) + amount.x).coerceIn(effMinW, maxW) / safeW
+    state.heightFraction = ((state.heightFraction * safeH).coerceIn(effMinH, safeH) + amount.y).coerceIn(effMinH, maxH) / safeH
+    state.xFraction = curX / safeW
+    state.yFraction = curY / safeH
 }

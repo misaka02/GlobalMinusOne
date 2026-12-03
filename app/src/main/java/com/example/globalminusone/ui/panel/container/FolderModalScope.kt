@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
 import com.example.globalminusone.ui.panel.AnimatedPanelModalHostContent
 import com.example.globalminusone.ui.panel.LocalPanelModalHost
+import com.example.globalminusone.ui.panel.LocalPanelModalHostOrNull
 import com.example.globalminusone.ui.panel.PanelModalBackHandler
 import com.example.globalminusone.ui.panel.PanelModalHostState
 
@@ -25,7 +26,7 @@ internal fun FolderModalScope(onDismiss: () -> Unit, content: @Composable () -> 
             PanelModalBackHandler.unregister(baseOwner)
         }
     }
-    CompositionLocalProvider(LocalPanelModalHost provides host) {
+    CompositionLocalProvider(LocalPanelModalHost provides host, LocalPanelModalHostOrNull provides host) {
         Box(Modifier.fillMaxSize()) {
             content()
             AnimatedPanelModalHostContent(host.entry)

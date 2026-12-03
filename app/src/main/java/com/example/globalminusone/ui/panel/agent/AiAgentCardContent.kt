@@ -40,6 +40,8 @@ import com.example.globalminusone.system.ai.ScreenCaptureAiBridge
 import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.panel.cards.CustomShortcutComponent
 import com.example.globalminusone.ui.panel.cards.LocalCardColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /** Compact native panel card providing 1-tap access to Self-Agent window, diagnostics, and quick prompts. */
 @Composable
@@ -71,7 +73,7 @@ internal fun AiAgentCardContent(
     val cardColors = LocalCardColors.current
     val pool by AiModelPoolStore.config.collectAsState()
     val logEntries by AppRuntimeLogStore.entries.collectAsState()
-    LaunchedEffect(context, fallbackSaConfig) { AiModelPoolStore.ensureLoaded(context, fallbackSaConfig) }
+    LaunchedEffect(context, fallbackSaConfig) { withContext(Dispatchers.IO) { AiModelPoolStore.ensureLoaded(context, fallbackSaConfig) } }
 
     val activeTarget = remember(pool) { AiModelPoolPolicy.resolveActiveTarget(pool, AiUsageSlot.AGENT) }
     val errorCount = remember(logEntries) { logEntries.count { it.level == RuntimeLogLevel.ERROR } }

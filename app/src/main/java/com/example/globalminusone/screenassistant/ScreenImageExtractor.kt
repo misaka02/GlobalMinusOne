@@ -52,10 +52,10 @@ internal object ScreenImageExtractor {
         strictChromeFilter: Boolean
     ): Boolean {
         if (midW < 8 || midH < 8 || screenMid.size < midW * midH || fullW <= 0 || fullH <= 0) return true
-        val x0 = ((candidate.leftPx * midW) / fullW).coerceIn(0, midW - 1)
-        val y0 = ((candidate.topPx * midH) / fullH).coerceIn(0, midH - 1)
-        val x1 = ((candidate.rightPx * midW) / fullW).coerceIn(x0 + 1, midW)
-        val y1 = ((candidate.bottomPx * midH) / fullH).coerceIn(y0 + 1, midH)
+        val x0 = ((candidate.leftPx * midW) / fullW).coerceIn(0, (midW - 1).coerceAtLeast(0))
+        val y0 = ((candidate.topPx * midH) / fullH).coerceIn(0, (midH - 1).coerceAtLeast(0))
+        val x1 = ((candidate.rightPx * midW) / fullW).coerceIn(min(x0 + 1, midW), midW)
+        val y1 = ((candidate.bottomPx * midH) / fullH).coerceIn(min(y0 + 1, midH), midH)
         var n = 0
         var lumaSum = 0L
         var lumaSqSum = 0L
@@ -307,12 +307,16 @@ internal object ScreenImageExtractor {
                                             }
                                             synchronized(allocated) { allocated += decoded }
                                             val vNode = targetPair.first
+                                            val maxL = (bitmap.width - 2).coerceAtLeast(0)
+                                            val maxT = (bitmap.height - 2).coerceAtLeast(0)
+                                            val cl = vNode.leftPx.coerceIn(0, maxL)
+                                            val ct = vNode.topPx.coerceIn(0, maxT)
                                             val baseCand = targetPair.second ?: ExtractedSubImageCandidate(
                                                 id = "vd_${vNode.hashHex}",
-                                                leftPx = vNode.leftPx.coerceIn(0, bitmap.width - 2),
-                                                topPx = vNode.topPx.coerceIn(0, bitmap.height - 2),
-                                                rightPx = vNode.rightPx.coerceIn(vNode.leftPx.coerceIn(0, bitmap.width - 2) + 2, bitmap.width),
-                                                bottomPx = vNode.bottomPx.coerceIn(vNode.topPx.coerceIn(0, bitmap.height - 2) + 2, bitmap.height),
+                                                leftPx = cl,
+                                                topPx = ct,
+                                                rightPx = vNode.rightPx.coerceIn(min(cl + 2, bitmap.width), bitmap.width),
+                                                bottomPx = vNode.bottomPx.coerceIn(min(ct + 2, bitmap.height), bitmap.height),
                                                 sourceTag = "单层无角标提图",
                                                 confidence = 0.96f
                                             )
@@ -401,14 +405,15 @@ internal object ScreenImageExtractor {
         }.minByOrNull { it.areaPx }?.let { return it }
 
         if (points.size >= 3) {
-            val l = xs.min().coerceIn(0, w - 44)
-            val t = ys.min().coerceIn(0, h - 44)
+            val minSide = min(44, min(w, h))
+            val l = xs.min().coerceIn(0, (w - minSide).coerceAtLeast(0))
+            val t = ys.min().coerceIn(0, (h - minSide).coerceAtLeast(0))
             return ExtractedSubImageCandidate(
                 "lasso_${l}_$t",
                 l,
                 t,
-                xs.max().coerceIn(l + 44, w),
-                ys.max().coerceIn(t + 44, h),
+                xs.max().coerceIn(min(l + minSide, w), w),
+                ys.max().coerceIn(min(t + minSide, h), h),
                 "手势圈选",
                 0.90f
             )
@@ -452,11 +457,11 @@ internal object ScreenImageExtractor {
         bitmap: Bitmap,
         slots: List<ExtractedSubImageCandidate>,
         allocated: MutableList<Bitmap>
-    ): List<SubImageResult> = slots.mapNotNull { c ->
-        val l = c.leftPx.coerceIn(0, bitmap.width - 2)
-        val t = c.topPx.coerceIn(0, bitmap.height - 2)
-        val r = c.rightPx.coerceIn(l + 2, bitmap.width)
-        val b = c.bottomPx.coerceIn(t + 2, bitmap.height)
+    ): List<SubImageResult> = if (bitmap.width < 2 || bitmap.height < 2) emptyList() else slots.mapNotNull { c ->
+        val l = c.leftPx.coerceIn(0, (bitmap.width - 2).coerceAtLeast(0))
+        val t = c.topPx.coerceIn(0, (bitmap.height - 2).coerceAtLeast(0))
+        val r = c.rightPx.coerceIn(min(l + 2, bitmap.width), bitmap.width)
+        val b = c.bottomPx.coerceIn(min(t + 2, bitmap.height), bitmap.height)
         val crop = runCatching { Bitmap.createBitmap(bitmap, l, t, r - l, b - t) }.getOrNull() ?: return@mapNotNull null
         synchronized(allocated) { allocated += crop }
         SubImageResult(c.copy(leftPx = l, topPx = t, rightPx = r, bottomPx = b), crop)

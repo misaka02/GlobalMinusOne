@@ -92,9 +92,10 @@ internal suspend fun runStreamingAgentLoop(
     streamExecutor: AgentStreamExecutor,
     patchBubble: (Long, (AgentChatUiMessage) -> AgentChatUiMessage) -> Unit
 ) {
+    val allowCardFallback = AgentPromptBuilder.shouldIncludeCustomCardGuide(cfg.latestUserText)
     val prompt = AgentPromptBuilder.buildSystemPrompt(
         cfg.attachment != null,
-        AgentPromptBuilder.shouldIncludeCustomCardGuide(cfg.latestUserText)
+        allowCardFallback
     )
     val llmHistory = buildHistoryMessages(historySnapshot, prompt, cfg.attachment, cfg.profile.supportsVision, assistantId)
     val traces = mutableListOf<AgentToolExecutionTrace>()
@@ -109,7 +110,9 @@ internal suspend fun runStreamingAgentLoop(
         tracker.onStepCompleted(resp.reasoning)
         val parsedCalls = parseToolCalls(resp.toolCalls, resp.text)
         if (parsedCalls.isEmpty()) {
-            if (stagedActions.isEmpty()) tryStageFallbackCardFromReply(cfg, resp.text, loopState)
+            if (shouldAttemptFallbackCardExtraction(cfg.latestUserText, stagedActions.isNotEmpty())) {
+                tryStageFallbackCardFromReply(cfg, resp.text, loopState)
+            }
             finishLoopSuccess(assistantId, resp, hitStepLimit = false, tracker, traces, stagedActions, patchBubble)
             return
         }
@@ -344,6 +347,9 @@ private fun extractToolErrorSummary(outputJson: String): String {
     val err = (obj?.get("error") as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
     return err.take(80).ifBlank { "校验未通过，等待自修" }
 }
+
+internal fun shouldAttemptFallbackCardExtraction(userText: String, hasStagedActions: Boolean): Boolean =
+    !hasStagedActions && AgentPromptBuilder.shouldIncludeCustomCardGuide(userText)
 
 private fun tryStageFallbackCardFromReply(
     cfg: AgentStreamConfig,

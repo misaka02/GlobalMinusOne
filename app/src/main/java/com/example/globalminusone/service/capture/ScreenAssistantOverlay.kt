@@ -19,6 +19,8 @@ import android.widget.Toast
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import com.example.globalminusone.data.MinusOneRepository
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.data.ScreenAssistantConfig
 import com.example.globalminusone.data.ScreenOcrEngine
 import com.example.globalminusone.data.ScreenTranslateEngine
@@ -638,14 +640,14 @@ internal class ScreenAssistantOverlay(
                 refreshAll()
             }
         }
-        if (!isCurrent()) {
-            dismiss()
-            return
+        if (!isCurrent()) { dismiss(); return }
+        val addErr = runCatching { windowManager.addView(container, params) }.exceptionOrNull()
+        if (addErr != null) {
+            AppRuntimeLogStore.error(RuntimeLogCategory.OVERLAY, "SA_ADD_VIEW", addErr.message ?: addErr.javaClass.simpleName)
+            dismiss(); return
         }
-        windowManager.addView(container, params)
         rootContainer = container
-        container.requestApplyInsets()
-        container.requestFocus()
+        container.requestApplyInsets(); container.requestFocus()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             runCatching {
                 val cb = OnBackInvokedCallback { handleBack() }
@@ -861,10 +863,7 @@ internal class ScreenAssistantOverlay(
         }
 
         private fun shareTextOut(context: Context, text: String, onFeedback: (String) -> Unit, onDone: () -> Unit) {
-            if (text.isBlank()) {
-                onFeedback("暂无可分享文字")
-                return
-            }
+            if (text.isBlank()) { onFeedback("暂无可分享文字"); return }
             runCatching {
                 val sendIntent = Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"

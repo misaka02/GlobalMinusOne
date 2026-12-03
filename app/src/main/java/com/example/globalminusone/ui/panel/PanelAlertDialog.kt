@@ -39,6 +39,8 @@ internal class PanelModalHostState {
 
 internal class PanelModalEntry(val owner: Any, val onDismiss: () -> Unit, val content: @Composable () -> Unit)
 internal val LocalPanelModalHost = staticCompositionLocalOf<PanelModalHostState> { error("Panel modal host missing") }
+@Suppress("CompositionLocalAllowlist")
+internal val LocalPanelModalHostOrNull = staticCompositionLocalOf<PanelModalHostState?> { null }
 
 internal object PanelModalBackHandler {
     const val PRIORITY_FOLDER_BASE = 10

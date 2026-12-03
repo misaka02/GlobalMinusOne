@@ -16,6 +16,15 @@ internal object WidgetBindingPolicy {
     fun idsToRelease(ownedIds: Collection<Int>, savedIds: Set<Int>): Set<Int> =
         ownedIds.filterTo(mutableSetOf()) { it > 0 && it !in savedIds }
 
+    fun canReconfigureWidget(widgetId: Int, hasConfigureComponent: Boolean): Boolean =
+        widgetId > 0 && hasConfigureComponent
+
+    fun idsToReleaseOnCancel(
+        ownedIds: Collection<Int>,
+        savedIds: Set<Int>,
+        isReconfigureMode: Boolean
+    ): Set<Int> = if (isReconfigureMode) emptySet() else idsToRelease(ownedIds, savedIds)
+
     fun shouldSkipInitialConfigure(
         sdkInt: Int,
         widgetFeatures: Int,

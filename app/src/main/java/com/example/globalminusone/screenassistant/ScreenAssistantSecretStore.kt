@@ -1,6 +1,8 @@
 package com.example.globalminusone.screenassistant
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Log
@@ -8,6 +10,9 @@ import java.io.IOException
 import java.security.GeneralSecurityException
 import java.security.KeyStore
 import java.security.ProviderException
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 
@@ -114,6 +119,19 @@ internal object ScreenAssistantSecretStore {
     fun getCustomOcrApiKey(context: Context): String = getSecret(context, KEY_CUSTOM_OCR_KEY)
 
     fun setCustomOcrApiKey(context: Context, key: String): Boolean = setSecret(context, KEY_CUSTOM_OCR_KEY, key)
+
+    private val writePool = ThreadPoolExecutor(1, 1, 30L, TimeUnit.SECONDS, LinkedBlockingQueue()) { r ->
+        Thread(r, "gmo-sa-secret-io").apply { isDaemon = true }
+    }.apply { allowCoreThreadTimeOut(true) }
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+
+    fun enqueueWrite(context: Context, writeBlock: (Context) -> Boolean, onDoneMain: (Boolean) -> Unit) {
+        val app = context.applicationContext
+        writePool.execute {
+            val saved = writeBlock(app)
+            mainHandler.post { onDoneMain(saved) }
+        }
+    }
 
     fun maskKey(raw: String): String {
         val clean = raw.trim()

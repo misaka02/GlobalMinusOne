@@ -3,6 +3,7 @@ package com.example.globalminusone.ui.panel.agent
 import android.content.Context
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -192,7 +193,9 @@ private fun AgentInternalBackEffect(
         }
         onDispose { PanelModalBackHandler.unregister(owner) }
     }
-    BackHandler(enabled = !panelOpen && active) { handleDismiss() }
+    if (LocalOnBackPressedDispatcherOwner.current != null) {
+        BackHandler(enabled = !panelOpen && active) { handleDismiss() }
+    }
 }
 
 private data class AgentStageUiState(

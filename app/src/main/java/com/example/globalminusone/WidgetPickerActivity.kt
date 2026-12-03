@@ -4,6 +4,7 @@ import com.example.globalminusone.data.operations.savedWidgetIds
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProviderInfo
 import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
 import android.content.IntentSender
 import android.content.pm.PackageManager
@@ -95,6 +96,7 @@ class WidgetPickerActivity : ComponentActivity() {
     private var pendingAppWidgetId: Int? = null
     private var pendingProviderInfo: AppWidgetProviderInfo? = null
     private var systemPickerAllocatedId: Int? = null
+    private var isReconfigureMode: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -104,6 +106,7 @@ class WidgetPickerActivity : ComponentActivity() {
         repository = MinusOneRepository.getInstance(this)
 
         if (savedInstanceState != null) {
+            isReconfigureMode = savedInstanceState.getBoolean("reconfigure_mode", false)
             if (savedInstanceState.containsKey("pending_app_widget_id")) {
                 pendingAppWidgetId = savedInstanceState.getInt("pending_app_widget_id")
             }
@@ -116,9 +119,27 @@ class WidgetPickerActivity : ComponentActivity() {
                 @Suppress("DEPRECATION")
                 savedInstanceState.getParcelable("pending_provider_info")
             }
-            if (pendingProviderInfo == null && pendingAppWidgetId != null) {
-                pendingProviderInfo = widgetHostManager.appWidgetManager.getAppWidgetInfo(pendingAppWidgetId!!)
+            val restoredId = pendingAppWidgetId
+            if (pendingProviderInfo == null && restoredId != null) {
+                pendingProviderInfo = widgetHostManager.appWidgetManager.getAppWidgetInfo(restoredId)
             }
+        }
+
+        val reconfigureId = intent.getIntExtra(EXTRA_RECONFIGURE_WIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
+        if (reconfigureId > 0) {
+            isReconfigureMode = true
+            if (savedInstanceState == null) {
+                val info = runCatching { widgetHostManager.appWidgetManager.getAppWidgetInfo(reconfigureId) }.getOrNull()
+                if (info == null || !WidgetBindingPolicy.canReconfigureWidget(reconfigureId, info.configure != null)) {
+                    Toast.makeText(this, "该小部件不支持重新配置", Toast.LENGTH_SHORT).show()
+                    finishAndRemoveTask()
+                    return
+                }
+                pendingAppWidgetId = reconfigureId
+                pendingProviderInfo = info
+                launchWidgetConfigureActivity(reconfigureId, info)
+            }
+            return
         }
 
         setContent {
@@ -139,6 +160,7 @@ class WidgetPickerActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putBoolean("reconfigure_mode", isReconfigureMode)
         pendingAppWidgetId?.let { outState.putInt("pending_app_widget_id", it) }
         pendingProviderInfo?.let { outState.putParcelable("pending_provider_info", it) }
         systemPickerAllocatedId?.let { outState.putInt("pending_system_picker_id", it) }
@@ -152,8 +174,8 @@ class WidgetPickerActivity : ComponentActivity() {
 
     private fun releasePendingWidgetIds() {
         val savedIds = repository.state.value.savedWidgetIds()
-        WidgetBindingPolicy.idsToRelease(
-            listOfNotNull(pendingAppWidgetId, systemPickerAllocatedId), savedIds
+        WidgetBindingPolicy.idsToReleaseOnCancel(
+            listOfNotNull(pendingAppWidgetId, systemPickerAllocatedId), savedIds, isReconfigureMode
         ).forEach(widgetHostManager::deleteWidgetId)
         pendingAppWidgetId = null
         pendingProviderInfo = null
@@ -174,8 +196,15 @@ class WidgetPickerActivity : ComponentActivity() {
         }
     }
 
-    private companion object {
-        const val REQ_CONFIGURE_WIDGET = 10042
+    companion object {
+        const val EXTRA_RECONFIGURE_WIDGET_ID = "extra_reconfigure_widget_id"
+        private const val REQ_CONFIGURE_WIDGET = 10042
+
+        fun createReconfigureIntent(context: Context, widgetId: Int): Intent =
+            Intent(context, WidgetPickerActivity::class.java).apply {
+                putExtra(EXTRA_RECONFIGURE_WIDGET_ID, widgetId)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
+            }
     }
 
     // 小部件配置结果回调 (ACTION_APPWIDGET_CONFIGURE 降级路径)
@@ -195,6 +224,14 @@ class WidgetPickerActivity : ComponentActivity() {
     private fun handleConfigureResult(resultCode: Int) {
         val id = pendingAppWidgetId
         val provider = pendingProviderInfo
+        if (isReconfigureMode) {
+            pendingAppWidgetId = null
+            pendingProviderInfo = null
+            systemPickerAllocatedId = null
+            Toast.makeText(this, if (resultCode == RESULT_OK) "已更新小部件配置" else "已取消小部件配置", Toast.LENGTH_SHORT).show()
+            finishAndRemoveTask()
+            return
+        }
         if (resultCode == RESULT_OK && id != null && provider != null) {
             saveWidgetAndFinish(id, provider)
         } else {
@@ -268,6 +305,10 @@ class WidgetPickerActivity : ComponentActivity() {
             saveWidgetAndFinish(appWidgetId, providerInfo)
             return
         }
+        launchWidgetConfigureActivity(appWidgetId, providerInfo)
+    }
+
+    private fun launchWidgetConfigureActivity(appWidgetId: Int, providerInfo: AppWidgetProviderInfo) {
         val options = WidgetBindingPolicy.buildWidgetConfigureOptions(Build.VERSION.SDK_INT)
         try {
             widgetHostManager.appWidgetHost.startAppWidgetConfigureActivityForResult(
@@ -281,11 +322,17 @@ class WidgetPickerActivity : ComponentActivity() {
             launchRawConfigureIntent(appWidgetId, providerInfo)
         } catch (e: SecurityException) {
             AppRuntimeLogStore.error(RuntimeLogCategory.OVERLAY, "WIDGET_CFG_SEC", "${providerInfo.provider}: ${e.message}")
-            releasePendingWidgetIds(); Toast.makeText(this, "无法打开小部件配置页面", Toast.LENGTH_SHORT).show()
+            failConfigureLaunch()
         } catch (e: IllegalStateException) {
             AppRuntimeLogStore.error(RuntimeLogCategory.OVERLAY, "WIDGET_CFG_STATE", "${providerInfo.provider}: ${e.message}")
-            releasePendingWidgetIds(); Toast.makeText(this, "无法打开小部件配置页面", Toast.LENGTH_SHORT).show()
+            failConfigureLaunch()
         }
+    }
+
+    private fun failConfigureLaunch() {
+        releasePendingWidgetIds()
+        Toast.makeText(this, "无法打开小部件配置页面", Toast.LENGTH_SHORT).show()
+        if (isReconfigureMode) finishAndRemoveTask()
     }
 
     private fun launchRawConfigureIntent(appWidgetId: Int, providerInfo: AppWidgetProviderInfo) {
@@ -297,10 +344,10 @@ class WidgetPickerActivity : ComponentActivity() {
             configureWidgetLauncher.launch(configureIntent)
         } catch (e: ActivityNotFoundException) {
             AppRuntimeLogStore.error(RuntimeLogCategory.OVERLAY, "WIDGET_CFG_OPEN_ERR", "${providerInfo.provider}: ${e.message}")
-            releasePendingWidgetIds(); Toast.makeText(this, "无法打开小部件配置页面", Toast.LENGTH_SHORT).show()
+            failConfigureLaunch()
         } catch (e: SecurityException) {
             AppRuntimeLogStore.error(RuntimeLogCategory.OVERLAY, "WIDGET_CFG_OPEN_ERR", "${providerInfo.provider}: ${e.message}")
-            releasePendingWidgetIds(); Toast.makeText(this, "无法打开小部件配置页面", Toast.LENGTH_SHORT).show()
+            failConfigureLaunch()
         }
     }
 

@@ -40,7 +40,8 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.UUID
 import java.util.concurrent.Callable
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicReference
@@ -226,9 +227,9 @@ internal object NativeOcrRunner {
 
     private val gate = Mutex()
     private val prewarmScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val ioPool = Executors.newFixedThreadPool(2) { r ->
+    private val ioPool = ThreadPoolExecutor(2, 2, 30L, TimeUnit.SECONDS, LinkedBlockingQueue()) { r ->
         Thread(r, "gmo-native-ocr-io").apply { isDaemon = true }
-    }
+    }.apply { allowCoreThreadTimeOut(true) }
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
     private var rootProcess: Process? = null
@@ -257,18 +258,18 @@ internal object NativeOcrRunner {
         frameWidth: Int,
         frameHeight: Int
     ): IntArray? {
-        if (blocks.isEmpty() || srcWidth <= 0 || srcHeight <= 0 || frameWidth <= 0 || frameHeight <= 0) return null
+        if (blocks.isEmpty() || minOf(srcWidth, srcHeight) <= 0 || minOf(frameWidth, frameHeight) < 2) return null
         val sx = frameWidth.toFloat() / srcWidth
         val sy = frameHeight.toFloat() / srcHeight
         val coords = ArrayList<Int>(minOf(blocks.size, 96) * 4)
+        val maxL = (frameWidth - 2).coerceAtLeast(0); val maxT = (frameHeight - 2).coerceAtLeast(0)
         for (b in blocks) {
             if (coords.size >= 384) break
-            val l = (b.leftPx * sx).toInt().coerceIn(0, frameWidth - 2)
-            val t = (b.topPx * sy).toInt().coerceIn(0, frameHeight - 2)
-            coords.add(l)
-            coords.add(t)
-            coords.add((b.rightPx * sx).toInt().coerceIn(l + 2, frameWidth))
-            coords.add((b.bottomPx * sy).toInt().coerceIn(t + 2, frameHeight))
+            val l = (b.leftPx * sx).toInt().coerceIn(0, maxL)
+            val t = (b.topPx * sy).toInt().coerceIn(0, maxT)
+            coords.add(l); coords.add(t)
+            coords.add((b.rightPx * sx).toInt().coerceIn(minOf(l + 2, frameWidth), frameWidth))
+            coords.add((b.bottomPx * sy).toInt().coerceIn(minOf(t + 2, frameHeight), frameHeight))
         }
         return if (coords.isEmpty()) null else coords.toIntArray()
     }

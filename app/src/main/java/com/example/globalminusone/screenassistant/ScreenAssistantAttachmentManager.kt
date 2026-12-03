@@ -205,8 +205,10 @@ internal object ScreenAssistantAttachmentManager {
         if (cacheItem != null) {
             val file = File(dir, cacheItem.fileName)
             if (file.exists()) {
-                ScreenAssistantPolicy.parseLexiconContent(file.readText(Charsets.UTF_8)).forEach {
-                    existingMap[it.source] = it.target
+                runCatching { readBoundedUtf8File(file) }.getOrNull()?.let { text ->
+                    ScreenAssistantPolicy.parseLexiconContent(text).forEach {
+                        existingMap[it.source] = it.target
+                    }
                 }
             }
         }
@@ -231,13 +233,24 @@ internal object ScreenAssistantAttachmentManager {
         updated
     }
 
-    fun loadActiveLexiconMap(context: Context, lexiconId: String): Map<String, String> = synchronized(storeLock) {
-        val all = listLexicons(context)
-        val chosen = all.firstOrNull { it.id == lexiconId } ?: all.firstOrNull() ?: return@synchronized emptyMap()
-        val file = File(attachmentDir(context), chosen.fileName)
-        if (!file.exists()) return@synchronized emptyMap()
-        val entries = ScreenAssistantPolicy.parseLexiconContent(file.readText(Charsets.UTF_8))
-        entries.associate { it.source to it.target }
+    fun loadActiveLexiconMap(context: Context, lexiconId: String): Map<String, String> {
+        val file = synchronized(storeLock) {
+            val all = listLexicons(context)
+            val chosen = all.firstOrNull { it.id == lexiconId } ?: all.firstOrNull() ?: return@synchronized null
+            File(attachmentDir(context), chosen.fileName)
+        } ?: return emptyMap()
+        if (!file.isFile) return emptyMap()
+        val text = runCatching { readBoundedUtf8File(file) }.getOrNull() ?: return emptyMap()
+        return ScreenAssistantPolicy.parseLexiconContent(text).associate { it.source to it.target }
+    }
+
+    internal fun readBoundedUtf8File(
+        file: File,
+        maxBytes: Long = MAX_LEXICON_DECOMPRESSED_BYTES
+    ): String {
+        val len = file.length()
+        require(len in 0L..maxBytes) { "词库体积超过 16MB 安全上限" }
+        return file.inputStream().use { readBoundedUtf8Stream(it, maxBytes) }
     }
 
     fun deleteLexicon(context: Context, lexiconId: String) = synchronized(storeLock) {

@@ -17,7 +17,8 @@ internal fun insertCardAbove(
     val index = siblings.indexOfFirst { it.id == beforeId }
     if (index < 0) return null
     val anchor = siblings[index]
-    val width = item.w.coerceIn(1, columns)
+    val safeCols = columns.coerceAtLeast(1)
+    val width = item.w.coerceIn(1, safeCols)
     if (!free && grid && siblings.any { it.gridCol >= 0 && it.gridRow >= 0 }) {
         val anchorRow = if (anchor.gridRow >= 0) {
             anchor.gridRow
@@ -32,7 +33,7 @@ internal fun insertCardAbove(
         val inserted = item.copy(gridCol = anchorCol, gridRow = anchorRow)
         return shifted.toMutableList().apply { add(index, inserted) }
     }
-    val inserted = if (free) item.copy(x = anchor.x.coerceIn(0, columns - width), y = anchor.y, w = width) else item
+    val inserted = if (free) item.copy(x = anchor.x.coerceIn(0, (safeCols - width).coerceAtLeast(0)), y = anchor.y, w = width) else item
     val shifted = if (free) siblings.map { if (it.y >= anchor.y) it.copy(y = it.y + rows.coerceAtLeast(1)) else it } else siblings
     return shifted.toMutableList().apply { add(index, inserted) }
 }

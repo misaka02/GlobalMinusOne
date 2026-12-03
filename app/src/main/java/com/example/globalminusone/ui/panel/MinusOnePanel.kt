@@ -629,6 +629,7 @@ internal fun MinusOneOverlayContainer(
         LocalHardwareStatusFlow provides hardwareStatuses,
         LocalLayoutLocked provides layoutLocked,
         LocalPanelModalHost provides modalHost,
+        LocalPanelModalHostOrNull provides modalHost,
         LocalPanelOverlayPortal provides overlayPortal,
         LocalPanelGestureOwnership provides gestureOwnership,
         LocalPanelFlingCalibration provides flingCalibration,

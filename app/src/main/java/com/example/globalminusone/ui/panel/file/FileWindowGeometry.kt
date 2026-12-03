@@ -14,8 +14,8 @@ internal fun workspaceWindowBounds(overlayWidth: Float, overlayHeight: Float, vi
     val shown = visibleHeight.valid(sh).coerceIn(1f, sh)
     val width = (widthFraction.valid(.9f) * sw).coerceIn(minWidth.valid(1f).coerceIn(1f, sw), sw)
     val height = (heightFraction.valid(.55f) * sh).coerceIn(minHeight.valid(1f).coerceIn(1f, sh), sh).coerceAtMost(shown)
-    return WorkspaceWindowBounds((xFraction.valid(.05f) * sw).coerceIn(0f, sw - width),
-        (yFraction.valid(.18f) * sh).coerceIn(0f, shown - height), width, height)
+    return WorkspaceWindowBounds((xFraction.valid(.05f) * sw).coerceIn(0f, (sw - width).coerceAtLeast(0f)),
+        (yFraction.valid(.18f) * sh).coerceIn(0f, (shown - height).coerceAtLeast(0f)), width, height)
 }
 
 /** Intersect with the actual screen area above IME; an already resized parent is not inset twice. */
@@ -32,5 +32,5 @@ internal fun floatingWindowPresentationBounds(expanded: WorkspaceWindowBounds, o
     val available = (visibleHeight.takeIf { it.isFinite() } ?: overlay).coerceIn(1f, overlay)
     val height = (titleHeight.takeIf { it.isFinite() } ?: 48f).coerceIn(1f, available)
     val y = (yFraction.takeIf { it.isFinite() } ?: .18f) * overlay
-    return expanded.copy(y = y.coerceIn(0f, available - height), height = height)
+    return expanded.copy(y = y.coerceIn(0f, (available - height).coerceAtLeast(0f)), height = height)
 }

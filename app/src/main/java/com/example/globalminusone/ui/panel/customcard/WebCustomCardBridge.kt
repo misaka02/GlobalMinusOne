@@ -49,6 +49,29 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
+internal const val MAX_SINGLE_CARD_ASSET_BYTES = CustomCardPackageStore.MAX_EXTRACTED_BYTES.toLong()
+
+internal fun readBoundedCardAssetBytes(file: File, maxBytes: Long = MAX_SINGLE_CARD_ASSET_BYTES): ByteArray? {
+    if (!file.isFile) return null
+    val len = file.length()
+    if (len < 0L || len > maxBytes) return null
+    return runCatching {
+        file.inputStream().use { input ->
+            val out = java.io.ByteArrayOutputStream(len.toInt().coerceIn(0, 65_536))
+            val buf = ByteArray(16_384)
+            var total = 0L
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                total += n
+                if (total > maxBytes) return@use null
+                out.write(buf, 0, n)
+            }
+            out.toByteArray()
+        }
+    }.getOrNull()
+}
+
 internal class WebCardMountConfig(
     val cardId: String,
     val entry: String,
@@ -360,11 +383,12 @@ internal object WebCustomCardViewFactory {
 
     private fun readAssetBytes(cleanPath: String, config: WebCardMountConfig): ByteArray? {
         config.inMemoryFiles?.let { mem ->
-            return mem[cleanPath] ?: mem.entries.firstOrNull { it.key.equals(cleanPath, ignoreCase = true) }?.value
+            val raw = mem[cleanPath] ?: mem.entries.firstOrNull { it.key.equals(cleanPath, ignoreCase = true) }?.value
+            return raw?.takeIf { it.size.toLong() <= MAX_SINGLE_CARD_ASSET_BYTES }
         }
         val dir = config.cardDir ?: return null
         val target = CustomCardFileOps.resolveContainedFile(dir, cleanPath) ?: return null
-        return if (target.isFile) target.readBytes() else null
+        return readBoundedCardAssetBytes(target)
     }
 
     private fun createWebViewClient(

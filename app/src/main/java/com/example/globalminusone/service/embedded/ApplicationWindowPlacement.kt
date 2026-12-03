@@ -147,11 +147,13 @@ internal class ApplicationWindowPlacement(width: Int, height: Int, private val u
     }
 
     private fun clamp(rect: ApplicationWindowRect): ApplicationWindowRect {
-        val w = rect.width.coerceIn(minWindowWidth(), screenWidth)
-        val h = rect.height.coerceIn(minWindowHeight(), screenHeight)
+        val safeW = screenWidth.coerceAtLeast(1)
+        val safeH = screenHeight.coerceAtLeast(1)
+        val w = rect.width.coerceIn(minWindowWidth().coerceAtMost(safeW), safeW)
+        val h = rect.height.coerceIn(minWindowHeight().coerceAtMost(safeH), safeH)
         return ApplicationWindowRect(
-            rect.x.coerceIn(0, screenWidth - w),
-            rect.y.coerceIn(0, screenHeight - h),
+            rect.x.coerceIn(0, (safeW - w).coerceAtLeast(0)),
+            rect.y.coerceIn(0, (safeH - h).coerceAtLeast(0)),
             w,
             h
         )

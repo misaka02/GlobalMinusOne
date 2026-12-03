@@ -1,6 +1,8 @@
 package com.example.globalminusone.browser
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -57,64 +59,45 @@ internal fun BrowserHome(query: String, onQueryChange: (String) -> Unit, request
                     onEditingChanged,
                     placeholder = "搜索或输入网址",
                     leadingContent = {
-                        Box {
-                            Surface(
-                                onClick = { engineMenuExpanded = true },
-                                shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                modifier = Modifier.height(28.dp)
+                        Surface(
+                            onClick = { engineMenuExpanded = !engineMenuExpanded },
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            modifier = Modifier.height(28.dp)
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                Row(
-                                    Modifier.padding(horizontal = 9.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                                ) {
-                                    Text(
-                                        selectedEngine.label,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1
-                                    )
-                                    Icon(
-                                        AppIcons.KeyboardArrowDown,
-                                        contentDescription = "切换搜索引擎",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                }
-                            }
-                            DropdownMenu(
-                                expanded = engineMenuExpanded,
-                                onDismissRequest = { engineMenuExpanded = false }
-                            ) {
-                                BrowserSearchEngine.entries.forEach { engine ->
-                                    val active = engine == selectedEngine
-                                    val textColor = if (active) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface
-                                    }
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                engine.label,
-                                                fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-                                                color = textColor
-                                            )
-                                        },
-                                        onClick = {
-                                            engineMenuExpanded = false
-                                            onSelectEngine(engine)
-                                            if (query.isNotBlank()) onSearch()
-                                        }
-                                    )
-                                }
+                                Text(
+                                    selectedEngine.label,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                                Icon(
+                                    AppIcons.KeyboardArrowDown,
+                                    contentDescription = "切换搜索引擎",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(14.dp)
+                                )
                             }
                         }
                     }
                 )
                 IconButton(onClick = onSearch, modifier = Modifier.size(44.dp)) { Icon(AppIcons.Search, "搜索", Modifier.size(22.dp)) }
+            }
+            if (engineMenuExpanded) {
+                BrowserEngineInlineRow(
+                    selectedEngine = selectedEngine,
+                    onPickEngine = { engine ->
+                        engineMenuExpanded = false
+                        onSelectEngine(engine)
+                        if (query.isNotBlank()) onSearch()
+                    }
+                )
             }
             if (onToggleNightMode != null || onToggleIncognito != null || onTogglePrivate != null) {
                 Spacer(Modifier.height(8.dp))
@@ -227,6 +210,37 @@ internal fun BrowserHome(query: String, onQueryChange: (String) -> Unit, request
             if (links.isEmpty()) Text("收藏的网页会以极简磁贴显示在这里", Modifier.padding(vertical = 6.dp), fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             else HomeLinkGrid(links, columns, onOpen)
+            }
+        }
+    }
+}
+
+@Composable
+private fun BrowserEngineInlineRow(
+    selectedEngine: BrowserSearchEngine,
+    onPickEngine: (BrowserSearchEngine) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 6.dp).horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        BrowserSearchEngine.entries.forEach { engine ->
+            val active = engine == selectedEngine
+            Surface(
+                onClick = { onPickEngine(engine) },
+                shape = RoundedCornerShape(14.dp),
+                color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = if (active) BorderStroke(0.8.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)) else null,
+                modifier = Modifier.heightIn(min = 30.dp)
+            ) {
+                Text(
+                    text = engine.label,
+                    fontSize = 11.5.sp,
+                    fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                    color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                )
             }
         }
     }

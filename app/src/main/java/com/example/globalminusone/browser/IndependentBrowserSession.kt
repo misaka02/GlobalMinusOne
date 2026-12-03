@@ -56,11 +56,11 @@ internal class IndependentBrowserSession(
     )
         private set
     var windowXFraction by mutableFloatStateOf(
-        readPersistedFloat(KEY_WINDOW_X, DEFAULT_WINDOW_X_FRACTION).coerceIn(0f, 1f - windowWidthFraction)
+        readPersistedFloat(KEY_WINDOW_X, DEFAULT_WINDOW_X_FRACTION).coerceIn(0f, (1f - windowWidthFraction).coerceAtLeast(0f))
     )
         private set
     var windowYFraction by mutableFloatStateOf(
-        readPersistedFloat(KEY_WINDOW_Y, DEFAULT_WINDOW_Y_FRACTION).coerceIn(0f, 1f - windowHeightFraction)
+        readPersistedFloat(KEY_WINDOW_Y, DEFAULT_WINDOW_Y_FRACTION).coerceIn(0f, (1f - windowHeightFraction).coerceAtLeast(0f))
     )
         private set
 
@@ -152,8 +152,10 @@ internal class IndependentBrowserSession(
         readerFontSp = prefs?.getInt("reader_font_sp", 17)?.coerceIn(13, 28) ?: 17
         windowWidthFraction = readPersistedFloat(KEY_WINDOW_WIDTH, DEFAULT_WINDOW_WIDTH_FRACTION).coerceIn(0.20f, 1f)
         windowHeightFraction = readPersistedFloat(KEY_WINDOW_HEIGHT, DEFAULT_WINDOW_HEIGHT_FRACTION).coerceIn(0.20f, 1f)
-        windowXFraction = readPersistedFloat(KEY_WINDOW_X, DEFAULT_WINDOW_X_FRACTION).coerceIn(0f, 1f - windowWidthFraction)
-        windowYFraction = readPersistedFloat(KEY_WINDOW_Y, DEFAULT_WINDOW_Y_FRACTION).coerceIn(0f, 1f - windowHeightFraction)
+        windowXFraction = readPersistedFloat(KEY_WINDOW_X, DEFAULT_WINDOW_X_FRACTION)
+            .coerceIn(0f, (1f - windowWidthFraction).coerceAtLeast(0f))
+        windowYFraction = readPersistedFloat(KEY_WINDOW_Y, DEFAULT_WINDOW_Y_FRACTION)
+            .coerceIn(0f, (1f - windowHeightFraction).coerceAtLeast(0f))
         preferencesGeneration++
     }
 

@@ -102,8 +102,9 @@ private fun collectPreviewFiles(root: File, cur: File, out: MutableMap<String, B
             val rel = child.relativeTo(root).path.replace('\\', '/')
             val lower = rel.lowercase(Locale.ROOT)
             val skip = lower in setOf("meta.json", "storage.json", "manifest.json") || lower.endsWith(".tmp")
-            if (!skip && total + child.length() <= CustomCardPackageStore.MAX_PACKAGE_BYTES) {
-                runCatching { child.readBytes() }.getOrNull()?.let { bytes ->
+            val len = child.length()
+            if (!skip && len <= MAX_SINGLE_CARD_ASSET_BYTES && total + len <= CustomCardPackageStore.MAX_PACKAGE_BYTES) {
+                readBoundedCardAssetBytes(child)?.let { bytes ->
                     total += bytes.size; out[rel] = bytes
                 }
             }

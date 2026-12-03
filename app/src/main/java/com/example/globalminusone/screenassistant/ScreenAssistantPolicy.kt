@@ -208,12 +208,14 @@ internal object ScreenAssistantPolicy {
     }
 
     fun applySubImageHandleDrag(left: Int, top: Int, right: Int, bottom: Int, handle: Int, dxPx: Int, dyPx: Int, maxW: Int, maxH: Int, minSizePx: Int = 48): IntArray {
-        val mw = min(minSizePx, maxW.coerceAtLeast(2)); val mh = min(minSizePx, maxH.coerceAtLeast(2))
-        var l = left.coerceIn(0, maxW - mw); var t = top.coerceIn(0, maxH - mh); var r = right.coerceIn(l + mw, maxW); var b = bottom.coerceIn(t + mh, maxH)
-        when (handle) { 1, 7, 8 -> l = (left + dxPx).coerceIn(0, r - mw) }
-        when (handle) { 3, 4, 5 -> r = (right + dxPx).coerceIn(l + mw, maxW) }
-        when (handle) { 1, 2, 3 -> t = (top + dyPx).coerceIn(0, b - mh) }
-        when (handle) { 5, 6, 7 -> b = (bottom + dyPx).coerceIn(t + mh, maxH) }
+        val sw = maxW.coerceAtLeast(2); val sh = maxH.coerceAtLeast(2)
+        val mw = min(minSizePx.coerceAtLeast(1), sw); val mh = min(minSizePx.coerceAtLeast(1), sh)
+        var l = left.coerceIn(0, (sw - mw).coerceAtLeast(0)); var t = top.coerceIn(0, (sh - mh).coerceAtLeast(0))
+        var r = right.coerceIn(min(l + mw, sw), sw); var b = bottom.coerceIn(min(t + mh, sh), sh)
+        when (handle) { 1, 7, 8 -> l = (left + dxPx).coerceIn(0, (r - mw).coerceAtLeast(0)) }
+        when (handle) { 3, 4, 5 -> r = (right + dxPx).coerceIn(min(l + mw, sw), sw) }
+        when (handle) { 1, 2, 3 -> t = (top + dyPx).coerceIn(0, (b - mh).coerceAtLeast(0)) }
+        when (handle) { 5, 6, 7 -> b = (bottom + dyPx).coerceIn(min(t + mh, sh), sh) }
         return intArrayOf(l, t, r, b)
     }
 
@@ -271,7 +273,9 @@ internal object ScreenAssistantPolicy {
     }
 
     private fun clampRect(l: Int, t: Int, r: Int, b: Int, w: Int, h: Int): IntArray? {
-        val cl = l.coerceIn(0, w - 1); val ct = t.coerceIn(0, h - 1); val cr = r.coerceIn(cl + 1, w); val cb = b.coerceIn(ct + 1, h)
+        val sw = w.coerceAtLeast(1); val sh = h.coerceAtLeast(1)
+        val cl = l.coerceIn(0, (sw - 1).coerceAtLeast(0)); val ct = t.coerceIn(0, (sh - 1).coerceAtLeast(0))
+        val cr = r.coerceIn(min(cl + 1, sw), sw); val cb = b.coerceIn(min(ct + 1, sh), sh)
         return if (cr - cl < 4 || cb - ct < 4) null else intArrayOf(cl, ct, cr, cb)
     }
 

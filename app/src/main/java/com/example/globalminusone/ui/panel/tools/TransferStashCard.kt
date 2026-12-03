@@ -82,7 +82,7 @@ internal fun TransferStashCardContent(clipboardAccess: ClipboardTextAccess) {
     val burnAfterRead by TransferStashStore.burnAfterRead.collectAsState()
     val autoExpireDays by TransferStashStore.autoExpireDays.collectAsState()
 
-    LaunchedEffect(context) { TransferStashStore.ensureLoaded(context) }
+    LaunchedEffect(context) { withContext(Dispatchers.IO) { TransferStashStore.ensureLoaded(context) } }
 
     Column(modifier = Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         StashHeaderActions(

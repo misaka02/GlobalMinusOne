@@ -41,8 +41,8 @@ import com.example.globalminusone.system.ai.AiChatRequest
 import com.example.globalminusone.system.ai.AiModelPoolStore
 import com.example.globalminusone.system.ai.SharedAiLlmClient
 import com.example.globalminusone.ui.AppIcons as Icons
+import com.example.globalminusone.ui.panel.LocalPanelModalHostOrNull
 import com.example.globalminusone.ui.panel.PanelAlertDialog
-import com.example.globalminusone.ui.panel.cards.LocalPanelOpen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.UUID
@@ -69,7 +69,9 @@ internal suspend fun applyFetchModelsForDraft(
     context: android.content.Context,
     draft: AiProfileDraft
 ): Pair<AiProfileDraft?, String> {
-    val key = draft.apiKey.ifBlank { AiModelPoolStore.getApiKey(context, draft.editingId) }
+    val key = draft.apiKey.ifBlank {
+        withContext(Dispatchers.IO) { AiModelPoolStore.getApiKey(context, draft.editingId) }
+    }
     return SharedAiLlmClient.fetchAvailableModels(draft.baseUrl, key).fold(
         onSuccess = { list ->
             val next = draft.copy(
@@ -169,7 +171,7 @@ internal fun SearchableAiModelPickerModal(
     val filtered = remember(choices, query) { filterModelChoices(choices, query) }
     val grouped = remember(filtered) { filtered.groupBy { it.profile } }
 
-    if (LocalPanelOpen.current) {
+    if (LocalPanelModalHostOrNull.current != null) {
         PanelAlertDialog(
             onDismissRequest = onDismiss,
             title = { Text("切换 ${slot.label} 模型", fontWeight = FontWeight.Bold, fontSize = 15.sp) },

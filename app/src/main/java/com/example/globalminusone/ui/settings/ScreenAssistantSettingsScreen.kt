@@ -30,6 +30,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -54,7 +55,16 @@ import com.example.globalminusone.screenassistant.ScreenAssistantSecretStore
 import com.example.globalminusone.screenassistant.SystemViewCaptureBridge
 import com.example.globalminusone.service.OverlayService
 import com.example.globalminusone.ui.collectStateSlice
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private data class SaSecretSnapshot(
+    val llmKey: String = "",
+    val visionKey: String = "",
+    val customOcrKey: String = "",
+    val loaded: Boolean = false
+)
 
 @Composable
 internal fun ScreenAssistantSettingsScreen(
@@ -71,7 +81,18 @@ internal fun ScreenAssistantSettingsScreen(
     }.value
     val pool by com.example.globalminusone.system.ai.AiModelPoolStore.config.collectAsState()
     LaunchedEffect(context, config) {
-        com.example.globalminusone.system.ai.AiModelPoolStore.ensureLoaded(context, config)
+        withContext(Dispatchers.IO) { com.example.globalminusone.system.ai.AiModelPoolStore.ensureLoaded(context, config) }
+    }
+    var secretRefreshTick by remember { mutableIntStateOf(0) }
+    val secrets by produceState(SaSecretSnapshot(), context, secretRefreshTick) {
+        value = withContext(Dispatchers.IO) {
+            SaSecretSnapshot(
+                ScreenAssistantSecretStore.getLlmApiKey(context),
+                ScreenAssistantSecretStore.getVisionLlmApiKey(context),
+                ScreenAssistantSecretStore.getCustomOcrApiKey(context),
+                loaded = true
+            )
+        }
     }
     val activeVision = remember(pool) {
         com.example.globalminusone.data.ai.AiModelPoolPolicy.resolveActiveTarget(
@@ -134,7 +155,9 @@ internal fun ScreenAssistantSettingsScreen(
     }
 
     fun refreshAttachments() {
-        lexicons = ScreenAssistantAttachmentManager.listLexicons(context)
+        scope.launch {
+            lexicons = withContext(Dispatchers.IO) { ScreenAssistantAttachmentManager.listLexicons(context) }
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -224,7 +247,7 @@ internal fun ScreenAssistantSettingsScreen(
                 }
 
                 item {
-                    val keyMask = ScreenAssistantSecretStore.maskKey(ScreenAssistantSecretStore.getVisionLlmApiKey(context))
+                    val keyMask = ScreenAssistantSecretStore.maskKey(secrets.visionKey)
                     val activeModel = activeVision?.model?.takeIf { it.isNotBlank() } ?: config.visionLlmModel
                     val activeSource = activeVision?.profile?.let { "${it.name} (${it.baseUrl})" }
                         ?: config.visionLlmBaseUrl
@@ -243,7 +266,7 @@ internal fun ScreenAssistantSettingsScreen(
                 }
 
                 item {
-                    val keyMask = ScreenAssistantSecretStore.maskKey(ScreenAssistantSecretStore.getCustomOcrApiKey(context))
+                    val keyMask = ScreenAssistantSecretStore.maskKey(secrets.customOcrKey)
                     PreferenceItem(
                         title = "自定义 HTTP OCR 接口",
                         summary = "${config.customOcrUrl.ifBlank { "未配置地址" }} · 密钥：$keyMask",
@@ -370,7 +393,7 @@ internal fun ScreenAssistantSettingsScreen(
                 }
 
                 item {
-                    val keyMask = ScreenAssistantSecretStore.maskKey(ScreenAssistantSecretStore.getLlmApiKey(context))
+                    val keyMask = ScreenAssistantSecretStore.maskKey(secrets.llmKey)
                     val activeModel = activeTranslate?.model?.takeIf { it.isNotBlank() } ?: config.llmModel
                     val activeSource = activeTranslate?.profile?.let { "${it.name} (${it.baseUrl})" }
                         ?: config.llmBaseUrl
@@ -616,14 +639,23 @@ internal fun ScreenAssistantSettingsScreen(
         )
     }
 
+    fun saveEndpointSecret(key: String?, label: String, writer: (android.content.Context, String) -> Boolean) {
+        if (key == null) {
+            Toast.makeText(context, "已保存${label}地址（本机密钥保持不变）", Toast.LENGTH_SHORT).show()
+            return
+        }
+        ScreenAssistantSecretStore.enqueueWrite(context, { appCtx -> writer(appCtx, key) }) { saved ->
+            secretRefreshTick++
+            val msg = if (saved) "已保存${label}配置与加密本机密钥" else "接口配置已保存，但密钥加密存储失败，请检查系统密钥库状态"
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+        }
+    }
+
     if (showLlmConfigDialog) {
         EndpointAndSecretDialog(
-            title = "大模型 API 翻译配置",
-            initialUrl = config.llmBaseUrl,
-            urlLabel = "OpenAI 兼容接口地址 (Base URL)",
-            initialModel = config.llmModel,
-            modelLabel = "模型名称 (如 deepseek-chat / gpt-4o-mini)",
-            initialKey = ScreenAssistantSecretStore.getLlmApiKey(context),
+            title = "大模型 API 翻译配置", initialUrl = config.llmBaseUrl, urlLabel = "OpenAI 兼容接口地址 (Base URL)",
+            initialModel = config.llmModel, modelLabel = "模型名称 (如 deepseek-chat / gpt-4o-mini)",
+            initialKey = secrets.llmKey, keyReady = secrets.loaded,
             presets = listOf(
                 Triple("DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat"),
                 Triple("B站免Key", "https://index-translate.bilibili.com/v1", "Index-Translate-35B-A3B"),
@@ -631,16 +663,11 @@ internal fun ScreenAssistantSettingsScreen(
             ),
             helperNote = "提示：B站 Index-Translate 为免费公共接口（无需密钥，可留空或填 index）；DeepSeek 官网/App 免费，但开放平台 API 为按量付费，需自备 Key。",
             onConfirm = { url, model, key ->
-                updateSaConfig {
-                    it.copy(
-                        llmBaseUrl = url.ifBlank { "https://api.openai.com/v1" },
-                        llmModel = model.ifBlank { "gpt-4o-mini" }
-                    )
-                }
-                val saved = ScreenAssistantSecretStore.setLlmApiKey(context, key)
+                val cleanUrl = url.ifBlank { "https://api.openai.com/v1" }
+                val cleanModel = model.ifBlank { "gpt-4o-mini" }
+                updateSaConfig { it.copy(llmBaseUrl = cleanUrl, llmModel = cleanModel) }
                 showLlmConfigDialog = false
-                val msg = if (saved) "已保存大模型翻译配置与加密本机密钥" else "接口配置已保存，但密钥加密存储失败，请检查系统密钥库状态"
-                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                saveEndpointSecret(key, "大模型翻译", ScreenAssistantSecretStore::setLlmApiKey)
             },
             onDismiss = { showLlmConfigDialog = false }
         )
@@ -648,23 +675,15 @@ internal fun ScreenAssistantSettingsScreen(
 
     if (showVisionOcrDialog) {
         EndpointAndSecretDialog(
-            title = "视觉大模型 OCR 配置",
-            initialUrl = config.visionLlmBaseUrl,
-            urlLabel = "OpenAI 兼容多模态地址 (Base URL)",
-            initialModel = config.visionLlmModel,
-            modelLabel = "视觉模型名称 (如 gpt-4o-mini / qwen-vl-plus)",
-            initialKey = ScreenAssistantSecretStore.getVisionLlmApiKey(context),
+            title = "视觉大模型 OCR 配置", initialUrl = config.visionLlmBaseUrl, urlLabel = "OpenAI 兼容多模态地址 (Base URL)",
+            initialModel = config.visionLlmModel, modelLabel = "视觉模型名称 (如 gpt-4o-mini / qwen-vl-plus)",
+            initialKey = secrets.visionKey, keyReady = secrets.loaded,
             onConfirm = { url, model, key ->
-                updateSaConfig {
-                    it.copy(
-                        visionLlmBaseUrl = url.ifBlank { "https://api.openai.com/v1" },
-                        visionLlmModel = model.ifBlank { "gpt-4o-mini" }
-                    )
-                }
-                val saved = ScreenAssistantSecretStore.setVisionLlmApiKey(context, key)
+                val cleanUrl = url.ifBlank { "https://api.openai.com/v1" }
+                val cleanModel = model.ifBlank { "gpt-4o-mini" }
+                updateSaConfig { it.copy(visionLlmBaseUrl = cleanUrl, visionLlmModel = cleanModel) }
                 showVisionOcrDialog = false
-                val msg = if (saved) "已保存视觉 OCR 配置与加密本机密钥" else "接口配置已保存，但密钥加密存储失败，请检查系统密钥库状态"
-                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                saveEndpointSecret(key, "视觉 OCR", ScreenAssistantSecretStore::setVisionLlmApiKey)
             },
             onDismiss = { showVisionOcrDialog = false }
         )
@@ -672,18 +691,12 @@ internal fun ScreenAssistantSettingsScreen(
 
     if (showCustomOcrDialog) {
         EndpointAndSecretDialog(
-            title = "自定义 HTTP OCR 配置",
-            initialUrl = config.customOcrUrl,
-            urlLabel = "HTTP OCR 接口 URL（POST JSON）",
-            initialModel = null,
-            modelLabel = "",
-            initialKey = ScreenAssistantSecretStore.getCustomOcrApiKey(context),
+            title = "自定义 HTTP OCR 配置", initialUrl = config.customOcrUrl, urlLabel = "HTTP OCR 接口 URL（POST JSON）",
+            initialModel = null, modelLabel = "", initialKey = secrets.customOcrKey, keyReady = secrets.loaded,
             onConfirm = { url, _, key ->
                 updateSaConfig { it.copy(customOcrUrl = url) }
-                val saved = ScreenAssistantSecretStore.setCustomOcrApiKey(context, key)
                 showCustomOcrDialog = false
-                val msg = if (saved) "已保存自定义 HTTP OCR 地址与加密密钥" else "接口地址已保存，但密钥加密存储失败，请检查系统密钥库状态"
-                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                saveEndpointSecret(key, "自定义 HTTP OCR", ScreenAssistantSecretStore::setCustomOcrApiKey)
             },
             onDismiss = { showCustomOcrDialog = false }
         )
@@ -691,16 +704,9 @@ internal fun ScreenAssistantSettingsScreen(
 
     if (showCustomLibreDialog) {
         EndpointAndSecretDialog(
-            title = "自定义 LibreTranslate 地址",
-            initialUrl = config.traditionalCustomUrl,
-            urlLabel = "接口地址 (例如 https://xxx/translate)",
-            initialModel = null,
-            modelLabel = "",
-            initialKey = null,
-            onConfirm = { url, _, _ ->
-                updateSaConfig { it.copy(traditionalCustomUrl = url) }
-                showCustomLibreDialog = false
-            },
+            title = "自定义 LibreTranslate 地址", initialUrl = config.traditionalCustomUrl, urlLabel = "接口地址 (例如 https://xxx/translate)",
+            initialModel = null, modelLabel = "", initialKey = null,
+            onConfirm = { url, _, _ -> updateSaConfig { it.copy(traditionalCustomUrl = url) }; showCustomLibreDialog = false },
             onDismiss = { showCustomLibreDialog = false }
         )
     }
@@ -772,45 +778,42 @@ private fun EndpointAndSecretDialog(
     initialModel: String?,
     modelLabel: String,
     initialKey: String?,
+    keyReady: Boolean = true,
     presets: List<Triple<String, String, String>> = emptyList(),
     helperNote: String? = null,
-    onConfirm: (url: String, model: String, key: String) -> Unit,
+    onConfirm: (url: String, model: String, key: String?) -> Unit,
     onDismiss: () -> Unit
 ) {
     var url by remember { mutableStateOf(initialUrl) }
     var model by remember { mutableStateOf(initialModel.orEmpty()) }
     var apiKey by remember { mutableStateOf(initialKey.orEmpty()) }
+    var keyEdited by remember { mutableStateOf(false) }
+    LaunchedEffect(initialKey, keyReady) {
+        if (keyReady && !keyEdited && initialKey != null) apiKey = initialKey
+    }
 
     WorkspaceDialogFrame(
         title = title,
         onDismiss = onDismiss,
-        confirmButton = { Button(onClick = { onConfirm(url.trim(), model.trim(), apiKey.trim()) }) { Text("保存") } },
+        confirmButton = {
+            Button(onClick = {
+                val nextKey = if (initialKey != null && !keyReady && !keyEdited) null else apiKey.trim()
+                onConfirm(url.trim(), model.trim(), nextKey)
+            }) { Text("保存") }
+        },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
     ) {
-        if (presets.isNotEmpty()) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                presets.forEach { (label, presetUrl, presetModel) ->
-                    OutlinedButton(
-                        onClick = {
-                            url = presetUrl
-                            if (initialModel != null) model = presetModel
-                            val isBili = presetUrl.contains("index-translate.bilibili.com", ignoreCase = true)
-                            if (initialKey != null && isBili && apiKey.isBlank()) {
-                                apiKey = "index"
-                            }
-                        },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                        modifier = Modifier.weight(1f)
-                    ) { Text(label, fontSize = 11.sp, maxLines = 1) }
-                }
+        EndpointPresetStrip(presets) { presetUrl, presetModel ->
+            url = presetUrl
+            if (initialModel != null) model = presetModel
+            val isBili = presetUrl.contains("index-translate.bilibili.com", ignoreCase = true)
+            if (initialKey != null && isBili && apiKey.isBlank()) {
+                apiKey = "index"; keyEdited = true
             }
         }
         OutlinedTextField(
-            value = url,
-            onValueChange = { url = it },
-            label = { Text(urlLabel) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
+            value = url, onValueChange = { url = it }, label = { Text(urlLabel) },
+            singleLine = true, modifier = Modifier.fillMaxWidth()
         )
         if (initialModel != null) {
             OutlinedTextField(
@@ -819,13 +822,36 @@ private fun EndpointAndSecretDialog(
             )
         }
         if (initialKey != null) {
-            OutlinedTextField(
-                value = apiKey, onValueChange = { apiKey = it }, label = { Text("API Key（仅存本机，不随配置分享）") },
-                visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth()
-            )
+            EndpointSecretField(apiKey, keyReady, keyEdited) { apiKey = it; keyEdited = true }
         }
         if (!helperNote.isNullOrBlank()) {
             Text(text = helperNote, fontSize = 11.sp, lineHeight = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun EndpointSecretField(apiKey: String, keyReady: Boolean, keyEdited: Boolean, onChange: (String) -> Unit) {
+    val keyHint = if (!keyReady && !keyEdited) "正在读取已保存密钥（留空不会覆盖）" else "API Key（仅存本机，不随配置分享）"
+    OutlinedTextField(
+        value = apiKey, onValueChange = onChange, label = { Text(keyHint) },
+        visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth()
+    )
+}
+
+@Composable
+private fun EndpointPresetStrip(
+    presets: List<Triple<String, String, String>>,
+    onApply: (url: String, model: String) -> Unit
+) {
+    if (presets.isEmpty()) return
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        presets.forEach { (label, presetUrl, presetModel) ->
+            OutlinedButton(
+                onClick = { onApply(presetUrl, presetModel) },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                modifier = Modifier.weight(1f)
+            ) { Text(label, fontSize = 11.sp, maxLines = 1) }
         }
     }
 }

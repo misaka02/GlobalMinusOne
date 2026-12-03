@@ -42,6 +42,12 @@ internal object AiModelPoolStore {
 
     @Volatile
     private var loadedOnce = false
+    @Volatile
+    private var lastFallbackSaConfig: ScreenAssistantConfig? = null
+
+    fun rememberFallbackSaConfig(fallbackSaConfig: ScreenAssistantConfig?) {
+        if (fallbackSaConfig != null) lastFallbackSaConfig = fallbackSaConfig
+    }
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -65,6 +71,7 @@ internal object AiModelPoolStore {
     }
 
     fun load(context: Context, fallbackSaConfig: ScreenAssistantConfig? = null): AiModelPoolConfig {
+        rememberFallbackSaConfig(fallbackSaConfig)
         synchronized(lock) {
             val raw = prefs(context).getString(KEY_CONFIG_JSON, "").orEmpty()
             if (raw.isNotBlank()) {
@@ -75,8 +82,9 @@ internal object AiModelPoolStore {
                     return parsed
                 }
             }
-            if (!loadedOnce && fallbackSaConfig != null) {
-                val migrated = bootstrapFromScreenAssistant(context, fallbackSaConfig)
+            val effectiveFallback = fallbackSaConfig ?: lastFallbackSaConfig
+            if (!loadedOnce && effectiveFallback != null) {
+                val migrated = bootstrapFromScreenAssistant(context, effectiveFallback)
                 if (migrated.profiles.isNotEmpty()) {
                     persistConfigLocked(context, migrated)
                     loadedOnce = true
@@ -88,8 +96,10 @@ internal object AiModelPoolStore {
         }
     }
 
-    fun ensureLoaded(context: Context, fallbackSaConfig: ScreenAssistantConfig? = null): AiModelPoolConfig =
-        if (loadedOnce) _config.value else load(context, fallbackSaConfig)
+    fun ensureLoaded(context: Context, fallbackSaConfig: ScreenAssistantConfig? = null): AiModelPoolConfig {
+        rememberFallbackSaConfig(fallbackSaConfig)
+        return if (loadedOnce) _config.value else load(context, fallbackSaConfig ?: lastFallbackSaConfig)
+    }
 
     fun saveConfig(context: Context, next: AiModelPoolConfig) {
         synchronized(lock) {

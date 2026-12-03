@@ -38,6 +38,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -45,6 +46,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -179,15 +181,29 @@ internal fun MediaControlCardContent(
 }
 
 @Composable
+private fun rememberTrackArtBitmap(artBytes: ByteArray?): ImageBitmap? {
+    val artKey = remember(artBytes) { artBytes?.let { it.size to it.contentHashCode() } }
+    val thumb by produceState<ImageBitmap?>(initialValue = null, artKey) {
+        val bytes = artBytes
+        value = if (bytes == null || bytes.isEmpty()) {
+            null
+        } else {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
+            }
+        }
+    }
+    return thumb
+}
+
+@Composable
 private fun MediaTrackInfoBanner(
     track: ActiveMediaTrack,
     accent: Color,
     textPrimary: Color,
     textSecondary: Color
 ) {
-    val thumb = remember(track.artBytes) {
-        track.artBytes?.let { bytes -> runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull() }
-    }
+    val thumb = rememberTrackArtBitmap(track.artBytes)
     Column(
         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
             .background(textPrimary.copy(alpha = 0.06f)).padding(8.dp),
