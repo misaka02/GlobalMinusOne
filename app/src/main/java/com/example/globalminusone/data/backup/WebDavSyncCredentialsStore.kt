@@ -45,6 +45,8 @@ internal object WebDavSyncCredentialsStore {
     private const val KEY_HISTORY_RETENTION = "history_retention_count"
     private const val KEY_HISTORY_PATHS = "history_snapshot_paths"
     private const val KEY_AUTO_SYNC_WIFI = "auto_sync_wifi_enabled"
+    private const val KEY_PENDING_AUTO_SYNC = "pending_auto_sync"
+    private const val KEY_LAST_AUTO_SYNC_DIGEST = "last_auto_sync_digest"
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -117,6 +119,19 @@ internal object WebDavSyncCredentialsStore {
 
     fun setAutoSyncWifiEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_AUTO_SYNC_WIFI, enabled).apply()
+    }
+
+    fun isPendingAutoSync(context: Context): Boolean = prefs(context).getBoolean(KEY_PENDING_AUTO_SYNC, false)
+
+    fun markPendingAutoSync(context: Context, pending: Boolean) {
+        prefs(context).edit().putBoolean(KEY_PENDING_AUTO_SYNC, pending).apply()
+    }
+
+    fun loadLastAutoSyncDigest(context: Context): String =
+        prefs(context).getString(KEY_LAST_AUTO_SYNC_DIGEST, "").orEmpty()
+
+    fun saveLastAutoSyncDigest(context: Context, digest: String) {
+        prefs(context).edit().putString(KEY_LAST_AUTO_SYNC_DIGEST, digest).apply()
     }
 
     fun updateHistorySnapshotPaths(context: Context, paths: List<String>) {

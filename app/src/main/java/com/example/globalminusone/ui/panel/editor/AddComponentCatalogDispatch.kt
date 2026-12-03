@@ -149,6 +149,16 @@ private fun dispatchControlOrSubPanelCategory(catId: Int, context: Context, host
         )
         33 -> handleAddSubPanelEntry(context, host)
         39 -> host.onOpenSubPage("CUSTOM_CARD")
+        40 -> host.onAddAndDismiss(
+            ComponentItem(
+                type = ComponentType.AI_AGENT_CARD,
+                title = "AI 管家",
+                showTitle = false,
+                w = ComponentType.AI_AGENT_CARD.defaultW,
+                h = ComponentType.AI_AGENT_CARD.defaultH
+            ),
+            "已添加 AI 管家卡片"
+        )
     }
 }
 

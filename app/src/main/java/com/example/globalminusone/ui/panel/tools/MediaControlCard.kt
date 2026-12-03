@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.BitmapFactory
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
@@ -13,7 +14,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.view.KeyEvent
-import androidx.core.content.ContextCompat
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -23,9 +24,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -40,14 +45,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import com.example.globalminusone.data.policy.MediaOutputRoute
 import com.example.globalminusone.data.policy.formatMediaPlaybackStatus
 import com.example.globalminusone.data.policy.resolvePrimaryMediaOutputRoute
+import com.example.globalminusone.system.media.ActiveMediaTrack
+import com.example.globalminusone.system.media.MediaSessionMetadataBridge
+import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.panel.cards.LocalCardColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -104,11 +116,15 @@ internal fun MediaControlCardContent(
     var isPlaying by remember { mutableStateOf(audioManager?.isMusicActive == true) }
     var volumePercent by remember { mutableIntStateOf(readMusicVolumePercent(audioManager)) }
     var outputRoute by remember { mutableStateOf(readOutputRoute(audioManager)) }
+    var listenerEnabled by remember { mutableStateOf(MediaSessionMetadataBridge.isNotificationListenerEnabled(context)) }
+    val activeTrack by MediaSessionMetadataBridge.activeTrack.collectAsState()
 
     fun syncAudioSnapshot() {
         isPlaying = audioManager?.isMusicActive == true
         volumePercent = readMusicVolumePercent(audioManager)
         outputRoute = readOutputRoute(audioManager)
+        listenerEnabled = MediaSessionMetadataBridge.isNotificationListenerEnabled(context)
+        if (listenerEnabled) MediaSessionMetadataBridge.refreshFromActiveSessions(context)
     }
 
     fun triggerTransport(keyCode: Int) {
@@ -131,13 +147,16 @@ internal fun MediaControlCardContent(
         modifier = Modifier.fillMaxSize().padding(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        activeTrack?.let { MediaTrackInfoBanner(it, palette.accent, palette.textPrimary, palette.textSecondary) }
         MediaStatusBanner(
-            statusText = formatMediaPlaybackStatus(isPlaying, volumePercent, outputRoute),
+            statusText = formatMediaPlaybackStatus(isPlaying || activeTrack?.isPlaying == true, volumePercent, outputRoute),
             routeLabel = outputRoute.label,
+            showOptInMetadataChip = !listenerEnabled,
             accent = palette.accent,
-            textPrimary = palette.textPrimary,
             textSecondary = palette.textSecondary,
-            onOpenAudioPanel = { openSystemAudioPanel(context) }
+            onAction = { optIn ->
+                if (optIn) MediaSessionMetadataBridge.openListenerSettings(context) else openSystemAudioPanel(context)
+            }
         )
         MediaTransportRow(
             isPlaying = isPlaying,
@@ -160,19 +179,79 @@ internal fun MediaControlCardContent(
 }
 
 @Composable
+private fun MediaTrackInfoBanner(
+    track: ActiveMediaTrack,
+    accent: Color,
+    textPrimary: Color,
+    textSecondary: Color
+) {
+    val thumb = remember(track.artBytes) {
+        track.artBytes?.let { bytes -> runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull() }
+    }
+    Column(
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+            .background(textPrimary.copy(alpha = 0.06f)).padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (thumb != null) {
+                Image(
+                    bitmap = thumb,
+                    contentDescription = track.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.size(34.dp).clip(RoundedCornerShape(6.dp))
+                )
+            } else {
+                Box(
+                    modifier = Modifier.size(34.dp).clip(RoundedCornerShape(6.dp)).background(accent.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.PlayArrow, null, Modifier.size(16.dp), tint = accent)
+                }
+            }
+            Column(Modifier.weight(1f)) {
+                Text(
+                    track.title, color = textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+                if (track.artist.isNotBlank()) {
+                    Text(track.artist, color = textSecondary, fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            if (track.durationMs > 0L) {
+                Text(
+                    text = "${MediaSessionMetadataBridge.formatMediaTimeMs(track.positionMs)} / " +
+                        MediaSessionMetadataBridge.formatMediaTimeMs(track.durationMs),
+                    style = TextStyle(fontSize = 10.sp, fontFeatureSettings = "tnum", color = textSecondary)
+                )
+            }
+        }
+        if (track.durationMs > 0L) {
+            val progress = (track.positionMs.toFloat() / track.durationMs.toFloat()).coerceIn(0f, 1f)
+            LinearProgressIndicator(
+                progress = { progress },
+                color = accent,
+                trackColor = textPrimary.copy(alpha = 0.12f),
+                modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp))
+            )
+        }
+    }
+}
+
+@Composable
 private fun MediaStatusBanner(
     statusText: String,
     routeLabel: String,
+    showOptInMetadataChip: Boolean,
     accent: Color,
-    textPrimary: Color,
     textSecondary: Color,
-    onOpenAudioPanel: () -> Unit
+    onAction: (optInMetadata: Boolean) -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(8.dp))
-            .background(textPrimary.copy(alpha = 0.06f))
+            .background(textSecondary.copy(alpha = 0.08f))
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -185,11 +264,19 @@ private fun MediaStatusBanner(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
+        if (showOptInMetadataChip) {
+            MediaActionChip(
+                label = "开启歌名封面",
+                bg = textSecondary.copy(alpha = 0.12f),
+                fg = textSecondary,
+                onClick = { onAction(true) }
+            )
+        }
         MediaActionChip(
             label = "切换 · $routeLabel",
             bg = accent.copy(alpha = 0.16f),
             fg = accent,
-            onClick = onOpenAudioPanel
+            onClick = { onAction(false) }
         )
     }
 }

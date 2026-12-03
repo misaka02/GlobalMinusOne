@@ -241,7 +241,7 @@ class V2487PopOutPodsMenuUnificationFastOcrAndWhiteBgTest {
                 ComponentType.COUNTDOWN_CARD,
                 ComponentType.QR_CODE_CARD,
                 ComponentType.TRANSFER_STASH_CARD,
-                ComponentType.MEDIA_CONTROL_CARD, ComponentType.CUSTOM_CARD
+                ComponentType.MEDIA_CONTROL_CARD, ComponentType.CUSTOM_CARD, ComponentType.AI_AGENT_CARD
             ),
             POPOUT_CAPABLE_CARD_TYPES
         )

@@ -283,16 +283,18 @@ internal fun MinusOneOverlayContainer(
 
     var showFileBrowser by remember { mutableStateOf(false) }
     var showBrowser by remember { mutableStateOf(false) }
+    val aiWindowState by com.example.globalminusone.system.ai.ScreenCaptureAiBridge.panelAiWindow.collectAsState()
+    val showAiAgent = aiWindowState.open
     val browserSession = remember(context) { IndependentBrowserSession(context.applicationContext) }
     val configurationRestoreGeneration by repository.configurationRestoreGeneration.collectAsState()
     LaunchedEffect(configurationRestoreGeneration) {
         browserSession.reloadSavedPreferences()
         subPanelNav.reconcileActiveScope(applyLocked = isPanelOpen)
     }
-    val floatingWindowOpen = showFileBrowser || showBrowser
+    val floatingWindowOpen = showFileBrowser || showBrowser || showAiAgent
     var fileWindowContentVisible by remember { mutableStateOf(true) }
     val activeSubPanelIsTool = activeSubPanel?.kind != null && activeSubPanel.kind != SubPanelKind.CARDS
-    val floatingWindowInputActive = showBrowser || (showFileBrowser && fileWindowContentVisible) || activeSubPanelIsTool
+    val floatingWindowInputActive = showBrowser || showAiAgent || (showFileBrowser && fileWindowContentVisible) || activeSubPanelIsTool
     // The full-screen overlay stays fixed while FloatingPanelWindow applies IME
     // avoidance. Restore the ordinary card editor's resize policy on exit/hide.
     val updateWorkspaceInputMode by rememberUpdatedState(onFloatingWorkspaceInputMode)
@@ -984,6 +986,13 @@ internal fun MinusOneOverlayContainer(
                             initialFile = state.pages.firstNotNullOfOrNull { it.components.findComponent(previewFileShortcut?.id.orEmpty()) } ?: previewFileShortcut,
                             onDismiss = { showFileBrowser = false; previewFileShortcut = null })
                     }
+                    AnimatedOverlayPresence(visible = showAiAgent, animMs = containerAnimMs) {
+                        com.example.globalminusone.ui.panel.agent.FloatingAiAgentWindow(
+                            repository = repository, initialShowDiagnostics = aiWindowState.initialDiagnostics,
+                            onClosePanel = onRequestClose,
+                            onDismiss = { com.example.globalminusone.system.ai.ScreenCaptureAiBridge.closePanelAiWindow() }
+                        )
+                    }
                 }
                 PanelOverlayPortalHost(overlayPortal)
 
@@ -1239,9 +1248,8 @@ internal fun MinusOneOverlayContainer(
                                         Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                                     },
                                     onOpenAiAgent = {
-                                        showNineKeyMenu = false
-                                        com.example.globalminusone.system.AppAndIntentLauncher.launchMainSettings(context, "AI_AGENT")
-                                        onRequestClose()
+                                        showNineKeyMenu = false; showBrowser = false; showFileBrowser = false
+                                        com.example.globalminusone.system.ai.ScreenCaptureAiBridge.openPanelAiWindow()
                                     }
                                 )
                             )

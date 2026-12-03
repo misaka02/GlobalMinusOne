@@ -177,14 +177,8 @@ class SystemController(private val context: Context) {
     fun executeGestureAction(action: GestureAction, onOpenPanelSide: (TriggerSide) -> Unit): Boolean {
         return when (action) {
             GestureAction.NONE -> false
-            GestureAction.LEFT_OPEN_NOS -> {
-                onOpenPanelSide(TriggerSide.LEFT)
-                true
-            }
-            GestureAction.RIGHT_OPEN_NOS -> {
-                onOpenPanelSide(TriggerSide.RIGHT)
-                true
-            }
+            GestureAction.LEFT_OPEN_NOS -> { onOpenPanelSide(TriggerSide.LEFT); true }
+            GestureAction.RIGHT_OPEN_NOS -> { onOpenPanelSide(TriggerSide.RIGHT); true }
             GestureAction.BACK -> performBack()
             GestureAction.HOME -> {
                 val service = context.currentSystemAccessibilityActions()
@@ -205,12 +199,17 @@ class SystemController(private val context: Context) {
             GestureAction.REGION_SCREENSHOT -> takeRegionScreenshot()
             GestureAction.SCREEN_ASSISTANT -> launchScreenAssistant()
             GestureAction.BREENO_TOUCH -> launchBreenoTouch()
+            GestureAction.AI_AGENT -> openAiWindowFromGesture(onOpenPanelSide)
         }
     }
 
-    /**
-     * 手电筒开关控制（Android 6.0+ setTorchMode 无需 CAMERA 运行时权限）
-     */
+    private fun openAiWindowFromGesture(onOpenPanelSide: (TriggerSide) -> Unit): Boolean {
+        com.example.globalminusone.system.ai.ScreenCaptureAiBridge.openPanelAiWindow()
+        onOpenPanelSide(TriggerSide.RIGHT)
+        return true
+    }
+
+    /** 手电筒开关控制（Android 6.0+ setTorchMode 无需 CAMERA 运行时权限） */
     fun canControlTorch(): Boolean = targetTorchCameraId() != null
 
     private fun closePanelForSystemUi() {

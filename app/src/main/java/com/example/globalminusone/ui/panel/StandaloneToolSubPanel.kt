@@ -80,6 +80,13 @@ internal fun StandaloneToolSubPanel(
                         )
                         SubPanelKind.LIVE_MONITOR -> LiveSystemMonitorPod(repository, onRequestClose)
                         SubPanelKind.APP_USAGE -> AppUsageDetailPod(repository, onRequestClose)
+                        SubPanelKind.AI_AGENT -> com.example.globalminusone.ui.panel.agent.SelfAgentChatPanel(
+                            repository = repository,
+                            returnTarget = com.example.globalminusone.system.ai.AiCaptureReturnTarget.PANEL_AI_POD,
+                            callbacks = com.example.globalminusone.ui.panel.agent.AgentChatCallbacks(
+                                onBeforeCaptureLaunch = onRequestClose
+                            )
+                        )
                         else -> FileBrowserPanel(repository, compact = false, showCloseControl = false, onDismiss = onExitSubPanel)
                     }
                 }
@@ -127,6 +134,7 @@ private fun StandaloneToolSubPanelHeader(
         SubPanelKind.FILE_MANAGER -> "独立文件管理子面板"
         SubPanelKind.LIVE_MONITOR -> "实时活动与功耗监控"
         SubPanelKind.APP_USAGE -> "应用使用排行与详情"
+        SubPanelKind.AI_AGENT -> "AI 管家独立子面板"
         SubPanelKind.CARDS -> "卡片子面板"
     }
     Row(

@@ -7,7 +7,8 @@ import org.json.JSONObject
 
 /** This app's bookmarks/history only; never reads Chrome data or requests storage access. */
 internal class BrowserLibrary(context: Context) {
-    private val preferences = context.getSharedPreferences("independent_browser", Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val preferences = appContext.getSharedPreferences("independent_browser", Context.MODE_PRIVATE)
     val bookmarks = mutableStateListOf<BrowserLink>()
     val history = mutableStateListOf<BrowserLink>()
     init { reload() }
@@ -29,6 +30,7 @@ internal class BrowserLibrary(context: Context) {
         val array = JSONArray()
         records.forEach { array.put(JSONObject().put("title", it.title).put("url", it.url)) }
         preferences.edit().putString(key, array.toString()).apply()
+        com.example.globalminusone.data.backup.WebDavAutoSyncCoordinator.onExternalDataCommitted(appContext)
     }
     fun visit(title: String, url: String) {
         val next = recordBrowserVisit(history, title, url)

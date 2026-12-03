@@ -556,6 +556,7 @@ private fun FolderChildPreviewGlyph(entry: FolderPreviewEntry, size: androidx.co
         ComponentType.QR_CODE_CARD -> Icons.Rounded.QrCodeScanner
         ComponentType.TRANSFER_STASH_CARD -> Icons.Rounded.SwapHoriz
         ComponentType.MEDIA_CONTROL_CARD -> Icons.Rounded.PlayArrow
+        ComponentType.AI_AGENT_CARD -> Icons.Rounded.AutoAwesome
         else -> null
     }
     if (vector != null) {

@@ -1087,6 +1087,13 @@ fun RenderComponentItem(
                     repository = repository
                 )
             }
+            ComponentType.AI_AGENT_CARD -> {
+                com.example.globalminusone.ui.panel.agent.AiAgentCardContent(
+                    item = item,
+                    fallbackSaConfig = state.advancedConfig.screenAssistantConfig,
+                    isEditMode = isEditMode
+                )
+            }
         }
     }
 }

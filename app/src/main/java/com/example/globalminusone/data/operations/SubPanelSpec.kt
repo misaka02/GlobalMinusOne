@@ -15,7 +15,8 @@ enum class SubPanelKind(val label: String) {
     FILE_MANAGER("独立文件管理"),
     BROWSER("独立浏览器"),
     LIVE_MONITOR("实时监控"),
-    APP_USAGE("使用统计")
+    APP_USAGE("使用统计"),
+    AI_AGENT("AI 管家")
 }
 
 /**

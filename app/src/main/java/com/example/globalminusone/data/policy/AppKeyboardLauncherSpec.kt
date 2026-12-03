@@ -138,7 +138,7 @@ val POPOUT_CAPABLE_CARD_TYPES: Set<ComponentType> = setOf(
     ComponentType.SINGLE_IMAGE, ComponentType.PHOTO_CUBE, ComponentType.HITOKOTO_CARD,
     ComponentType.CALCULATOR_CARD, ComponentType.COUNTDOWN_CARD,
     ComponentType.QR_CODE_CARD, ComponentType.TRANSFER_STASH_CARD,
-    ComponentType.MEDIA_CONTROL_CARD, ComponentType.CUSTOM_CARD
+    ComponentType.MEDIA_CONTROL_CARD, ComponentType.CUSTOM_CARD, ComponentType.AI_AGENT_CARD
 )
 
 const val GENERIC_CARD_POD_URI_PREFIX = "gmo://card_pod?"

@@ -4,6 +4,7 @@ import com.example.globalminusone.data.ai.AiModelPoolPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
@@ -13,16 +14,23 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.URL
 import java.security.GeneralSecurityException
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.coroutines.resume
 
 data class AiToolCallChunk(
     val id: String,
@@ -52,7 +60,14 @@ data class AiChatRequest(
 data class AiChatResponse(
     val text: String,
     val toolCalls: List<AiToolCallChunk>,
-    val rawBody: String
+    val rawBody: String,
+    val reasoning: String = ""
+)
+
+data class AiStreamDelta(
+    val reasoning: String,
+    val text: String,
+    val isThinking: Boolean
 )
 
 /**
@@ -97,9 +112,33 @@ internal object SharedAiLlmClient {
         try {
             val endpoint = AiModelPoolPolicy.resolveChatCompletionsEndpoint(request.baseUrl)
             val parsed = AiModelPoolPolicy.validateEndpointForConnect(endpoint, resolver).getOrThrow()
-            val payload = buildChatPayload(request).toString()
+            val payload = buildChatPayload(request, stream = false).toString()
             val raw = executeHttp(parsed, "POST", request.apiKey, payload, request.timeoutMs).getOrThrow()
             Result.success(parseChatResponse(raw))
+        } catch (c: CancellationException) {
+            throw c
+        } catch (e: IOException) {
+            Result.failure(e)
+        } catch (e: IllegalStateException) {
+            Result.failure(e)
+        } catch (e: IllegalArgumentException) {
+            Result.failure(e)
+        } catch (e: SerializationException) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun chatCompletionStream(
+        request: AiChatRequest,
+        onDelta: (AiStreamDelta) -> Unit = {},
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+        resolver: (String) -> Array<InetAddress> = { InetAddress.getAllByName(it) }
+    ): Result<AiChatResponse> = withContext(ioDispatcher) {
+        try {
+            val endpoint = AiModelPoolPolicy.resolveChatCompletionsEndpoint(request.baseUrl)
+            val parsed = AiModelPoolPolicy.validateEndpointForConnect(endpoint, resolver).getOrThrow()
+            val payload = buildChatPayload(request, stream = true).toString()
+            executeStreamingPost(parsed, request.apiKey, payload, request.timeoutMs, ioDispatcher, onDelta)
         } catch (c: CancellationException) {
             throw c
         } catch (e: IOException) {
@@ -125,9 +164,10 @@ internal object SharedAiLlmClient {
         }.distinct().sorted()
     }
 
-    internal fun buildChatPayload(request: AiChatRequest): JsonObject = buildJsonObject {
+    internal fun buildChatPayload(request: AiChatRequest, stream: Boolean = false): JsonObject = buildJsonObject {
         put("model", request.model)
         put("temperature", request.temperature)
+        if (stream) put("stream", true)
         put("messages", buildJsonArray { request.messages.forEach { add(encodeMessage(it)) } })
         request.tools?.takeIf { it.isNotEmpty() }?.let { put("tools", it) }
     }
@@ -169,21 +209,105 @@ internal object SharedAiLlmClient {
             is JsonArray -> c.mapNotNull { (it as? JsonObject)?.get("text")?.jsonPrimitive?.contentOrNull }.joinToString("\n")
             else -> ""
         }
-        val cleanText = stripReasoningTags(rawText)
-        val calls = message["tool_calls"]?.jsonArray?.mapNotNull { el ->
-            val obj = el as? JsonObject ?: return@mapNotNull null
-            val fn = obj["function"]?.jsonObject ?: return@mapNotNull null
-            val name = fn["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-            if (name.isEmpty()) return@mapNotNull null
-            val id = obj["id"]?.jsonPrimitive?.contentOrNull?.ifBlank { null } ?: "call_${name}"
-            val args = when (val a = fn["arguments"]) {
-                is JsonPrimitive -> a.contentOrNull ?: "{}"
-                is JsonObject -> a.toString()
-                else -> "{}"
+        val explicitReasoning = extractReasoningText(message)
+        val (reasoning, cleanText) = AiReasoningStreamParser.splitStaticReasoningAndAnswer(rawText, explicitReasoning)
+        val calls = extractToolCalls(message["tool_calls"]?.jsonArray)
+        return AiChatResponse(text = cleanText, toolCalls = calls, rawBody = rawBody, reasoning = reasoning)
+    }
+
+    private suspend fun executeStreamingPost(
+        parsedUrl: URL,
+        apiKey: String,
+        body: String,
+        timeoutMs: Int,
+        ioDispatcher: CoroutineDispatcher,
+        onDelta: (AiStreamDelta) -> Unit
+    ): Result<AiChatResponse> {
+        val connRef = AtomicReference<HttpURLConnection?>(null)
+        return suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation {
+                val activeConn = connRef.getAndSet(null)
+                if (activeConn != null) {
+                    runCatching { ioDispatcher.dispatch(EmptyCoroutineContext, Runnable { runCatching { activeConn.disconnect() } }) }
+                        .onFailure { runCatching { activeConn.disconnect() } }
+                }
             }
-            AiToolCallChunk(id = id, name = name, argumentsJson = args)
-        }.orEmpty()
-        return AiChatResponse(text = cleanText, toolCalls = calls, rawBody = rawBody)
+            ioDispatcher.dispatch(EmptyCoroutineContext, Runnable {
+                val res = executeStreamingBlocking(
+                    parsedUrl, apiKey, body, timeoutMs, connRef, onDelta
+                ) { cont.isActive }
+                if (cont.isActive) cont.resume(res)
+            })
+        }
+    }
+
+    private fun executeStreamingBlocking(
+        parsedUrl: URL,
+        apiKey: String,
+        body: String,
+        timeoutMs: Int,
+        connRef: AtomicReference<HttpURLConnection?>,
+        onDelta: (AiStreamDelta) -> Unit,
+        isStillActive: () -> Boolean
+    ): Result<AiChatResponse> = try {
+        val conn = openHttpConnection(
+            parsedUrl, "POST", apiKey, timeoutMs,
+            accept = "text/event-stream, application/json", hasBody = true
+        )
+        connRef.set(conn)
+        if (!isStillActive()) throw CancellationException("Streaming cancelled")
+        conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+        val code = conn.responseCode
+        if (code !in 200..299) {
+            val err = readBoundedUtf8(conn.errorStream)
+            Result.failure(IllegalStateException("HTTP $code: ${err.take(220)}"))
+        } else {
+            val ctype = conn.contentType.orEmpty().lowercase(Locale.ROOT)
+            val stream = conn.inputStream
+            if (!ctype.contains("text/event-stream")) {
+                val parsed = parseChatResponse(readBoundedUtf8(stream))
+                onDelta(AiStreamDelta(parsed.reasoning, parsed.text, isThinking = false))
+                Result.success(parsed)
+            } else {
+                Result.success(readSseCompletion(stream, json, onDelta, isStillActive))
+            }
+        }
+    } catch (e: IOException) {
+        Result.failure(e)
+    } catch (e: SecurityException) {
+        Result.failure(e)
+    } catch (e: GeneralSecurityException) {
+        Result.failure(e)
+    } catch (e: IllegalArgumentException) {
+        Result.failure(e)
+    } catch (e: CancellationException) {
+        Result.failure(e)
+    } catch (e: SerializationException) {
+        Result.failure(e)
+    } catch (e: IllegalStateException) {
+        Result.failure(e)
+    } finally {
+        runCatching { connRef.getAndSet(null)?.disconnect() }
+    }
+
+    private fun openHttpConnection(
+        parsedUrl: URL,
+        method: String,
+        apiKey: String,
+        timeoutMs: Int,
+        accept: String,
+        hasBody: Boolean
+    ): HttpURLConnection = (parsedUrl.openConnection() as HttpURLConnection).apply {
+        requestMethod = method
+        instanceFollowRedirects = false
+        connectTimeout = CONNECT_TIMEOUT_MS
+        readTimeout = timeoutMs
+        setRequestProperty("Accept", accept)
+        if (apiKey.isNotBlank()) setRequestProperty("Authorization", "Bearer $apiKey")
+        if (hasBody) {
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+        }
     }
 
     private fun executeHttp(
@@ -195,18 +319,7 @@ internal object SharedAiLlmClient {
     ): Result<String> {
         var conn: HttpURLConnection? = null
         return try {
-            conn = (parsedUrl.openConnection() as HttpURLConnection).apply {
-                requestMethod = method
-                instanceFollowRedirects = false
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = timeoutMs
-                setRequestProperty("Accept", "application/json")
-                if (apiKey.isNotBlank()) setRequestProperty("Authorization", "Bearer $apiKey")
-                if (body != null) {
-                    doOutput = true
-                    setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                }
-            }
+            conn = openHttpConnection(parsedUrl, method, apiKey, timeoutMs, "application/json", body != null)
             if (body != null) conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
@@ -237,7 +350,150 @@ internal object SharedAiLlmClient {
         }
         out.toString("UTF-8")
     }.orEmpty()
+}
 
-    private fun stripReasoningTags(raw: String): String =
-        raw.replace(Regex("""(?is)<think>.*?</think>"""), "").trim()
+private const val MAX_STREAM_CHARS = 2 * 1024 * 1024
+private const val STREAM_EMIT_INTERVAL_MS = 45L
+
+private class StreamToolBuilder(var id: String = "", var name: String = "", val args: StringBuilder = StringBuilder())
+
+private fun extractReasoningText(obj: JsonObject): String =
+    obj["reasoning_content"]?.jsonPrimitive?.contentOrNull
+        ?: obj["reasoning"]?.jsonPrimitive?.contentOrNull
+        ?: ""
+
+private fun extractToolCalls(arr: JsonArray?): List<AiToolCallChunk> = arr?.mapNotNull { el ->
+    val obj = el as? JsonObject ?: return@mapNotNull null
+    val fn = obj["function"]?.jsonObject ?: return@mapNotNull null
+    val name = fn["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+    if (name.isEmpty()) return@mapNotNull null
+    val id = obj["id"]?.jsonPrimitive?.contentOrNull?.ifBlank { null } ?: "call_$name"
+    val args = when (val a = fn["arguments"]) {
+        is JsonPrimitive -> a.contentOrNull ?: "{}"
+        is JsonObject -> a.toString()
+        else -> "{}"
+    }
+    AiToolCallChunk(id = id, name = name, argumentsJson = args)
+}.orEmpty()
+
+private class SseEmitThrottle(var lastEmitMs: Long = 0L, var lastThinking: Boolean = false)
+
+private class SseReadCounters(
+    var validPayloads: Int = 0,
+    var malformedPayloads: Int = 0,
+    val throttle: SseEmitThrottle = SseEmitThrottle()
+)
+
+private fun readSseCompletion(
+    inputStream: java.io.InputStream,
+    json: Json,
+    onDelta: (AiStreamDelta) -> Unit,
+    isStillActive: () -> Boolean
+): AiChatResponse {
+    val parser = AiReasoningStreamParser()
+    val toolBuilders = LinkedHashMap<Int, StreamToolBuilder>()
+    val counters = SseReadCounters()
+    var totalChars = 0
+    BufferedReader(InputStreamReader(inputStream, Charsets.UTF_8)).use { reader ->
+        var done = false
+        var line = reader.readLine()
+        while (line != null && !done) {
+            if (!isStillActive()) throw CancellationException("Streaming cancelled")
+            totalChars += line.length
+            require(totalChars <= MAX_STREAM_CHARS) { "流式响应超出安全上限" }
+            done = consumeSseLine(line, json, parser, toolBuilders, counters, onDelta)
+            if (!done) line = reader.readLine()
+        }
+    }
+    check(counters.validPayloads > 0 || counters.malformedPayloads == 0) {
+        "流式响应解析失败（收到 ${counters.malformedPayloads} 条异常数据块）"
+    }
+    parser.flush()
+    val finalReasoning = parser.currentReasoning().trim()
+    val finalAnswer = parser.currentAnswer().trim()
+    onDelta(AiStreamDelta(finalReasoning, finalAnswer, isThinking = false))
+    return AiChatResponse(text = finalAnswer, toolCalls = buildStreamToolCalls(toolBuilders), rawBody = "", reasoning = finalReasoning)
+}
+
+private fun consumeSseLine(
+    line: String,
+    json: Json,
+    parser: AiReasoningStreamParser,
+    toolBuilders: LinkedHashMap<Int, StreamToolBuilder>,
+    counters: SseReadCounters,
+    onDelta: (AiStreamDelta) -> Unit
+): Boolean {
+    val payload = extractSseDataLine(line) ?: return false
+    if (payload == "[DONE]") return true
+    if (applySsePayloadChunk(payload, json, parser, toolBuilders)) {
+        counters.validPayloads++
+        emitThrottledSseDelta(parser, counters.throttle, onDelta)
+    } else {
+        counters.malformedPayloads++
+    }
+    return false
+}
+
+private fun emitThrottledSseDelta(
+    parser: AiReasoningStreamParser,
+    throttle: SseEmitThrottle,
+    onDelta: (AiStreamDelta) -> Unit
+) {
+    val thinking = isStreamCurrentlyThinking(parser)
+    val now = System.currentTimeMillis()
+    if (thinking != throttle.lastThinking || now - throttle.lastEmitMs >= STREAM_EMIT_INTERVAL_MS) {
+        throttle.lastThinking = thinking
+        throttle.lastEmitMs = now
+        onDelta(AiStreamDelta(parser.currentReasoning(), parser.currentAnswer(), thinking))
+    }
+}
+
+private fun extractSseDataLine(line: String): String? {
+    if (!line.startsWith("data:")) return null
+    return line.removePrefix("data:").trim().takeIf { it.isNotEmpty() }
+}
+
+private fun isStreamCurrentlyThinking(parser: AiReasoningStreamParser): Boolean =
+    parser.isInThinkTag() || (parser.currentReasoning().isNotEmpty() && parser.currentAnswer().isEmpty())
+
+private fun buildStreamToolCalls(toolBuilders: LinkedHashMap<Int, StreamToolBuilder>): List<AiToolCallChunk> =
+    toolBuilders.values.mapNotNull { tb ->
+        val cleanName = tb.name.trim()
+        if (cleanName.isEmpty()) null
+        else AiToolCallChunk(tb.id.ifBlank { "call_$cleanName" }, cleanName, tb.args.toString().ifBlank { "{}" })
+    }
+
+private fun applySsePayloadChunk(
+    data: String,
+    json: Json,
+    parser: AiReasoningStreamParser,
+    toolBuilders: LinkedHashMap<Int, StreamToolBuilder>
+): Boolean {
+    val root = runCatching { json.parseToJsonElement(data) as? JsonObject }.getOrNull() ?: return false
+    val choice = (root["choices"] as? JsonArray)?.firstOrNull() as? JsonObject ?: return true
+    val delta = (choice["delta"] as? JsonObject) ?: (choice["message"] as? JsonObject) ?: return true
+    extractReasoningText(delta).takeIf { it.isNotEmpty() }?.let(parser::appendReasoning)
+    (delta["content"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotEmpty() }?.let(parser::appendContent)
+    (delta["tool_calls"] as? JsonArray)?.forEachIndexed { idx, el ->
+        (el as? JsonObject)?.let { appendToolCallDelta(it, idx, toolBuilders) }
+    }
+    return true
+}
+
+private fun appendToolCallDelta(
+    tc: JsonObject,
+    fallbackIdx: Int,
+    toolBuilders: LinkedHashMap<Int, StreamToolBuilder>
+) {
+    val idx = (tc["index"] as? JsonPrimitive)?.intOrNull ?: fallbackIdx
+    val b = toolBuilders.getOrPut(idx) { StreamToolBuilder() }
+    (tc["id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let { b.id = it }
+    val fn = tc["function"] as? JsonObject ?: return
+    (fn["name"] as? JsonPrimitive)?.contentOrNull?.let { b.name += it }
+    val argText = when (val args = fn["arguments"]) {
+        is JsonPrimitive -> args.contentOrNull
+        is JsonObject -> args.toString()
+        else -> null
+    }
+    argText?.let { b.args.append(it) }
 }

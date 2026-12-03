@@ -1,6 +1,7 @@
 package com.example.globalminusone.data.agent
 
 import com.example.globalminusone.data.customcard.StagedCustomCardPackage
+import kotlinx.serialization.Serializable
 
 enum class AgentSafetyTier(val label: String) {
     READ_ONLY("只读诊断"),
@@ -81,5 +82,45 @@ internal data class AgentChatUiMessage(
     val pendingActions: List<PendingAgentAction> = emptyList(),
     val actionsResolved: Boolean = false,
     val actionsConfirmed: Boolean = false,
+    val isError: Boolean = false,
+    val reasoning: String = "",
+    val thinkingDurationMs: Long = 0L,
+    val isStreaming: Boolean = false,
+    val isThinkingNow: Boolean = false,
+    val streamingStatus: String = ""
+)
+
+internal data class AgentBubbleActions(
+    val onConfirmActions: (Long) -> Unit,
+    val onDismissActions: (Long) -> Unit,
+    val onRegenerateLast: () -> Unit,
+    val isLastAssistant: Boolean,
+    val isBusy: Boolean
+)
+
+internal data class AgentSessionSummary(
+    val id: String,
+    val title: String,
+    val updatedAtMs: Long,
+    val messageCount: Int
+)
+
+@Serializable
+internal data class PersistedAgentMessage(
+    val id: Long,
+    val role: AgentMessageRole,
+    val text: String,
+    val modelLabel: String = "",
+    val reasoning: String = "",
+    val thinkingDurationMs: Long = 0L,
+    val tracesSummary: List<String> = emptyList(),
     val isError: Boolean = false
+)
+
+@Serializable
+internal data class PersistedAgentSession(
+    val id: String,
+    val title: String,
+    val updatedAtMs: Long,
+    val messages: List<PersistedAgentMessage> = emptyList()
 )

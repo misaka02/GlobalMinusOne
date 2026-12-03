@@ -2,65 +2,127 @@ package com.example.globalminusone.system.agent
 
 import android.content.Context
 import com.example.globalminusone.data.MinusOneRepository
-import com.example.globalminusone.data.agent.AgentAttachedCaptureSummary
 import com.example.globalminusone.data.agent.AgentChatUiMessage
 import com.example.globalminusone.data.agent.AgentMessageRole
 import com.example.globalminusone.data.agent.AgentPrivacySettings
-import com.example.globalminusone.data.agent.AgentPromptBuilder
-import com.example.globalminusone.data.agent.AgentSafetyTier
-import com.example.globalminusone.data.agent.AgentToolCall
-import com.example.globalminusone.data.agent.AgentToolExecutionTrace
-import com.example.globalminusone.data.agent.AgentToolRegistry
+import com.example.globalminusone.data.agent.AgentSessionSummary
 import com.example.globalminusone.data.agent.AgentUndoSnapshot
-import com.example.globalminusone.data.agent.PendingAgentAction
 import com.example.globalminusone.data.ai.AiUsageSlot
-import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
-import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
-import com.example.globalminusone.system.ai.AiChatMessage
-import com.example.globalminusone.system.ai.AiChatRequest
 import com.example.globalminusone.system.ai.AiModelPoolStore
-import com.example.globalminusone.system.ai.AiToolCallChunk
 import com.example.globalminusone.system.ai.CapturedScreenAttachment
 import com.example.globalminusone.system.ai.SharedAiLlmClient
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.jsonObject
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 
+private const val PREFS_NAME = "gmo_ai_agent_prefs_v1"
+private const val MAX_CACHED_ATTACHMENTS = 12
+private val msgIdGen = AtomicLong(1L)
+private val turnMutex = Mutex()
+private val confirmLock = Any()
+private val _messages = MutableStateFlow<List<AgentChatUiMessage>>(emptyList())
+private val _isBusy = MutableStateFlow(false)
+private val _privacy = MutableStateFlow(AgentPrivacySettings())
+private val _undoSnapshot = MutableStateFlow<AgentUndoSnapshot?>(null)
+private val _sessions = MutableStateFlow<List<AgentSessionSummary>>(emptyList())
+private val _activeSessionId = MutableStateFlow(UUID.randomUUID().toString())
+
+@Volatile
+private var privacyLoaded = false
+
+@Volatile
+private var sessionsLoaded = false
+
+@Volatile
+private var activeJob: Job? = null
+
+private val turnAttachments = LinkedHashMap<Long, CapturedScreenAttachment>()
+private val deletedSessions = LinkedHashSet<String>()
+
 /**
- * Process-scoped Self-Agent coordinator managing conversation turns (8-turn window),
- * 4-step ReAct tool loops, 2-round custom-card self-repair, privacy gates, and 1-tap Undo.
+ * Process-scoped Self-Agent coordinator managing sessions, privacy gates, concurrency locks,
+ * stop/regenerate controls, and 1-tap Undo snapshots.
  */
 internal object SelfAgentOrchestrator {
-    private const val PREFS_NAME = "gmo_ai_agent_prefs_v1"
-    private const val MAX_TOOL_STEPS = 4
-    private const val MAX_HISTORY_TURNS = 8
-    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
-    private val msgIdGen = AtomicLong(1L)
-    private val turnMutex = Mutex()
-    private val confirmLock = Any()
-
-    private val _messages = MutableStateFlow<List<AgentChatUiMessage>>(emptyList())
     val messages: StateFlow<List<AgentChatUiMessage>> = _messages.asStateFlow()
-
-    private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
-
-    private val _privacy = MutableStateFlow(AgentPrivacySettings())
     val privacy: StateFlow<AgentPrivacySettings> = _privacy.asStateFlow()
-
-    private val _undoSnapshot = MutableStateFlow<AgentUndoSnapshot?>(null)
     val undoSnapshot: StateFlow<AgentUndoSnapshot?> = _undoSnapshot.asStateFlow()
+    val sessions: StateFlow<List<AgentSessionSummary>> = _sessions.asStateFlow()
+    val activeSessionId: StateFlow<String> = _activeSessionId.asStateFlow()
 
-    @Volatile
-    private var privacyLoaded = false
+    fun ensureSessionsLoaded(context: Context) {
+        if (sessionsLoaded) return
+        synchronized(confirmLock) {
+            if (sessionsLoaded) return
+            val (activeId, all) = SelfAgentSessionStore.loadState(context)
+            _activeSessionId.value = activeId
+            _sessions.value = SelfAgentSessionStore.toSummaries(all)
+            all.firstOrNull { it.id == activeId }?.let { session ->
+                val restored = SelfAgentSessionStore.toUiMessages(session.messages)
+                _messages.value = restored
+                val maxId = restored.maxOfOrNull { it.id } ?: 0L
+                if (maxId >= msgIdGen.get()) msgIdGen.set(maxId + 1L)
+            }
+            sessionsLoaded = true
+        }
+    }
+
+    fun startNewSession(context: Context) {
+        activeJob?.cancel()
+        synchronized(confirmLock) {
+            val nextId = UUID.randomUUID().toString()
+            deletedSessions.remove(nextId)
+            _activeSessionId.value = nextId
+            _messages.value = emptyList()
+            _undoSnapshot.value = null
+            SelfAgentSessionStore.setActiveSessionId(context, nextId)
+        }
+    }
+
+    fun switchSession(context: Context, sessionId: String) {
+        if (sessionId == _activeSessionId.value) return
+        activeJob?.cancel()
+        val (_, all) = SelfAgentSessionStore.loadState(context)
+        val target = all.firstOrNull { it.id == sessionId } ?: return
+        synchronized(confirmLock) {
+            deletedSessions.remove(target.id)
+            _activeSessionId.value = target.id
+            val uiMsgs = SelfAgentSessionStore.toUiMessages(target.messages)
+            _messages.value = uiMsgs
+            val maxId = uiMsgs.maxOfOrNull { it.id } ?: 0L
+            if (maxId >= msgIdGen.get()) msgIdGen.set(maxId + 1L)
+            _undoSnapshot.value = null
+            SelfAgentSessionStore.setActiveSessionId(context, target.id)
+        }
+    }
+
+    fun deleteSession(context: Context, sessionId: String) {
+        if (sessionId == _activeSessionId.value) activeJob?.cancel()
+        val next = SelfAgentSessionStore.deleteSession(context, sessionId)
+        synchronized(confirmLock) {
+            deletedSessions.add(sessionId)
+            _sessions.value = SelfAgentSessionStore.toSummaries(next)
+            if (_activeSessionId.value != sessionId) return
+            val fallback = next.firstOrNull()
+            if (fallback != null) {
+                deletedSessions.remove(fallback.id)
+                _activeSessionId.value = fallback.id
+                _messages.value = SelfAgentSessionStore.toUiMessages(fallback.messages)
+                SelfAgentSessionStore.setActiveSessionId(context, fallback.id)
+            } else {
+                startNewSession(context)
+            }
+        }
+    }
 
     fun loadPrivacy(context: Context): AgentPrivacySettings {
         if (privacyLoaded) return _privacy.value
@@ -88,7 +150,15 @@ internal object SelfAgentOrchestrator {
     }
 
     fun clearConversation() {
-        _messages.value = emptyList()
+        activeJob?.cancel()
+        synchronized(confirmLock) {
+            turnAttachments.clear()
+            _messages.value = emptyList()
+        }
+    }
+
+    fun stopActiveGeneration() {
+        activeJob?.cancel()
     }
 
     suspend fun sendUserMessage(
@@ -97,36 +167,51 @@ internal object SelfAgentOrchestrator {
         userText: String,
         attachment: CapturedScreenAttachment? = null,
         llmDispatcher: CoroutineDispatcher = Dispatchers.IO,
-        chatExecutor: suspend (AiChatRequest) -> Result<com.example.globalminusone.system.ai.AiChatResponse> = { req ->
-            SharedAiLlmClient.chatCompletion(req, ioDispatcher = llmDispatcher)
+        streamExecutor: AgentStreamExecutor = { req, onDelta ->
+            SharedAiLlmClient.chatCompletionStream(req, onDelta = onDelta, ioDispatcher = llmDispatcher)
         }
     ) = turnMutex.withLock {
+        ensureSessionsLoaded(context)
         val cleanText = userText.trim()
         if (cleanText.isEmpty() && attachment == null) return@withLock
+        val cred = resolveTurnTargetHelper(context, repository, cleanText, attachment)
+            ?: return@withLock
         val priv = loadPrivacy(context)
-        val saCfg = repository.state.value.advancedConfig.screenAssistantConfig
-        val resolved = AiModelPoolStore.resolveCredentialedTarget(context, AiUsageSlot.AGENT, saCfg)
-        if (resolved == null) {
-            appendErrorPair(cleanText, attachment, "尚未配置 AI 模型，请先点击顶部「切换模型 / 接口」完成配置。")
-            return@withLock
-        }
-        val (target, apiKey) = resolved
-        if (apiKey.isBlank() && !target.profile.baseUrl.contains("127.0.0.1") && !target.profile.baseUrl.contains("localhost")) {
-            appendErrorPair(cleanText, attachment, "当前模型接口「${target.profile.name}」尚未填写 API Key。")
-            return@withLock
-        }
-        val userSummary = attachment?.let {
-            AgentAttachedCaptureSummary(it.sourceLabel, it.width, it.height, it.imageBase64Jpeg.isNotBlank(), it.ocrText.take(120))
-        }
-        val userMsg = AgentChatUiMessage(msgIdGen.getAndIncrement(), AgentMessageRole.USER, cleanText, attachment = userSummary)
-        _messages.value = _messages.value + userMsg
+        val assistantId = msgIdGen.getAndIncrement()
+        val (runSessionId, seedMessages) = seedSessionTurnState(cred.model, cleanText, attachment, assistantId)
+        var sessionMessages = seedMessages
         _isBusy.value = true
+        activeJob = currentCoroutineContext()[Job]
         try {
-            val reply = runAgentLoop(context, repository, priv, target.profile, target.model, apiKey, cleanText, attachment, chatExecutor)
-            _messages.value = _messages.value + reply
+            val cfg = AgentStreamConfig(context, repository, priv, cred.profile, cred.model, cred.apiKey, cleanText, attachment)
+            runStreamingAgentLoop(cfg, assistantId, sessionMessages, streamExecutor) { id, transform ->
+                sessionMessages = applyTurnDelta(runSessionId, sessionMessages, id, transform)
+            }
         } finally {
-            _isBusy.value = false
+            completeSessionTurnState(context, runSessionId, sessionMessages, assistantId)
         }
+    }
+
+    suspend fun regenerateLastReply(
+        context: Context,
+        repository: MinusOneRepository,
+        llmDispatcher: CoroutineDispatcher = Dispatchers.IO,
+        streamExecutor: AgentStreamExecutor = { req, onDelta ->
+            SharedAiLlmClient.chatCompletionStream(req, onDelta = onDelta, ioDispatcher = llmDispatcher)
+        }
+    ) {
+        if (_isBusy.value) return
+        val lastUserMsg: AgentChatUiMessage
+        val lastAttachment: CapturedScreenAttachment?
+        synchronized(confirmLock) {
+            val cur = _messages.value
+            val lastUserIdx = cur.indexOfLast { it.role == AgentMessageRole.USER }
+            if (lastUserIdx < 0) return
+            lastUserMsg = cur[lastUserIdx]
+            lastAttachment = turnAttachments.remove(lastUserMsg.id)
+            _messages.value = cur.take(lastUserIdx)
+        }
+        sendUserMessage(context, repository, lastUserMsg.text, lastAttachment, llmDispatcher, streamExecutor)
     }
 
     suspend fun confirmMessageActions(
@@ -146,14 +231,12 @@ internal object SelfAgentOrchestrator {
         val res = SelfAgentActionRunner.executeConfirmedBatch(context, repository, actionsToRun, onOpenPanelPod)
         res.undoSnapshot?.let { _undoSnapshot.value = it }
         synchronized(confirmLock) {
-            val updated = if (res.succeededCount > 0) {
-                _messages.value
-            } else {
-                _messages.value.map { if (it.id == messageId) it.copy(actionsConfirmed = false) else it }
-            }
+            val updated = if (res.succeededCount > 0) _messages.value
+            else _messages.value.map { if (it.id == messageId) it.copy(actionsConfirmed = false) else it }
             _messages.value = updated + AgentChatUiMessage(
                 msgIdGen.getAndIncrement(), AgentMessageRole.SYSTEM_NOTICE, "已执行：${res.summary}"
             )
+            persistSessionQuietly(context, _activeSessionId.value, _messages.value, _sessions)
         }
     }
 
@@ -171,142 +254,137 @@ internal object SelfAgentOrchestrator {
             _messages.value = _messages.value + AgentChatUiMessage(
                 msgIdGen.getAndIncrement(), AgentMessageRole.SYSTEM_NOTICE, res.getOrThrow()
             )
+            persistSessionQuietly(context, _activeSessionId.value, _messages.value, _sessions)
         }
         return res
     }
 
-    private suspend fun runAgentLoop(
-        context: Context,
-        repo: MinusOneRepository,
-        privacy: AgentPrivacySettings,
-        profile: com.example.globalminusone.data.ai.AiProviderProfile,
-        model: String,
-        apiKey: String,
-        latestUserText: String,
-        attachment: CapturedScreenAttachment?,
-        chatExecutor: suspend (AiChatRequest) -> Result<com.example.globalminusone.system.ai.AiChatResponse>
-    ): AgentChatUiMessage {
-        val prompt = AgentPromptBuilder.buildSystemPrompt(
-            attachment != null,
-            AgentPromptBuilder.shouldIncludeCustomCardGuide(latestUserText)
-        )
-        val llmHistory = buildHistoryMessages(prompt, attachment, profile.supportsVision)
-        val traces = mutableListOf<AgentToolExecutionTrace>()
-        val stagedActions = mutableListOf<PendingAgentAction>()
-        val loopState = AgentToolLoopState(privacy, attachment, traces, stagedActions)
-        val toolsArray = if (profile.supportsTools) AgentToolRegistry.buildOpenAiToolsArray() else null
-        var finalReply = ""
+}
 
-        for (step in 0 until MAX_TOOL_STEPS) {
-            val req = AiChatRequest(profile.baseUrl, apiKey, model, llmHistory, tools = toolsArray)
-            val resp = chatExecutor(req).getOrElse { err ->
-                AppRuntimeLogStore.error(RuntimeLogCategory.AI_AGENT, "LLM_ERR", err.message ?: "请求失败")
-                val errMsg = "调用模型失败：${err.message}"
-                return AgentChatUiMessage(
-                    msgIdGen.getAndIncrement(), AgentMessageRole.ASSISTANT, errMsg, modelLabel = model, traces = traces, isError = true
-                )
-            }
-            val parsedCalls = parseToolCalls(resp.toolCalls, resp.text)
-            if (parsedCalls.isEmpty()) {
-                finalReply = resp.text.ifBlank { "已完成检查。" }
-                break
-            }
-            llmHistory += AiChatMessage(
-                role = "assistant",
-                text = resp.text,
-                toolCalls = parsedCalls.map { AiToolCallChunk(it.id, it.name, it.argumentsJson) }
-            )
-            parsedCalls.forEach { call ->
-                val out = dispatchToolCall(context, repo, call, loopState)
-                llmHistory += AiChatMessage(role = "tool", text = out, toolCallId = call.id, toolName = call.name)
-            }
-            if (step == MAX_TOOL_STEPS - 1) {
-                finalReply = resp.text.ifBlank {
-                    if (stagedActions.isNotEmpty()) "已生成待确认方案，请确认下方预览内容：" else "已完成工具调用。"
-                }
-            }
-        }
-        return AgentChatUiMessage(
-            id = msgIdGen.getAndIncrement(),
-            role = AgentMessageRole.ASSISTANT,
-            text = finalReply,
-            modelLabel = model,
-            traces = traces,
-            pendingActions = stagedActions
-        )
-    }
-
-    private data class AgentToolLoopState(
-        val privacy: AgentPrivacySettings,
-        val attachment: CapturedScreenAttachment?,
-        val traces: MutableList<AgentToolExecutionTrace>,
-        val stagedActions: MutableList<PendingAgentAction>
+private fun seedSessionTurnState(
+    modelLabel: String,
+    cleanText: String,
+    attachment: CapturedScreenAttachment?,
+    assistantId: Long
+): Pair<String, List<AgentChatUiMessage>> = synchronized(confirmLock) {
+    val userMsg = AgentChatUiMessage(
+        msgIdGen.getAndIncrement(), AgentMessageRole.USER, cleanText, attachment = buildUserAttachSummary(attachment)
     )
+    if (attachment != null) rememberAttachment(turnAttachments, userMsg.id, attachment)
+    val placeholder = AgentChatUiMessage(
+        id = assistantId,
+        role = AgentMessageRole.ASSISTANT,
+        text = "",
+        modelLabel = modelLabel,
+        isStreaming = true,
+        isThinkingNow = true,
+        streamingStatus = "正在连接 $modelLabel…"
+    )
+    val runSessionId = _activeSessionId.value
+    deletedSessions.remove(runSessionId)
+    val seed = _messages.value + userMsg + placeholder
+    _messages.value = seed
+    runSessionId to seed
+}
 
-    private fun dispatchToolCall(
-        context: Context,
-        repo: MinusOneRepository,
-        call: AgentToolCall,
-        loopState: AgentToolLoopState
-    ): String {
-        val spec = AgentToolRegistry.findSpec(call.name)
-        if (spec == null) {
-            loopState.traces += AgentToolExecutionTrace(call.name, "拒绝未在白名单内的工具", isError = true)
-            return "{\"error\":\"拒绝执行未授权工具：${call.name}\"}"
-        }
-        val args = runCatching { json.parseToJsonElement(call.argumentsJson).jsonObject }.getOrNull() ?: JsonObject(emptyMap())
-        return if (spec.tier == AgentSafetyTier.READ_ONLY) {
-            val res = SelfAgentReadTools.executeReadTool(
-                context, repo, loopState.privacy, call.name, args, loopState.attachment
-            )
-            loopState.traces += AgentToolExecutionTrace(call.name, "已读取 (${res.length} chars)")
-            res
-        } else {
-            val staged = SelfAgentWriteTools.stageWriteAction(context, repo, call.name, args)
-            val action = staged.pendingAction
-            if (action != null) {
-                loopState.stagedActions += action
-                loopState.traces += AgentToolExecutionTrace(call.name, "待确认：${action.title}")
-            } else {
-                loopState.traces += AgentToolExecutionTrace(call.name, "校验未通过，等待自修", isError = true)
-            }
-            staged.toolOutputJson
-        }
+private fun applyTurnDelta(
+    runSessionId: String,
+    current: List<AgentChatUiMessage>,
+    id: Long,
+    transform: (AgentChatUiMessage) -> AgentChatUiMessage
+): List<AgentChatUiMessage> = synchronized(confirmLock) {
+    val next = current.map { if (it.id == id) transform(it) else it }
+    if (_activeSessionId.value == runSessionId) _messages.value = next
+    next
+}
+
+private fun completeSessionTurnState(
+    context: Context,
+    runSessionId: String,
+    current: List<AgentChatUiMessage>,
+    assistantId: Long
+) = synchronized(confirmLock) {
+    val finalized = finalizeInterruptedList(current, assistantId)
+    if (_activeSessionId.value == runSessionId) _messages.value = finalized
+    if (!deletedSessions.contains(runSessionId)) {
+        persistSessionQuietly(context, runSessionId, finalized, _sessions)
     }
+    activeJob = null
+    _isBusy.value = false
+}
 
-    private fun buildHistoryMessages(
-        systemPrompt: String,
-        latestAttachment: CapturedScreenAttachment?,
-        supportsVision: Boolean
-    ): MutableList<AiChatMessage> {
-        val list = mutableListOf(AiChatMessage("system", systemPrompt))
-        val recent = _messages.value.filter { it.role != AgentMessageRole.SYSTEM_NOTICE }.takeLast(MAX_HISTORY_TURNS * 2)
-        recent.forEachIndexed { idx, m ->
-            val isLastUser = idx == recent.lastIndex && m.role == AgentMessageRole.USER
-            if (isLastUser && latestAttachment != null) {
-                val prefix = AgentPromptBuilder.buildAttachmentContextPrefix(
-                    latestAttachment.sourceLabel, latestAttachment.width, latestAttachment.height, latestAttachment.ocrText
-                )
-                val fullText = listOf(prefix, m.text).filter { it.isNotBlank() }.joinToString("\n\n")
-                val img = latestAttachment.imageBase64Jpeg.takeIf { supportsVision && it.isNotBlank() }
-                list += AiChatMessage("user", fullText, imageBase64Jpeg = img)
-            } else {
-                list += AiChatMessage(if (m.role == AgentMessageRole.USER) "user" else "assistant", m.text)
-            }
-        }
-        return list
+private fun appendTurnError(
+    context: Context,
+    userText: String,
+    attachment: CapturedScreenAttachment?,
+    errText: String
+) {
+    val att = buildUserAttachSummary(attachment)
+    _messages.value = _messages.value +
+        AgentChatUiMessage(msgIdGen.getAndIncrement(), AgentMessageRole.USER, userText, attachment = att) +
+        AgentChatUiMessage(msgIdGen.getAndIncrement(), AgentMessageRole.ASSISTANT, errText, isError = true)
+    persistSessionQuietly(context, _activeSessionId.value, _messages.value, _sessions)
+}
+
+private fun resolveTurnTargetHelper(
+    context: Context,
+    repository: MinusOneRepository,
+    cleanText: String,
+    attachment: CapturedScreenAttachment?
+): ResolvedTurnTarget? {
+    val saCfg = repository.state.value.advancedConfig.screenAssistantConfig
+    val resolved = AiModelPoolStore.resolveCredentialedTarget(context, AiUsageSlot.AGENT, saCfg)
+    if (resolved == null) {
+        appendTurnError(context, cleanText, attachment, "尚未配置 AI 模型，请先点击顶部模型胶囊完成配置。")
+        return null
     }
+    val (target, apiKey) = resolved
+    if (apiKey.isBlank() && !isLocalHostUrl(target.profile.baseUrl)) {
+        appendTurnError(context, cleanText, attachment, "当前模型接口「${target.profile.name}」尚未填写 API Key。")
+        return null
+    }
+    return ResolvedTurnTarget(target.profile, target.model, apiKey)
+}
 
-    private fun parseToolCalls(nativeCalls: List<AiToolCallChunk>, text: String): List<AgentToolCall> =
-        if (nativeCalls.isNotEmpty()) nativeCalls.map { AgentToolCall(it.id, it.name, it.argumentsJson) }
-        else AgentToolRegistry.parseFallbackToolCalls(text)
+private data class ResolvedTurnTarget(
+    val profile: com.example.globalminusone.data.ai.AiProviderProfile,
+    val model: String,
+    val apiKey: String
+)
 
-    private fun appendErrorPair(userText: String, attachment: CapturedScreenAttachment?, errText: String) {
-        val att = attachment?.let {
-            AgentAttachedCaptureSummary(it.sourceLabel, it.width, it.height, it.imageBase64Jpeg.isNotBlank(), it.ocrText.take(120))
-        }
-        _messages.value = _messages.value +
-            AgentChatUiMessage(msgIdGen.getAndIncrement(), AgentMessageRole.USER, userText, attachment = att) +
-            AgentChatUiMessage(msgIdGen.getAndIncrement(), AgentMessageRole.ASSISTANT, errText, isError = true)
+private fun rememberAttachment(
+    cache: LinkedHashMap<Long, CapturedScreenAttachment>,
+    id: Long,
+    attachment: CapturedScreenAttachment
+) {
+    cache[id] = attachment
+    while (cache.size > MAX_CACHED_ATTACHMENTS) {
+        val oldest = cache.keys.firstOrNull() ?: break
+        cache.remove(oldest)
     }
 }
+
+private fun finalizeInterruptedList(
+    messages: List<AgentChatUiMessage>,
+    assistantId: Long
+): List<AgentChatUiMessage> = messages.map { cur ->
+    if (cur.id != assistantId || !cur.isStreaming) cur
+    else {
+        val suffix = if (cur.text.isBlank()) "（已停止生成）" else "${cur.text.trimEnd()}\n\n（已停止生成）"
+        cur.copy(text = suffix, isStreaming = false, isThinkingNow = false, streamingStatus = "")
+    }
+}
+
+private fun persistSessionQuietly(
+    context: Context,
+    sessionId: String,
+    messages: List<AgentChatUiMessage>,
+    sessionsFlow: MutableStateFlow<List<AgentSessionSummary>>
+) {
+    runCatching {
+        val saved = SelfAgentSessionStore.saveSession(context, sessionId, messages)
+        sessionsFlow.value = SelfAgentSessionStore.toSummaries(saved)
+    }
+}
+
+private fun isLocalHostUrl(raw: String): Boolean = raw.contains("127.0.0.1") || raw.contains("localhost")

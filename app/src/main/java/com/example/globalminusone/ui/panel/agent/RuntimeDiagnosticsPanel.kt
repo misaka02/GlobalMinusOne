@@ -1,10 +1,16 @@
 package com.example.globalminusone.ui.panel.agent
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -14,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -23,23 +30,32 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.MinusOneRepository
+import com.example.globalminusone.data.customcard.CustomCardInstallRecord
+import com.example.globalminusone.data.customcard.CustomCardPackageStore
 import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
 import com.example.globalminusone.data.diagnostics.CrashSnapshot
 import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.data.diagnostics.RuntimeLogEntry
 import com.example.globalminusone.data.diagnostics.RuntimeLogLevel
+import com.example.globalminusone.system.agent.RuntimeHealthSnapshot
 import com.example.globalminusone.system.agent.SelfAgentReadTools
 import com.example.globalminusone.system.copyTextWithToast
 import com.example.globalminusone.ui.AppIcons as Icons
@@ -68,7 +84,24 @@ internal fun RuntimeDiagnosticsPanel(
     val lastCrash by AppRuntimeLogStore.lastCrash.collectAsState()
     var filterLevel by remember { mutableStateOf<RuntimeLogLevel?>(null) }
     var filterCategory by remember { mutableStateOf<RuntimeLogCategory?>(null) }
-    val healthText = remember(repository, entries.size) { SelfAgentReadTools.collectHealth(context, repository).toReadableReport() }
+    var cardRefreshNonce by remember { mutableIntStateOf(0) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) cardRefreshNonce++
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    val healthSnapshot = remember(repository, entries.size, cardRefreshNonce) {
+        SelfAgentReadTools.collectHealth(context, repository)
+    }
+    val healthText = remember(healthSnapshot) { healthSnapshot.toReadableReport() }
+    val brokenCards = remember(entries.size, cardRefreshNonce) {
+        runCatching { CustomCardPackageStore.forAppFilesDir(context.filesDir).listInstalled() }
+            .getOrDefault(emptyList())
+            .filter { it.meta.lastError.isNotBlank() }
+    }
     val filtered = remember(entries, filterLevel, filterCategory) {
         entries.asReversed().filter {
             (filterLevel == null || it.level == filterLevel) &&
@@ -82,11 +115,17 @@ internal fun RuntimeDiagnosticsPanel(
     ) {
         DiagnosticsHealthCard(
             healthText = healthText,
+            onRefresh = { cardRefreshNonce++ },
             onCopyReport = {
                 val report = AppRuntimeLogStore.formatSanitizedReport(healthText)
                 copyTextWithToast(context, "Diagnostics", report, "已复制脱敏诊断报告")
             },
             onAskAi = { onAskAiToAnalyze("请根据当前运行健康度与最近警告/错误日志帮我分析原因并给出修复建议。") }
+        )
+        DiagnosticsSelfHealSection(
+            health = healthSnapshot,
+            brokenCards = brokenCards,
+            onCardChange = { cardRefreshNonce++ }
         )
         lastCrash?.let { CrashBannerCard(it) { AppRuntimeLogStore.clearLastCrash() } }
         DiagnosticsFilterStrip(
@@ -118,15 +157,39 @@ private fun DiagnosticsLogList(filtered: List<RuntimeLogEntry>, modifier: Modifi
 }
 
 @Composable
-private fun DiagnosticsHealthCard(healthText: String, onCopyReport: () -> Unit, onAskAi: () -> Unit) {
+private fun DiagnosticsHealthCard(
+    healthText: String,
+    onRefresh: () -> Unit,
+    onCopyReport: () -> Unit,
+    onAskAi: () -> Unit
+) {
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("应用运行体检（无需 AI 离线可用）", fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
-            Text(healthText, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("应用运行体检（无需 AI 离线可用）", fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
+                TextButton(onClick = onRefresh) {
+                    Icon(Icons.Rounded.RestartAlt, null, Modifier.size(14.dp))
+                    Text(" 重新检测", fontSize = 11.sp)
+                }
+            }
+            SelectionContainer {
+                Text(
+                    text = healthText,
+                    style = TextStyle(
+                        fontSize = 11.5.sp,
+                        fontFeatureSettings = "tnum",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                )
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = onCopyReport) {
                     Icon(Icons.Rounded.ContentCopy, null, Modifier.size(14.dp))
@@ -160,7 +223,9 @@ private fun CrashBannerCard(crash: CrashSnapshot, onClear: () -> Unit) {
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onErrorContainer
                 )
-                Text(crash.summary, fontSize = 11.sp, color = MaterialTheme.colorScheme.onErrorContainer)
+                SelectionContainer {
+                    Text(crash.summary, fontSize = 11.sp, color = MaterialTheme.colorScheme.onErrorContainer)
+                }
             }
             TextButton(onClick = onClear) { Text("清除") }
         }
@@ -222,9 +287,118 @@ private fun RuntimeLogEntryRow(entry: RuntimeLogEntry) {
                     fontWeight = FontWeight.SemiBold,
                     color = tint
                 )
-                Text(timeStr, fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    timeStr,
+                    style = TextStyle(
+                        fontSize = 10.5.sp,
+                        fontFeatureSettings = "tnum",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                )
             }
-            Text(entry.message, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurface)
+            SelectionContainer {
+                Text(entry.message, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurface)
+            }
         }
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DiagnosticsSelfHealSection(
+    health: RuntimeHealthSnapshot,
+    brokenCards: List<CustomCardInstallRecord>,
+    onCardChange: () -> Unit
+) {
+    val context = LocalContext.current
+    val missingPerm = !health.canDrawOverlays || !health.accessibilityConnected || !health.batteryOptIgnored
+    if (!missingPerm && brokenCards.isEmpty()) return
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f),
+        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.tertiary)
+    ) {
+        Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                "一键离线自修向导",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onTertiaryContainer
+            )
+            if (missingPerm) {
+                MissingPermissionHealRow(context, health)
+            }
+            BrokenCardHealList(context, brokenCards, onCardChange)
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MissingPermissionHealRow(context: Context, health: RuntimeHealthSnapshot) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (!health.canDrawOverlays) {
+            SelfHealActionChip("授权悬浮窗") {
+                val uri = Uri.parse("package:${context.packageName}")
+                launchDiagSettings(context, Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, uri))
+            }
+        }
+        if (!health.accessibilityConnected) {
+            SelfHealActionChip("开启无障碍") {
+                launchDiagSettings(context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
+        }
+        if (!health.batteryOptIgnored) {
+            SelfHealActionChip("关闭电池优化") {
+                launchDiagSettings(context, Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            }
+        }
+    }
+}
+
+@Composable
+private fun BrokenCardHealList(
+    context: Context,
+    brokenCards: List<CustomCardInstallRecord>,
+    onCardChange: () -> Unit
+) {
+    brokenCards.take(3).forEach { card ->
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "异常卡片「${card.manifest.name}」",
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                modifier = Modifier.weight(1f)
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (card.meta.enabled) {
+                    SelfHealActionChip("停用") {
+                        CustomCardPackageStore.forAppFilesDir(context.filesDir)
+                            .updateInstallMeta(card.manifest.id) { it.copy(enabled = false) }
+                        onCardChange()
+                    }
+                }
+                SelfHealActionChip("清报错") {
+                    CustomCardPackageStore.forAppFilesDir(context.filesDir).recordError(card.manifest.id, "")
+                    onCardChange()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SelfHealActionChip(label: String, onClick: () -> Unit) {
+    Surface(onClick = onClick, shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surface) {
+        Text(label, fontSize = 10.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+    }
+}
+
+private fun launchDiagSettings(context: Context, intent: Intent) {
+    runCatching { context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        .onFailure { Toast.makeText(context, "无法直接跳转系统设置，请手动开启", Toast.LENGTH_SHORT).show() }
 }

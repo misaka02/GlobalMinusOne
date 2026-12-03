@@ -81,6 +81,7 @@ class GlobalMinusOneApplication : Application(), PanelVisibilityRequestsOwner, S
         // creates nodes. Native scrolling, nested scroll and decay are unchanged.
         ComposeFoundationFlags.isNonSuspendingPointerInputInDraggableEnabled = false
         runCatching { com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.initDiskPersistence(this) }
+        runCatching { com.example.globalminusone.data.backup.WebDavAutoSyncCoordinator.reconcilePendingOnStartup(this) }
         // No WebView initialization when no private profile is registered. A previous
         // crash is cleaned at the process entry shared by activities and services.
         runCatching { com.example.globalminusone.browser.PrivateWebProfile.cleanupStaleOnStartup(this) }

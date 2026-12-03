@@ -79,7 +79,8 @@ enum class GestureAction(val label: String) {
     SCREENSHOT("截屏"),
     REGION_SCREENSHOT("区域截屏"),
     SCREEN_ASSISTANT("全局识屏与翻译"),
-    BREENO_TOUCH("小布识屏(ColorOS)")
+    BREENO_TOUCH("小布识屏(ColorOS)"),
+    AI_AGENT("唤起 AI 管家")
 }
 
 /** 兼容旧版的触发侧枚举 */
@@ -551,7 +552,8 @@ enum class ComponentType(
     QR_CODE_CARD(72, "二维码", ComponentCategory.NOTE, 32, 16),
     TRANSFER_STASH_CARD(73, "临时中转站", ComponentCategory.FILES, 32, 14),
     MEDIA_CONTROL_CARD(74, "媒体播控", ComponentCategory.SLIDER, 32, 12),
-    CUSTOM_CARD(75, "自定义卡片", ComponentCategory.NOTE, 32, 12);
+    CUSTOM_CARD(75, "自定义卡片", ComponentCategory.NOTE, 32, 12),
+    AI_AGENT_CARD(76, "AI 管家", ComponentCategory.NOTE, 32, 10);
 
     companion object {
         fun fromCnum(cnum: Int): ComponentType? = values().firstOrNull { it.cnum == cnum }

@@ -166,10 +166,14 @@ private fun executeSpotlightLocalAction(
             openSpotlightQuickPod(context, podContext, FloatingPodKind.TRANSFER_STASH, onClosePanel)
         SpotlightCommandPolicy.ACTION_OPEN_MONITOR ->
             openSpotlightQuickPod(context, podContext, FloatingPodKind.LIVE_MONITOR, onClosePanel)
-        SpotlightCommandPolicy.ACTION_OPEN_AGENT ->
-            openSpotlightQuickPod(context, podContext, FloatingPodKind.SELF_AGENT, onClosePanel, initialDiagnostics = false)
-        SpotlightCommandPolicy.ACTION_OPEN_DIAGNOSTICS ->
-            openSpotlightQuickPod(context, podContext, FloatingPodKind.SELF_AGENT, onClosePanel, initialDiagnostics = true)
+        SpotlightCommandPolicy.ACTION_OPEN_AGENT -> {
+            podContext?.overlayHost?.dismiss()
+            com.example.globalminusone.system.ai.ScreenCaptureAiBridge.openPanelAiWindow(diagnostics = false)
+        }
+        SpotlightCommandPolicy.ACTION_OPEN_DIAGNOSTICS -> {
+            podContext?.overlayHost?.dismiss()
+            com.example.globalminusone.system.ai.ScreenCaptureAiBridge.openPanelAiWindow(diagnostics = true)
+        }
         SpotlightCommandPolicy.ACTION_CLEAR_UNPINNED -> {
             MinusOneRepository.getInstance(context).clearUnpinnedClipboard()
             TransferStashStore.clearUnpinned(context)
@@ -257,14 +261,16 @@ private fun SpotlightQuickPodBody(
                 initialShowDiagnostics = initialDiagnostics,
                 compact = true,
                 returnTarget = com.example.globalminusone.system.ai.AiCaptureReturnTarget.PANEL_AI_POD,
-                onBeforeCaptureLaunch = {
-                    podContext.overlayHost?.stashPodForCapture(podContext.ownerToken)
-                    onClosePanel()
-                },
-                onOpenPanelPod = { podTarget ->
-                    val nextKind = if (podTarget == "MONITOR") FloatingPodKind.LIVE_MONITOR else FloatingPodKind.TRANSFER_STASH
-                    openSpotlightQuickPod(context, podContext, nextKind, onClosePanel)
-                }
+                callbacks = com.example.globalminusone.ui.panel.agent.AgentChatCallbacks(
+                    onBeforeCaptureLaunch = {
+                        podContext.overlayHost?.stashPodForCapture(podContext.ownerToken)
+                        onClosePanel()
+                    },
+                    onOpenPanelPod = { podTarget ->
+                        val nextKind = if (podTarget == "MONITOR") FloatingPodKind.LIVE_MONITOR else FloatingPodKind.TRANSFER_STASH
+                        openSpotlightQuickPod(context, podContext, nextKind, onClosePanel)
+                    }
+                )
             )
         }
         isMonitor -> {

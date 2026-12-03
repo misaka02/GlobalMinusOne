@@ -16,8 +16,8 @@ android {
         minSdk = 26
         targetSdk = 36
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 160
-        versionName = "2.20.0"
+        versionCode = 161
+        versionName = "2.21.0"
     }
 
     androidResources {
@@ -130,6 +130,7 @@ tasks.withType<Test>().configureEach {
     minHeapSize = "32m"
     maxHeapSize = "256m"
     maxParallelForks = 1
+    systemProperty("http.keepAlive", "false")
     jvmArgs("-XX:+UseSerialGC", "-XX:MaxMetaspaceSize=128m", "-XX:ReservedCodeCacheSize=64m", "-XX:ActiveProcessorCount=2")
 }
 

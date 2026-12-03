@@ -37,6 +37,13 @@ data class CapturedScreenAttachment(
     val engineUsed: String = ""
 )
 
+data class PanelAiWindowState(
+    val open: Boolean = false,
+    val initialDiagnostics: Boolean = false,
+    val prefillPrompt: String = "",
+    val requestToken: Long = 0L
+)
+
 /**
  * Memory-safe in-process bridge connecting GlobalMinusOne's Region Screenshot / Screen Assistant OCR
  * with Self-Agent chat. Downscales JPEG previews synchronously before Bitmaps are recycled.
@@ -60,6 +67,9 @@ internal object ScreenCaptureAiBridge {
 
     private val _reopenPanelPodRequested = MutableStateFlow(false)
     val reopenPanelPodRequested: StateFlow<Boolean> = _reopenPanelPodRequested.asStateFlow()
+
+    private val _panelAiWindow = MutableStateFlow(PanelAiWindowState())
+    val panelAiWindow: StateFlow<PanelAiWindowState> = _panelAiWindow.asStateFlow()
 
     fun requestCapture(mode: AiCaptureMode, returnTarget: AiCaptureReturnTarget, nowMs: Long = System.currentTimeMillis()) {
         synchronized(lock) {
@@ -114,8 +124,29 @@ internal object ScreenCaptureAiBridge {
         cur
     }
 
+    fun openPanelAiWindow(diagnostics: Boolean = false, prefillPrompt: String = "") {
+        _panelAiWindow.value = PanelAiWindowState(
+            open = true,
+            initialDiagnostics = diagnostics,
+            prefillPrompt = prefillPrompt,
+            requestToken = nextId.getAndIncrement()
+        )
+    }
+
+    fun closePanelAiWindow() {
+        val cur = _panelAiWindow.value
+        if (cur.open) _panelAiWindow.value = cur.copy(open = false, prefillPrompt = "")
+    }
+
+    fun consumePanelAiPrefill(): String = synchronized(lock) {
+        val text = _panelAiWindow.value.prefillPrompt
+        if (text.isNotEmpty()) _panelAiWindow.value = _panelAiWindow.value.copy(prefillPrompt = "")
+        text
+    }
+
     fun requestReopenPanelPod() {
         _reopenPanelPodRequested.value = true
+        openPanelAiWindow(diagnostics = false)
     }
 
     fun consumeReopenPanelPodRequest(): Boolean = synchronized(lock) {
