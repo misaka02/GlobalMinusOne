@@ -159,13 +159,11 @@ object NativeBackupCodec {
         val stateObj = runCatching {
             json.parseToJsonElement(raw).jsonObject["state"] as? JsonObject
         }.getOrNull()
-        val hasSchemaVersion = ConfigurationCodec.validateStateSchemaVersion(stateObj)
+        val schemaVersion = ConfigurationCodec.validateStateSchemaVersion(stateObj)
         val decodedPayload = json.decodeFromString<NativeBackupPayload>(raw)
-        val payload = if (hasSchemaVersion) {
-            decodedPayload
-        } else {
-            decodedPayload.copy(state = decodedPayload.state.migrateLegacyRowGapSentinels())
-        }
+        val payload = decodedPayload.copy(
+            state = ConfigurationCodec.migrateLegacyStateTree(decodedPayload.state, schemaVersion)
+        )
         validatePayload(payload)
         val assets = entries.filterKeys { assetPath.matches(it) }
         val customCards = entries.filterKeys { CustomCardBackupCodec.ENTRY_PATH_REGEX.matches(it) }
@@ -187,9 +185,11 @@ object NativeBackupCodec {
         val raw = decodeStrictUtf8(bytes, start, bytes.size - start)
         checkConfigurationJsonEnvelope(raw)
         val rootObj = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull()
-        val hasSchemaVersion = ConfigurationCodec.validateStateSchemaVersion(rootObj)
-        val decodedState = json.decodeFromString<GlobalMinusOneState>(raw)
-        val state = if (hasSchemaVersion) decodedState else decodedState.migrateLegacyRowGapSentinels()
+        val schemaVersion = ConfigurationCodec.validateStateSchemaVersion(rootObj)
+        val state = ConfigurationCodec.migrateLegacyStateTree(
+            json.decodeFromString<GlobalMinusOneState>(raw),
+            schemaVersion
+        )
         val payload = NativeBackupPayload(state, currentBrowserLibrary, currentBrowserSettings,
             warnings = listOf("旧格式仅配置，现有书签/历史/浏览器偏好保留；图片仅保留原引用，不包含图片文件。", "系统授权与小部件绑定不随旧配置文件迁移。"), configurationOnly = true)
         validatePayload(payload)
@@ -197,9 +197,7 @@ object NativeBackupCodec {
     }
 
     fun validateState(state: GlobalMinusOneState, snapshot: Boolean = false) {
-        require(state.schemaVersion in 0..CURRENT_STATE_SCHEMA_VERSION) {
-            "配置文件版本过高（v${state.schemaVersion}，当前最高支持 v$CURRENT_STATE_SCHEMA_VERSION），请升级应用后再导入"
-        }
+        ConfigurationCodec.ensureSupportedSchemaVersion(state.schemaVersion)
         require(state.pages.isNotEmpty() && state.pages.size <= 1000 && state.currentPageIndex in state.pages.indices) { "页面配置无效" }
         require(state.pages.any { it.subPanelId.isEmpty() }) { "主面板至少需保留一页" }
         require(state.subPanels.size <= 64 && state.subPanels.all { it.id.isNotBlank() } &&

@@ -262,7 +262,9 @@ internal fun PermissionsChecklistContent(
                     val primary = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                         Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, pkgUri)
                     } else {
-                        details
+                        Intent(context, com.example.globalminusone.FileAccessActivity::class.java)
+                            .setAction(com.example.globalminusone.FileAccessActivity.ACTION_ADD_DIRECTORY)
+                            .putExtra(com.example.globalminusone.FileAccessActivity.EXTRA_RETURN_TO_SETTINGS, true)
                     }
                     startActivitySafely(context, primary, fallbackIntent = details)
                 }

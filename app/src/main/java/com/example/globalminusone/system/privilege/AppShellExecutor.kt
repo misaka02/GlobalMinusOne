@@ -28,6 +28,8 @@ internal data class AppShellResult(
  * - [ShellExecutionMode.ROOT]: serialized `UserRootSession` (requires explicit Root grant)
  */
 internal object AppShellExecutor {
+    private const val LOCAL_OUTPUT_LIMIT_BYTES = 65_536L
+    private const val LOCAL_DISPLAY_LIMIT_BYTES = 16_384
     private val shizukuGate = Mutex()
 
     suspend fun execute(
@@ -60,21 +62,27 @@ internal object AppShellExecutor {
                 .redirectOutput(output)
                 .start()
             val timeoutMs = timeoutSec * 1000L
-            while (process.isAlive && SystemClock.elapsedRealtime() - startedAt < timeoutMs && output.length() < 65536) {
+            while (process.isAlive &&
+                output.length() < LOCAL_OUTPUT_LIMIT_BYTES &&
+                SystemClock.elapsedRealtime() - startedAt < timeoutMs
+            ) {
                 delay(50)
             }
             val stopped = process.isAlive
+            val hitOutputLimit = stopped && output.length() >= LOCAL_OUTPUT_LIMIT_BYTES
+            val hitTimeout = stopped && !hitOutputLimit
             if (stopped) process.destroyForcibly()
-            val bytes = output.inputStream().use { input ->
-                val buffer = ByteArray(16384)
-                val read = input.read(buffer)
-                if (read <= 0) byteArrayOf() else buffer.copyOf(read)
+            val bytes = readBoundedBytes(output, LOCAL_DISPLAY_LIMIT_BYTES)
+            val truncatedByDisplay = output.length() > bytes.size
+            val suffix = when {
+                hitOutputLimit -> "\n（输出超过 64 KB 上限已停止并截断）"
+                truncatedByDisplay -> "\n（输出已截断）"
+                else -> ""
             }
-            val suffix = if (output.length() > bytes.size) "\n（输出已截断）" else ""
             AppShellResult(
                 exitCode = if (stopped) null else process.exitValue(),
-                output = bytes.toString(Charsets.UTF_8) + suffix,
-                timedOut = stopped,
+                output = decodeUtf8Bounded(bytes, truncated = hitOutputLimit || truncatedByDisplay) + suffix,
+                timedOut = hitTimeout,
                 elapsedMs = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0L),
                 modeUsed = ShellExecutionMode.NORMAL
             )
@@ -82,6 +90,40 @@ internal object AppShellExecutor {
             process?.takeIf { it.isAlive }?.destroyForcibly()
             output.delete()
         }
+    }
+
+    private fun readBoundedBytes(file: File, maxBytes: Int): ByteArray = file.inputStream().use { input ->
+        val buffer = ByteArray(maxBytes)
+        var offset = 0
+        while (offset < maxBytes) {
+            val n = input.read(buffer, offset, maxBytes - offset)
+            if (n <= 0) break
+            offset += n
+        }
+        if (offset == maxBytes) buffer else buffer.copyOf(offset)
+    }
+
+    internal fun decodeUtf8Bounded(bytes: ByteArray, truncated: Boolean): String {
+        if (bytes.isEmpty()) return ""
+        if (!truncated) return bytes.toString(Charsets.UTF_8)
+        var end = bytes.size
+        var contCount = 0
+        while (end > 0 && (bytes[end - 1].toInt() and 0xC0) == 0x80) {
+            end--
+            contCount++
+            if (contCount >= 3) break
+        }
+        if (end > 0) {
+            val lead = bytes[end - 1].toInt() and 0xFF
+            val expectedTotal = when {
+                lead and 0xE0 == 0xC0 -> 2
+                lead and 0xF0 == 0xE0 -> 3
+                lead and 0xF8 == 0xF0 -> 4
+                else -> 1
+            }
+            if (expectedTotal > 1 && contCount + 1 < expectedTotal) end-- else end += contCount
+        }
+        return String(bytes, 0, end, Charsets.UTF_8)
     }
 
     private suspend fun executeViaRoot(

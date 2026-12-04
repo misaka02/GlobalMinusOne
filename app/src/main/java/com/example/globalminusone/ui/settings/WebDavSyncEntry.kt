@@ -19,6 +19,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -65,12 +66,11 @@ internal fun WebDavSyncEntry(repository: MinusOneRepository) {
     var showSnapshotPicker by remember { mutableStateOf(false) }
     var conflictValidator by remember { mutableStateOf<String?>(null) }
     var pendingPreview by remember { mutableStateOf<WebDavDownloadPreview?>(null) }
-
-    LaunchedEffect(context) {
+    val storeVersion by WebDavSyncCredentialsStore.metadataVersion.collectAsState()
+    LaunchedEffect(context, storeVersion) {
         config = withContext(Dispatchers.IO) { WebDavSyncCredentialsStore.load(context) }
         configLoaded = true
     }
-
     fun runTask(task: suspend () -> Unit) {
         if (busy || !configLoaded) return
         busy = true

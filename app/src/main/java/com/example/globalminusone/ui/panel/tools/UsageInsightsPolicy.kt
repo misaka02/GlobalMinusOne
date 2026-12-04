@@ -2,15 +2,21 @@ package com.example.globalminusone.ui.panel.tools
 
 import android.content.Context
 import com.example.globalminusone.data.ScreenAssistantConfig
+import com.example.globalminusone.data.ai.AiModelPoolPolicy
+import com.example.globalminusone.data.ai.AiProviderProfile
+import com.example.globalminusone.data.ai.AiUsageSlot
 import com.example.globalminusone.screenassistant.ScreenAssistantPolicy
 import com.example.globalminusone.screenassistant.ScreenAssistantSecretStore
-import com.example.globalminusone.screenassistant.ScreenOcrCoordinator
+import com.example.globalminusone.system.ai.AiChatMessage
+import com.example.globalminusone.system.ai.AiChatRequest
+import com.example.globalminusone.system.ai.AiModelPoolStore
+import com.example.globalminusone.system.ai.AiUsageParser
+import com.example.globalminusone.system.ai.AiUsageStatsStore
+import com.example.globalminusone.system.ai.SharedAiLlmClient
 import com.example.globalminusone.ui.panel.cards.ResolvedAppUsage
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.buildJsonArray
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
 import java.util.Locale
 
 internal enum class UsageSortMode(val label: String) {
@@ -140,38 +146,62 @@ internal fun buildExternalAiUsagePrompt(
     }.trim()
 }
 
+private data class ResolvedUsageAiTarget(
+    val baseUrl: String,
+    val model: String,
+    val apiKey: String,
+    val profile: AiProviderProfile?
+)
+
+private fun resolveUsageAiTarget(context: Context, config: ScreenAssistantConfig): Result<ResolvedUsageAiTarget> {
+    val pooled = AiModelPoolStore.resolveCredentialedTarget(context, AiUsageSlot.AGENT, config)
+    if (pooled != null) {
+        val (target, poolKey) = pooled
+        val poolBase = target.profile.baseUrl.trim()
+        val isBilibili = ScreenAssistantPolicy.isBilibiliIndexEndpoint(poolBase)
+        val hasPoolAuth = poolKey.isNotBlank() || AiModelPoolPolicy.isLocalHostUrl(poolBase) || isBilibili
+        if (poolBase.isNotBlank() && hasPoolAuth) {
+            val effectiveKey = if (isBilibili && poolKey.isBlank()) "index" else poolKey
+            return Result.success(ResolvedUsageAiTarget(poolBase, target.model, effectiveKey, target.profile))
+        }
+    }
+    val legacyBase = config.llmBaseUrl.trim().trimEnd('/').ifBlank { "https://api.openai.com/v1" }
+    val isLegacyBilibili = ScreenAssistantPolicy.isBilibiliIndexEndpoint(legacyBase)
+    val rawKey = ScreenAssistantSecretStore.getLlmApiKey(context)
+    val legacyKey = if (isLegacyBilibili && rawKey.isBlank()) "index" else rawKey
+    if (legacyKey.isBlank() && !AiModelPoolPolicy.isLocalHostUrl(legacyBase)) {
+        return Result.failure(
+            IllegalStateException("尚未配置大模型 API Key（请到「AI 模型池」或「设置 → 全局识屏与翻译」填写接口与密钥，或点击左侧按钮复制摘要给外部 AI）")
+        )
+    }
+    val legacyModel = config.llmModel.ifBlank {
+        if (isLegacyBilibili) ScreenAssistantPolicy.BILIBILI_INDEX_MODEL else "gpt-4o-mini"
+    }
+    return Result.success(ResolvedUsageAiTarget(legacyBase, legacyModel, legacyKey, profile = null))
+}
+
 internal suspend fun requestConfiguredLlmUsageEvaluation(
     context: Context,
     config: ScreenAssistantConfig,
-    prompt: String
-): Result<String> = withContext(Dispatchers.IO) {
-    val baseUrl = config.llmBaseUrl.trim().trimEnd('/').ifBlank { "https://api.openai.com/v1" }
-    val isBilibili = ScreenAssistantPolicy.isBilibiliIndexEndpoint(baseUrl)
-    val rawKey = ScreenAssistantSecretStore.getLlmApiKey(context)
-    val apiKey = if (isBilibili && rawKey.isBlank()) "index" else rawKey
-    if (apiKey.isBlank()) {
-        return@withContext Result.failure(
-            IllegalStateException("尚未配置大模型 API Key（请到「设置 → 全局识屏与翻译」填写接口与密钥，或点击左侧按钮复制摘要给外部 AI）")
-        )
-    }
-    val endpoint = if (baseUrl.endsWith("/chat/completions")) baseUrl else "$baseUrl/chat/completions"
-    val model = config.llmModel.ifBlank {
-        if (isBilibili) ScreenAssistantPolicy.BILIBILI_INDEX_MODEL else "gpt-4o-mini"
-    }
-    val payload = buildJsonObject {
-        put("model", model)
-        put("temperature", 0.3)
-        put("messages", buildJsonArray {
-            add(buildJsonObject {
-                put("role", "system")
-                put("content", "你是一位理性克制的数字健康助手，请用简练中文分点回答，不超过220字。")
-            })
-            add(buildJsonObject { put("role", "user"); put("content", prompt) })
-        })
-    }
-    ScreenOcrCoordinator.postJsonWithAuth(endpoint, apiKey, payload.toString(), timeoutMs = 20_000).mapCatching { body ->
-        val content = ScreenAssistantPolicy.stripThinkingTags(ScreenOcrCoordinator.extractOpenAiContent(body)).trim()
-        content.ifBlank { error("大模型未返回有效评估文本") }
+    prompt: String,
+    ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+): Result<String> = withContext(ioDispatcher) {
+    val target = resolveUsageAiTarget(context, config).getOrElse { return@withContext Result.failure(it) }
+    val request = AiChatRequest(
+        baseUrl = target.baseUrl,
+        apiKey = target.apiKey,
+        model = target.model,
+        messages = listOf(
+            AiChatMessage("system", "你是一位理性克制的数字健康助手，请用简练中文分点回答，不超过220字。"),
+            AiChatMessage("user", prompt)
+        ),
+        temperature = 0.3,
+        timeoutMs = 20_000
+    )
+    SharedAiLlmClient.chatCompletion(request, ioDispatcher = ioDispatcher).mapCatching { resp ->
+        val usage = resp.usage ?: AiUsageParser.estimateUsageForRequest(request.messages, resp.reasoning, resp.text, model = target.model)
+        AiUsageStatsStore.recordUsage(context, AiUsageSlot.AGENT, target.profile, target.model, usage)
+        ScreenAssistantPolicy.stripThinkingTags(resp.text).trim().ifBlank { error("大模型未返回有效评估文本") }
     }
 }
 

@@ -23,6 +23,7 @@ import java.util.Calendar
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -72,7 +73,7 @@ internal object CustomCardHostGateway {
         resolvedUrl: String,
         ioDispatcher: CoroutineDispatcher = Dispatchers.IO
     ): Result<CustomCardHttpResponse> = withContext(ioDispatcher) {
-        runCatching {
+        runCatchingCancellable {
             val cleanMethod = source.method.trim().uppercase(Locale.ROOT).ifEmpty { "GET" }
             require(cleanMethod == "GET" || cleanMethod == "POST") {
                 "当前仅支持 GET / POST 请求"
@@ -97,7 +98,7 @@ internal object CustomCardHostGateway {
                     }
                     require(code in 200..299) { "HTTP 请求失败 ($code)" }
                     val raw = CustomCardNetworkSecurity.readCappedUtf8(conn.inputStream)
-                    return@runCatching CustomCardHttpResponse(statusCode = code, body = raw)
+                    return@runCatchingCancellable CustomCardHttpResponse(statusCode = code, body = raw)
                 } finally {
                     conn.disconnect()
                 }
@@ -224,7 +225,7 @@ internal object CustomCardHostGateway {
             return executeHttpRequestAction(store, manifest, perms, action, evalCtx, ioDispatcher)
         }
         if (type == "clipboard_to_storage") {
-            return runCatching {
+            return runCatchingCancellable {
                 require(CustomCardPermission.CLIPBOARD_READ in perms) { "缺少 clipboard.read 权限" }
                 require(CustomCardPermission.STORAGE in perms) { "缺少 storage 权限" }
                 val key = action.key.trim().ifEmpty { "clip" }
@@ -252,7 +253,7 @@ internal object CustomCardHostGateway {
         action: DeclarativeAction,
         evalCtx: DeclarativeEvalContext,
         ioDispatcher: CoroutineDispatcher
-    ): Result<CustomCardActionOutcome> = runCatching {
+    ): Result<CustomCardActionOutcome> = runCatchingCancellable {
         require(CustomCardPermission.NETWORK in perms) { "缺少 network 权限" }
         val guard = httpGuardsByCard.getOrPut(manifest.id) { CustomCardBridgeGuard() }
         guard.checkAndConsume("fetch").getOrThrow()
@@ -266,25 +267,37 @@ internal object CustomCardHostGateway {
             body = resolvedBody
         )
         val resp = guard.withFetchSlot { fetchHttpsText(src, manifest, resolvedUrl, ioDispatcher).getOrThrow() }
-        var nextStorage: Map<String, String>? = null
-        if (CustomCardPermission.STORAGE in perms && (action.saveToKey.isNotBlank() || action.responseMap.isNotEmpty())) {
-            val parsedJson = if (action.responseMap.isNotEmpty()) runCatching { json.parseToJsonElement(resp.body) }.getOrNull() else null
-            nextStorage = withContext(ioDispatcher) {
-                store.mutateStorage(manifest.id) { cur ->
-                    if (action.saveToKey.isNotBlank()) cur[action.saveToKey.trim()] = resp.body
-                    if (parsedJson != null) {
-                        action.responseMap.forEach { (storeKey, jsonPath) ->
-                            cur[storeKey] = resolveJsonPathText(parsedJson, jsonPath.removePrefix("data."))
-                        }
-                    }
-                }.getOrThrow()
-            }
-        }
+        val nextStorage = persistHttpResponseStorageIfAllowed(store, manifest.id, perms, action, resp.body, ioDispatcher)
         val msg = DeclarativeTemplateEvaluator.renderText(action.message, evalCtx)
         CustomCardActionOutcome(message = msg, requestRefresh = true, updatedStorage = nextStorage)
     }.recoverCatching { err ->
+        if (err is CancellationException) throw err
         val customMsg = action.failMessage.takeIf { it.isNotBlank() }
         throw IllegalStateException(customMsg ?: err.message ?: "请求失败", err)
+    }
+
+    private suspend fun persistHttpResponseStorageIfAllowed(
+        store: CustomCardPackageStore,
+        cardId: String,
+        perms: Set<CustomCardPermission>,
+        action: DeclarativeAction,
+        body: String,
+        ioDispatcher: CoroutineDispatcher
+    ): Map<String, String>? {
+        val shouldPersist = CustomCardPermission.STORAGE in perms &&
+            (action.saveToKey.isNotBlank() || action.responseMap.isNotEmpty())
+        if (!shouldPersist) return null
+        val parsedJson = if (action.responseMap.isNotEmpty()) runCatching { json.parseToJsonElement(body) }.getOrNull() else null
+        return withContext(ioDispatcher) {
+            store.mutateStorage(cardId) { cur ->
+                if (action.saveToKey.isNotBlank()) cur[action.saveToKey.trim()] = body
+                if (parsedJson != null) {
+                    action.responseMap.forEach { (storeKey, jsonPath) ->
+                        cur[storeKey] = resolveJsonPathText(parsedJson, jsonPath.removePrefix("data."))
+                    }
+                }
+            }.getOrThrow()
+        }
     }
 
     fun executeAction(

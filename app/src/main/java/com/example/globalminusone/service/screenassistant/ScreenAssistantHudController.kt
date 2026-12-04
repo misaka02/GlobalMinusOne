@@ -999,6 +999,9 @@ internal class ScreenAssistantHudController(
         }
     }
 
+    private fun currentActiveSubImage(): SubImageResult? =
+        extractedSubImagesProvider().getOrNull(presentation.activeSubImageIndex)?.takeUnless { it.bitmap.isRecycled }
+
     private fun rebuildContextualCapsule(subs: List<SubImageResult>) {
         val focus = presentation.focusState
         val singleSel = presentation.selectionSpans.entries.singleOrNull()
@@ -1050,13 +1053,13 @@ internal class ScreenAssistantHudController(
                 val saveHex = if (activeSub?.isUnderlyingOriginal == true) "#1E8449" else "#2B7DE9"
                 listOf(
                     DockSlot(HudIcon.SAVE, if (activeSub?.isUnderlyingOriginal == true) "存单层图" else "保存", saveHex, onClick = {
-                        if (activeSub != null) imageActions.dispatch(Action.SAVE, ScreenAssistantImage.Extracted(activeSub))
+                        currentActiveSubImage()?.let { imageActions.dispatch(Action.SAVE, ScreenAssistantImage.Extracted(it)) }
                     }),
                     DockSlot(HudIcon.COPY, "复制", onClick = {
-                        if (activeSub != null) imageActions.dispatch(Action.COPY, ScreenAssistantImage.Extracted(activeSub))
+                        currentActiveSubImage()?.let { imageActions.dispatch(Action.COPY, ScreenAssistantImage.Extracted(it)) }
                     }),
                     DockSlot(HudIcon.SWAP, "暂存", onClick = {
-                        if (activeSub != null) imageActions.dispatchStash(ScreenAssistantImage.Extracted(activeSub))
+                        currentActiveSubImage()?.let { imageActions.dispatchStash(ScreenAssistantImage.Extracted(it)) }
                     }),
                     DockSlot(
                         if (hasBox) HudIcon.CROP else HudIcon.EYE,
@@ -1072,9 +1075,11 @@ internal class ScreenAssistantHudController(
                             onInvalidateCanvas(); onRefreshAll()
                         }
                     ),
-                    DockSlot(HudIcon.TEXT, "识字", onClick = { if (activeSub != null) onRecognizeSubImage(activeSub.bitmap) }),
+                    DockSlot(HudIcon.TEXT, "识字", onClick = {
+                        currentActiveSubImage()?.let { onRecognizeSubImage(it.bitmap) }
+                    }),
                     DockSlot(HudIcon.SHARE, "分享", onClick = {
-                        if (activeSub != null) imageActions.dispatch(Action.SHARE, ScreenAssistantImage.Extracted(activeSub))
+                        currentActiveSubImage()?.let { imageActions.dispatch(Action.SHARE, ScreenAssistantImage.Extracted(it)) }
                     })
                 )
             }

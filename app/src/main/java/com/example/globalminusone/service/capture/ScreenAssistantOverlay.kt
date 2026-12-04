@@ -457,7 +457,6 @@ internal class ScreenAssistantOverlay(
                     val cb = nb.coerceIn(ct + 2, bitmap.height)
                     runCatching { Bitmap.createBitmap(bitmap, cl, ct, cr - cl, cb - ct) }.getOrNull()?.let { crop ->
                         val prev = extractedSubImages[idx]
-                        val oldBmp = prev.bitmap
                         val updated = prev.copy(
                             candidate = prev.candidate.copy(
                                 leftPx = cl, topPx = ct, rightPx = cr, bottomPx = cb,
@@ -470,9 +469,6 @@ internal class ScreenAssistantOverlay(
                         presentation.selectSubImage(idx)
                         presentation.adjustingSubImageCrop = true
                         refreshAll()
-                        if (oldBmp !== bitmap && oldBmp !== crop && !oldBmp.isRecycled) {
-                            canvasView.post { if (!oldBmp.isRecycled) oldBmp.recycle() }
-                        }
                         hud.showBanner("✓ 已按选框重新裁切 (${cr - cl}×${cb - ct})")
                     }
                 }

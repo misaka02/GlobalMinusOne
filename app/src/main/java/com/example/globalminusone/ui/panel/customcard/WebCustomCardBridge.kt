@@ -23,6 +23,7 @@ import com.example.globalminusone.data.customcard.CustomCardFileOps
 import com.example.globalminusone.data.customcard.CustomCardManifest
 import com.example.globalminusone.data.customcard.CustomCardManifestValidator
 import com.example.globalminusone.data.customcard.CustomCardPackageStore
+import com.example.globalminusone.data.diagnostics.AgentLogRedactor
 import com.example.globalminusone.data.storage.TransferStashStore
 import com.example.globalminusone.system.copyTextWithToast
 import com.example.globalminusone.system.customcard.CustomCardBridgeGuard
@@ -30,6 +31,7 @@ import com.example.globalminusone.system.customcard.CustomCardWebBridgeHandler
 import com.example.globalminusone.system.customcard.CustomCardWebSecurity
 import com.example.globalminusone.system.customcard.WebCardHostCallbacks
 import com.example.globalminusone.system.customcard.WebCardThemeTokens
+import com.example.globalminusone.system.customcard.runCatchingCancellable
 import com.example.globalminusone.system.readPrimaryClipTextSafely
 import com.example.globalminusone.system.startActivitySafely
 import com.example.globalminusone.ui.panel.PanelPalette
@@ -118,7 +120,8 @@ internal class WebCardRuntimeBridge(
             config.scope.launch {
                 val res = runGuardedDispatch(method, payloadJson)
                 res.onFailure { err ->
-                    if (!disposed) config.onDiagnostic("桥接[$method]: ${err.message ?: "调用失败"}")
+                    val safeMsg = AgentLogRedactor.redact("桥接[$method]: ${err.message ?: "调用失败"}", maxChars = 240)
+                    if (!disposed) config.onDiagnostic(safeMsg)
                 }
                 if (!disposed && CustomCardWebSecurity.isAllowedCardDocumentUrl(webView.url, config.cardId)) {
                     sendBridgeResultAsync(requestId, res)
@@ -137,13 +140,13 @@ internal class WebCardRuntimeBridge(
                 previewStorage = config.previewStorage
             )
         }
-        return if (method.trim() == "fetch") runCatching { bridgeGuard.withFetchSlot { exec().getOrThrow() } }
+        return if (method.trim() == "fetch") runCatchingCancellable { bridgeGuard.withFetchSlot { exec().getOrThrow() } }
         else exec()
     }
 
     @JavascriptInterface
     fun reportDiagnostic(message: String) {
-        val clean = message.trim().take(240)
+        val clean = AgentLogRedactor.redact(message, maxChars = 240)
         if (clean.isEmpty()) return
         webView.post {
             if (disposed) return@post
@@ -452,7 +455,7 @@ internal object WebCustomCardViewFactory {
         }
         override fun onConsoleMessage(msg: ConsoleMessage?): Boolean {
             if (msg?.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
-                val text = "JS: ${msg.message().orEmpty().take(240)}"
+                val text = AgentLogRedactor.redact("JS: ${msg.message().orEmpty()}", maxChars = 240)
                 config.onDiagnostic(text)
                 config.store?.let { store ->
                     config.scope.launch(Dispatchers.IO) { store.recordError(config.cardId, text) }

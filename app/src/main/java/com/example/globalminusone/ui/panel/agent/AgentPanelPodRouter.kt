@@ -16,7 +16,6 @@ import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.TriggerSide
 import com.example.globalminusone.data.policy.FloatingPodHorizontalAnchor
 import com.example.globalminusone.data.policy.resolveKeyboardCardColors
-import com.example.globalminusone.system.SystemController
 import com.example.globalminusone.system.agent.POD_TARGET_BROWSER
 import com.example.globalminusone.system.agent.POD_TARGET_BROWSER_PREFIX
 import com.example.globalminusone.system.agent.POD_TARGET_FILE_BROWSER
@@ -28,7 +27,7 @@ import com.example.globalminusone.ui.panel.LocalPanelPalette
 import com.example.globalminusone.ui.panel.PanelActions
 import com.example.globalminusone.ui.panel.PanelPalette
 import com.example.globalminusone.ui.panel.cards.CardColorPalette
-import com.example.globalminusone.ui.panel.cards.rememberClipboardTextAccess
+import com.example.globalminusone.ui.panel.cards.rememberDirectClipboardTextAccess
 import com.example.globalminusone.ui.panel.keyboard.FloatingPodKind
 import com.example.globalminusone.ui.panel.keyboard.FunctionalPodOverlayState
 import com.example.globalminusone.ui.panel.keyboard.KeyboardCandidateOverlayHost
@@ -189,7 +188,7 @@ private fun publishQuickPanelPod(
             onDismiss = { host.unregisterFunctionalPod(ownerToken) },
             content = {
                 if (isMonitor) LiveSystemMonitorPod(repository, onClosePanel)
-                else TransferStashCardContent(rememberClipboardTextAccess(remember(context) { SystemController(context) }))
+                else TransferStashCardContent(rememberDirectClipboardTextAccess(context))
             }
         )
     )

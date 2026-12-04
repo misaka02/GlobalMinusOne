@@ -127,8 +127,13 @@ internal object SelfAgentLayoutExtraExecutors {
         return "已保存配置方案「${created.name}」(ID=${created.id})"
     }
 
-    suspend fun execWebDavUpload(context: Context, repo: MinusOneRepository): String {
+    suspend fun execWebDavUpload(
+        context: Context,
+        repo: MinusOneRepository,
+        args: JsonObject = JsonObject(emptyMap())
+    ): String {
         val cfg = WebDavSyncCredentialsStore.load(context)
+        WebDavUploadApprovalGuard.verifyApprovedTarget(cfg, args)
         check(cfg.serverUrl.isNotBlank()) { "WebDAV 尚未配置服务器地址，请先在配置与备份页完成设置" }
         check(cfg.encryptionPassphrase.length >= 6) { "请先在 WebDAV 设置至少 6 位端到端加密口令" }
         return when (val outcome = WebDavSyncClient.uploadEncryptedSnapshot(context, repo, cfg).getOrThrow()) {
@@ -177,9 +182,18 @@ internal object SelfAgentLayoutExtraExecutors {
         )
     }
 
-    fun formatBatchSummary(okCount: Int, totalCount: Int, logs: List<String>): String {
+    fun formatBatchSummary(
+        okCount: Int,
+        totalCount: Int,
+        logs: List<String>,
+        hasUndoSnapshot: Boolean = true
+    ): String {
         val header = if (okCount in 1 until totalCount) {
-            "已部分执行 $okCount/$totalCount 项，如需回退可点击一键撤销：\n"
+            if (hasUndoSnapshot) {
+                "已部分执行 $okCount/$totalCount 项，如需回退可点击一键撤销：\n"
+            } else {
+                "已部分执行 $okCount/$totalCount 项（无本地可撤销快照，请核对结果）：\n"
+            }
         } else {
             ""
         }

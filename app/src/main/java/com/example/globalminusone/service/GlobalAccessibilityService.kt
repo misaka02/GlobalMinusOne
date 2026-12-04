@@ -196,6 +196,7 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
     }
 
     private fun applyScenarioForPackage(pkg: String, repo: MinusOneRepository) {
+        if (cachedPowerManager?.isInteractive != true || cachedKeyguardManager?.isKeyguardLocked == true) return
         val sc = systemController ?: return
         val signals = com.example.globalminusone.system.ScenarioSignalProbe.readSignals(this, pkg)
         val scenario = com.example.globalminusone.data.policy.resolveMatchingScenarioRule(

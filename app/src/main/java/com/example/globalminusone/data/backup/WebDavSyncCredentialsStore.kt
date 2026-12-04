@@ -9,8 +9,13 @@ import java.io.IOException
 import java.security.GeneralSecurityException
 import java.security.KeyStore
 import java.security.ProviderException
+import java.util.concurrent.atomic.AtomicLong
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
 internal data class WebDavSyncConfig(
     val serverUrl: String = "",
@@ -49,6 +54,11 @@ internal object WebDavSyncCredentialsStore {
     private const val KEY_PENDING_AUTO_SYNC = "pending_auto_sync"
     private const val KEY_LAST_AUTO_SYNC_DIGEST = "last_auto_sync_digest"
     private const val KEY_CONFLICT_PENDING = "conflict_pending"
+
+    private val configGenerationCounter = AtomicLong(1L)
+    val currentConfigGeneration: Long get() = configGenerationCounter.get()
+    private val _metadataVersion = MutableStateFlow(0L)
+    val metadataVersion: StateFlow<Long> = _metadataVersion.asStateFlow()
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -97,6 +107,8 @@ internal object WebDavSyncCredentialsStore {
         val cleanUrl = config.serverUrl.trim()
         val cleanPath = config.remotePath.trim().ifBlank { DEFAULT_WEB_DAV_REMOTE_PATH }
         val cleanUser = config.username.trim()
+        val prevPassphrase = decryptField(p.getString(KEY_PASSPHRASE, "").orEmpty())
+        val passphraseChanged = prevPassphrase != config.encryptionPassphrase
         val endpointChanged = isWebDavEndpointOrAccountChanged(
             prevUrl = p.getString(KEY_SERVER_URL, "").orEmpty(),
             prevPath = p.getString(KEY_REMOTE_PATH, DEFAULT_WEB_DAV_REMOTE_PATH).orEmpty(),
@@ -115,16 +127,18 @@ internal object WebDavSyncCredentialsStore {
                 if (endpointChanged) {
                     remove(KEY_HISTORY_PATHS)
                     remove(KEY_LAST_VALIDATOR)
-                    remove(KEY_LAST_AUTO_SYNC_DIGEST)
                     remove(KEY_CONFLICT_PENDING)
                 }
+                if (endpointChanged || passphraseChanged) remove(KEY_LAST_AUTO_SYNC_DIGEST)
                 if (encPass.isEmpty()) remove(KEY_PASSWORD) else putString(KEY_PASSWORD, encPass)
                 if (encPhrase.isEmpty()) remove(KEY_PASSPHRASE) else putString(KEY_PASSPHRASE, encPhrase)
             }
             .apply()
-        if (endpointChanged) {
+        if (endpointChanged || passphraseChanged) {
+            configGenerationCounter.incrementAndGet()
             WebDavAutoSyncCoordinator.onSyncConfigChanged(context)
         }
+        _metadataVersion.update { it + 1L }
         return true
     }
 
@@ -132,21 +146,29 @@ internal object WebDavSyncCredentialsStore {
         context: Context,
         summary: String? = null,
         remoteValidator: String? = null,
-        clearConflict: Boolean = false
+        clearConflict: Boolean = false,
+        expectedGeneration: Long? = null
     ) {
+        if (expectedGeneration != null && configGenerationCounter.get() != expectedGeneration) return
         prefs(context).edit().apply {
             summary?.let { putString(KEY_LAST_SYNC, it) }
             remoteValidator?.let { putString(KEY_LAST_VALIDATOR, it) }
             if (clearConflict) remove(KEY_CONFLICT_PENDING)
         }.apply()
+        _metadataVersion.update { it + 1L }
     }
 
-    fun markConflictPending(context: Context, pending: Boolean) {
+    fun markConflictPending(context: Context, pending: Boolean, expectedGeneration: Long? = null) {
+        if (expectedGeneration != null && configGenerationCounter.get() != expectedGeneration) return
         prefs(context).edit().putBoolean(KEY_CONFLICT_PENDING, pending).apply()
+        _metadataVersion.update { it + 1L }
     }
 
-    fun isAutoSyncWifiEnabledFast(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_AUTO_SYNC_WIFI, false)
+    fun isAutoSyncEligibleFast(context: Context): Boolean = prefs(context).let {
+        it.getBoolean(KEY_AUTO_SYNC_WIFI, false) &&
+            it.getString(KEY_SERVER_URL, "").orEmpty().isNotBlank() &&
+            it.getString(KEY_PASSPHRASE, "").orEmpty().isNotBlank()
+    }
 
     fun setAutoSyncWifiEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_AUTO_SYNC_WIFI, enabled).apply()
@@ -154,14 +176,16 @@ internal object WebDavSyncCredentialsStore {
 
     fun isPendingAutoSync(context: Context): Boolean = prefs(context).getBoolean(KEY_PENDING_AUTO_SYNC, false)
 
-    fun markPendingAutoSync(context: Context, pending: Boolean) {
+    fun markPendingAutoSync(context: Context, pending: Boolean, expectedGeneration: Long? = null) {
+        if (expectedGeneration != null && configGenerationCounter.get() != expectedGeneration) return
         prefs(context).edit().putBoolean(KEY_PENDING_AUTO_SYNC, pending).apply()
     }
 
     fun loadLastAutoSyncDigest(context: Context): String =
         prefs(context).getString(KEY_LAST_AUTO_SYNC_DIGEST, "").orEmpty()
 
-    fun saveLastAutoSyncDigest(context: Context, digest: String) {
+    fun saveLastAutoSyncDigest(context: Context, digest: String, expectedGeneration: Long? = null) {
+        if (expectedGeneration != null && configGenerationCounter.get() != expectedGeneration) return
         prefs(context).edit().putString(KEY_LAST_AUTO_SYNC_DIGEST, digest).apply()
     }
 
@@ -169,6 +193,7 @@ internal object WebDavSyncCredentialsStore {
         prefs(context).edit()
             .putString(KEY_HISTORY_PATHS, paths.map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n"))
             .apply()
+        _metadataVersion.update { it + 1L }
     }
 
     private fun encryptOrNull(raw: String): String? {

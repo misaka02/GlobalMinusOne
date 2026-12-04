@@ -1,5 +1,7 @@
 package com.example.globalminusone.system.file
 
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -19,12 +21,33 @@ internal class SafTextRecoveryStore(private val directory: File,
         return File(directory, "$id.$suffix")
     }
     private fun records(): List<SafTextRecovery> = directory.listFiles().orEmpty()
-        .filter { it.extension == "properties" }.map { file ->
-            check(file.length() <= 16_384) { "原文备份记录损坏；未写入目标" }
-            val p = Properties().apply { file.inputStream().use { load(it) } }
-            SafTextRecovery(file.nameWithoutExtension, p.getProperty("target"), p.getProperty("name"),
-                p.getProperty("created").toLong(), p.getProperty("sha256"))
+        .filter { it.extension == "properties" }
+        .mapNotNull(::parseRecordSafely)
+
+    private fun parseRecordSafely(file: File): SafTextRecovery? {
+        if (file.length() > 16_384L) {
+            AppRuntimeLogStore.warn(RuntimeLogCategory.STORAGE, "SAF_RECOVERY_CORRUPT", "跳过超大原文备份记录: ${file.name}")
+            return null
         }
+        return runCatching {
+            val p = Properties().apply { file.inputStream().use { load(it) } }
+            val target = p.getProperty("target")?.takeIf { it.isNotBlank() }
+                ?: error("缺少 target")
+            val name = p.getProperty("name")?.takeIf { it.isNotBlank() }
+                ?: error("缺少 name")
+            val created = p.getProperty("created")?.toLongOrNull()
+                ?: error("created 字段无效")
+            val sha = p.getProperty("sha256")?.takeIf { it.isNotBlank() }
+                ?: error("缺少 sha256")
+            SafTextRecovery(file.nameWithoutExtension, target, name, created, sha)
+        }.onFailure { err ->
+            AppRuntimeLogStore.warn(
+                RuntimeLogCategory.STORAGE,
+                "SAF_RECOVERY_CORRUPT",
+                "跳过损坏原文备份记录 ${file.name}: ${err.message ?: "格式异常"}"
+            )
+        }.getOrNull()
+    }
     fun pending(target: String): SafTextRecovery? = synchronized(lock) {
         records().filter { it.targetKey == target }.maxByOrNull { it.createdAt }
     }

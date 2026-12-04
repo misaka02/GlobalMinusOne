@@ -45,8 +45,11 @@ import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.panel.cards.CardColorPalette
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.buildJsonArray
@@ -165,43 +168,69 @@ internal suspend fun handleDeclarativeCardActionChain(
     actions: List<DeclarativeAction>,
     evalCtx: DeclarativeEvalContext,
     cardId: String,
-    storeRevision: Long,
+    cardRevision: Long,
     slotState: CustomCardSlotState,
     onRequestRefresh: () -> Unit,
     onRequestExpandPod: () -> Unit,
-    onRequestHaptic: () -> Unit
+    onRequestHaptic: () -> Unit,
+    ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) {
     if (actions.isEmpty()) return
     slotState.actionMutex.withLock {
-        val latestCtx = evalCtx.copy(storage = slotState.viewState.storageValues)
+        val liveCard = if (cardId.isBlank()) card else withContext(ioDispatcher) { store.loadCard(cardId) }
+        if (liveCard == null || !liveCard.record.meta.enabled) {
+            Toast.makeText(context, "卡片已停用或已卸载", Toast.LENGTH_SHORT).show()
+            return@withLock
+        }
+        val hasStoragePerm = CustomCardPermission.STORAGE in liveCard.record.effectivePermissions()
+        val latestCtx = evalCtx.copy(storage = if (hasStoragePerm) slotState.viewState.storageValues else emptyMap())
         CustomCardHostGateway.executeActionChain(
             context = context,
             store = store,
-            manifest = card.record.effectiveManifest(),
+            manifest = liveCard.record.effectiveManifest(),
             actions = actions,
             evalCtx = latestCtx,
-            hostCallbacks = buildDeclarativeHostCallbacks(repository)
+            hostCallbacks = buildDeclarativeHostCallbacks(repository),
+            ioDispatcher = ioDispatcher
         )
             .onSuccess { out ->
-                val isStash = actions.any { it.type.trim().equals("stash", ignoreCase = true) }
-                if (isStash && out.message.isNotEmpty()) {
-                    Toast.makeText(context, "已存入临时中转站", Toast.LENGTH_SHORT).show()
-                } else if (out.message.isNotBlank()) {
-                    Toast.makeText(context, out.message, Toast.LENGTH_SHORT).show()
-                }
-                out.updatedStorage?.let { updated ->
-                    slotState.viewState = slotState.viewState.copy(storageValues = updated)
-                    CustomCardPanelMemoryCache.put(cardId, storeRevision, card, updated)
-                }
-                if (out.requestHaptic) onRequestHaptic()
-                if (out.requestRefresh) onRequestRefresh()
-                if (out.requestExpandPod) onRequestExpandPod()
+                applyDeclarativeActionOutcome(
+                    context = context, out = out, actions = actions, cardId = cardId,
+                    cardRevision = cardRevision, liveCard = liveCard, slotState = slotState,
+                    onRequestRefresh = onRequestRefresh, onRequestExpandPod = onRequestExpandPod,
+                    onRequestHaptic = onRequestHaptic
+                )
             }
             .onFailure {
                 if (it is CancellationException) throw it
                 Toast.makeText(context, it.message ?: "动作执行失败", Toast.LENGTH_SHORT).show()
             }
     }
+}
+
+@Suppress("LongParameterList")
+private fun applyDeclarativeActionOutcome(
+    context: Context,
+    out: com.example.globalminusone.system.customcard.CustomCardActionOutcome,
+    actions: List<DeclarativeAction>,
+    cardId: String,
+    cardRevision: Long,
+    liveCard: LoadedCustomCard,
+    slotState: CustomCardSlotState,
+    onRequestRefresh: () -> Unit,
+    onRequestExpandPod: () -> Unit,
+    onRequestHaptic: () -> Unit
+) {
+    val isStash = actions.any { it.type.trim().equals("stash", ignoreCase = true) }
+    val toastMsg = if (isStash && out.message.isNotEmpty()) "已存入临时中转站" else out.message
+    if (toastMsg.isNotBlank()) Toast.makeText(context, toastMsg, Toast.LENGTH_SHORT).show()
+    out.updatedStorage?.let { updated ->
+        slotState.viewState = slotState.viewState.copy(storageValues = updated)
+        CustomCardPanelMemoryCache.put(cardId, cardRevision, liveCard, updated)
+    }
+    if (out.requestHaptic) onRequestHaptic()
+    if (out.requestRefresh) onRequestRefresh()
+    if (out.requestExpandPod) onRequestExpandPod()
 }
 
 @Suppress("LongParameterList")
@@ -213,14 +242,14 @@ internal suspend fun handleDeclarativeCardAction(
     action: DeclarativeAction,
     evalCtx: DeclarativeEvalContext,
     cardId: String,
-    storeRevision: Long,
+    cardRevision: Long,
     slotState: CustomCardSlotState,
     onRequestRefresh: () -> Unit,
     onRequestExpandPod: () -> Unit
 ) {
     handleDeclarativeCardActionChain(
         context, store, repository, card, listOf(action), evalCtx, cardId,
-        storeRevision, slotState, onRequestRefresh, onRequestExpandPod, onRequestHaptic = {}
+        cardRevision, slotState, onRequestRefresh, onRequestExpandPod, onRequestHaptic = {}
     )
 }
 

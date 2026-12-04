@@ -62,7 +62,7 @@ internal object CustomCardWebBridgeHandler {
         context: Context? = null,
         ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
         previewStorage: MutableMap<String, String>? = null
-    ): Result<JsonElement> = runCatching {
+    ): Result<JsonElement> = runCatchingCancellable {
         require(payloadJson.toByteArray(Charsets.UTF_8).size <= CustomCardWebSecurity.MAX_BRIDGE_PAYLOAD_BYTES) {
             "桥接请求参数超过 64 KB 上限"
         }

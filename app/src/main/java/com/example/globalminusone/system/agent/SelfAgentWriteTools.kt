@@ -197,7 +197,10 @@ internal object SelfAgentWriteTools {
             "webdav_upload" -> SelfAgentLayoutExtraExecutors.describeWebDavUploadStageOp(context)
             else -> return err("不支持的功能 feature：$feature")
         }
-        return staged(AgentToolRegistry.TOOL_INVOKE_FEATURE, "调用负一屏功能", desc, tier, args)
+        val effectiveArgs = if (feature == "webdav_upload") {
+            WebDavUploadApprovalGuard.attachApprovedTarget(context, args)
+        } else args
+        return staged(AgentToolRegistry.TOOL_INVOKE_FEATURE, "调用负一屏功能", desc, tier, effectiveArgs)
     }
 
     private fun stageDeleteAction(repo: MinusOneRepository, args: JsonObject, tier: AgentSafetyTier): AgentActionStagingResult {

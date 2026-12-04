@@ -54,7 +54,6 @@ import com.example.globalminusone.data.storage.TransferStashStore
 import com.example.globalminusone.service.GlobalAccessibilityService
 import com.example.globalminusone.service.OverlayService
 import com.example.globalminusone.system.AppAndIntentLauncher
-import com.example.globalminusone.system.SystemController
 import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.PlatformPinyinProvider
 import com.example.globalminusone.ui.collectStateSlice
@@ -64,7 +63,7 @@ import com.example.globalminusone.ui.panel.agent.dispatchAgentPanelPodTarget
 import com.example.globalminusone.ui.panel.agent.postOnMainThread
 import com.example.globalminusone.ui.panel.cards.AppMenuEnvironment
 import com.example.globalminusone.ui.panel.cards.CardColorPalette
-import com.example.globalminusone.ui.panel.cards.rememberClipboardTextAccess
+import com.example.globalminusone.ui.panel.cards.rememberDirectClipboardTextAccess
 import com.example.globalminusone.ui.panel.gesture.PanelGestureAxis
 import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
 import com.example.globalminusone.ui.panel.gesture.rememberPanelFlingBehavior
@@ -308,8 +307,7 @@ private fun SpotlightQuickPodBody(
             LiveSystemMonitorPod(repo, onClosePanel)
         }
         else -> {
-            val sys = remember(context) { SystemController(context) }
-            TransferStashCardContent(rememberClipboardTextAccess(sys))
+            TransferStashCardContent(rememberDirectClipboardTextAccess(context))
         }
     }
 }

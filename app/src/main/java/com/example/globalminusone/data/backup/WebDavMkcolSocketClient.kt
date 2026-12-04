@@ -7,6 +7,7 @@ import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.ProxySelector
 import java.net.Socket
+import java.net.URI
 import java.net.URL
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLPeerUnverifiedException
@@ -64,15 +65,12 @@ internal object WebDavMkcolSocketClient {
         val scheme = dirUrl.protocol.lowercase()
         val host = dirUrl.host.trimStart('[').trimEnd(']')
         val port = dirUrl.port.takeIf { it > 0 } ?: if (scheme == "https") 443 else 80
-        val uri = dirUrl.toURI()
-        val pathPart = (uri.rawPath ?: dirUrl.path).ifBlank { "/" }
-        val rawPath = uri.rawQuery?.let { "$pathPart?$it" } ?: pathPart
         val hostHeader = formatHostHeader(dirUrl.host, dirUrl.port, scheme)
         val selectedProxy = selectProxy(dirUrl, proxySelector)
 
         val socket = openConnectedSocket(scheme, host, port, connectTimeoutMs, readTimeoutMs, selectedProxy)
         val useAbsoluteProxyUri = selectedProxy is SelectedProxy.Http && scheme == "http"
-        val requestTarget = if (useAbsoluteProxyUri) buildAbsoluteHttpUri(dirUrl, rawPath) else rawPath
+        val requestTarget = buildAsciiRequestTarget(dirUrl, useAbsoluteProxyUri)
         return socket.use { sock ->
             val request = buildString {
                 append("MKCOL ").append(requestTarget).append(" HTTP/1.1\r\n")
@@ -113,8 +111,28 @@ internal object WebDavMkcolSocketClient {
         return MkcolResponse(code, location)
     }
 
+    internal fun buildAsciiRequestTarget(dirUrl: URL, useAbsoluteProxyUri: Boolean): String {
+        val asciiUri = toEncodedAsciiUri(dirUrl)
+        val pathPart = (asciiUri.rawPath ?: "/").ifBlank { "/" }
+        val rawPath = asciiUri.rawQuery?.let { "$pathPart?$it" } ?: pathPart
+        return if (useAbsoluteProxyUri) buildAbsoluteHttpUri(dirUrl, rawPath) else rawPath
+    }
+
+    private fun toEncodedAsciiUri(url: URL): URI {
+        val uri = runCatching { url.toURI() }.getOrElse {
+            URI(url.protocol, url.userInfo, url.host, url.port, url.path, url.query, null)
+        }
+        return URI(uri.toASCIIString())
+    }
+
     private fun resolveSameOriginMkcolRedirect(origin: URL, rawLocation: String): URL {
-        val next = runCatching { origin.toURI().resolve(rawLocation.trim()).toURL() }.getOrElse {
+        val next = runCatching {
+            val base = toEncodedAsciiUri(origin)
+            val resolved = runCatching { base.resolve(rawLocation.trim()) }.getOrElse {
+                toEncodedAsciiUri(URL(origin, rawLocation.trim()))
+            }
+            toEncodedAsciiUri(resolved.toURL()).toURL()
+        }.getOrElse {
             throw IOException("WebDAV MKCOL 重定向地址无效: $rawLocation", it)
         }
         return WebDavEncryptedArchiveCodec.verifySameOriginRedirect(origin, next).getOrThrow()
@@ -243,7 +261,7 @@ internal object WebDavMkcolSocketClient {
             }
             b = input.read()
         }
-        return buf.toString(Charsets.US_ASCII.name())
+        return buf.toString(Charsets.UTF_8.name())
     }
 
     private fun formatHostHeader(rawHost: String, explicitPort: Int, scheme: String): String {

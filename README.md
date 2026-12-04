@@ -49,7 +49,7 @@
 | `QUERY_ALL_PACKAGES` | 用于构建本地应用抽屉与快捷启动索引。 |
 | `MANAGE_EXTERNAL_STORAGE` / SAF | 可选；面板内嵌文件浏览器浏览与管理本机文件（未授全局管理权限时也可单独授权 SAF 目录）。 |
 | `WRITE_SETTINGS` / `MODIFY_AUDIO_SETTINGS` | 仅用于面板内亮度条与音量条卡片调节系统数值。 |
-| `INTERNET` | 仅用于内置浏览器打开用户主动输入的网址，或用户手动配置的 OCR/大模型/在线词库/WebDAV 同步请求（公网接口强制 HTTPS，本地凭据采用 AndroidKeyStore 加密隔离存储），无后台遥测、崩溃上报或账号体系。 |
+| `INTERNET` | 仅用于内置浏览器打开用户主动输入的网址、用户手动配置的 OCR/大模型/WebDAV 同步请求，以及自定义卡片经用户确认授权的白名单 HTTPS 域名请求（公网接口强制 HTTPS，本地凭据采用 AndroidKeyStore 加密隔离存储），无后台遥测、崩溃上报或账号体系。 |
 | `moe.shizuku.manager.permission.API_V23` | 可选；仅在用户主动触发需 Shizuku 权限的系统/Shell/识屏操作时请求。 |
 
 ---

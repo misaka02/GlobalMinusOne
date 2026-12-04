@@ -455,7 +455,7 @@ fun AddComponentModal(
                                 ComponentType.ACTION_SCREENSHOT to "触发系统整屏截屏",
                                 ComponentType.ACTION_LOCK to "一键锁屏",
                                 ComponentType.ACTION_HOME to "返回系统桌面",
-                                ComponentType.ACTION_BACK to "收起面板或执行返回",
+                                ComponentType.ACTION_BACK to "收起面板",
                                 ComponentType.ACTION_RECENTS to "打开最近任务多任务界面",
                                 ComponentType.ACTION_NOTIFICATIONS to "下拉展开系统通知栏",
                                 ComponentType.ACTION_VOICE_ASSIST to "唤起系统默认语音助手",

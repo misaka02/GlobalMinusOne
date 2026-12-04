@@ -58,7 +58,9 @@ internal data class AgentUndoSnapshot(
     val preTransferStashFilePaths: Map<String, String> = emptyMap(),
     val stashBinarySkippedCount: Int = 0,
     val deletedCards: List<AgentDeletedCardBackup> = emptyList(),
-    val preAccessibilityKeepAlive: Boolean? = null
+    val preAccessibilityKeepAlive: Boolean? = null,
+    val operationId: String = java.util.UUID.randomUUID().toString(),
+    val targetSessionId: String = ""
 )
 
 enum class AgentMessageRole {
@@ -126,7 +128,8 @@ internal data class PersistedAgentMessage(
     val usage: AiTokenUsage? = null,
     val costAmount: Double = 0.0,
     val currencySymbol: String = "¥",
-    val costEstimated: Boolean = false
+    val costEstimated: Boolean = false,
+    val actionsConfirmed: Boolean = false
 )
 
 @Serializable

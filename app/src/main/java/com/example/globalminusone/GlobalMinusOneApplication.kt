@@ -84,6 +84,13 @@ class GlobalMinusOneApplication : Application(), PanelVisibilityRequestsOwner, S
         com.example.globalminusone.data.customcard.CustomCardStoreRegistry.onCardsMutatedHook = {
             com.example.globalminusone.data.backup.WebDavAutoSyncCoordinator.onExternalDataCommitted(this)
         }
+        com.example.globalminusone.data.customcard.CustomCardStoreRegistry.onCardStorageMutatedHook = {
+            com.example.globalminusone.data.backup.WebDavAutoSyncCoordinator.onExternalDataCommitted(
+                context = this,
+                debounceMs = com.example.globalminusone.data.backup.WebDavAutoSyncCoordinator.STORAGE_DEBOUNCE_MS,
+                replacePending = false
+            )
+        }
         runCatching { com.example.globalminusone.data.backup.WebDavAutoSyncCoordinator.reconcilePendingOnStartup(this) }
         // No WebView initialization when no private profile is registered. A previous
         // crash is cleaned at the process entry shared by activities and services.

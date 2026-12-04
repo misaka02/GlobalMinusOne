@@ -822,13 +822,12 @@ private fun ComponentItem.migrateLegacyRowGaps(): ComponentItem = copy(
     containerComponents = containerComponents.map { it.migrateLegacyRowGaps() }
 )
 
+private fun PageConfig.migrateRowGaps(): PageConfig = copy(
+    gridRowGapDp = if (gridRowGapDp == -1) ROW_GAP_INHERIT else gridRowGapDp,
+    components = components.map { it.migrateLegacyRowGaps() })
 /** Upgrades pre-v2 JSON states where `-1` meant inherit row gap to `ROW_GAP_INHERIT`. */
 fun GlobalMinusOneState.migrateLegacyRowGapSentinels(): GlobalMinusOneState = copy(
     schemaVersion = CURRENT_STATE_SCHEMA_VERSION,
-    pages = pages.map { page ->
-        page.copy(
-            gridRowGapDp = if (page.gridRowGapDp == -1) ROW_GAP_INHERIT else page.gridRowGapDp,
-            components = page.components.map { it.migrateLegacyRowGaps() }
-        )
-    }
+    pages = pages.map { it.migrateRowGaps() },
+    subPanelLibrary = subPanelLibrary.map { it.copy(pages = it.pages.map { p -> p.migrateRowGaps() }) }
 )

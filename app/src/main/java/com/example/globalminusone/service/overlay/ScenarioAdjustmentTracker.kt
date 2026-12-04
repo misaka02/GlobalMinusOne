@@ -20,23 +20,26 @@ internal class ScenarioAdjustmentTracker {
         readBrightness: () -> Int?,
         writeBrightness: (Int) -> Boolean
     ) {
-        activePackage = pkg
-        if (volumeTarget in 0..100) {
-            if (savedVolume == null) savedVolume = readVolume()?.takeIf { it in 0..100 }
-            writeVolume(volumeTarget)
-        } else {
-            savedVolume?.let { prior ->
-                if (writeVolume(prior)) savedVolume = null
-            }
+        savedVolume = applyDimension(volumeTarget, savedVolume, readVolume, writeVolume)
+        savedBrightness = applyDimension(brightnessTarget, savedBrightness, readBrightness, writeBrightness)
+        activePackage = if (savedVolume != null || savedBrightness != null) pkg else null
+    }
+
+    private fun applyDimension(
+        target: Int,
+        saved: Int?,
+        read: () -> Int?,
+        write: (Int) -> Boolean
+    ): Int? {
+        if (target !in 0..100) {
+            return if (saved != null && write(saved)) null else saved
         }
-        if (brightnessTarget in 0..100) {
-            if (savedBrightness == null) savedBrightness = readBrightness()?.takeIf { it in 0..100 }
-            writeBrightness(brightnessTarget)
-        } else {
-            savedBrightness?.let { prior ->
-                if (writeBrightness(prior)) savedBrightness = null
-            }
+        if (saved != null) {
+            write(target)
+            return saved
         }
+        val prior = read()?.takeIf { it in 0..100 } ?: return null
+        return if (write(target)) prior else null
     }
 
     fun restoreAll(

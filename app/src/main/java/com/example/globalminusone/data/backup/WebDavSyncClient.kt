@@ -19,6 +19,8 @@ private const val CONNECT_TIMEOUT_MS = 10_000
 private const val READ_TIMEOUT_MS = 25_000
 private const val MAX_ENCRYPTED_DOWNLOAD_BYTES = NativeBackupCodec.MAX_ARCHIVE_BYTES + 1024 * 1024
 
+internal class WebDavHttpException(val statusCode: Int, message: String) : IOException(message)
+
 internal sealed interface WebDavUploadOutcome {
     data class Success(val summary: String) : WebDavUploadOutcome
     data class Conflict(val remoteValidator: String) : WebDavUploadOutcome
@@ -96,6 +98,7 @@ internal object WebDavSyncClient {
         forceOverwrite: Boolean,
         preCapturedSnapshot: Pair<NativeBackupPayload, ByteArray>? = null
     ): WebDavUploadOutcome {
+        val startGen = WebDavSyncCredentialsStore.currentConfigGeneration
         val probe = if (!forceOverwrite) probeRemoteValidator(targetUrl, config) else RemoteProbe(false, "", "")
         if (!forceOverwrite) {
             detectWebDavPreUploadConflict(config.lastRemoteValidator, probe)?.let { return it }
@@ -120,8 +123,10 @@ internal object WebDavSyncClient {
         if (attempt.code == 412) {
             return WebDavUploadOutcome.Conflict("远端快照在上传期间已更新（HTTP 412）")
         }
-        require(attempt.code in 200..299) { formatHttpError("上传失败", attempt.code) }
-        val resolvedValidator = attempt.validator.ifBlank { probeRemoteValidator(effectiveTarget, config).validator }
+        if (attempt.code !in 200..299) {
+            throw WebDavHttpException(attempt.code, formatHttpError("上传失败", attempt.code))
+        }
+        val resolvedValidator = resolvePostUploadValidator(attempt.validator, effectiveTarget, config)
         val historySuffix = archiveRollingHistoryIfEnabled(context, baseUrl, config, encrypted)
         val stamp = SimpleDateFormat("MM-dd HH:mm", Locale.ROOT).format(Date())
         val cardSuffix = if (payload.customCardPackages.isNotEmpty()) " · ${payload.customCardPackages.size} 张自定义卡片" else ""
@@ -130,7 +135,8 @@ internal object WebDavSyncClient {
             context = context,
             summary = summary,
             remoteValidator = resolvedValidator,
-            clearConflict = true
+            clearConflict = true,
+            expectedGeneration = startGen
         )
         com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.info(
             com.example.globalminusone.data.diagnostics.RuntimeLogCategory.WEBDAV,
@@ -444,6 +450,16 @@ private fun classifyOptionsStatus(code: Int): String = when {
     code in 200..299 -> "连接成功（HTTP $code）"
     code == 401 || code == 403 -> throw IllegalStateException("WebDAV 账号或应用密码认证失败（HTTP $code）")
     else -> throw IllegalStateException("服务器响应异常（HTTP $code）")
+}
+
+private fun resolvePostUploadValidator(
+    uploadValidator: String,
+    targetUrl: URL,
+    config: WebDavSyncConfig
+): String {
+    if (isStrongWebDavEtag(uploadValidator)) return uploadValidator
+    val probed = runCatching { WebDavSyncClient.probeRemoteValidator(targetUrl, config).validator }.getOrNull()
+    return probed?.takeIf { it.isNotBlank() } ?: uploadValidator
 }
 
 private fun formatHttpError(prefix: String, code: Int): String = when (code) {

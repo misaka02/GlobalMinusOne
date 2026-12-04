@@ -232,6 +232,7 @@ internal fun MinusOneOverlayContainer(
     val cardDragTrashState = remember { CardDragTrashState() }
     val subPanelPortalProgress = rememberSubPanelPortalProgress(subPanelNav, themeConfig.resolvedSubPanelMs())
     val corruptStateNotice by repository.corruptStateRecoveredNotice.collectAsState()
+    val futureSchemaVersion by repository.futureSchemaNoticeVersion.collectAsState()
     com.example.globalminusone.ui.RepositoryPersistenceFeedback(repository, enabled = isPanelOpen)
     val gestureOwnership = remember { PanelGestureOwnership() }
     val flingCalibration = rememberPanelFlingCalibration()
@@ -242,8 +243,15 @@ internal fun MinusOneOverlayContainer(
     SideEffect { if (!isEditMode) pageViewports.finishEditing(save = true) }
     val allPageIds = remember(pageRenderState.pages) { pageRenderState.pages.map { it.id } }
     LaunchedEffect(allPageIds) { pageViewports.retain(allPageIds.toSet()) }
-    LaunchedEffect(isPanelOpen, corruptStateNotice) {
-        if (isPanelOpen && corruptStateNotice) {
+    LaunchedEffect(isPanelOpen, corruptStateNotice, futureSchemaVersion) {
+        val futureVer = futureSchemaVersion
+        if (isPanelOpen && futureVer != null) {
+            val preserved = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { repository.ensureCorruptStateBackup() }.isSuccess
+            }
+            if (preserved) repository.acknowledgeFutureSchemaNotice()
+            Toast.makeText(context, "配置由更高版本（v$futureVer）生成，已只读保护原文件并禁止覆盖；请升级应用", Toast.LENGTH_LONG).show()
+        } else if (isPanelOpen && corruptStateNotice) {
             val preserved = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 runCatching { repository.ensureCorruptStateBackup() }.isSuccess
             }

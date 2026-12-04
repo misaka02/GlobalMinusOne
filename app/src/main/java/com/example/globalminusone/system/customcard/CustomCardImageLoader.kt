@@ -12,9 +12,11 @@ import java.io.File
 import java.io.InputStream
 import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Semaphore
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 /**
@@ -36,7 +38,7 @@ internal object CustomCardImageLoader {
     private const val HTTP_OK_END = 299
 
     private val inFlightPermits = ConcurrentHashMap<String, Semaphore>()
-    private val urlFetchLocks = Array(16) { Any() }
+    private val inFlightByKey = ConcurrentHashMap<String, CompletableDeferred<Bitmap?>>()
     private val rateLock = Any()
     private val requestTimestampsByCard = HashMap<String, ArrayDeque<Long>>()
 
@@ -52,9 +54,10 @@ internal object CustomCardImageLoader {
     internal fun resetRateLimitsForTest() {
         synchronized(rateLock) { requestTimestampsByCard.clear() }
         inFlightPermits.clear()
+        inFlightByKey.clear()
     }
 
-    internal fun tryAcquireCardImageQuota(cardId: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+    internal fun tryAcquireCardImageQuota(cardId: String, nowMs: Long = System.nanoTime() / 1_000_000L): Boolean {
         val cleanId = cardId.trim().ifBlank { return false }
         synchronized(rateLock) {
             val history = requestTimestampsByCard.getOrPut(cleanId) { ArrayDeque() }
@@ -123,31 +126,46 @@ internal object CustomCardImageLoader {
         decodeSampledImageFile(resolved)
     }.getOrNull()
 
-    private fun loadRemoteHttpsImage(rawUrl: String, manifest: CustomCardManifest?): Bitmap? = runCatching {
-        val safeManifest = manifest ?: return@runCatching null
-        val validated = validateRemoteImageUrl(rawUrl, safeManifest).getOrThrow()
-        val perms = safeManifest.parsedPermissions().map { it.key }.sorted().joinToString(",")
-        val domains = safeManifest.normalizedDomains().sorted().joinToString(",")
-        val cacheKey = "${safeManifest.id}|$perms|$domains|$rawUrl"
-        remoteCache.get(cacheKey)?.takeUnless { it.isRecycled }?.let { return@runCatching it }
-        val sem = inFlightPermits.getOrPut(safeManifest.id) { Semaphore(MAX_CONCURRENT_PER_CARD) }
-        sem.acquire()
-        try {
-            synchronized(urlFetchLocks[cacheKey.hashCode() and 0x0F]) {
-                val cached = remoteCache.get(cacheKey)?.takeUnless { it.isRecycled }
-                if (cached != null) return@synchronized cached
-                if (!tryAcquireCardImageQuota(safeManifest.id)) return@synchronized null
-                val bytes = fetchRemoteImageBytes(validated, safeManifest) ?: return@synchronized null
-                val bmp = decodeSampledImageBytes(bytes) ?: return@synchronized null
+    private suspend fun loadRemoteHttpsImage(rawUrl: String, manifest: CustomCardManifest?): Bitmap? =
+        runCatchingCancellable {
+            val safeManifest = manifest ?: return@runCatchingCancellable null
+            val validated = validateRemoteImageUrl(rawUrl, safeManifest).getOrThrow()
+            val perms = safeManifest.parsedPermissions().map { it.key }.sorted().joinToString(",")
+            val domains = safeManifest.normalizedDomains().sorted().joinToString(",")
+            val cacheKey = "${safeManifest.id}|$perms|$domains|$rawUrl"
+            remoteCache.get(cacheKey)?.takeUnless { it.isRecycled }?.let { return@runCatchingCancellable it }
+            fetchDeduplicated(cacheKey, safeManifest.id) {
+                if (!tryAcquireCardImageQuota(safeManifest.id)) return@fetchDeduplicated null
+                val bytes = fetchRemoteImageBytes(validated, safeManifest) ?: return@fetchDeduplicated null
+                val bmp = decodeSampledImageBytes(bytes) ?: return@fetchDeduplicated null
                 if (bmp.allocationByteCount <= MAX_REMOTE_CACHE_KB * 512) {
                     remoteCache.put(cacheKey, bmp)
                 }
                 bmp
             }
+        }.getOrNull()
+
+    internal suspend fun fetchDeduplicated(
+        cacheKey: String,
+        cardId: String,
+        cachedLookup: (String) -> Bitmap? = { remoteCache.get(it) },
+        fetcher: suspend () -> Bitmap?
+    ): Bitmap? {
+        val mine = CompletableDeferred<Bitmap?>()
+        val existing = inFlightByKey.putIfAbsent(cacheKey, mine)
+        if (existing != null) return existing.await()?.takeUnless { it.isRecycled }
+        var result: Bitmap? = null
+        try {
+            val sem = inFlightPermits.getOrPut(cardId) { Semaphore(MAX_CONCURRENT_PER_CARD) }
+            result = sem.withPermit {
+                cachedLookup(cacheKey)?.takeUnless { it.isRecycled } ?: fetcher()
+            }
+            return result
         } finally {
-            sem.release()
+            inFlightByKey.remove(cacheKey, mine)
+            mine.complete(result)
         }
-    }.getOrNull()
+    }
 
     private fun fetchRemoteImageBytes(initialUrl: URL, manifest: CustomCardManifest): ByteArray? {
         var currentUrl = initialUrl

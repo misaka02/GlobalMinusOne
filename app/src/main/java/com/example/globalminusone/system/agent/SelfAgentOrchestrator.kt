@@ -93,7 +93,7 @@ internal object SelfAgentOrchestrator {
         sessionMutationSeq.incrementAndGet()
         synchronized(confirmLock) {
             val nextId = UUID.randomUUID().toString()
-            deletedSessions.remove(nextId)
+            deletedSessions.remove(nextId); SelfAgentSessionPersistQueue.clearTombstone(nextId)
             _activeSessionId.value = nextId
             _messages.value = emptyList()
             _undoSnapshot.value = null
@@ -118,7 +118,7 @@ internal object SelfAgentOrchestrator {
             val target = all.firstOrNull { it.id == sessionId } ?: return@launch
             synchronized(confirmLock) {
                 if (seq != sessionMutationSeq.get()) return@synchronized
-                deletedSessions.remove(target.id)
+                deletedSessions.remove(target.id); SelfAgentSessionPersistQueue.clearTombstone(target.id)
                 _activeSessionId.value = target.id
                 val uiMsgs = SelfAgentSessionStore.toUiMessages(target.messages)
                 _messages.value = uiMsgs
@@ -139,26 +139,27 @@ internal object SelfAgentOrchestrator {
     ) {
         if (sessionId == _activeSessionId.value) activeJob?.cancel()
         val seq = sessionMutationSeq.incrementAndGet()
+        SelfAgentSessionPersistQueue.markTombstoned(sessionId)
+        val freshId = UUID.randomUUID().toString()
+        synchronized(confirmLock) {
+            deletedSessions.add(sessionId)
+            if (undoTargetSessionId == sessionId) { _undoSnapshot.value = null; undoTargetSessionId = null }
+            if (_activeSessionId.value == sessionId) {
+                _activeSessionId.value = freshId
+                _messages.value = emptyList()
+            }
+        }
         sessionIoScope.launch(ioDispatcher) {
-            val next = SelfAgentSessionStore.deleteSession(context, sessionId)
+            val next = SelfAgentSessionPersistQueue.deleteSessionOrdered(context, sessionId, _sessions, ioDispatcher)
             synchronized(confirmLock) {
-                deletedSessions.add(sessionId)
-                SelfAgentSessionPersistQueue.invalidateSession(sessionId)
-                _sessions.value = SelfAgentSessionStore.toSummaries(next)
-                if (seq != sessionMutationSeq.get() || _activeSessionId.value != sessionId) return@synchronized
+                if (seq != sessionMutationSeq.get() || _activeSessionId.value != freshId) return@synchronized
                 val fallback = next.firstOrNull()
                 if (fallback != null) {
-                    deletedSessions.remove(fallback.id)
+                    deletedSessions.remove(fallback.id); SelfAgentSessionPersistQueue.clearTombstone(fallback.id)
                     _activeSessionId.value = fallback.id
                     _messages.value = SelfAgentSessionStore.toUiMessages(fallback.messages)
                     SelfAgentSessionStore.setActiveSessionId(context, fallback.id)
                 } else {
-                    val freshId = UUID.randomUUID().toString()
-                    deletedSessions.remove(freshId)
-                    _activeSessionId.value = freshId
-                    _messages.value = emptyList()
-                    _undoSnapshot.value = null
-                    undoTargetSessionId = null
                     SelfAgentSessionStore.setActiveSessionId(context, freshId)
                 }
             }
@@ -196,15 +197,10 @@ internal object SelfAgentOrchestrator {
 
     fun clearConversation() {
         activeJob?.cancel()
-        synchronized(confirmLock) {
-            turnAttachments.clear()
-            _messages.value = emptyList()
-        }
+        synchronized(confirmLock) { turnAttachments.clear(); _messages.value = emptyList() }
     }
 
-    fun stopActiveGeneration() {
-        activeJob?.cancel()
-    }
+    fun stopActiveGeneration() { activeJob?.cancel() }
 
     suspend fun sendUserMessage(
         context: Context,
@@ -293,7 +289,8 @@ internal object SelfAgentOrchestrator {
             SelfAgentActionRunner.clearUndoStashCache(context)
         }
         SelfAgentSessionPersistQueue.persistConfirmResult(
-            context, originId, notice, pendingPersist, bgAppend, _sessions, ioDispatcher
+            context, originId, notice, pendingPersist, bgAppend, _sessions, ioDispatcher,
+            rollbackConfirmedMessageId = messageId.takeIf { res.succeededCount == 0 }
         )
     }
 
@@ -320,19 +317,20 @@ internal object SelfAgentOrchestrator {
         repository: MinusOneRepository,
         ioDispatcher: CoroutineDispatcher = Dispatchers.IO
     ): Result<String> {
-        val (snap, targetId) = synchronized(confirmLock) {
-            _undoSnapshot.value to (undoTargetSessionId ?: _activeSessionId.value)
+        val (snap, targetId, mismatch) = synchronized(confirmLock) {
+            val s = _undoSnapshot.value
+            val sid = s?.targetSessionId?.ifBlank { null } ?: undoTargetSessionId ?: _activeSessionId.value
+            Triple(s, sid, s != null && s.targetSessionId.isNotBlank() && s.targetSessionId != _activeSessionId.value)
         }
         if (snap == null) return Result.failure(IllegalStateException("暂无可撤销的操作快照"))
+        if (mismatch) return Result.failure(IllegalStateException("撤销快照属于其他会话，请先切换回原会话"))
         val res = withContext(ioDispatcher) { SelfAgentActionRunner.undoSnapshot(context, repository, snap) }
         if (res.isSuccess) {
             val notice = AgentChatUiMessage(msgIdGen.getAndIncrement(), AgentMessageRole.SYSTEM_NOTICE, res.getOrThrow())
             val fgPersist: PendingSessionPersist? = synchronized(confirmLock) {
-                _undoSnapshot.value = null
-                undoTargetSessionId = null
+                if (_undoSnapshot.value?.operationId == snap.operationId) { _undoSnapshot.value = null; undoTargetSessionId = null }
                 if (_activeSessionId.value == targetId) {
-                    val next = _messages.value + notice
-                    _messages.value = next
+                    val next = _messages.value + notice; _messages.value = next
                     PendingSessionPersist(targetId, next, SelfAgentSessionPersistQueue.nextTicket(targetId))
                 } else null
             }
@@ -343,7 +341,6 @@ internal object SelfAgentOrchestrator {
         }
         return res
     }
-
 }
 
 private fun seedSessionTurnState(
@@ -365,8 +362,13 @@ private fun seedSessionTurnState(
         isThinkingNow = true,
         streamingStatus = "正在连接 $modelLabel…"
     )
-    val runSessionId = _activeSessionId.value
-    deletedSessions.remove(runSessionId)
+    sessionMutationSeq.incrementAndGet()
+    val curActive = _activeSessionId.value
+    val runSessionId = if (curActive !in deletedSessions && !SelfAgentSessionPersistQueue.isTombstoned(curActive)) {
+        curActive
+    } else {
+        UUID.randomUUID().toString().also { _activeSessionId.value = it }
+    }
     val seed = _messages.value + userMsg + placeholder
     _messages.value = seed
     runSessionId to seed
@@ -485,7 +487,7 @@ private fun finishMessageActionConfirm(
     val isDeleted = deletedSessions.contains(originId)
     if (!isDeleted) {
         res.undoSnapshot?.let {
-            _undoSnapshot.value = it
+            _undoSnapshot.value = it.copy(targetSessionId = originId)
             undoTargetSessionId = originId
         }
     }

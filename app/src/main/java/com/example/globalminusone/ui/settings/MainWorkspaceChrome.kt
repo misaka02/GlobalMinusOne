@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.Environment
 import android.os.PowerManager
 import android.os.Process
+import android.provider.DocumentsContract
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
@@ -231,7 +232,9 @@ private fun readPermissionsSnapshot(context: Context): OverviewPermissionStatus 
     val storageOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
         Environment.isExternalStorageManager()
     } else {
-        context.contentResolver.persistedUriPermissions.any { it.isReadPermission }
+        context.contentResolver.persistedUriPermissions.any {
+            it.isReadPermission && DocumentsContract.isTreeUri(it.uri)
+        }
     }
     return OverviewPermissionStatus(
         canDrawOverlays = Settings.canDrawOverlays(context),

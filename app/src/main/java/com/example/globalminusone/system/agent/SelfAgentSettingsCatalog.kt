@@ -280,7 +280,7 @@ private fun buildWebDavObject(context: Context) = buildJsonObject {
     val cfg = runCatching { WebDavSyncCredentialsStore.load(context) }.getOrNull()
     put("serverUrl", AgentLogRedactor.redact(cfg?.serverUrl.orEmpty(), 120))
     put("remotePath", cfg?.remotePath.orEmpty())
-    put("autoSyncWifiEnabled", WebDavSyncCredentialsStore.isAutoSyncWifiEnabledFast(context))
+    put("autoSyncWifiEnabled", cfg?.autoSyncWifiEnabled ?: false)
     put("historyRetentionCount", cfg?.historyRetentionCount ?: 0)
     put("lastSyncSummary", cfg?.lastSyncSummary.orEmpty())
     put("pendingAutoSync", WebDavSyncCredentialsStore.isPendingAutoSync(context))

@@ -99,7 +99,7 @@ internal object SelfAgentActionRunner {
             null
         }
         AppRuntimeLogStore.info(RuntimeLogCategory.AI_AGENT, "BATCH_APPLIED", "已确认执行 ${exec.okCount}/${actions.size} 项操作")
-        val summary = SelfAgentLayoutExtraExecutors.formatBatchSummary(exec.okCount, actions.size, exec.logs)
+        val summary = SelfAgentLayoutExtraExecutors.formatBatchSummary(exec.okCount, actions.size, exec.logs, undo != null)
         return AgentBatchCommitResult(exec.okCount, summary, undo)
     }
 
@@ -314,7 +314,7 @@ internal object SelfAgentActionRunner {
                 )
             }
         }
-        "webdav_upload" -> SelfAgentLayoutExtraExecutors.execWebDavUpload(context, repo)
+        "webdav_upload" -> SelfAgentLayoutExtraExecutors.execWebDavUpload(context, repo, args)
         else -> error("未知功能")
     }
 

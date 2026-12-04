@@ -69,7 +69,6 @@ internal fun CustomCardPanelSlot(
     val actionScope = rememberCoroutineScope()
     val overlayHost = LocalKeyboardCandidateOverlayHost.current
     val store = remember(context) { CustomCardPackageStore.forAppFilesDir(context.filesDir) }
-    val storeRevision by CustomCardStoreRegistry.revision.collectAsState()
     val cardRevisions by CustomCardStoreRegistry.cardRevisions.collectAsState()
     val cardRevision = cardRevisions[item.customCardId] ?: 0L
     val panelExpanded by repository.isPanelExpanded.collectAsState()
@@ -92,7 +91,7 @@ internal fun CustomCardPanelSlot(
             handleDeclarativeCardActionChain(
                 context = context, store = store, repository = repository, card = card,
                 actions = actions, evalCtx = evalCtx, cardId = item.customCardId,
-                storeRevision = storeRevision, slotState = slotState,
+                cardRevision = cardRevision, slotState = slotState,
                 onRequestRefresh = { refreshTrigger++ },
                 onRequestExpandPod = { overlayHost?.requestAutoOpenPod(item.id) },
                 onRequestHaptic = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
@@ -101,7 +100,7 @@ internal fun CustomCardPanelSlot(
     }
 
     BindCustomCardDataEffect(
-        active = panelActive && loaded?.record?.manifest?.runtime != CustomCardRuntime.WEBVIEW,
+        active = panelActive && !isEditMode && loaded?.record?.manifest?.runtime != CustomCardRuntime.WEBVIEW,
         loaded = loaded, propsJson = item.customCardPropsJson, refreshTrigger = refreshTrigger,
         store = store, repository = repository, slotState = slotState
     )
@@ -140,27 +139,29 @@ internal fun CustomCardPanelSlot(
 @Composable
 private fun rememberAsyncLoadedCustomCard(
     cardId: String,
-    storeRevision: Long,
+    cardRevision: Long,
     store: CustomCardPackageStore
 ): Pair<LoadedCustomCard?, Map<String, String>> {
-    val cachedEntry = remember(cardId, storeRevision) {
-        if (cardId.isBlank()) null to emptyMap() else CustomCardPanelMemoryCache.getIfCurrent(cardId, storeRevision)
+    val cachedEntry = remember(cardId, cardRevision) {
+        if (cardId.isBlank()) null to emptyMap() else CustomCardPanelMemoryCache.getIfCurrent(cardId, cardRevision)
     }
     val state by produceState(
         initialValue = cachedEntry ?: (null to emptyMap()),
         key1 = cardId,
-        key2 = storeRevision
+        key2 = cardRevision
     ) {
         if (cardId.isBlank()) {
             value = null to emptyMap()
-        } else if (cachedEntry == null) {
+        } else if (cachedEntry != null) {
+            value = cachedEntry
+        } else {
             val fresh = withContext(Dispatchers.IO) {
                 val card = store.loadCard(cardId)
                 val hasStorage = card?.record?.effectivePermissions()
                     ?.contains(CustomCardPermission.STORAGE) == true
                 card to (if (hasStorage) store.readStorage(cardId) else emptyMap())
             }
-            CustomCardPanelMemoryCache.put(cardId, storeRevision, fresh.first, fresh.second)
+            CustomCardPanelMemoryCache.put(cardId, cardRevision, fresh.first, fresh.second)
             value = fresh
         }
     }
@@ -296,12 +297,12 @@ private fun BindDeclarativeLifecycleEffect(
             latestLaunch(enabledSpec.onMount, buildSlotEvalContext(loaded, propsJson, slotState.viewState))
         }
     }
-    LaunchedEffect(panelActive, loaded, isEditMode, slotState) {
+    LaunchedEffect(panelActive, loaded, isEditMode, slotState, slotState.initialDataReady) {
         if (!panelActive) {
             slotState.lastPanelActive = false
             return@LaunchedEffect
         }
-        if (enabledSpec == null || loaded == null) return@LaunchedEffect
+        if (enabledSpec == null || loaded == null || !slotState.initialDataReady) return@LaunchedEffect
         val wasActive = slotState.lastPanelActive
         slotState.lastPanelActive = true
         if (!wasActive && enabledSpec.onPanelOpen.isNotEmpty()) {

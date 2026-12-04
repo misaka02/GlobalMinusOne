@@ -55,6 +55,23 @@ internal fun rememberClipboardTextAccess(system: SystemController): ClipboardTex
     }
 }
 
+@Composable
+internal fun rememberDirectClipboardTextAccess(context: Context): ClipboardTextAccess {
+    val appContext = remember(context) { context.applicationContext }
+    return remember(appContext) {
+        object : ClipboardTextAccess {
+            override fun readCurrentClipboardText(): String? =
+                com.example.globalminusone.system.readPrimaryClipTextSafely(appContext).takeIf { it.isNotEmpty() }
+            override fun copyToClipboard(label: String, text: String): Boolean =
+                com.example.globalminusone.system.copyTextWithToast(
+                    appContext, label, text, successMessage = "已复制到剪贴板"
+                )
+            override fun copyToClipboardStatus(label: String, text: String): ClipboardCopyStatus =
+                com.example.globalminusone.system.copyTextWithStatus(appContext, label, text)
+        }
+    }
+}
+
 internal fun interface WidgetCardViewFactory {
     fun createHostView(context: Context, widgetId: Int): AppWidgetHostView?
 }

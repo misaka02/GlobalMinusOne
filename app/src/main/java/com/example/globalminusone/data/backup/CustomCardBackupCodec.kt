@@ -8,6 +8,7 @@ import com.example.globalminusone.data.customcard.CustomCardInstallMeta
 import com.example.globalminusone.data.customcard.CustomCardManifestValidator
 import com.example.globalminusone.data.customcard.CustomCardPackageStore
 import com.example.globalminusone.data.customcard.CustomCardPermission
+import com.example.globalminusone.data.customcard.CustomCardStoreRegistry
 import com.example.globalminusone.data.customcard.StagedCustomCardPackage
 import java.io.File
 import kotlinx.serialization.Serializable
@@ -19,8 +20,11 @@ import kotlinx.serialization.json.JsonPrimitive
 data class CustomCardBackupState(
     val enabled: Boolean = true,
     val revokedPermissions: List<String> = emptyList(),
-    val storage: Map<String, String> = emptyMap()
-)
+    val storage: Map<String, String> = emptyMap(),
+    val storageIncluded: Boolean? = null
+) {
+    fun hasEffectiveStorageSnapshot(): Boolean = storageIncluded ?: storage.isNotEmpty()
+}
 
 internal data class CustomCardBackupCapture(
     val packages: Map<String, String> = emptyMap(),
@@ -110,7 +114,8 @@ internal object CustomCardBackupCodec {
                     states[cardId] = CustomCardBackupState(
                         enabled = rec.meta.enabled,
                         revokedPermissions = rec.meta.revokedPermissions,
-                        storage = storage
+                        storage = storage,
+                        storageIncluded = includeStorage
                     )
                 }
                 .onFailure { err ->
@@ -204,19 +209,21 @@ internal object CustomCardBackupCodec {
     ) {
         val store = CustomCardPackageStore.forAppFilesDir(filesDir)
         val existingById = store.listInstalled().associateBy { it.manifest.id }
-        cards.forEach { item ->
-            val localMeta = existingById[item.cardId]?.meta
-            val mergedEnabled = if (localMeta != null) localMeta.enabled && item.state.enabled else item.state.enabled
-            val mergedRevoked = (localMeta?.revokedPermissions.orEmpty() + item.state.revokedPermissions)
-                .distinct()
-                .sorted()
-            val meta = CustomCardInstallMeta(
-                enabled = mergedEnabled,
-                revokedPermissions = mergedRevoked
-            )
-            store.commitImport(item.staged, overrideMeta = meta).getOrThrow()
-            if (includeStorage) {
-                store.writeStorage(item.cardId, item.state.storage).getOrThrow()
+        CustomCardStoreRegistry.withSyncNotificationsSuppressed {
+            cards.forEach { item ->
+                val localMeta = existingById[item.cardId]?.meta
+                val mergedEnabled = if (localMeta != null) localMeta.enabled && item.state.enabled else item.state.enabled
+                val mergedRevoked = (localMeta?.revokedPermissions.orEmpty() + item.state.revokedPermissions)
+                    .distinct()
+                    .sorted()
+                val meta = CustomCardInstallMeta(
+                    enabled = mergedEnabled,
+                    revokedPermissions = mergedRevoked
+                )
+                store.commitImport(item.staged, overrideMeta = meta).getOrThrow()
+                if (includeStorage && item.state.hasEffectiveStorageSnapshot()) {
+                    store.writeStorage(item.cardId, item.state.storage).getOrThrow()
+                }
             }
         }
     }
@@ -225,13 +232,15 @@ internal object CustomCardBackupCodec {
         val store = CustomCardPackageStore.forAppFilesDir(filesDir)
         val customCardsRoot = File(filesDir, "custom_cards")
         var allOk = true
-        priors.forEach { prior ->
-            if (!prior.existed) {
-                if (File(customCardsRoot, prior.cardId).exists() && !store.deleteCard(prior.cardId)) {
+        CustomCardStoreRegistry.withSyncNotificationsSuppressed {
+            priors.forEach { prior ->
+                if (!prior.existed) {
+                    if (File(customCardsRoot, prior.cardId).exists() && !store.deleteCard(prior.cardId)) {
+                        allOk = false
+                    }
+                } else if (!restorePriorSnapshot(store, customCardsRoot, prior)) {
                     allOk = false
                 }
-            } else if (!restorePriorSnapshot(store, customCardsRoot, prior)) {
-                allOk = false
             }
         }
         return allOk

@@ -88,10 +88,11 @@ internal fun SelfAgentChatPanel(
         activeOverlay != AgentActiveOverlay.NONE, moreMenuOpen,
         { setOverlay(AgentActiveOverlay.NONE) }, { moreMenuOpen = false }
     )
+    val visibleUndoTitle = undoSnap?.takeIf { it.targetSessionId.isBlank() || it.targetSessionId == activeSessionId }?.description
     AgentPanelFrame(
         repository = repository, showDiagnostics = showDiagnostics, compact = compact, returnTarget = returnTarget,
         callbacks = callbacks, windowActions = windowActions, saConfig = saConfig,
-        uiState = AgentStageUiState(inputText, pendingAttachment, messages, busy, undoSnap?.description),
+        uiState = AgentStageUiState(inputText, pendingAttachment, messages, busy, visibleUndoTitle),
         activeOverlay = activeOverlay, moreMenuOpen = moreMenuOpen, sessions = sessions,
         activeSessionId = activeSessionId, privacy = privacy, onInputChange = { inputText = it },
         onAttachmentChange = { pendingAttachment = it },

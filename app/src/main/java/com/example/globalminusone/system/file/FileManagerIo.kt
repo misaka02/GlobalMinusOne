@@ -103,9 +103,9 @@ class FileManagerIo(context: Context, private val browser: FileBrowserIo) {
     private fun checkedFile(location: BrowserLocation): File {
         check(browser.hasAllFilesAccess()) { "未获共享存储管理权限；请使用目录授权或明确授权共享存储" }
         @Suppress("DEPRECATION") val root = Environment.getExternalStorageDirectory()
-        val file = File(requireNotNull(location.path)).canonicalFile
-        check(FileBrowserPolicy.allowsSharedPath(root, file)) { "无法管理共享存储范围以外或Android/data、Android/obb中的文件" }
-        return file
+        return File(requireNotNull(location.path)).canonicalFile.also {
+            check(FileBrowserPolicy.allowsSharedPath(root, it)) { "无法管理共享存储范围以外或Android/data、Android/obb中的文件" }
+        }
     }
     private fun uri(location: BrowserLocation, write: Boolean = false): Uri {
         val root = Uri.parse(location.rootUri ?: location.singleDocumentUri ?: error("文件位置无效"))
@@ -545,13 +545,13 @@ class FileManagerIo(context: Context, private val browser: FileBrowserIo) {
         currentCoroutineContext().ensureActive()
         if (entry.location.rootAccess) { RootFileIo.delete(entry); return }
         check(depth < 64) { "目录嵌套过深，删除已停止" }
-        if (entry.location.path != null) {
-            val file = checkedFile(entry.location)
-            if (file.isDirectory) browser.list(entry.location).forEach { child ->
+        entry.location.path?.let { localPath ->
+            val target = FileSymlinkDeleteHelper.resolveCheckedSharedDeleteTarget(localPath, browser.hasAllFilesAccess())
+            if (!target.isSymlink && target.file.isDirectory) browser.list(entry.location).forEach { child ->
                 check(child.blockedReason == null) { "受保护的子目录不可删除" }; deleteOne(child, depth + 1)
             }
-            check(file.delete()) { "删除失败：${entry.name}" }
-        } else check(DocumentsContract.deleteDocument(resolver, uri(entry.location, true))) { "提供方拒绝删除：${entry.name}" }
+            check(target.file.delete()) { "删除失败：${entry.name}" }
+        } ?: check(DocumentsContract.deleteDocument(resolver, uri(entry.location, true))) { "提供方拒绝删除：${entry.name}" }
     }
     suspend fun delete(entry: BrowserEntry, parent: BrowserLocation) = withContext(Dispatchers.IO) { deleteOne(entry); changed(parent) }
 

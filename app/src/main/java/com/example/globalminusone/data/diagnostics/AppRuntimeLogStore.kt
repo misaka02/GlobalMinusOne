@@ -68,7 +68,8 @@ internal object AppRuntimeLogStore {
     private const val FILE_ERROR_LOG = "errors.log"
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
-    private val lock = Any()
+    private val ringLock = Any()
+    private val diskLock = Any()
     private val ring = ArrayDeque<RuntimeLogEntry>(MAX_RING_ENTRIES)
     private val nextId = AtomicLong(1L)
     private val clearEpoch = AtomicLong(0L)
@@ -114,7 +115,7 @@ internal object AppRuntimeLogStore {
             message = cleanMsg,
             refId = AgentLogRedactor.redact(refId, maxChars = 64)
         )
-        val epoch = synchronized(lock) {
+        val epoch = synchronized(ringLock) {
             if (ring.size >= MAX_RING_ENTRIES) ring.removeFirst()
             ring.addLast(entry)
             _entries.value = ring.toList()
@@ -123,7 +124,7 @@ internal object AppRuntimeLogStore {
         if (level == RuntimeLogLevel.ERROR) {
             diagnosticsDir?.let { dir ->
                 ioScope.launch {
-                    if (clearEpoch.get() == epoch) appendErrorLine(dir, entry)
+                    appendErrorLine(dir, entry, epoch)
                 }
             }
         }
@@ -156,13 +157,13 @@ internal object AppRuntimeLogStore {
     }
 
     fun clearLogs() {
-        synchronized(lock) {
+        synchronized(ringLock) {
             clearEpoch.incrementAndGet()
             ring.clear()
             _entries.value = emptyList()
         }
         diagnosticsDir?.let { dir ->
-            ioScope.launch { runCatching { File(dir, FILE_ERROR_LOG).delete() } }
+            ioScope.launch { synchronized(diskLock) { runCatching { File(dir, FILE_ERROR_LOG).delete() } } }
         }
     }
 
@@ -225,8 +226,9 @@ internal object AppRuntimeLogStore {
         }
     }
 
-    private fun appendErrorLine(dir: File, entry: RuntimeLogEntry) {
-        synchronized(lock) {
+    private fun appendErrorLine(dir: File, entry: RuntimeLogEntry, epoch: Long) {
+        synchronized(diskLock) {
+            if (clearEpoch.get() != epoch) return
             runCatching {
                 val file = File(dir, FILE_ERROR_LOG)
                 if (file.exists() && file.length() > MAX_ERROR_LOG_BYTES) {

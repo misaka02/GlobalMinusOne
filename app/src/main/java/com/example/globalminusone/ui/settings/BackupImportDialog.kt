@@ -121,7 +121,9 @@ internal fun BackupRestoreOptionsDialog(
     val hasBrowserModule = backup.payload.includesBrowserData()
     val hasProfilesModule = backup.payload.includesProfiles()
     val hasCustomCards = backup.payload.customCardPackages.isNotEmpty()
-    val hasCustomCardStorage = remember(backup) { backup.payload.customCardStates.values.any { it.storage.isNotEmpty() } }
+    val hasCustomCardStorage = remember(backup) {
+        backup.payload.customCardStates.values.any { it.hasEffectiveStorageSnapshot() }
+    }
     var fullReplace by remember(backup, defaultPageAppendOnly) { mutableStateOf(!defaultPageAppendOnly) }
     var importTheme by remember(backup, defaultPageAppendOnly) { mutableStateOf(!defaultPageAppendOnly) }
     var importTriggers by remember(backup, defaultPageAppendOnly) { mutableStateOf(!defaultPageAppendOnly) }

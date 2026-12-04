@@ -315,7 +315,7 @@ class V2250DragAiAttachmentAndAuditFixTest {
         val hangCmd = if (isWindows) {
             arrayOf("ping", "-n", "6", "127.0.0.1")
         } else {
-            arrayOf("sh", "-c", "sleep 5")
+            arrayOf("sh", "-c", "exec sleep 5")
         }
         val startMs = System.currentTimeMillis()
         val timedOutExit = ShizukuPipeExecutor.executePipe(hangCmd, ByteArrayOutputStream(), 1000L, 64 * 1024)

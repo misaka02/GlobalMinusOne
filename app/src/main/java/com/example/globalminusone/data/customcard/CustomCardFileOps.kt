@@ -102,6 +102,8 @@ internal object CustomCardFileOps {
         }
     }
 
+    internal class CustomCardSwapRollbackIncompleteException(message: String) : IllegalStateException(message)
+
     fun swapDirectorySafely(stagingDir: File, targetDir: File, backupDir: File) {
         if (backupDir.exists()) backupDir.deleteRecursively()
         val hadExisting = targetDir.exists()
@@ -113,8 +115,9 @@ internal object CustomCardFileOps {
             return
         }
         targetDir.deleteRecursively()
-        if (hadExisting && backupDir.exists()) {
-            moveOrCopyDir(backupDir, targetDir)
+        val restored = if (hadExisting && backupDir.exists()) moveOrCopyDir(backupDir, targetDir) else true
+        if (!restored) {
+            throw CustomCardSwapRollbackIncompleteException("无法安装到目标卡片目录，已保留原卡包备份待自动恢复")
         }
         error("无法安装到目标卡片目录")
     }
@@ -185,7 +188,7 @@ internal object CustomCardFileOps {
         val baos = ByteArrayOutputStream()
         ZipOutputStream(baos).use { zos ->
             collected.forEach { (relPath, bytes) ->
-                zos.putNextEntry(ZipEntry(relPath))
+                zos.putNextEntry(ZipEntry(relPath).apply { time = 0L })
                 zos.write(bytes)
                 zos.closeEntry()
             }

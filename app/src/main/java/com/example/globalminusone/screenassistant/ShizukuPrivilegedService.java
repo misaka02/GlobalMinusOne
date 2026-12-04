@@ -31,6 +31,7 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
@@ -59,9 +60,13 @@ public final class ShizukuPrivilegedService extends Binder {
     private static final Pattern SAFE_NAME = Pattern.compile("^[a-zA-Z0-9._-]{1,96}$");
     private static final Pattern SAFE_SHA = Pattern.compile("^[a-f0-9]{64}$");
 
+    private static final long OCR_HANDSHAKE_TIMEOUT_MS = 10_000L;
+    private static final long OCR_RPC_TIMEOUT_MS = 30_000L;
     private final int ownerUid;
     private final Object ocrLock = new Object();
-    private java.lang.Process ocrDaemon;
+    private final StringBuilder ocrStderrRing = new StringBuilder();
+    private volatile java.lang.Process ocrDaemon;
+    private volatile ExecutorService ocrReadExecutor;
     private BufferedWriter ocrWriter;
     private BufferedReader ocrReader;
 
@@ -486,66 +491,88 @@ public final class ShizukuPrivilegedService extends Binder {
                 if (framePfd != null) framePfd.close();
                 throw new IllegalArgumentException("Invalid JSON-Line request");
             }
-            if (framePfd != null) {
-                File reqFile = new File(WORK_ROOT, "req.raw");
-                try (InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(framePfd);
-                     FileOutputStream out = new FileOutputStream(reqFile)) {
-                    byte[] buf = new byte[65536];
-                    long total = 0L;
-                    int n;
-                    while ((n = in.read(buf)) >= 0) {
-                        if (n == 0) continue;
-                        total += n;
-                        if (total > 32L * 1024L * 1024L) {
-                            throw new IllegalStateException("Frame exceeds limit");
+            File reqFile = null;
+            try {
+                if (framePfd != null) {
+                    reqFile = new File(WORK_ROOT, "req.raw");
+                    try (InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(framePfd);
+                         FileOutputStream out = new FileOutputStream(reqFile)) {
+                        byte[] buf = new byte[65536];
+                        long total = 0L;
+                        int n;
+                        while ((n = in.read(buf)) >= 0) {
+                            if (n == 0) continue;
+                            total += n;
+                            if (total > 32L * 1024L * 1024L) throw new IllegalStateException("Frame exceeds limit");
+                            out.write(buf, 0, n);
                         }
-                        out.write(buf, 0, n);
                     }
                 }
+                ensureOcrDaemonStarted();
+                ocrWriter.write(jsonLine);
+                ocrWriter.write('\n');
+                ocrWriter.flush();
+                String responseLine;
+                try {
+                    responseLine = ShizukuOcrProcessSupport.readLineWithTimeout(ocrReadExecutor, ocrReader, OCR_RPC_TIMEOUT_MS);
+                } catch (Exception readErr) {
+                    stopOcrDaemon();
+                    throw readErr;
+                }
+                if (responseLine == null) {
+                    stopOcrDaemon();
+                    throw new IllegalStateException("gmo-ocr-native daemon exited unexpectedly");
+                }
+                reply.writeNoException();
+                reply.writeString(responseLine);
+            } finally {
+                if (reqFile != null && reqFile.exists()) {
+                    reqFile.delete();
+                }
             }
-            ensureOcrDaemonStarted();
-            ocrWriter.write(jsonLine);
-            ocrWriter.write('\n');
-            ocrWriter.flush();
-            String responseLine = ocrReader.readLine();
-            if (responseLine == null) {
-                stopOcrDaemon();
-                throw new IllegalStateException("gmo-ocr-native daemon exited unexpectedly");
-            }
-            reply.writeNoException();
-            reply.writeString(responseLine);
         }
     }
 
     private void ensureOcrDaemonStarted() throws Exception {
-        if (ocrDaemon != null && isProcessAlive(ocrDaemon) && ocrWriter != null && ocrReader != null) {
+        if (ocrDaemon != null && isProcessAlive(ocrDaemon) && ocrWriter != null && ocrReader != null && ocrReadExecutor != null) {
             return;
         }
         stopOcrDaemon();
         File exec = new File(WORK_ROOT, "gmo-ocr-native");
         File ort = new File(WORK_ROOT, "libonnxruntime.so");
-        if (!exec.isFile() || !ort.isFile()) {
-            throw new IllegalStateException("Native OCR binaries missing in " + WORK_ROOT);
-        }
+        if (!exec.isFile() || !ort.isFile()) throw new IllegalStateException("Native OCR binaries missing in " + WORK_ROOT);
         exec.setExecutable(true, false);
+        synchronized (ocrStderrRing) {
+            ocrStderrRing.setLength(0);
+        }
         ProcessBuilder pb = new ProcessBuilder(exec.getAbsolutePath());
         pb.directory(new File(WORK_ROOT));
         pb.environment().put("LD_LIBRARY_PATH", WORK_ROOT);
         pb.redirectErrorStream(false);
         ocrDaemon = pb.start();
+        ShizukuOcrProcessSupport.startStderrDrainer(ocrDaemon, ocrStderrRing);
+        ocrReadExecutor = ShizukuOcrProcessSupport.newReadExecutor();
         ocrWriter = new BufferedWriter(new OutputStreamWriter(ocrDaemon.getOutputStream(), StandardCharsets.UTF_8));
         ocrReader = new BufferedReader(new InputStreamReader(ocrDaemon.getInputStream(), StandardCharsets.UTF_8));
         ocrWriter.write("{\"id\":\"boot\",\"cmd\":\"ping\"}\n");
         ocrWriter.flush();
-        String pong = ocrReader.readLine();
+        String pong = null;
+        try {
+            pong = ShizukuOcrProcessSupport.readLineWithTimeout(ocrReadExecutor, ocrReader, OCR_HANDSHAKE_TIMEOUT_MS);
+        } catch (Exception ignored) {
+        }
         if (pong == null || (!pong.contains("\"pong\"") && !pong.contains("\"ok\":true") && !pong.contains("\"ok\": true"))) {
-            String err = drainErrorSnippet(ocrDaemon.getErrorStream());
+            String err = ShizukuOcrProcessSupport.snapshotStderr(ocrStderrRing);
             stopOcrDaemon();
             throw new IllegalStateException("Native OCR handshake failed" + (err.isEmpty() ? "" : ": " + err));
         }
     }
 
     private void stopOcrDaemon() {
+        java.lang.Process active = ocrDaemon;
+        if (active != null) {
+            try { active.destroyForcibly(); } catch (Exception ignored) {}
+        }
         synchronized (ocrLock) {
             try {
                 if (ocrWriter != null) {
@@ -555,11 +582,12 @@ public final class ShizukuPrivilegedService extends Binder {
             } catch (Exception ignored) {
             }
             try {
-                if (ocrDaemon != null) {
-                    ocrDaemon.destroyForcibly();
-                }
+                if (ocrDaemon != null) ocrDaemon.destroyForcibly();
             } catch (Exception ignored) {
             }
+            ExecutorService exec = ocrReadExecutor;
+            if (exec != null) exec.shutdownNow();
+            ocrReadExecutor = null;
             ocrDaemon = null;
             ocrWriter = null;
             ocrReader = null;
@@ -602,23 +630,6 @@ public final class ShizukuPrivilegedService extends Binder {
     }
 
     private static boolean isProcessAlive(java.lang.Process p) {
-        try {
-            p.exitValue();
-            return false;
-        } catch (IllegalThreadStateException alive) {
-            return true;
-        }
-    }
-
-    private static String drainErrorSnippet(InputStream err) {
-        try {
-            byte[] buf = new byte[512];
-            int avail = Math.min(err.available(), buf.length);
-            if (avail <= 0) return "";
-            int n = err.read(buf, 0, avail);
-            return n > 0 ? new String(buf, 0, n, StandardCharsets.UTF_8).trim() : "";
-        } catch (Exception ignored) {
-            return "";
-        }
+        try { p.exitValue(); return false; } catch (IllegalThreadStateException alive) { return true; }
     }
 }

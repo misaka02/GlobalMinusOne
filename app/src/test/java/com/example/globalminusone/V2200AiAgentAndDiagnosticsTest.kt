@@ -133,10 +133,14 @@ class V2200AiAgentAndDiagnosticsTest {
         val lastAuthHeader = AtomicReference("")
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/v1/models") { ex ->
+            ex.requestBody.use { it.readBytes() }
             lastAuthHeader.set(ex.requestHeaders.getFirst("Authorization").orEmpty())
-            val resp = """{"data":[{"id":"gpt-4o"},{"id":"deepseek-chat"},{"id":"gpt-4o"}]}""".toByteArray()
+            val resp = """{"data":[{"id":"gpt-4o"},{"id":"deepseek-chat"},{"id":"gpt-4o"}]}""".toByteArray(Charsets.UTF_8)
+            ex.responseHeaders.set("Content-Type", "application/json; charset=utf-8")
+            ex.responseHeaders.set("Connection", "close")
             ex.sendResponseHeaders(200, resp.size.toLong())
             ex.responseBody.use { it.write(resp) }
+            ex.close()
         }
         server.createContext("/v1/chat/completions") { ex ->
             lastPostBody.set(ex.requestBody.bufferedReader().readText())
@@ -154,15 +158,18 @@ class V2200AiAgentAndDiagnosticsTest {
                     }
                   }]
                 }
-            """.trimIndent().toByteArray()
+            """.trimIndent().toByteArray(Charsets.UTF_8)
+            ex.responseHeaders.set("Content-Type", "application/json; charset=utf-8")
+            ex.responseHeaders.set("Connection", "close")
             ex.sendResponseHeaders(200, resp.size.toLong())
             ex.responseBody.use { it.write(resp) }
+            ex.close()
         }
         server.start()
         try {
             val baseUrl = "http://127.0.0.1:${server.address.port}/v1"
             val modelsRes = SharedAiLlmClient.fetchAvailableModels(baseUrl, "sk-test-123")
-            assertTrue(modelsRes.isSuccess)
+            assertTrue("fetchAvailableModels failed (handlerAuth='${lastAuthHeader.get()}'): ${modelsRes.exceptionOrNull()}", modelsRes.isSuccess)
             assertEquals(listOf("deepseek-chat", "gpt-4o"), modelsRes.getOrThrow())
             assertEquals("Bearer sk-test-123", lastAuthHeader.get())
 
@@ -178,7 +185,7 @@ class V2200AiAgentAndDiagnosticsTest {
                     tools = AgentToolRegistry.buildOpenAiToolsArray()
                 )
             )
-            assertTrue(chatRes.isSuccess)
+            assertTrue("chatCompletion failed: ${chatRes.exceptionOrNull()}", chatRes.isSuccess)
             val parsed = chatRes.getOrThrow()
             assertEquals("已检查运行状态。", parsed.text)
             assertEquals(1, parsed.toolCalls.size)

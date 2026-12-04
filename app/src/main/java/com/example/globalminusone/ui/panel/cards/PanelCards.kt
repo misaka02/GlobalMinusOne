@@ -617,7 +617,7 @@ fun RenderComponentItem(
                                     title = item.title,
                                     subtitle = item.subtitle,
                                     iconName = item.iconName,
-                                    colorHex = String.format("#%06X", (0xFFFFFF and item.colorHex.toInt())),
+                                    colorHex = String.format(java.util.Locale.ROOT, "#%06X", (0xFFFFFF and item.colorHex.toInt())),
                                     intentUri = item.intentUri,
                                     packageName = item.packageName
                                 )

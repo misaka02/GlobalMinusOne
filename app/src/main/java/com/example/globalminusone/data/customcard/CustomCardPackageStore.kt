@@ -2,6 +2,7 @@ package com.example.globalminusone.data.customcard
 
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -35,12 +36,32 @@ internal object CustomCardStoreRegistry {
     @Volatile
     var onCardsMutatedHook: (() -> Unit)? = null
 
+    @Volatile
+    var onCardStorageMutatedHook: (() -> Unit)? = null
+
+    private val syncSuppressionDepth = AtomicInteger(0)
+
+    fun isSyncSuppressed(): Boolean = syncSuppressionDepth.get() > 0
+
+    inline fun <T> withSyncNotificationsSuppressed(block: () -> T): T {
+        syncSuppressionDepth.incrementAndGet()
+        return try {
+            block()
+        } finally {
+            syncSuppressionDepth.decrementAndGet()
+        }
+    }
+
     fun notifyChanged(cardId: String? = null) {
         _revision.update { it + 1L }
         if (!cardId.isNullOrBlank()) {
             _cardRevisions.update { cur -> cur + (cardId to ((cur[cardId] ?: 0L) + 1L)) }
         }
-        onCardsMutatedHook?.invoke()
+        if (!isSyncSuppressed()) onCardsMutatedHook?.invoke()
+    }
+
+    fun notifyStorageMutated() {
+        if (!isSyncSuppressed()) onCardStorageMutatedHook?.invoke()
     }
 
     fun notifyErrorChanged() {
@@ -104,6 +125,7 @@ internal class CustomCardPackageStore(private val rootDir: File) {
             val stagingDir = File(rootDir, "$cardId.staging-${UUID.randomUUID()}")
             val backupDir = File(rootDir, "$cardId.backup-${UUID.randomUUID()}")
             var swapped = false
+            var preserveBackup = false
             try {
                 check(stagingDir.mkdirs()) { "无法创建临时安装目录" }
                 CustomCardFileOps.writeStagingContents(stagingDir, staged.files, previousStorage)
@@ -121,10 +143,13 @@ internal class CustomCardPackageStore(private val rootDir: File) {
                 swapped = true
                 CustomCardStoreRegistry.notifyChanged(cardId)
                 CustomCardInstallRecord(staged.manifest, meta)
+            } catch (e: CustomCardFileOps.CustomCardSwapRollbackIncompleteException) {
+                preserveBackup = true
+                throw e
             } finally {
                 if (!swapped) {
                     stagingDir.deleteRecursively()
-                    backupDir.deleteRecursively()
+                    if (!preserveBackup) backupDir.deleteRecursively()
                 }
             }
         }
@@ -204,7 +229,7 @@ internal class CustomCardPackageStore(private val rootDir: File) {
         synchronized(storeLock) {
             val dir = safeCardDir(cardId) ?: return
             val record = readInstallRecordFromDir(dir, json) ?: return
-            val trimmed = message.trim().take(500)
+            val trimmed = com.example.globalminusone.data.diagnostics.AgentLogRedactor.redact(message, maxChars = 500)
             if (record.meta.lastError == trimmed) return
             if (trimmed.isNotEmpty()) {
                 com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.warn(
@@ -258,7 +283,7 @@ internal class CustomCardPackageStore(private val rootDir: File) {
                 "卡片私有存储超过 256 KB 上限"
             }
             CustomCardFileOps.atomicWriteText(File(dir, FILE_STORAGE), encoded)
-            CustomCardStoreRegistry.onCardsMutatedHook?.invoke()
+            CustomCardStoreRegistry.notifyStorageMutated()
             updated.toMap()
         }
     }

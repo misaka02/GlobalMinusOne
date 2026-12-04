@@ -321,8 +321,8 @@ class FileAccessActivity : ComponentActivity() {
 
     private fun launchAfterPanelClose() {
         lifecycleScope.launch {
-            val skipPanelClose = isAiAttachmentPickAction(intent.action) &&
-                !readAiCaptureReturnTarget(intent).isPanelOverlayTarget
+            val skipPanelClose = intent.getBooleanExtra(EXTRA_RETURN_TO_SETTINGS, false) ||
+                (isAiAttachmentPickAction(intent.action) && !readAiCaptureReturnTarget(intent).isPanelOverlayTarget)
             if (!skipPanelClose && repository.isOverlayServiceRunning.value) {
                 val previousClose = repository.panelCloseGeneration.value
                 OverlayService.start(this@FileAccessActivity, OverlayService.ACTION_CLOSE_PANEL)
@@ -459,10 +459,11 @@ class FileAccessActivity : ComponentActivity() {
             ACTION_PICK_CUSTOM_CARD_FILE,
             ACTION_PICK_BACKUP_PAGE_FILE
         )
-        if (!silent && pickedFile && message.isNotBlank()) {
+        val returnToSettings = intent.getBooleanExtra(EXTRA_RETURN_TO_SETTINGS, false)
+        if (!silent && (pickedFile || returnToSettings) && message.isNotBlank()) {
             android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show()
         }
-        PanelFileBrowser.completeAccess(this, message, returnToBrowser = !pickedFile)
+        if (!returnToSettings) PanelFileBrowser.completeAccess(this, message, returnToBrowser = !pickedFile)
     }
 
     companion object {
@@ -484,5 +485,6 @@ class FileAccessActivity : ComponentActivity() {
         const val ACTION_ADD_DIRECTORY = "com.example.globalminusone.action.ADD_FILE_DIRECTORY"
         const val ACTION_ALL_FILES = "com.example.globalminusone.action.AUTHORIZE_SHARED_FILES"
         const val EXTRA_REPLACE_URI = "replace_directory_uri"
+        const val EXTRA_RETURN_TO_SETTINGS = "return_to_settings"
     }
 }

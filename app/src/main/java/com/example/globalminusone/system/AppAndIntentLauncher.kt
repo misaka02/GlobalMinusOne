@@ -766,6 +766,7 @@ object AppAndIntentLauncher {
                 intent.setPackage(item.packageName)
             }
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            com.example.globalminusone.system.launch.QuickActionIntentGuard.validateIntentTarget(context, uri, intent)
             context.startActivity(intent, options)
             return true
         } catch (e: Exception) {

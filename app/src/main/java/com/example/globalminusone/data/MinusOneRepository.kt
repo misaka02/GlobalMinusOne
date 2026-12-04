@@ -46,6 +46,7 @@ import com.example.globalminusone.data.operations.withRemovedComponentWidgets
 
 class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFile: File? = null) {
     @Volatile private var onStatePersistedHook: (() -> Unit)? = null
+    @Volatile private var onPanelEditFinishedHook: (() -> Unit)? = null
 
     private constructor(context: Context) : this(
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
@@ -55,6 +56,7 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
         measuredPanelWidthDp = metrics.widthPixels / metrics.density * _state.value.themeConfig.panelWidthPercent / 100f
         measuredFontScale = context.resources.configuration.fontScale
         onStatePersistedHook = { com.example.globalminusone.data.backup.WebDavAutoSyncCoordinator.onRepositoryStateCommitted(context) }
+        onPanelEditFinishedHook = { com.example.globalminusone.data.backup.WebDavAutoSyncCoordinator.reconcilePendingOnStartup(context) }
     }
 
     private val configurationStore = ConfigurationStore(
@@ -64,11 +66,12 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
     )
     private val _corruptStateRecoveredNotice = MutableStateFlow(false)
     val corruptStateRecoveredNotice: StateFlow<Boolean> = _corruptStateRecoveredNotice.asStateFlow()
-
+    private val _futureSchemaNoticeVersion = MutableStateFlow<Int?>(null)
+    val futureSchemaNoticeVersion: StateFlow<Int?> = _futureSchemaNoticeVersion.asStateFlow()
     private val _state = MutableStateFlow(loadInitialState())
     val state: StateFlow<GlobalMinusOneState> = _state.asStateFlow()
-
     fun acknowledgeCorruptStateNotice() { _corruptStateRecoveredNotice.value = false }
+    fun acknowledgeFutureSchemaNotice() { _futureSchemaNoticeVersion.value = null }
     // A successful restore must refresh long-lived overlay caches even when the
     // restored configuration equals the current state. Never serialize this signal.
     private val _configurationRestoreGeneration = MutableStateFlow(0L)
@@ -143,6 +146,7 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
     private fun loadInitialState(): GlobalMinusOneState {
         val loaded = configurationStore.loadInitialState()
         _corruptStateRecoveredNotice.value = loaded.corruptRecovered
+        _futureSchemaNoticeVersion.value = loaded.futureSchemaVersion
         return loaded.state
     }
 
@@ -166,25 +170,26 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
         persistenceNeedsRetry = false
         _persistenceError.value = null
         lastPersistenceFailure = null
-        onStatePersistedHook?.invoke()
         return true
     }
 
-    @Synchronized
     private fun updateState(resolvePanelEdit: Boolean = false, transform: (GlobalMinusOneState) -> GlobalMinusOneState): Boolean {
-        val current = _state.value
-        val updated = transform(current).withRemovedComponentWidgets(current)
-        if (updated != current || persistenceNeedsRetry) {
+        val committed = synchronized(this) {
+            val current = _state.value
+            val updated = transform(current).withRemovedComponentWidgets(current)
+            if (updated == current && !persistenceNeedsRetry) return@synchronized 0
             // Only finishPanelEdit may resolve an active draft. Keep its baseline
             // until the resolved configuration has been synchronously accepted.
-            if (current.editMode && !updated.editMode && panelEditBaseline != null && !resolvePanelEdit) return false
+            if (current.editMode && !updated.editMode && panelEditBaseline != null && !resolvePanelEdit) return@synchronized -1
             val stored = (if (resolvePanelEdit) updated else panelEditBaseline?.restore(updated) ?: updated)
                 .copy(editMode = false, selectedComponentId = null)
-            if (!persist(stored)) return false
+            if (!persist(stored)) return@synchronized -1
             if (current.editMode && !updated.editMode) panelEditBaseline = null
             _state.value = updated
+            1
         }
-        return true
+        if (committed > 0) onStatePersistedHook?.invoke()
+        return committed >= 0
     }
 
     fun setOverlayServiceRunning(running: Boolean) {
@@ -258,13 +263,13 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
         }) }
     }
 
-    @Synchronized
     fun finishPanelEdit(save: Boolean): Boolean {
-        val baseline = panelEditBaseline
-        return updateState(resolvePanelEdit = true) { current ->
-            (if (!save && baseline != null) baseline.restore(current) else current)
+        val ok = updateState(resolvePanelEdit = true) { cur ->
+            (if (!save) panelEditBaseline?.restore(cur) ?: cur else cur)
                 .copy(editMode = false, selectedComponentId = null)
         }
+        if (ok) onPanelEditFinishedHook?.invoke()
+        return ok
     }
 
     fun selectComponent(componentId: String?) {
@@ -1221,6 +1226,7 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
         lastPersistenceFailure = null
         configurationStore.clearVerifiedCorruptBackup()
         _corruptStateRecoveredNotice.value = false
+        _futureSchemaNoticeVersion.value = null
         _state.value = value
         return true
     }
@@ -1254,6 +1260,7 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
         lastPersistenceFailure = null
         configurationStore.clearVerifiedCorruptBackup()
         _corruptStateRecoveredNotice.value = false
+        _futureSchemaNoticeVersion.value = null
         _state.value = parsed
         _configurationRestoreGeneration.update { it + 1 }
     }

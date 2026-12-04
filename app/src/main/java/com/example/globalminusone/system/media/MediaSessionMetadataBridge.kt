@@ -198,22 +198,23 @@ internal object MediaSessionMetadataBridge {
         } else {
             src
         }
-        val longest = max(swSrc.width, swSrc.height)
-        val bmp = if (longest > MAX_ART_DIM) {
-            val scale = MAX_ART_DIM.toFloat() / longest.toFloat()
-            val w = (swSrc.width * scale).toInt().coerceAtLeast(1)
-            val h = (swSrc.height * scale).toInt().coerceAtLeast(1)
-            Bitmap.createScaledBitmap(swSrc, w, h, true)
-        } else {
-            swSrc
-        }
+        var bmp: Bitmap? = null
         try {
+            val longest = max(swSrc.width, swSrc.height)
+            bmp = if (longest > MAX_ART_DIM) {
+                val scale = MAX_ART_DIM.toFloat() / longest.toFloat()
+                val w = (swSrc.width * scale).toInt().coerceAtLeast(1)
+                val h = (swSrc.height * scale).toInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(swSrc, w, h, true)
+            } else {
+                swSrc
+            }
             ByteArrayOutputStream().use { out ->
                 bmp.compress(Bitmap.CompressFormat.JPEG, 78, out)
                 out.toByteArray()
             }
         } finally {
-            if (bmp !== swSrc && !bmp.isRecycled) bmp.recycle()
+            if (bmp != null && bmp !== swSrc && !bmp.isRecycled) bmp.recycle()
             if (swSrc !== src && !swSrc.isRecycled) swSrc.recycle()
         }
     }.getOrNull()
