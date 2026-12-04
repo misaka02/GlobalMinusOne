@@ -4,6 +4,7 @@ import android.os.Environment
 import com.example.globalminusone.data.FileBrowserPolicy
 import java.io.File
 import java.nio.file.Files
+import java.util.Locale
 
 internal object FileSymlinkDeleteHelper {
     data class Target(val file: File, val isSymlink: Boolean)
@@ -18,18 +19,27 @@ internal object FileSymlinkDeleteHelper {
         val raw = File(rawPath)
         if (Files.isSymbolicLink(raw.toPath())) {
             val parentCanonical = requireNotNull(raw.parentFile?.canonicalFile) { "路径无效" }
-            val linkFile = File(parentCanonical, raw.name)
-            check(
-                FileBrowserPolicy.allowsSharedPath(root, parentCanonical) &&
-                    FileBrowserPolicy.allowsSharedPath(root, linkFile)
-            ) { "无法管理共享存储范围以外或Android/data、Android/obb中的文件" }
-            return Target(linkFile, isSymlink = true)
+            check(allowsLexicalSymlinkLocation(root, parentCanonical, raw.name)) {
+                "无法管理共享存储范围以外或Android/data、Android/obb中的文件"
+            }
+            return Target(File(parentCanonical, raw.name), isSymlink = true)
         }
         val canonical = raw.canonicalFile
         check(FileBrowserPolicy.allowsSharedPath(root, canonical)) {
             "无法管理共享存储范围以外或Android/data、Android/obb中的文件"
         }
         return Target(canonical, isSymlink = false)
+    }
+
+    private fun allowsLexicalSymlinkLocation(root: File, parentCanonical: File, linkName: String): Boolean {
+        if (linkName in setOf("", ".", "..") || linkName.any { it == '/' || it == '\\' }) return false
+        if (!FileBrowserPolicy.allowsSharedPath(root, parentCanonical)) return false
+        val rootCanonical = root.canonicalFile.path
+        val lexicalPath = File(parentCanonical, linkName).path
+        if (lexicalPath != rootCanonical && !lexicalPath.startsWith(rootCanonical + File.separator)) return false
+        val parts = lexicalPath.removePrefix(rootCanonical).trimStart(File.separatorChar)
+            .split(File.separatorChar).map { it.lowercase(Locale.ROOT) }
+        return !(parts.size >= 2 && parts[0] == "android" && parts[1] in setOf("data", "obb"))
     }
 
     fun deleteLocalPathWithoutFollowingSymlinks(root: File, rawTarget: File, depth: Int = 0) {
@@ -40,6 +50,6 @@ internal object FileSymlinkDeleteHelper {
                 deleteLocalPathWithoutFollowingSymlinks(root, child, depth + 1)
             }
         }
-        check(target.file.delete()) { "删除失败：${rawTarget.name}" }
+        check(Files.deleteIfExists(target.file.toPath())) { "删除失败：${rawTarget.name}" }
     }
 }
