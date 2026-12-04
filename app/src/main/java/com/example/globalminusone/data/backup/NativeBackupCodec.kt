@@ -15,8 +15,11 @@ import java.security.MessageDigest
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import com.example.globalminusone.data.BoundWidgetInfo
+import com.example.globalminusone.data.CURRENT_STATE_SCHEMA_VERSION
 import com.example.globalminusone.data.ComponentItem
+import com.example.globalminusone.data.ComponentType
 import com.example.globalminusone.data.GlobalMinusOneState
+import com.example.globalminusone.data.storage.ConfigurationCodec
 import com.example.globalminusone.data.MAX_CARD_SPACING_DP
 import com.example.globalminusone.data.MAX_GRID_GAP_DP
 import com.example.globalminusone.data.MAX_ICON_LABEL_GAP_DP
@@ -153,11 +156,16 @@ object NativeBackupCodec {
         entries.forEach { (name, bytes) -> require(sha256(bytes) == manifest.hashes[name]) { "备份校验失败：$name" } }
         val raw = decodeStrictUtf8(requireNotNull(entries.remove(PAYLOAD)))
         checkConfigurationJsonEnvelope(raw)
+        val stateObj = runCatching {
+            json.parseToJsonElement(raw).jsonObject["state"] as? JsonObject
+        }.getOrNull()
+        val hasSchemaVersion = ConfigurationCodec.validateStateSchemaVersion(stateObj)
         val decodedPayload = json.decodeFromString<NativeBackupPayload>(raw)
-        val hasSchemaVersion = runCatching {
-            json.parseToJsonElement(raw).jsonObject["state"]?.jsonObject?.containsKey("schemaVersion") == true
-        }.getOrDefault(true)
-        val payload = if (hasSchemaVersion) decodedPayload else decodedPayload.copy(state = decodedPayload.state.migrateLegacyRowGapSentinels())
+        val payload = if (hasSchemaVersion) {
+            decodedPayload
+        } else {
+            decodedPayload.copy(state = decodedPayload.state.migrateLegacyRowGapSentinels())
+        }
         validatePayload(payload)
         val assets = entries.filterKeys { assetPath.matches(it) }
         val customCards = entries.filterKeys { CustomCardBackupCodec.ENTRY_PATH_REGEX.matches(it) }
@@ -178,9 +186,8 @@ object NativeBackupCodec {
         require(bytes.size <= 8_000_000) { "旧配置文件过大" }
         val raw = decodeStrictUtf8(bytes, start, bytes.size - start)
         checkConfigurationJsonEnvelope(raw)
-        val hasSchemaVersion = runCatching {
-            json.parseToJsonElement(raw).jsonObject.containsKey("schemaVersion")
-        }.getOrDefault(true)
+        val rootObj = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull()
+        val hasSchemaVersion = ConfigurationCodec.validateStateSchemaVersion(rootObj)
         val decodedState = json.decodeFromString<GlobalMinusOneState>(raw)
         val state = if (hasSchemaVersion) decodedState else decodedState.migrateLegacyRowGapSentinels()
         val payload = NativeBackupPayload(state, currentBrowserLibrary, currentBrowserSettings,
@@ -190,6 +197,9 @@ object NativeBackupCodec {
     }
 
     fun validateState(state: GlobalMinusOneState, snapshot: Boolean = false) {
+        require(state.schemaVersion in 0..CURRENT_STATE_SCHEMA_VERSION) {
+            "配置文件版本过高（v${state.schemaVersion}，当前最高支持 v$CURRENT_STATE_SCHEMA_VERSION），请升级应用后再导入"
+        }
         require(state.pages.isNotEmpty() && state.pages.size <= 1000 && state.currentPageIndex in state.pages.indices) { "页面配置无效" }
         require(state.pages.any { it.subPanelId.isEmpty() }) { "主面板至少需保留一页" }
         require(state.subPanels.size <= 64 && state.subPanels.all { it.id.isNotBlank() } &&
@@ -223,6 +233,8 @@ object NativeBackupCodec {
         if (snapshot) require(state.profiles.isEmpty()) { "方案快照不能嵌套方案库" }
         state.profiles.forEach { profile -> if (profile.stateJson.isNotBlank()) {
             checkConfigurationJsonEnvelope(profile.stateJson)
+            val snapObj = runCatching { json.parseToJsonElement(profile.stateJson) as? JsonObject }.getOrNull()
+            ConfigurationCodec.validateStateSchemaVersion(snapObj)
             validateState(json.decodeFromString(profile.stateJson), snapshot = true)
         } }
     }

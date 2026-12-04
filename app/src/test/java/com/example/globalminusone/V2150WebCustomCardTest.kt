@@ -53,7 +53,7 @@ class V2150WebCustomCardTest {
         override fun showToast(message: String) { toastMsg = message }
         override fun copyText(text: String) { copiedText = text }
         override fun readClipboard(): String = clipboardText
-        override fun writeStash(text: String) { stashedText = text }
+        override fun writeStash(text: String): Boolean { stashedText = text; return true }
         override fun openUri(url: String): Boolean {
             openedUrl = url
             return true

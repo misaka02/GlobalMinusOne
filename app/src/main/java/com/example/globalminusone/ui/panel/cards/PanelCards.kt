@@ -1065,8 +1065,8 @@ fun RenderComponentItem(
                     title = "文件浏览",
                     icon = Icons.Rounded.Folder,
                     subtitle = "手机存储与已授权目录",
-                    enabled = !isEditMode,
-                    onClick = openFiles
+                    enabled = !isEditMode && openFiles != null,
+                    onClick = { openFiles?.invoke() }
                 )
             }
             ComponentType.CALCULATOR_CARD, ComponentType.COUNTDOWN_CARD,

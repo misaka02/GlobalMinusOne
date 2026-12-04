@@ -53,6 +53,7 @@ private var activeJob: Job? = null
 
 private val turnAttachments = LinkedHashMap<Long, CapturedScreenAttachment>()
 private val deletedSessions = LinkedHashSet<String>()
+private var undoTargetSessionId: String? = null
 
 /**
  * Process-scoped Self-Agent coordinator managing sessions, privacy gates, concurrency locks,
@@ -96,6 +97,7 @@ internal object SelfAgentOrchestrator {
             _activeSessionId.value = nextId
             _messages.value = emptyList()
             _undoSnapshot.value = null
+            undoTargetSessionId = null
             sessionIoScope.launch {
                 SelfAgentActionRunner.clearUndoStashCache(context)
                 SelfAgentSessionStore.setActiveSessionId(context, nextId)
@@ -123,6 +125,7 @@ internal object SelfAgentOrchestrator {
                 val maxId = uiMsgs.maxOfOrNull { it.id } ?: 0L
                 if (maxId >= msgIdGen.get()) msgIdGen.set(maxId + 1L)
                 _undoSnapshot.value = null
+                undoTargetSessionId = null
                 SelfAgentActionRunner.clearUndoStashCache(context)
                 SelfAgentSessionStore.setActiveSessionId(context, target.id)
             }
@@ -155,6 +158,7 @@ internal object SelfAgentOrchestrator {
                     _activeSessionId.value = freshId
                     _messages.value = emptyList()
                     _undoSnapshot.value = null
+                    undoTargetSessionId = null
                     SelfAgentSessionStore.setActiveSessionId(context, freshId)
                 }
             }
@@ -284,9 +288,12 @@ internal object SelfAgentOrchestrator {
             SelfAgentActionRunner.executeConfirmedBatch(context, repository, actionsToRun, onOpenPanelPod)
         }
         val notice = AgentChatUiMessage(msgIdGen.getAndIncrement(), AgentMessageRole.SYSTEM_NOTICE, "已执行：${res.summary}")
-        val (pendingPersist, bgTicket) = finishMessageActionConfirm(originId, messageId, res, notice)
+        val (pendingPersist, bgAppend) = finishMessageActionConfirm(originId, messageId, res, notice)
+        if (!bgAppend && pendingPersist == null && res.undoSnapshot != null) {
+            SelfAgentActionRunner.clearUndoStashCache(context)
+        }
         SelfAgentSessionPersistQueue.persistConfirmResult(
-            context, originId, notice, pendingPersist, bgTicket, _sessions, ioDispatcher
+            context, originId, notice, pendingPersist, bgAppend, _sessions, ioDispatcher
         )
     }
 
@@ -313,21 +320,26 @@ internal object SelfAgentOrchestrator {
         repository: MinusOneRepository,
         ioDispatcher: CoroutineDispatcher = Dispatchers.IO
     ): Result<String> {
-        val snap = _undoSnapshot.value ?: return Result.failure(IllegalStateException("暂无可撤销的操作快照"))
-        val res = withContext(ioDispatcher) {
-            SelfAgentActionRunner.undoSnapshot(context, repository, snap)
+        val (snap, targetId) = synchronized(confirmLock) {
+            _undoSnapshot.value to (undoTargetSessionId ?: _activeSessionId.value)
         }
+        if (snap == null) return Result.failure(IllegalStateException("暂无可撤销的操作快照"))
+        val res = withContext(ioDispatcher) { SelfAgentActionRunner.undoSnapshot(context, repository, snap) }
         if (res.isSuccess) {
-            val (activeId, nextMsgs, ticket) = synchronized(confirmLock) {
+            val notice = AgentChatUiMessage(msgIdGen.getAndIncrement(), AgentMessageRole.SYSTEM_NOTICE, res.getOrThrow())
+            val fgPersist: PendingSessionPersist? = synchronized(confirmLock) {
                 _undoSnapshot.value = null
-                val next = _messages.value + AgentChatUiMessage(
-                    msgIdGen.getAndIncrement(), AgentMessageRole.SYSTEM_NOTICE, res.getOrThrow()
-                )
-                _messages.value = next
-                val sid = _activeSessionId.value
-                Triple(sid, next, SelfAgentSessionPersistQueue.nextTicket(sid))
+                undoTargetSessionId = null
+                if (_activeSessionId.value == targetId) {
+                    val next = _messages.value + notice
+                    _messages.value = next
+                    PendingSessionPersist(targetId, next, SelfAgentSessionPersistQueue.nextTicket(targetId))
+                } else null
             }
-            SelfAgentSessionPersistQueue.persistOrdered(context, activeId, nextMsgs, ticket, _sessions, ioDispatcher)
+            val bgAppend = fgPersist == null && synchronized(confirmLock) { !deletedSessions.contains(targetId) }
+            SelfAgentSessionPersistQueue.persistConfirmResult(
+                context, targetId, notice, fgPersist, bgAppend, _sessions, ioDispatcher
+            )
         }
         return res
     }
@@ -469,15 +481,18 @@ private fun finishMessageActionConfirm(
     messageId: Long,
     res: AgentBatchCommitResult,
     notice: AgentChatUiMessage
-): Pair<PendingSessionPersist?, Long?> = synchronized(confirmLock) {
-    if (_activeSessionId.value != originId) {
-        val ticket = if (deletedSessions.contains(originId)) null else SelfAgentSessionPersistQueue.nextTicket(originId)
-        return@synchronized null to ticket
+): Pair<PendingSessionPersist?, Boolean> = synchronized(confirmLock) {
+    val isDeleted = deletedSessions.contains(originId)
+    if (!isDeleted) {
+        res.undoSnapshot?.let {
+            _undoSnapshot.value = it
+            undoTargetSessionId = originId
+        }
     }
-    res.undoSnapshot?.let { _undoSnapshot.value = it }
+    if (_activeSessionId.value != originId) return@synchronized null to !isDeleted
     val updated = if (res.succeededCount > 0) _messages.value
     else _messages.value.map { if (it.id == messageId) it.copy(actionsConfirmed = false) else it }
     val next = updated + notice
     _messages.value = next
-    PendingSessionPersist(originId, next, SelfAgentSessionPersistQueue.nextTicket(originId)) to null
+    PendingSessionPersist(originId, next, SelfAgentSessionPersistQueue.nextTicket(originId)) to false
 }

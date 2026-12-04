@@ -16,9 +16,9 @@ internal class ScenarioAdjustmentTracker {
         volumeTarget: Int,
         brightnessTarget: Int,
         readVolume: () -> Int?,
-        writeVolume: (Int) -> Unit,
+        writeVolume: (Int) -> Boolean,
         readBrightness: () -> Int?,
-        writeBrightness: (Int) -> Unit
+        writeBrightness: (Int) -> Boolean
     ) {
         activePackage = pkg
         if (volumeTarget in 0..100) {
@@ -26,8 +26,7 @@ internal class ScenarioAdjustmentTracker {
             writeVolume(volumeTarget)
         } else {
             savedVolume?.let { prior ->
-                writeVolume(prior)
-                savedVolume = null
+                if (writeVolume(prior)) savedVolume = null
             }
         }
         if (brightnessTarget in 0..100) {
@@ -35,20 +34,19 @@ internal class ScenarioAdjustmentTracker {
             writeBrightness(brightnessTarget)
         } else {
             savedBrightness?.let { prior ->
-                writeBrightness(prior)
-                savedBrightness = null
+                if (writeBrightness(prior)) savedBrightness = null
             }
         }
     }
 
     fun restoreAll(
-        writeVolume: (Int) -> Unit,
-        writeBrightness: (Int) -> Unit
+        writeVolume: (Int) -> Boolean,
+        writeBrightness: (Int) -> Boolean
     ) {
-        savedVolume?.takeIf { it in 0..100 }?.let(writeVolume)
-        savedBrightness?.takeIf { it in 0..100 }?.let(writeBrightness)
-        activePackage = null
-        savedVolume = null
-        savedBrightness = null
+        val vol = savedVolume?.takeIf { it in 0..100 }
+        if (vol == null || writeVolume(vol)) savedVolume = null
+        val bri = savedBrightness?.takeIf { it in 0..100 }
+        if (bri == null || writeBrightness(bri)) savedBrightness = null
+        if (savedVolume == null && savedBrightness == null) activePackage = null
     }
 }

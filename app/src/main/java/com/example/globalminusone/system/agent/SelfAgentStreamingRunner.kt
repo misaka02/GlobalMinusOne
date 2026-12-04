@@ -128,8 +128,9 @@ internal suspend fun runStreamingAgentLoop(
         if (step > 0) SelfAgentContextOptimizer.stripHistoryImages(llmHistory)
         val resp = invokeStreamingStep(cfg, llmHistory, toolsArray, tracker, loopState, assistantId, streamExecutor, patchBubble)
             ?: return
-        val stepUsage = resp.usage
-            ?: AiUsageParser.estimateUsageForRequest(llmHistory, resp.reasoning, resp.text, resp.toolCalls, toolsArray)
+        val stepUsage = resp.usage ?: AiUsageParser.estimateUsageForRequest(
+            llmHistory, resp.reasoning, resp.text, resp.toolCalls, toolsArray, model = cfg.model
+        )
         tracker.recordStepUsage(stepUsage)
         tracker.onStepCompleted(resp.reasoning, hasAnswerText = resp.text.isNotBlank())
         val parsedCalls = parseToolCalls(resp.toolCalls, resp.text)
@@ -374,7 +375,9 @@ private fun dispatchToolCall(
             res
         } else {
             val filesDir = cfg.customCardFilesDir ?: checkNotNull(cfg.context) { "缺少 Context" }.filesDir
-            val staged = SelfAgentWriteTools.stageWriteAction(filesDir, cfg.repo, call.name, args)
+            val staged = SelfAgentWriteTools.stageWriteAction(
+                filesDir, cfg.repo, call.name, args, cfg.context
+            )
             val action = staged.pendingAction
             if (action != null) {
                 loopState.stagedActions += action

@@ -234,7 +234,10 @@ class OverlayService : Service() {
         }
         if (scenarioConditionMonitor == null) {
             scenarioConditionMonitor = ScenarioConditionMonitor(this, serviceScope) {
-                if (initialized && !windowCoordination.destroying) updateTriggerViews()
+                if (initialized && !windowCoordination.destroying) {
+                    updateTriggerViews()
+                    GlobalAccessibilityService.instance?.reevaluateActiveScenario()
+                }
             }
         }
         if (!::applicationWindows.isInitialized) applicationWindows = EmbeddedApplicationWindowHost(this, repository, serviceScope) { pending ->

@@ -118,13 +118,19 @@ internal fun BackupRestoreOptionsDialog(
 ) {
     val incoming = backup.payload.state
     val isSettingsOnly = backup.payload.isSettingsOnlyExport()
+    val hasBrowserModule = backup.payload.includesBrowserData()
+    val hasProfilesModule = backup.payload.includesProfiles()
     val hasCustomCards = backup.payload.customCardPackages.isNotEmpty()
     val hasCustomCardStorage = remember(backup) { backup.payload.customCardStates.values.any { it.storage.isNotEmpty() } }
     var fullReplace by remember(backup, defaultPageAppendOnly) { mutableStateOf(!defaultPageAppendOnly) }
     var importTheme by remember(backup, defaultPageAppendOnly) { mutableStateOf(!defaultPageAppendOnly) }
     var importTriggers by remember(backup, defaultPageAppendOnly) { mutableStateOf(!defaultPageAppendOnly) }
-    var importBrowser by remember(backup, defaultPageAppendOnly) { mutableStateOf(!defaultPageAppendOnly && !backup.payload.configurationOnly) }
-    var importProfiles by remember(backup, defaultPageAppendOnly) { mutableStateOf(!defaultPageAppendOnly) }
+    var importBrowser by remember(backup, defaultPageAppendOnly) {
+        mutableStateOf(!defaultPageAppendOnly && hasBrowserModule)
+    }
+    var importProfiles by remember(backup, defaultPageAppendOnly) {
+        mutableStateOf(!defaultPageAppendOnly && hasProfilesModule)
+    }
     var importCustomCards by remember(backup) { mutableStateOf(hasCustomCards) }
     var includeCustomCardStorage by remember(backup) { mutableStateOf(hasCustomCardStorage) }
     var selectedPages by remember(backup, isSettingsOnly) {
@@ -161,8 +167,8 @@ internal fun BackupRestoreOptionsDialog(
         dismissOnClickOutside = !busy,
         confirmButton = {
             val hasSelectedModules = fullReplace || importTheme || importTriggers ||
-                importBrowser || importProfiles || (hasCustomCards && importCustomCards) ||
-                (!isSettingsOnly && selectedPages.isNotEmpty())
+                (hasBrowserModule && importBrowser) || (hasProfilesModule && importProfiles) ||
+                (hasCustomCards && importCustomCards) || (!isSettingsOnly && selectedPages.isNotEmpty())
             FilledTonalButton(
                 enabled = !busy && restoreAllowed && hasSelectedModules,
                 onClick = {
@@ -170,8 +176,8 @@ internal fun BackupRestoreOptionsDialog(
                         BackupImportSelection(
                             importThemeAndPanel = true,
                             importTriggersAndBall = true,
-                            importBrowserData = !backup.payload.configurationOnly,
-                            importProfiles = true,
+                            importBrowserData = hasBrowserModule,
+                            importProfiles = hasProfilesModule,
                             importCustomCards = hasCustomCards,
                             includeCustomCardStorage = hasCustomCards && hasCustomCardStorage,
                             selectedPageIds = if (isSettingsOnly) emptySet() else incoming.pages.map { it.id }.toSet(),
@@ -183,8 +189,8 @@ internal fun BackupRestoreOptionsDialog(
                         BackupImportSelection(
                             importThemeAndPanel = importTheme,
                             importTriggersAndBall = importTriggers,
-                            importBrowserData = importBrowser && !backup.payload.configurationOnly,
-                            importProfiles = importProfiles,
+                            importBrowserData = hasBrowserModule && importBrowser,
+                            importProfiles = hasProfilesModule && importProfiles,
                             importCustomCards = hasCustomCards && importCustomCards,
                             includeCustomCardStorage = hasCustomCards && importCustomCards && includeCustomCardStorage,
                             selectedPageIds = if (isSettingsOnly) emptySet() else selectedPages,
@@ -216,10 +222,17 @@ internal fun BackupRestoreOptionsDialog(
 
                 val customCardSummary = if (hasCustomCards) "、${backup.payload.customCardPackages.size} 张自定义卡片" else ""
                 Text(
-                    if (isSettingsOnly) {
-                        "此备份仅包含主题外观、手势与方案设置；导入时将完整保留您现有的全部页面与子面板。"
-                    } else {
-                        "备份内容：${incoming.pages.size} 页、${incoming.profiles.size} 个方案、${backup.assets.size} 个图片文件$customCardSummary；备份面板尺寸 ${incoming.themeConfig.panelWidthPercent}%×${incoming.themeConfig.panelHeightPercent}%。"
+                    when {
+                        isSettingsOnly ->
+                            "此备份仅包含主题外观与手势配置；导入时将保留您现有的页面、子面板、浏览器数据与方案库。"
+                        !backup.payload.isFullBackupExport() ->
+                            "选页备份：${incoming.pages.size} 页、${backup.assets.size} 个图片文件$customCardSummary；" +
+                                "导入时将保留您本机浏览器数据与方案库。"
+                        else ->
+                            "备份内容：${incoming.pages.size} 页、${incoming.profiles.size} 个方案、" +
+                                "${backup.assets.size} 个图片文件$customCardSummary；" +
+                                "备份面板尺寸 ${incoming.themeConfig.panelWidthPercent}%×" +
+                                "${incoming.themeConfig.panelHeightPercent}%。"
                     },
                     style = MaterialTheme.typography.bodySmall
                 )
@@ -260,10 +273,19 @@ internal fun BackupRestoreOptionsDialog(
                     Text("导入模块", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                     ModuleCheckbox("主题外观与面板风格", importTheme) { importTheme = it }
                     ModuleCheckbox("边缘手势区与悬浮球配置", importTriggers) { importTriggers = it }
-                    if (!backup.payload.configurationOnly) {
+                    if (hasBrowserModule) {
                         ModuleCheckbox("浏览器书签 / 历史 / 设置", importBrowser) { importBrowser = it }
                     }
-                    ModuleCheckbox("配置方案库", importProfiles) { importProfiles = it }
+                    if (hasProfilesModule) {
+                        ModuleCheckbox("配置方案库", importProfiles) { importProfiles = it }
+                    }
+                    if (!hasBrowserModule || !hasProfilesModule) {
+                        Text(
+                            "未包含的模块（如浏览器数据/方案库）将自动保留本机现状。",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     if (hasCustomCards) {
                         ModuleCheckbox("自定义卡片包（${backup.payload.customCardPackages.size} 张）", importCustomCards) {
                             importCustomCards = it

@@ -13,6 +13,7 @@ import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.QuickActionItem
 import com.example.globalminusone.data.operations.findComponent
 import com.example.globalminusone.service.WidgetHostManager
+import com.example.globalminusone.system.ClipboardCopyStatus
 import com.example.globalminusone.system.SystemController
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
@@ -30,6 +31,8 @@ internal interface ClipboardHistoryActions {
 internal interface ClipboardTextAccess {
     fun readCurrentClipboardText(): String?
     fun copyToClipboard(label: String, text: String): Boolean
+    fun copyToClipboardStatus(label: String, text: String): ClipboardCopyStatus =
+        if (copyToClipboard(label, text)) ClipboardCopyStatus.FULL else ClipboardCopyStatus.FAILED
 }
 @Composable
 internal fun rememberClipboardHistoryActions(repository: MinusOneRepository): ClipboardHistoryActions = remember(repository) { clipboardHistoryActions(repository) }
@@ -47,6 +50,8 @@ internal fun rememberClipboardTextAccess(system: SystemController): ClipboardTex
     object : ClipboardTextAccess {
         override fun readCurrentClipboardText() = system.readCurrentClipboardText()
         override fun copyToClipboard(label: String, text: String): Boolean = system.copyToClipboard(label, text)
+        override fun copyToClipboardStatus(label: String, text: String): ClipboardCopyStatus =
+            system.copyToClipboardSilentStatus(label, text)
     }
 }
 

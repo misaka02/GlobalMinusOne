@@ -63,7 +63,6 @@ internal fun PermissionsHeaderCard(
     isAccessibilityEnabledInSettings: Boolean,
     isStorageGranted: Boolean,
     canWriteSettings: Boolean,
-    isNotificationPolicyGranted: Boolean,
     isUsageAccessGranted: Boolean,
     isBatteryOptIgnored: Boolean,
     permissionsExpanded: Boolean,
@@ -75,12 +74,11 @@ internal fun PermissionsHeaderCard(
     val optionalGranted = listOf(
         isStorageGranted,
         canWriteSettings,
-        isNotificationPolicyGranted,
         isUsageAccessGranted,
         isBatteryOptIgnored
     ).count { it }
     val statusSummary = if (coreGranted == 2) {
-        "必选已就绪 · 可选 $optionalGranted/5"
+        "必选已就绪 · 可选 $optionalGranted/4"
     } else {
         "必选 $coreGranted/2"
     }
@@ -193,7 +191,6 @@ internal fun PermissionsChecklistContent(
     isAccessibilityEnabledInSettings: Boolean,
     isStorageGranted: Boolean,
     canWriteSettings: Boolean,
-    isNotificationPolicyGranted: Boolean,
     isUsageAccessGranted: Boolean,
     isBatteryOptIgnored: Boolean,
     onCollapse: () -> Unit
@@ -256,7 +253,7 @@ internal fun PermissionsChecklistContent(
                 modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 8.dp, bottom = 6.dp)
             )
             PermissionCircleItem(
-                title = "手机存储",
+                title = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) "手机存储" else "已授权目录（SAF）",
                 icon = IconFloppy,
                 granted = isStorageGranted,
                 onClick = {
@@ -281,18 +278,6 @@ internal fun PermissionsChecklistContent(
                         )
                     } catch (_: Exception) {
                         Toast.makeText(context, "无法打开修改系统设置页", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            )
-            PermissionCircleItem(
-                title = "勿扰权限",
-                icon = IconDoNotDisturb,
-                granted = isNotificationPolicyGranted,
-                onClick = {
-                    try {
-                        context.startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
-                    } catch (_: Exception) {
-                        Toast.makeText(context, "无法打开勿扰权限设置", Toast.LENGTH_SHORT).show()
                     }
                 }
             )

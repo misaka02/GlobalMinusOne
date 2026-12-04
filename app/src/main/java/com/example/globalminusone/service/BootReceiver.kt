@@ -10,6 +10,7 @@ import com.example.globalminusone.system.accessibility.AccessibilityKeepAliveMan
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 private val BOOT_RESTORE_ACTIONS = setOf(
     Intent.ACTION_BOOT_COMPLETED,
@@ -36,15 +37,17 @@ class BootReceiver : BroadcastReceiver() {
         val appContext = context.applicationContext
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                runCatching {
-                    AccessibilityKeepAliveManager.ensureAccessibilityAliveIfOptedIn(
-                        context = appContext,
-                        serviceEnabled = triggerCfg.serviceEnabled,
-                        isConnected = GlobalAccessibilityService.instance != null,
-                        allowZombiePulse = true
-                    )
-                }.onFailure { err ->
-                    Log.w("BootReceiver", "Accessibility keep-alive failed", err)
+                withTimeoutOrNull(8_000L) {
+                    runCatching {
+                        AccessibilityKeepAliveManager.ensureAccessibilityAliveIfOptedIn(
+                            context = appContext,
+                            serviceEnabled = triggerCfg.serviceEnabled,
+                            isConnected = GlobalAccessibilityService.instance != null,
+                            allowZombiePulse = true
+                        )
+                    }.onFailure { err ->
+                        Log.w("BootReceiver", "Accessibility keep-alive failed", err)
+                    }
                 }
             } finally {
                 pending.finish()

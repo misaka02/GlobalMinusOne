@@ -46,6 +46,12 @@ internal class ScenarioConditionMonitor(
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
             val action = intent?.action ?: return
+            if (action in setOf(Intent.ACTION_TIME_CHANGED, Intent.ACTION_TIMEZONE_CHANGED, Intent.ACTION_SCREEN_ON) &&
+                activeConditions.night
+            ) {
+                nightBoundaryJob?.cancel()
+                nightBoundaryJob = launchNightBoundaryWatcher()
+            }
             if (action in watchedActions) onConditionChanged()
         }
     }
@@ -61,10 +67,10 @@ internal class ScenarioConditionMonitor(
             bluetooth = ScenarioSystemCondition.BLUETOOTH_AUDIO in enabledConditions,
             night = ScenarioSystemCondition.NIGHT in enabledConditions
         )
-        if (next == activeConditions) return
-        activeConditions = next
+        if (next == activeConditions && (!next.hasBroadcasts || receiverRegistered)) return
         unregisterReceiverIfNeeded()
-        if (next.hasBroadcasts) registerReceiverFor(next)
+        val registeredOk = !next.hasBroadcasts || registerReceiverFor(next)
+        activeConditions = if (registeredOk) next else next.copy(charging = false, bluetooth = false, night = false)
         nightBoundaryJob?.cancel()
         nightBoundaryJob = if (next.night) launchNightBoundaryWatcher() else null
     }
@@ -77,7 +83,7 @@ internal class ScenarioConditionMonitor(
         unregisterReceiverIfNeeded()
     }
 
-    private fun registerReceiverFor(conditions: WatchedScenarioConditions) {
+    private fun registerReceiverFor(conditions: WatchedScenarioConditions): Boolean {
         val actions = LinkedHashSet<String>()
         if (conditions.charging) {
             actions += Intent.ACTION_POWER_CONNECTED
@@ -92,6 +98,7 @@ internal class ScenarioConditionMonitor(
         if (conditions.night) {
             actions += Intent.ACTION_TIME_CHANGED
             actions += Intent.ACTION_TIMEZONE_CHANGED
+            actions += Intent.ACTION_SCREEN_ON
         }
         watchedActions = actions
         val filter = IntentFilter().apply { actions.forEach(::addAction) }
@@ -101,6 +108,7 @@ internal class ScenarioConditionMonitor(
             ContextCompat.registerReceiver(context, receiver, filter, flags)
             true
         }.getOrDefault(false)
+        return receiverRegistered
     }
 
     private fun unregisterReceiverIfNeeded() {

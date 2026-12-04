@@ -61,6 +61,7 @@ import com.example.globalminusone.ui.collectStateSlice
 import com.example.globalminusone.ui.panel.LocalPanelActions
 import com.example.globalminusone.ui.panel.PanelPalette
 import com.example.globalminusone.ui.panel.agent.dispatchAgentPanelPodTarget
+import com.example.globalminusone.ui.panel.agent.postOnMainThread
 import com.example.globalminusone.ui.panel.cards.AppMenuEnvironment
 import com.example.globalminusone.ui.panel.cards.CardColorPalette
 import com.example.globalminusone.ui.panel.cards.rememberClipboardTextAccess
@@ -89,7 +90,7 @@ internal fun rememberUnifiedSearchState(): Pair<List<IndexedSearchApp<UnifiedSea
         initialValue = emptyList(),
         key1 = slice.pages,
         key2 = slice.clipboardHistory,
-        key3 = "${slice.noteText.hashCode()}|${slice.todos.hashCode()}"
+        key3 = slice.noteText to slice.todos
     ) {
         val searchState = GlobalMinusOneState(
             pages = slice.pages,
@@ -273,13 +274,17 @@ private fun SpotlightQuickPodBody(
                     },
                     onOpenPanelPod = { podTarget ->
                         if (podTarget == POD_TARGET_MONITOR || podTarget == POD_TARGET_STASH) {
-                            val nextKind = if (podTarget == POD_TARGET_MONITOR) {
-                                FloatingPodKind.LIVE_MONITOR
+                            if (podContext.overlayHost == null) {
+                                false
                             } else {
-                                FloatingPodKind.TRANSFER_STASH
+                                val nextKind = if (podTarget == POD_TARGET_MONITOR) {
+                                    FloatingPodKind.LIVE_MONITOR
+                                } else {
+                                    FloatingPodKind.TRANSFER_STASH
+                                }
+                                postOnMainThread { openSpotlightQuickPod(context, podContext, nextKind, onClosePanel) }
+                                true
                             }
-                            openSpotlightQuickPod(context, podContext, nextKind, onClosePanel)
-                            podContext.overlayHost != null
                         } else {
                             dispatchAgentPanelPodTarget(
                                 context = context,

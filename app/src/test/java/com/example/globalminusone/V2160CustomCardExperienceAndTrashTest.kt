@@ -45,7 +45,7 @@ class V2160CustomCardExperienceAndTrashTest {
         override fun showToast(message: String) = Unit
         override fun copyText(text: String) = Unit
         override fun readClipboard(): String = history.first()
-        override fun writeStash(text: String) = Unit
+        override fun writeStash(text: String): Boolean = true
         override fun openUri(url: String): Boolean = true
         override fun requestExpandPod() = Unit
 

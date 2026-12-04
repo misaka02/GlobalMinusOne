@@ -42,6 +42,7 @@ import com.example.globalminusone.data.backup.WebDavSyncClient
 import com.example.globalminusone.data.backup.WebDavSyncConfig
 import com.example.globalminusone.data.backup.WebDavSyncCredentialsStore
 import com.example.globalminusone.data.backup.WebDavUploadOutcome
+import com.example.globalminusone.data.backup.isWebDavEndpointOrAccountChanged
 import com.example.globalminusone.data.backup.sanitizeHistoryRetentionCount
 import com.example.globalminusone.data.state.RestoreGuardSlice
 import com.example.globalminusone.ui.collectStateSlice
@@ -145,11 +146,11 @@ internal fun WebDavSyncEntry(repository: MinusOneRepository) {
     )
 }
 
-private fun resolveSavedWebDavConfig(prev: WebDavSyncConfig, updated: WebDavSyncConfig): WebDavSyncConfig {
-    val changed = !updated.serverUrl.trim().equals(prev.serverUrl.trim(), ignoreCase = true) ||
-        updated.remotePath.trim() != prev.remotePath.trim()
-    return if (changed) updated.copy(historySnapshotPaths = emptyList()) else updated
-}
+private fun resolveSavedWebDavConfig(prev: WebDavSyncConfig, updated: WebDavSyncConfig): WebDavSyncConfig =
+    if (isWebDavEndpointOrAccountChanged(
+            prev.serverUrl, prev.remotePath, prev.username, updated.serverUrl, updated.remotePath, updated.username
+        )
+    ) updated.copy(historySnapshotPaths = emptyList(), lastRemoteValidator = "", conflictPending = false) else updated
 
 private suspend fun executeWebDavRestore(
     context: Context,
@@ -163,7 +164,7 @@ private suspend fun executeWebDavRestore(
         withContext(Dispatchers.IO) {
             store.restoreSelective(preview.backup, selection)
             if (preview.isPrimarySnapshot && preview.remoteValidator.isNotBlank()) {
-                WebDavSyncCredentialsStore.updateLastSyncMetadata(context, remoteValidator = preview.remoteValidator)
+                WebDavSyncCredentialsStore.updateLastSyncMetadata(context, remoteValidator = preview.remoteValidator, clearConflict = true)
             }
         }
     }
@@ -262,6 +263,7 @@ private fun WebDavSyncOverviewSection(
     val statusLine = buildString {
         append(if (config.serverUrl.isNotBlank()) config.serverUrl else "未配置服务器")
         if (config.lastSyncSummary.isNotBlank()) append(" · ${config.lastSyncSummary}")
+        if (config.conflictPending) append(" · ⚠ 远端冲突待处理")
     }
     Column(
         verticalArrangement = Arrangement.spacedBy(8.dp),

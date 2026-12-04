@@ -1,5 +1,8 @@
 package com.example.globalminusone.data.backup
 
+import java.net.URI
+import java.util.Locale
+
 internal data class WebDavProviderPreset(
     val id: String,
     val label: String,
@@ -77,4 +80,53 @@ internal fun computeWebDavHistoryRotation(
     val merged = (sanitizedExisting.filterNot { it == cleanNew } + cleanNew).filter { it.isNotEmpty() }
     val overflow = (merged.size - cleanKeep).coerceAtLeast(0)
     return WebDavHistoryRotation(merged.drop(overflow), merged.take(overflow))
+}
+
+/** RFC 9110 strong ETag check: non-empty quoted entity-tag without `W/` weak prefix. */
+internal fun isStrongWebDavEtag(etag: String): Boolean {
+    val trimmed = etag.trim()
+    return trimmed.length >= 2 &&
+        !trimmed.startsWith("W/", ignoreCase = true) &&
+        trimmed.startsWith("\"") &&
+        trimmed.endsWith("\"")
+}
+
+internal fun normalizeWebDavServerUrlForIdentity(serverUrl: String): String {
+    val raw = serverUrl.trim().trimEnd('/')
+    if (raw.isEmpty()) return ""
+    return runCatching {
+        val uri = URI(raw)
+        val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return@runCatching raw
+        val host = uri.host?.lowercase(Locale.ROOT) ?: return@runCatching raw
+        val port = if (uri.port > 0) ":${uri.port}" else ""
+        val hostPart = if (':' in host && !host.startsWith("[")) "[$host]" else host
+        val path = (uri.rawPath ?: "").trimEnd('/')
+        "$scheme://$hostPart$port$path"
+    }.getOrDefault(raw)
+}
+
+internal fun isWebDavEndpointOrAccountChanged(
+    prevUrl: String,
+    prevPath: String,
+    prevUser: String,
+    newUrl: String,
+    newPath: String,
+    newUser: String
+): Boolean {
+    val pUrl = normalizeWebDavServerUrlForIdentity(prevUrl)
+    val nUrl = normalizeWebDavServerUrlForIdentity(newUrl)
+    val pPath = prevPath.trim().ifBlank { DEFAULT_WEB_DAV_REMOTE_PATH }.trimStart('/')
+    val nPath = newPath.trim().ifBlank { DEFAULT_WEB_DAV_REMOTE_PATH }.trimStart('/')
+    return pUrl != nUrl || pPath != nPath || prevUser.trim() != newUser.trim()
+}
+
+internal fun detectWebDavPreUploadConflict(
+    localValidator: String,
+    probe: RemoteProbe
+): WebDavUploadOutcome.Conflict? = when {
+    probe.uncertain || WebDavSyncClient.hasRemoteConflict(localValidator, probe.exists, probe.validator) ->
+        WebDavUploadOutcome.Conflict(probe.validator.ifBlank { "远端存在较新或不可校验的备份" })
+    probe.exists && !isStrongWebDavEtag(probe.etag) ->
+        WebDavUploadOutcome.Conflict("当前 WebDAV 服务端未提供强 ETag，为防止多端静默互盖请确认后手动覆盖")
+    else -> null
 }

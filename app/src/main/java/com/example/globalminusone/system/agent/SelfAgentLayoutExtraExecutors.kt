@@ -4,6 +4,8 @@ import android.content.Context
 import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.ComponentType
 import com.example.globalminusone.data.MinusOneRepository
+import com.example.globalminusone.data.agent.AgentToolRegistry
+import com.example.globalminusone.data.agent.PendingAgentAction
 import com.example.globalminusone.data.backup.WebDavSyncClient
 import com.example.globalminusone.data.backup.WebDavSyncCredentialsStore
 import com.example.globalminusone.data.backup.WebDavUploadOutcome
@@ -12,6 +14,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
+import java.net.URI
 import java.util.Locale
 
 internal const val POD_TARGET_STASH = "STASH"
@@ -108,6 +111,7 @@ internal object SelfAgentLayoutExtraExecutors {
         check(todoId.isNotBlank()) { "delete_todo 缺少 todoId" }
         check(repo.state.value.todos.any { it.id == todoId }) { "未找到待办：$todoId" }
         repo.deleteTodo(todoId)
+        check(repo.state.value.todos.none { it.id == todoId }) { "删除待办失败（配置未写入）" }
         return "已删除待办"
     }
 
@@ -147,6 +151,32 @@ internal object SelfAgentLayoutExtraExecutors {
         return POD_TARGET_BROWSER_PREFIX + url
     }
 
+    fun describeBrowserFeatureOp(args: JsonObject): String =
+        str(args, "url").let { u -> if (u.isNotBlank()) "在内置浏览器打开 $u" else "打开内置浏览器" }
+
+    fun describeWebDavUploadStageOp(context: Context?): String {
+        val serverUrl = context?.let { ctx ->
+            runCatching { WebDavSyncCredentialsStore.load(ctx).serverUrl.trim() }.getOrNull()
+        }.orEmpty()
+        val hostLabel = if (serverUrl.isBlank()) {
+            "已配置 WebDAV 服务端"
+        } else {
+            runCatching { URI(serverUrl).host?.takeIf { it.isNotBlank() } }.getOrNull() ?: serverUrl.take(40)
+        }
+        return "将全量加密备份（含面板、浏览器与自定义卡片）上传至 WebDAV（$hostLabel）；远端写入不可由本地一键撤销"
+    }
+
+    fun isLocalMutableAgentAction(action: PendingAgentAction, args: JsonObject): Boolean {
+        if (action.toolName != AgentToolRegistry.TOOL_INVOKE_FEATURE) return true
+        val feature = str(args, "feature")
+        return feature !in setOf(
+            "webdav_upload", "webdav_probe",
+            "open_stash_pod", "open_monitor_pod",
+            "open_browser", "open_file_browser",
+            "open_settings", "enter_edit"
+        )
+    }
+
     fun formatBatchSummary(okCount: Int, totalCount: Int, logs: List<String>): String {
         val header = if (okCount in 1 until totalCount) {
             "已部分执行 $okCount/$totalCount 项，如需回退可点击一键撤销：\n"
@@ -164,7 +194,6 @@ internal object SelfAgentLayoutExtraExecutors {
             "移动卡片「$cid」$pageHint"
         }
         "reorder_page" -> describeReorderPageStageOp(args)
-        "open_browser" -> str(args, "url").let { u -> if (u.isNotBlank()) "在内置浏览器打开 $u" else "打开内置浏览器" }
         else -> null
     }
 
@@ -189,18 +218,21 @@ internal object SelfAgentLayoutExtraExecutors {
             else -> null
         }
     }
-
-    private fun resolveAppLabel(context: Context?, packageName: String): String? {
-        val pm = context?.packageManager ?: return null
-        return runCatching {
-            val info = pm.getApplicationInfo(packageName, 0)
-            pm.getApplicationLabel(info).toString().trim().takeIf { it.isNotEmpty() }
-        }.getOrNull()
-    }
-
-    private fun str(obj: JsonObject, key: String): String =
-        (obj[key] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
-
-    private fun intArg(obj: JsonObject, key: String): Int? =
-        (obj[key] as? JsonPrimitive)?.intOrNull
 }
+
+internal fun isLocalMutableAgentAction(action: PendingAgentAction, args: JsonObject): Boolean =
+    SelfAgentLayoutExtraExecutors.isLocalMutableAgentAction(action, args)
+
+private fun resolveAppLabel(context: Context?, packageName: String): String? {
+    val pm = context?.packageManager ?: return null
+    return runCatching {
+        val info = pm.getApplicationInfo(packageName, 0)
+        pm.getApplicationLabel(info).toString().trim().takeIf { it.isNotEmpty() }
+    }.getOrNull()
+}
+
+private fun str(obj: JsonObject, key: String): String =
+    (obj[key] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+
+private fun intArg(obj: JsonObject, key: String): Int? =
+    (obj[key] as? JsonPrimitive)?.intOrNull

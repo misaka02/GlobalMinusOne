@@ -1,9 +1,7 @@
 package com.example.globalminusone.ui.settings
 
 import android.app.AppOpsManager
-import android.app.NotificationManager
 import android.content.Context
-import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Environment
 import android.os.PowerManager
@@ -220,7 +218,6 @@ internal fun rememberOverviewPermissions(): OverviewPermissionStatus {
 }
 
 private fun readPermissionsSnapshot(context: Context): OverviewPermissionStatus {
-    val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
     val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
     val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager
     val usageMode = if (appOps != null) {
@@ -234,7 +231,7 @@ private fun readPermissionsSnapshot(context: Context): OverviewPermissionStatus 
     val storageOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
         Environment.isExternalStorageManager()
     } else {
-        context.checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        context.contentResolver.persistedUriPermissions.any { it.isReadPermission }
     }
     return OverviewPermissionStatus(
         canDrawOverlays = Settings.canDrawOverlays(context),
@@ -242,7 +239,6 @@ private fun readPermissionsSnapshot(context: Context): OverviewPermissionStatus 
         isAccessibilityEnabledInSettings = GlobalAccessibilityService.isEnabledInSystemSettings(context),
         isStorageGranted = storageOk,
         canWriteSettings = Settings.System.canWrite(context),
-        isNotificationPolicyGranted = nm?.isNotificationPolicyAccessGranted == true,
         isUsageAccessGranted = usageMode == AppOpsManager.MODE_ALLOWED,
         isBatteryOptIgnored = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
     )

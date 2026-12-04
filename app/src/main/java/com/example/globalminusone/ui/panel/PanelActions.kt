@@ -20,7 +20,7 @@ internal class PanelActions(
     val exitPanelEdit: (() -> Unit)? = null,
     val openNewPageModal: (() -> Unit)? = null,
     val addToContainer: ((String) -> Unit)? = null,
-    val openFileBrowser: () -> Unit = {},
+    val openFileBrowser: (() -> Unit)? = null,
     val openFileShortcut: (ComponentItem) -> Unit = {},
     val selectImage: (ComponentItem) -> Unit = {},
     val openSubPanel: (String, androidx.compose.ui.geometry.Rect?) -> Unit = { _, _ -> }

@@ -114,7 +114,8 @@ internal fun RenderImageNode(
     manifest: CustomCardManifest? = null
 ) {
     val rawSrc = DeclarativeTemplateEvaluator.renderText(node.value.ifBlank { node.items }, ctx).trim()
-    val bmp by produceState<Bitmap?>(initialValue = null, key1 = rawSrc, key2 = cardDir, key3 = manifest?.id) {
+    val permKey = manifest?.let { Triple(it.id, it.parsedPermissions(), it.normalizedDomains()) }
+    val bmp by produceState<Bitmap?>(initialValue = null, key1 = rawSrc, key2 = cardDir, key3 = permKey) {
         value = if (rawSrc.isEmpty()) null else CustomCardImageLoader.loadCardImage(rawSrc, cardDir, manifest)
     }
     val radius = (if (node.cornerRadius >= 0) node.cornerRadius else 8).coerceIn(0, 32).dp
@@ -253,14 +254,15 @@ internal fun RenderCountdownOrTimerNode(
 }
 
 internal fun resolveCountdownOrTimerText(nodeType: String, targetEpochMs: Long, nowMs: Long): String {
-    val isTimer = nodeType.equals("timer", ignoreCase = true)
+    val isTimer = nodeType.trim().equals("timer", ignoreCase = true)
     val isEpoch = targetEpochMs > 1_000_000_000L
+    if (!isTimer && isEpoch && targetEpochMs <= nowMs) return "已结束"
     val displaySec = when {
         !isEpoch -> targetEpochMs.coerceAtLeast(0L)
         isTimer -> ((nowMs - targetEpochMs) / 1000L).coerceAtLeast(0L)
-        else -> ((targetEpochMs - nowMs) / 1000L).coerceAtLeast(0L)
+        else -> (targetEpochMs - nowMs + 999L) / 1000L
     }
-    return if (!isTimer && isEpoch && displaySec == 0L) "已结束" else formatClockSec(displaySec)
+    return formatClockSec(displaySec)
 }
 
 private fun formatClockSec(sec: Long): String {

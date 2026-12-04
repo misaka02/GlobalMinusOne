@@ -455,11 +455,11 @@ class V2270AgentSavingsToolsAndCustomCardParityTest {
         var vol = 40
         var bri = 60
         val tracker = ScenarioAdjustmentTracker()
-        tracker.apply("com.a", volumeTarget = 10, brightnessTarget = 20, readVolume = { vol }, writeVolume = { vol = it }, readBrightness = { bri }, writeBrightness = { bri = it })
+        tracker.apply("com.a", volumeTarget = 10, brightnessTarget = 20, readVolume = { vol }, writeVolume = { vol = it; true }, readBrightness = { bri }, writeBrightness = { bri = it; true })
         assertEquals(10 to 20, vol to bri)
-        tracker.apply("com.b", volumeTarget = -1, brightnessTarget = 80, readVolume = { vol }, writeVolume = { vol = it }, readBrightness = { bri }, writeBrightness = { bri = it })
+        tracker.apply("com.b", volumeTarget = -1, brightnessTarget = 80, readVolume = { vol }, writeVolume = { vol = it; true }, readBrightness = { bri }, writeBrightness = { bri = it; true })
         assertEquals(40 to 80, vol to bri)
-        tracker.restoreAll(writeVolume = { vol = it }, writeBrightness = { bri = it })
+        tracker.restoreAll(writeVolume = { vol = it; true }, writeBrightness = { bri = it; true })
         assertEquals(40 to 60, vol to bri)
         assertNull(tracker.activePackage)
     }
@@ -511,7 +511,7 @@ class V2270AgentSavingsToolsAndCustomCardParityTest {
             override fun showToast(message: String) {}
             override fun copyText(text: String) {}
             override fun readClipboard() = ""
-            override fun writeStash(text: String) {}
+            override fun writeStash(text: String): Boolean = true
             override fun openUri(url: String) = false
             override fun requestExpandPod() {}
             override fun openPanelPage(target: String): Boolean {

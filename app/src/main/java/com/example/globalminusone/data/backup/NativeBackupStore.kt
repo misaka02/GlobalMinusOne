@@ -33,7 +33,8 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
         mode: BackupExportMode,
         selectedPageIds: Set<String> = emptySet(),
         includeCustomCards: Boolean = mode != BackupExportMode.SETTINGS_ONLY,
-        includeCustomCardStorage: Boolean = false
+        includeCustomCardStorage: Boolean = false,
+        failOnCardError: Boolean = false
     ): DecodedNativeBackup {
         val corruptBackup = repository.ensureCorruptStateBackup()?.let {
             archiveCorruptStateRaw(File(context.filesDir, "native-backup-recovery"), it)
@@ -42,14 +43,22 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
         NativeBackupCodec.validateState(state)
         val warnings = mutableListOf<String>()
         if (corruptBackup != null) warnings += "原配置损坏：本备份保存当前回退后的面板，不是损坏原配置的恢复结果。原文已校验保存至应用恢复目录 ${corruptBackup.name}，请保留该文件。"
-        val (assets, refs, total) = collectImageAssets(state, warnings)
+        val (assets, refs, total) = if (mode == BackupExportMode.SETTINGS_ONLY) {
+            if (repository.state.value.themeConfig.bgImageUri.isNotBlank()) {
+                warnings += "设置模板不包含自定义背景图片，已自动移除本地壁纸引用。"
+            }
+            Triple(emptyMap(), emptyMap(), 0L)
+        } else {
+            collectImageAssets(state, warnings)
+        }
         val customCardCapture = CustomCardBackupCodec.captureForBackup(
             filesDir = context.filesDir,
             mode = mode,
             scopedState = state,
             includeCustomCards = includeCustomCards,
             includeStorage = includeCustomCardStorage,
-            warnings = warnings
+            warnings = warnings,
+            failOnCardError = failOnCardError
         )
         val totalBinaryBytes = total + customCardCapture.archives.values.sumOf { it.size.toLong() }
         require(totalBinaryBytes <= 40L * 1024 * 1024) { "图片与自定义卡片包总量超过 40 MiB 安全上限" }
@@ -147,8 +156,8 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
             BackupImportSelection(
                 importThemeAndPanel = true,
                 importTriggersAndBall = true,
-                importBrowserData = !backup.payload.configurationOnly,
-                importProfiles = true,
+                importBrowserData = backup.payload.includesBrowserData(),
+                importProfiles = backup.payload.includesProfiles(),
                 selectedPageIds = if (settingsOnly) emptySet() else backup.payload.state.pages.map { it.id }.toSet(),
                 pageImportMode = if (settingsOnly) PageImportMode.APPEND else PageImportMode.REPLACE_ALL,
                 applySourcePanelGeometry = true,
@@ -161,11 +170,12 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
         check(!repository.state.value.advancedConfig.layoutLocked) { "请先解锁布局，再恢复备份" }
         check(!repository.state.value.editMode) { "请先保存或取消当前编辑，再恢复备份" }
         verifyRestoreArchiveAssets(backup)
-        val filterIds = selection.customCardIdsFilter
+        val safeSelection = selection.sanitizeForPayload(backup.payload)
+        val filterIds = safeSelection.customCardIdsFilter
         val hasMatchingArchiveCards = backup.customCardArchives.isNotEmpty() &&
             (filterIds == null || backup.payload.customCardPackages.keys.any { it in filterIds })
         val willRestoreCards =
-            selection.importCustomCards && !backup.payload.configurationOnly && hasMatchingArchiveCards
+            safeSelection.importCustomCards && !backup.payload.configurationOnly && hasMatchingArchiveCards
         val recovery = createPreRestoreRecoveryFile(includeCustomCards = willRestoreCards)
         val oldLibrary = snapshotPrefs(library)
         val oldSettings = snapshotPrefs(settings)
@@ -174,11 +184,11 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
         var enteredTransaction = false
         try {
             val replacements = writeRestoredImageAssets(backup, assetDir)
-            val state = buildSafeMergedBackupState(backup, selection, replacements)
+            val state = buildSafeMergedBackupState(backup, safeSelection, replacements)
             NativeBackupCodec.validateState(state)
-            val canRestoreCards = selection.importCustomCards && !backup.payload.configurationOnly
+            val canRestoreCards = safeSelection.importCustomCards && !backup.payload.configurationOnly
             val stagedCustomCards = if (canRestoreCards && backup.customCardArchives.isNotEmpty()) {
-                CustomCardBackupCodec.stageForRestore(context.filesDir, backup, selection.customCardIdsFilter)
+                CustomCardBackupCodec.stageForRestore(context.filesDir, backup, safeSelection.customCardIdsFilter)
             } else {
                 emptyList()
             }
@@ -187,18 +197,25 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
             } else {
                 emptyList()
             }
-            val restoreBrowser = selection.importBrowserData && !backup.payload.configurationOnly
+            val restoreBrowser = safeSelection.importBrowserData && backup.payload.includesBrowserData()
             enteredTransaction = true
             commitRestoreTransaction(
                 state = state,
                 backup = backup,
-                selection = selection,
+                selection = safeSelection,
                 restoreBrowser = restoreBrowser,
                 oldLibrary = oldLibrary,
                 oldSettings = oldSettings,
                 stagedCustomCards = stagedCustomCards,
                 priorCustomCards = priorCustomCards
             )
+            runCatching {
+                BackupRecoveryCleanup.pruneOldRecoveryArtifacts(
+                    filesDir = context.filesDir,
+                    currentState = repository.state.value,
+                    protectedAssetDirs = setOf(assetDir.name)
+                )
+            }
             return recovery
         } catch (failure: Exception) {
             if (!enteredTransaction) assetDir.deleteRecursively()
@@ -219,18 +236,16 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
     }
 
     private fun createPreRestoreRecoveryFile(includeCustomCards: Boolean): File {
+        runCatching { BackupRecoveryCleanup.pruneOldRecoveryZips(context.filesDir) }
         val recoveryDir = File(context.filesDir, "native-backup-recovery").apply { check(isDirectory || mkdirs()) }
         val recovery = File(recoveryDir, "before-${System.currentTimeMillis()}-${UUID.randomUUID()}.zip")
         try {
-            val snapshot = if (includeCustomCards) {
-                runCatching {
-                    captureScoped(BackupExportMode.FULL, includeCustomCards = true, includeCustomCardStorage = true)
-                }.getOrElse {
-                    captureScoped(BackupExportMode.FULL, includeCustomCards = false, includeCustomCardStorage = false)
-                }
-            } else {
-                captureScoped(BackupExportMode.FULL, includeCustomCards = false, includeCustomCardStorage = false)
-            }
+            val snapshot = captureScoped(
+                mode = BackupExportMode.FULL,
+                includeCustomCards = includeCustomCards,
+                includeCustomCardStorage = includeCustomCards,
+                failOnCardError = includeCustomCards
+            )
             recovery.outputStream().use { NativeBackupCodec.write(it, snapshot) }
         } catch (failure: Exception) {
             recovery.delete()
@@ -294,11 +309,7 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
             }.getOrDefault(false)
         }
         val safeIncoming = sanitizeExternalBackupShellCards(mappedIncoming)
-        val effectiveSelection = when {
-            backup.payload.isSettingsOnlyExport() -> selection.copy(selectedPageIds = emptySet(), restoreFullUserData = false)
-            !backup.payload.isFullBackupExport() -> selection.copy(restoreFullUserData = false)
-            else -> selection
-        }
+        val effectiveSelection = selection.sanitizeForPayload(backup.payload)
         return mergeSelectedBackupState(repository.state.value, safeIncoming, effectiveSelection)
     }
 

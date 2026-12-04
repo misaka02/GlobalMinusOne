@@ -22,7 +22,8 @@ internal data class WebDavSyncConfig(
     val lastRemoteValidator: String = "",
     val historyRetentionCount: Int = 0,
     val historySnapshotPaths: List<String> = emptyList(),
-    val autoSyncWifiEnabled: Boolean = false
+    val autoSyncWifiEnabled: Boolean = false,
+    val conflictPending: Boolean = false
 )
 
 /**
@@ -47,6 +48,7 @@ internal object WebDavSyncCredentialsStore {
     private const val KEY_AUTO_SYNC_WIFI = "auto_sync_wifi_enabled"
     private const val KEY_PENDING_AUTO_SYNC = "pending_auto_sync"
     private const val KEY_LAST_AUTO_SYNC_DIGEST = "last_auto_sync_digest"
+    private const val KEY_CONFLICT_PENDING = "conflict_pending"
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -83,7 +85,8 @@ internal object WebDavSyncCredentialsStore {
             lastRemoteValidator = p.getString(KEY_LAST_VALIDATOR, "").orEmpty(),
             historyRetentionCount = sanitizeHistoryRetentionCount(p.getInt(KEY_HISTORY_RETENTION, 0)),
             historySnapshotPaths = historyPaths,
-            autoSyncWifiEnabled = p.getBoolean(KEY_AUTO_SYNC_WIFI, false)
+            autoSyncWifiEnabled = p.getBoolean(KEY_AUTO_SYNC_WIFI, false),
+            conflictPending = p.getBoolean(KEY_CONFLICT_PENDING, false)
         )
     }
 
@@ -93,28 +96,53 @@ internal object WebDavSyncCredentialsStore {
         val p = prefs(context)
         val cleanUrl = config.serverUrl.trim()
         val cleanPath = config.remotePath.trim().ifBlank { DEFAULT_WEB_DAV_REMOTE_PATH }
-        val endpointChanged = !p.getString(KEY_SERVER_URL, "").orEmpty().trim().equals(cleanUrl, ignoreCase = true) ||
-            p.getString(KEY_REMOTE_PATH, DEFAULT_WEB_DAV_REMOTE_PATH).orEmpty().trim() != cleanPath
+        val cleanUser = config.username.trim()
+        val endpointChanged = isWebDavEndpointOrAccountChanged(
+            prevUrl = p.getString(KEY_SERVER_URL, "").orEmpty(),
+            prevPath = p.getString(KEY_REMOTE_PATH, DEFAULT_WEB_DAV_REMOTE_PATH).orEmpty(),
+            prevUser = p.getString(KEY_USERNAME, "").orEmpty(),
+            newUrl = cleanUrl,
+            newPath = cleanPath,
+            newUser = cleanUser
+        )
         p.edit()
             .putString(KEY_SERVER_URL, cleanUrl)
-            .putString(KEY_USERNAME, config.username.trim())
+            .putString(KEY_USERNAME, cleanUser)
             .putString(KEY_REMOTE_PATH, cleanPath)
             .putInt(KEY_HISTORY_RETENTION, sanitizeHistoryRetentionCount(config.historyRetentionCount))
             .putBoolean(KEY_AUTO_SYNC_WIFI, config.autoSyncWifiEnabled)
             .apply {
-                if (endpointChanged) remove(KEY_HISTORY_PATHS)
+                if (endpointChanged) {
+                    remove(KEY_HISTORY_PATHS)
+                    remove(KEY_LAST_VALIDATOR)
+                    remove(KEY_LAST_AUTO_SYNC_DIGEST)
+                    remove(KEY_CONFLICT_PENDING)
+                }
                 if (encPass.isEmpty()) remove(KEY_PASSWORD) else putString(KEY_PASSWORD, encPass)
                 if (encPhrase.isEmpty()) remove(KEY_PASSPHRASE) else putString(KEY_PASSPHRASE, encPhrase)
             }
             .apply()
+        if (endpointChanged) {
+            WebDavAutoSyncCoordinator.onSyncConfigChanged(context)
+        }
         return true
     }
 
-    fun updateLastSyncMetadata(context: Context, summary: String? = null, remoteValidator: String? = null) {
+    fun updateLastSyncMetadata(
+        context: Context,
+        summary: String? = null,
+        remoteValidator: String? = null,
+        clearConflict: Boolean = false
+    ) {
         prefs(context).edit().apply {
             summary?.let { putString(KEY_LAST_SYNC, it) }
             remoteValidator?.let { putString(KEY_LAST_VALIDATOR, it) }
+            if (clearConflict) remove(KEY_CONFLICT_PENDING)
         }.apply()
+    }
+
+    fun markConflictPending(context: Context, pending: Boolean) {
+        prefs(context).edit().putBoolean(KEY_CONFLICT_PENDING, pending).apply()
     }
 
     fun isAutoSyncWifiEnabledFast(context: Context): Boolean =

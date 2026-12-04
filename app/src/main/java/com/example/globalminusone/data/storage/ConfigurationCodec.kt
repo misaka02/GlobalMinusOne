@@ -2,7 +2,10 @@ package com.example.globalminusone.data.storage
 
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
+import com.example.globalminusone.data.CURRENT_STATE_SCHEMA_VERSION
 import com.example.globalminusone.data.GlobalMinusOneState
 import com.example.globalminusone.data.operations.checkConfigurationJsonEnvelope
 import com.example.globalminusone.data.migrateLegacyRowGapSentinels
@@ -27,11 +30,26 @@ internal object ConfigurationCodec {
     fun encode(state: GlobalMinusOneState, pretty: Boolean = false): String =
         if (pretty) prettyJson.encodeToString(state) else json.encodeToString(state)
 
+    /**
+     * Validates optional `schemaVersion` on a decoded JSON state object.
+     * Returns `true` if `schemaVersion` was explicitly present, `false` for legacy pre-v2 JSON.
+     */
+    internal fun validateStateSchemaVersion(root: JsonObject?): Boolean {
+        val element = root?.get("schemaVersion") ?: return false
+        val primitive = element as? JsonPrimitive
+        val version = primitive?.takeIf { !it.isString }?.intOrNull
+            ?: throw IllegalArgumentException("配置文件 schemaVersion 格式无效")
+        require(version >= 0) { "配置文件版本无效（v$version）" }
+        require(version <= CURRENT_STATE_SCHEMA_VERSION) {
+            "配置文件版本过高（v$version，当前最高支持 v$CURRENT_STATE_SCHEMA_VERSION），请升级应用后再加载或导入"
+        }
+        return true
+    }
+
     fun decodeValidatedState(raw: String): GlobalMinusOneState {
         checkConfigurationJsonEnvelope(raw)
-        val hasSchemaVersion = runCatching {
-            json.parseToJsonElement(raw).jsonObject.containsKey("schemaVersion")
-        }.getOrDefault(true)
+        val rootObj = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull()
+        val hasSchemaVersion = validateStateSchemaVersion(rootObj)
         val parsed = json.decodeFromString<GlobalMinusOneState>(raw).let {
             if (hasSchemaVersion) it else it.migrateLegacyRowGapSentinels()
         }

@@ -168,12 +168,13 @@ internal class WebCardRuntimeBridge(
             copyTextWithToast(appContext, "custom_web_card", text, "已复制卡片内容")
         }
         override fun readClipboard(): String = readPrimaryClipTextSafely(appContext)
-        override fun writeStash(text: String) {
+        override fun writeStash(text: String): Boolean {
             val added = TransferStashStore.addText(appContext, text)
             val msg = if (added) "已存入临时中转站" else "中转站已满（30 条均已置顶）"
             config.scope.launch(Dispatchers.Main) {
                 Toast.makeText(appContext, msg, Toast.LENGTH_SHORT).show()
             }
+            return added
         }
         override fun openUri(url: String): Boolean =
             startActivitySafely(appContext, Intent(Intent.ACTION_VIEW, Uri.parse(url)))

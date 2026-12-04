@@ -85,7 +85,7 @@ internal fun previewWebTokens(isDark: Boolean, accent: Color): WebCardThemeToken
 }
 
 internal fun stageLoadedCardForPreview(loaded: LoadedCustomCard): StagedCustomCardPackage {
-    val manifest = loaded.record.manifest
+    val manifest = loaded.record.effectiveManifest()
     if (manifest.runtime == CustomCardRuntime.DECLARATIVE) return StagedCustomCardPackage(manifest, emptyMap(), loaded.spec)
     val files = linkedMapOf<String, ByteArray>()
     loaded.cardDir?.takeIf { it.isDirectory }?.let { dir -> collectPreviewFiles(dir, dir, files) }

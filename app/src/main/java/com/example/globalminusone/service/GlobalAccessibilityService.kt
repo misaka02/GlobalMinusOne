@@ -299,12 +299,15 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
         }
     }
 
+    fun reevaluateActiveScenario() {
+        val repo = MinusOneRepository.getInstance(this)
+        val pkg = repo.currentForegroundPackage.value.ifBlank { _activeWindow.value.packageName }
+        if (pkg.isNotBlank()) mainHandler.post { applyScenarioForPackage(pkg, repo) }
+    }
+
     private fun restoreScenario() {
         val sc = systemController
-        scenarioTracker.restoreAll(
-            writeVolume = { sc?.setMediaVolumePercent(it) },
-            writeBrightness = { sc?.setBrightnessPercent(it) }
-        )
+        scenarioTracker.restoreAll({ sc?.setMediaVolumePercent(it) == true }, { sc?.setBrightnessPercent(it) == true })
     }
 
     // --- 便捷系统级全局动作 ---

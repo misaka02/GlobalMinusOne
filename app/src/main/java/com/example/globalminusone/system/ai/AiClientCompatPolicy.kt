@@ -47,10 +47,8 @@ internal object AiClientCompatPolicy {
         "unknown field",
         "unknown parameter",
         "unknown property",
-        "unexpected",
         "additional properties",
-        "not permitted",
-        "unsupported"
+        "not permitted"
     )
 
     private val cacheLock = Any()
@@ -87,20 +85,27 @@ internal object AiClientCompatPolicy {
                 raw.trimEnd('/').lowercase(Locale.ROOT)
             } else {
                 val portPart = if (uri.port > 0) ":${uri.port}" else ""
-                val pathPart = uri.path.orEmpty().trimEnd('/').lowercase(Locale.ROOT)
+                val pathPart = uri.path.orEmpty().trimEnd('/')
                 "$scheme://$host$portPart$pathPart"
             }
         }.getOrElse { raw.trimEnd('/').lowercase(Locale.ROOT) }
     }
 
-    fun shouldSendStreamOptions(baseUrl: String): Boolean {
-        val key = normalizeEndpointKey(baseUrl)
+    private fun streamOptionsCacheKey(baseUrl: String, model: String): String {
+        val ep = normalizeEndpointKey(baseUrl)
+        if (ep.isEmpty()) return ""
+        val cleanModel = model.trim().lowercase(Locale.ROOT)
+        return if (cleanModel.isEmpty()) ep else "$ep|$cleanModel"
+    }
+
+    fun shouldSendStreamOptions(baseUrl: String, model: String = ""): Boolean {
+        val key = streamOptionsCacheKey(baseUrl, model)
         if (key.isEmpty()) return true
         return synchronized(cacheLock) { key !in unsupportedStreamOptKeys }
     }
 
-    fun markStreamOptionsUnsupported(baseUrl: String) {
-        val key = normalizeEndpointKey(baseUrl)
+    fun markStreamOptionsUnsupported(baseUrl: String, model: String = "") {
+        val key = streamOptionsCacheKey(baseUrl, model)
         if (key.isEmpty()) return
         synchronized(cacheLock) {
             unsupportedStreamOptKeys.remove(key)

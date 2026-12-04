@@ -35,7 +35,7 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/detekt"
           curl -fsSL "https://repo1.maven.org/maven2/dev/detekt/detekt-cli/2.0.0-alpha.6/detekt-cli-2.0.0-alpha.6-all.jar" -o "$RUNNER_TEMP/detekt/detekt-cli.jar"
-          curl -fsSL "https://repo1.maven.org/maven2/io/nlopez/compose/rules/detekt/0.6.8/detekt-compose-0.6.8-all.jar" -o "$RUNNER_TEMP/detekt/detekt-compose.jar"
+          curl -fsSL "https://github.com/mrmans0n/compose-rules/releases/download/v0.6.8/detekt-compose-0.6.8-all.jar" -o "$RUNNER_TEMP/detekt/detekt-compose.jar"
           printf '%s\n' \
             "d46ca62ea4d62769b5d5c3ba94d49fa9b80ba11c7dba74ddb6df7fcc2c19c5fd  $RUNNER_TEMP/detekt/detekt-cli.jar" \
             "ae727a8411ce9c3eab0ebf6ba7021bc4bed52c938b2341455623bc9383f3b247  $RUNNER_TEMP/detekt/detekt-compose.jar" \

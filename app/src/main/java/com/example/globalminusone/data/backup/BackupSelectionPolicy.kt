@@ -35,7 +35,9 @@ data class BackupSourceSummary(
     val panelWidthPercent: Int = 70,
     val panelHeightPercent: Int = 100,
     val gridColumns: Int = 32,
-    val exportMode: String = "FULL"
+    val exportMode: String = "FULL",
+    val includesBrowserData: Boolean? = null,
+    val includesProfiles: Boolean? = null
 )
 
 @Immutable
@@ -62,6 +64,39 @@ fun NativeBackupPayload.isSettingsOnlyExport(): Boolean =
 
 fun NativeBackupPayload.isFullBackupExport(): Boolean =
     exportSummary == null || exportSummary.exportMode == BackupExportMode.FULL.name
+
+fun NativeBackupPayload.includesBrowserData(): Boolean {
+    exportSummary?.includesBrowserData?.let { return it }
+    if (configurationOnly) return false
+    return isFullBackupExport()
+}
+
+fun NativeBackupPayload.includesProfiles(): Boolean {
+    exportSummary?.includesProfiles?.let { return it }
+    return isFullBackupExport()
+}
+
+fun BackupImportSelection.sanitizeForPayload(payload: NativeBackupPayload): BackupImportSelection {
+    val allowBrowser = importBrowserData && payload.includesBrowserData()
+    val allowProfiles = importProfiles && payload.includesProfiles()
+    return when {
+        payload.isSettingsOnlyExport() -> copy(
+            selectedPageIds = emptySet(),
+            importBrowserData = allowBrowser,
+            importProfiles = allowProfiles,
+            restoreFullUserData = false
+        )
+        !payload.isFullBackupExport() -> copy(
+            importBrowserData = allowBrowser,
+            importProfiles = allowProfiles,
+            restoreFullUserData = false
+        )
+        else -> copy(
+            importBrowserData = allowBrowser,
+            importProfiles = allowProfiles
+        )
+    }
+}
 
 private fun sanitizeShellComponents(items: List<ComponentItem>): List<ComponentItem> =
     items.map { item ->
@@ -123,7 +158,9 @@ fun buildBackupSourceSummary(state: GlobalMinusOneState, mode: BackupExportMode)
         panelWidthPercent = state.themeConfig.panelWidthPercent,
         panelHeightPercent = state.themeConfig.panelHeightPercent,
         gridColumns = state.advancedConfig.gridColumns,
-        exportMode = mode.name
+        exportMode = mode.name,
+        includesBrowserData = mode == BackupExportMode.FULL,
+        includesProfiles = mode == BackupExportMode.FULL
     )
 
 /** Detects layout/dimension mismatches between imported backup and the host device's panel settings. */
@@ -218,6 +255,7 @@ fun scopeStateForExport(
         BackupExportMode.SETTINGS_ONLY -> {
             val placeholder = PageConfig(name = "设置模板占位页", layoutType = PageLayoutType.GRID)
             clean.copy(
+                themeConfig = clean.themeConfig.copy(bgImageUri = ""),
                 pages = listOf(placeholder),
                 currentPageIndex = 0,
                 subPanels = emptyList(),

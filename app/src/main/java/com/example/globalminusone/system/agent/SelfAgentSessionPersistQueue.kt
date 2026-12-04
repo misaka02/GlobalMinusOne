@@ -72,7 +72,7 @@ internal object SelfAgentSessionPersistQueue {
         sessionId: String,
         notice: AgentChatUiMessage,
         foregroundPersist: PendingSessionPersist?,
-        backgroundTicket: Long?,
+        appendToBackground: Boolean,
         sessionsFlow: MutableStateFlow<List<AgentSessionSummary>>,
         ioDispatcher: CoroutineDispatcher = Dispatchers.IO
     ) {
@@ -80,8 +80,8 @@ internal object SelfAgentSessionPersistQueue {
             persistOrdered(
                 context, sessionId, foregroundPersist.messages, foregroundPersist.ticket, sessionsFlow, ioDispatcher
             )
-        } else if (backgroundTicket != null) {
-            appendNoticeToBackgroundSession(context, sessionId, notice, backgroundTicket, sessionsFlow, ioDispatcher)
+        } else if (appendToBackground) {
+            appendNoticeToBackgroundSession(context, sessionId, notice, sessionsFlow, ioDispatcher)
         }
     }
 
@@ -89,14 +89,11 @@ internal object SelfAgentSessionPersistQueue {
         context: Context,
         sessionId: String,
         notice: AgentChatUiMessage,
-        ticket: Long,
         sessionsFlow: MutableStateFlow<List<AgentSessionSummary>>,
         ioDispatcher: CoroutineDispatcher = Dispatchers.IO
     ) = withContext(ioDispatcher) {
         val appCtx = context.applicationContext
         persistMutex.withLock {
-            val isLatest = synchronized(seqLock) { latestTicketBySession[sessionId] == ticket }
-            if (!isLatest) return@withLock
             runCatching {
                 val (_, all) = SelfAgentSessionStore.loadState(appCtx)
                 val target = all.firstOrNull { it.id == sessionId } ?: return@withLock
@@ -120,7 +117,7 @@ internal object SelfAgentSessionPersistQueue {
             val isLatest = synchronized(seqLock) { latestTicketBySession[sessionId] == ticket }
             if (!isLatest) return@withLock
             runCatching {
-                val saved = SelfAgentSessionStore.saveSession(context, sessionId, messages)
+                val saved = SelfAgentSessionStore.saveSession(context, sessionId, messages, updateActiveId = false)
                 sessionsFlow.value = SelfAgentSessionStore.toSummaries(saved)
             }
         }

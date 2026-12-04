@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.storage.TransferStashItem
 import com.example.globalminusone.data.storage.TransferStashKind
 import com.example.globalminusone.data.storage.TransferStashStore
+import com.example.globalminusone.system.ClipboardCopyStatus
 import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.panel.LocalPanelActions
 import com.example.globalminusone.ui.panel.cards.ClipboardTextAccess
@@ -226,16 +227,40 @@ internal fun dispatchStashTextCopy(
     return true
 }
 
+internal fun dispatchStashTextCopyStatus(
+    copyAction: () -> ClipboardCopyStatus,
+    onFull: () -> Unit,
+    onTruncated: () -> Unit,
+    onFailed: () -> Unit
+): ClipboardCopyStatus {
+    val status = copyAction()
+    when (status) {
+        ClipboardCopyStatus.FULL -> onFull()
+        ClipboardCopyStatus.PARTIAL_TRUNCATED -> onTruncated()
+        ClipboardCopyStatus.FAILED -> onFailed()
+    }
+    return status
+}
+
 private fun dispatchStashEntry(
     context: Context,
     entry: TransferStashItem,
     clipboardAccess: ClipboardTextAccess
 ) {
     if (entry.kind == TransferStashKind.TEXT) {
-        dispatchStashTextCopy({ clipboardAccess.copyToClipboard(entry.title, entry.textPayload) }) {
-            Toast.makeText(context, "已复制并准备粘贴", Toast.LENGTH_SHORT).show()
-            TransferStashStore.consumeAfterUse(context, entry.id)
-        }
+        dispatchStashTextCopyStatus(
+            copyAction = { clipboardAccess.copyToClipboardStatus(entry.title, entry.textPayload) },
+            onFull = {
+                Toast.makeText(context, "已复制并准备粘贴", Toast.LENGTH_SHORT).show()
+                TransferStashStore.consumeAfterUse(context, entry.id)
+            },
+            onTruncated = {
+                Toast.makeText(context, "内容超长已截断复制，原条目已保留（未阅后即焚）", Toast.LENGTH_LONG).show()
+            },
+            onFailed = {
+                Toast.makeText(context, "复制失败，请检查剪贴板权限", Toast.LENGTH_SHORT).show()
+            }
+        )
         return
     }
     val uri = runCatching { Uri.parse(entry.uriString) }.getOrNull() ?: return

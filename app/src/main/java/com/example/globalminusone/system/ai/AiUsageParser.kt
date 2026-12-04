@@ -70,12 +70,16 @@ internal object AiUsageParser {
         reasoning: String,
         answer: String,
         toolCalls: List<AiToolCallChunk> = emptyList(),
-        tools: JsonArray? = null
+        tools: JsonArray? = null,
+        model: String = ""
     ): AiTokenUsage {
+        val countReasoningInPrompt = model.isBlank() || AiClientCompatPolicy.shouldAttachReasoningContent(model)
         var promptTokens = if (!tools.isNullOrEmpty()) estimateTokensForText(tools.toString()) else 0
         messages.forEach { msg ->
             promptTokens += estimateTokensForText(msg.text)
-            if (!msg.reasoningContent.isNullOrBlank()) promptTokens += estimateTokensForText(msg.reasoningContent)
+            if (countReasoningInPrompt && !msg.reasoningContent.isNullOrBlank()) {
+                promptTokens += estimateTokensForText(msg.reasoningContent)
+            }
             if (!msg.imageBase64Jpeg.isNullOrBlank()) promptTokens += IMAGE_PROMPT_TOKENS_ESTIMATE
             msg.toolCalls.forEach { tc ->
                 promptTokens += estimateTokensForText(tc.name) + estimateTokensForText(tc.argumentsJson)

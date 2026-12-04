@@ -240,7 +240,7 @@ class V2220FullUpgradeAndAuditFixTest {
                 override fun showToast(message: String) {}
                 override fun copyText(text: String) {}
                 override fun readClipboard(): String = ""
-                override fun writeStash(text: String) {}
+                override fun writeStash(text: String): Boolean = true
                 override fun openUri(url: String): Boolean = true
                 override fun requestExpandPod() {}
                 override fun deleteTodo(id: String): Boolean { deletedId = id; return true }

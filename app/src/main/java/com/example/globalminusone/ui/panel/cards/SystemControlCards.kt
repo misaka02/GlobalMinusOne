@@ -155,7 +155,8 @@ internal fun SystemActionCard(
         }
         ComponentType.ACTION_BACK -> {
             SwitchTileComponent(
-                title = "返回",
+                title = "收起面板",
+                subtitle = "关闭当前负一屏",
                 icon = Icons.Rounded.ArrowBack,
                 onClick = { dispatchSystemCardAction(item.type, isEditMode, commands, onRequestClose) }
             )

@@ -117,13 +117,13 @@ internal object SharedAiLlmClient {
         try {
             val endpoint = AiModelPoolPolicy.resolveChatCompletionsEndpoint(request.baseUrl)
             val parsed = AiModelPoolPolicy.validateEndpointForConnect(endpoint, resolver).getOrThrow()
-            val tryUsage = AiClientCompatPolicy.shouldSendStreamOptions(request.baseUrl)
+            val tryUsage = AiClientCompatPolicy.shouldSendStreamOptions(request.baseUrl, request.model)
             val payload = buildChatPayload(request, stream = true, includeUsage = tryUsage).toString()
             val first = executeStreamingPost(parsed, request.apiKey, payload, request.timeoutMs, ioDispatcher, onDelta)
             if (tryUsage && first.isFailure && AiClientCompatPolicy.shouldRetryWithoutStreamOptions(first.exceptionOrNull())) {
                 val noOpt = buildChatPayload(request, stream = true, includeUsage = false).toString()
                 executeStreamingPost(parsed, request.apiKey, noOpt, request.timeoutMs, ioDispatcher, onDelta)
-                    .onSuccess { AiClientCompatPolicy.markStreamOptionsUnsupported(request.baseUrl) }
+                    .onSuccess { AiClientCompatPolicy.markStreamOptionsUnsupported(request.baseUrl, request.model) }
             } else first
         } catch (c: CancellationException) { throw c
         } catch (e: IOException) { Result.failure(e)

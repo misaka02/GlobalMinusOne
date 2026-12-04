@@ -77,7 +77,8 @@ internal object CustomCardBackupCodec {
         scopedState: GlobalMinusOneState,
         includeCustomCards: Boolean,
         includeStorage: Boolean,
-        warnings: MutableList<String>
+        warnings: MutableList<String>,
+        failOnCardError: Boolean = false
     ): CustomCardBackupCapture {
         if (!includeCustomCards || mode == BackupExportMode.SETTINGS_ONLY) return CustomCardBackupCapture()
         val store = CustomCardPackageStore.forAppFilesDir(filesDir)
@@ -113,6 +114,9 @@ internal object CustomCardBackupCodec {
                     )
                 }
                 .onFailure { err ->
+                    if (failOnCardError) {
+                        throw IllegalStateException("恢复前自定义卡片 $cardId 快照失败，已中止恢复：${err.message}", err)
+                    }
                     warnings += "自定义卡片 $cardId 未打包：${err.message.orEmpty().take(120)}"
                 }
         }

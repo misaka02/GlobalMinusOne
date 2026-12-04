@@ -752,7 +752,8 @@ class SystemController(private val context: Context) {
             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
             val clip = clipboard?.primaryClip ?: return null
             if (isSensitiveClipDescription(clip.description)) return null
-            clip.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
+            val text = clip.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
+            if (text != null && isLocallyRecordedSensitiveText(text)) null else text
         } catch (e: Exception) {
             Log.e("SystemController", "Failed to read clipboard text", e)
             null
@@ -761,6 +762,9 @@ class SystemController(private val context: Context) {
 
     fun copyToClipboard(label: String, text: String): Boolean =
         copyTextWithToast(context, label, text, successMessage = "已复制到剪贴板")
+
+    internal fun copyToClipboardSilentStatus(label: String, text: String): ClipboardCopyStatus =
+        copyTextWithStatus(context, label, text)
 
     @Suppress("DEPRECATION")
     fun performTickHaptic(useSystemVibrate: Boolean = false) {

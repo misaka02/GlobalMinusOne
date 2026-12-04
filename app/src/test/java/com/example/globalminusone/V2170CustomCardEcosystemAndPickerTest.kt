@@ -59,7 +59,7 @@ class V2170CustomCardEcosystemAndPickerTest {
         override fun showToast(message: String) = Unit
         override fun copyText(text: String) = Unit
         override fun readClipboard(): String = "secret-clip"
-        override fun writeStash(text: String) = Unit
+        override fun writeStash(text: String): Boolean = true
         override fun openUri(url: String): Boolean = true
         override fun requestExpandPod() = Unit
     }

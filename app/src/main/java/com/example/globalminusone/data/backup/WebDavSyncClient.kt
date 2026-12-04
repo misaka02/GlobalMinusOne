@@ -63,7 +63,8 @@ internal object WebDavSyncClient {
         repository: MinusOneRepository,
         config: WebDavSyncConfig,
         forceOverwrite: Boolean = false,
-        ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+        preCapturedSnapshot: Pair<NativeBackupPayload, ByteArray>? = null
     ): Result<WebDavUploadOutcome> = withContext(ioDispatcher) {
         val baseUrl = WebDavEncryptedArchiveCodec.validateWebDavBaseUrl(config.serverUrl, verifyDnsOnConnect = true)
             .getOrElse { return@withContext Result.failure(it) }
@@ -76,7 +77,7 @@ internal object WebDavSyncClient {
             return@withContext Result.failure(IllegalArgumentException("请先设置至少 6 位端到端加密口令"))
         }
         runCatchingIo {
-            executeVerifiedUpload(context, repository, baseUrl, targetUrl, config, forceOverwrite)
+            executeVerifiedUpload(context, repository, baseUrl, targetUrl, config, forceOverwrite, preCapturedSnapshot)
         }.onFailure { err ->
             com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.error(
                 com.example.globalminusone.data.diagnostics.RuntimeLogCategory.WEBDAV,
@@ -92,16 +93,20 @@ internal object WebDavSyncClient {
         baseUrl: URL,
         targetUrl: URL,
         config: WebDavSyncConfig,
-        forceOverwrite: Boolean
+        forceOverwrite: Boolean,
+        preCapturedSnapshot: Pair<NativeBackupPayload, ByteArray>? = null
     ): WebDavUploadOutcome {
         val probe = if (!forceOverwrite) probeRemoteValidator(targetUrl, config) else RemoteProbe(false, "", "")
-        if (!forceOverwrite && (probe.uncertain || hasRemoteConflict(config.lastRemoteValidator, probe.exists, probe.validator))) {
-            return WebDavUploadOutcome.Conflict(probe.validator.ifBlank { "远端存在较新或不可校验的备份" })
+        if (!forceOverwrite) {
+            detectWebDavPreUploadConflict(config.lastRemoteValidator, probe)?.let { return it }
         }
         var effectiveTarget = probe.resolvedUrl ?: targetUrl
-        val baos = ByteArrayOutputStream()
-        val payload = NativeBackupStore(context, repository).export(baos)
-        val encrypted = WebDavEncryptedArchiveCodec.encryptSnapshot(baos.toByteArray(), config.encryptionPassphrase)
+        val (payload, rawZipBytes) = preCapturedSnapshot ?: run {
+            val baos = ByteArrayOutputStream()
+            val exported = NativeBackupStore(context, repository).export(baos)
+            exported to baos.toByteArray()
+        }
+        val encrypted = WebDavEncryptedArchiveCodec.encryptSnapshot(rawZipBytes, config.encryptionPassphrase)
         val ifMatch = probe.etag.takeIf { probe.exists && !forceOverwrite }
         val ifNoneMatch = !probe.exists && !forceOverwrite
         var attempt = uploadBytesWithFinalUrl(effectiveTarget, encrypted, config, ifMatch, ifNoneMatch)
@@ -121,7 +126,12 @@ internal object WebDavSyncClient {
         val stamp = SimpleDateFormat("MM-dd HH:mm", Locale.ROOT).format(Date())
         val cardSuffix = if (payload.customCardPackages.isNotEmpty()) " · ${payload.customCardPackages.size} 张自定义卡片" else ""
         val summary = "$stamp 已上传（${payload.state.pages.size} 页$cardSuffix · ${encrypted.size / 1024} KB$historySuffix）"
-        WebDavSyncCredentialsStore.updateLastSyncMetadata(context, summary, resolvedValidator)
+        WebDavSyncCredentialsStore.updateLastSyncMetadata(
+            context = context,
+            summary = summary,
+            remoteValidator = resolvedValidator,
+            clearConflict = true
+        )
         com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.info(
             com.example.globalminusone.data.diagnostics.RuntimeLogCategory.WEBDAV,
             "UPLOAD_OK",

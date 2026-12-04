@@ -70,10 +70,12 @@ internal fun CustomCardPanelSlot(
     val overlayHost = LocalKeyboardCandidateOverlayHost.current
     val store = remember(context) { CustomCardPackageStore.forAppFilesDir(context.filesDir) }
     val storeRevision by CustomCardStoreRegistry.revision.collectAsState()
+    val cardRevisions by CustomCardStoreRegistry.cardRevisions.collectAsState()
+    val cardRevision = cardRevisions[item.customCardId] ?: 0L
     val panelExpanded by repository.isPanelExpanded.collectAsState()
-    val loadedState = rememberAsyncLoadedCustomCard(item.customCardId, storeRevision, store)
+    val loadedState = rememberAsyncLoadedCustomCard(item.customCardId, cardRevision, store)
     val loaded = loadedState.first
-    val slotState = remember(item.customCardId, storeRevision) { CustomCardSlotState(loadedState.second) }
+    val slotState = remember(item.id, item.customCardId, cardRevision) { CustomCardSlotState(loadedState.second) }
     LaunchedEffect(loadedState.second) {
         if (slotState.viewState.storageValues.isEmpty() && loadedState.second.isNotEmpty()) {
             slotState.viewState = slotState.viewState.copy(storageValues = loadedState.second)
@@ -285,18 +287,24 @@ private fun BindDeclarativeLifecycleEffect(
 ) {
     val latestLaunch by rememberUpdatedState(onLaunchChain)
     val enabledSpec = activeDeclarativeSpecOrNull(loaded, isEditMode)
-    LaunchedEffect(loaded, isEditMode, slotState) {
-        if (enabledSpec == null || slotState.mountedExecuted) return@LaunchedEffect
+    LaunchedEffect(loaded, isEditMode, slotState, slotState.initialDataReady) {
+        if (enabledSpec == null || loaded == null || !slotState.initialDataReady || slotState.mountedExecuted) {
+            return@LaunchedEffect
+        }
         slotState.mountedExecuted = true
-        if (enabledSpec.onMount.isNotEmpty() && loaded != null) {
+        if (enabledSpec.onMount.isNotEmpty()) {
             latestLaunch(enabledSpec.onMount, buildSlotEvalContext(loaded, propsJson, slotState.viewState))
         }
     }
     LaunchedEffect(panelActive, loaded, isEditMode, slotState) {
+        if (!panelActive) {
+            slotState.lastPanelActive = false
+            return@LaunchedEffect
+        }
+        if (enabledSpec == null || loaded == null) return@LaunchedEffect
         val wasActive = slotState.lastPanelActive
-        slotState.lastPanelActive = panelActive
-        val openedNow = !wasActive && panelActive
-        if (openedNow && enabledSpec != null && enabledSpec.onPanelOpen.isNotEmpty() && loaded != null) {
+        slotState.lastPanelActive = true
+        if (!wasActive && enabledSpec.onPanelOpen.isNotEmpty()) {
             latestLaunch(enabledSpec.onPanelOpen, buildSlotEvalContext(loaded, propsJson, slotState.viewState))
         }
     }
@@ -352,6 +360,7 @@ private fun BindCustomCardDataEffect(
             spec.dataSource?.let { source ->
                 refreshRemoteDataIfNeeded(source, manifest, props, mergedMetrics, slotState, store)
             }
+            slotState.initialDataReady = true
             if (intervalSec <= 0) break
             delay(intervalSec * 1_000L)
         }

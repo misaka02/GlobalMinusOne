@@ -20,6 +20,7 @@ import com.example.globalminusone.data.storage.TransferStashOperations
 import com.example.globalminusone.data.storage.TransferStashStore
 import com.example.globalminusone.system.AppAndIntentLauncher
 import com.example.globalminusone.system.PanelVisibilityRequestsOwner
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
@@ -68,33 +69,21 @@ internal object SelfAgentActionRunner {
             CustomCardPackageStore.forAppFilesDir(context.filesDir).listInstalled().map { it.manifest.id }.toSet()
         }.getOrDefault(emptySet())
         val preCardBackups = captureCardBackupsIfNeeded(context, actions, parsedArgs, existingIdsBefore)
-        val installedCardsToRemove = linkedSetOf<String>()
-        val logs = mutableListOf<String>()
-        var okCount = 0
+        val exec = BatchExecutionState(existingIdsBefore)
         actions.forEachIndexed { idx, action ->
             val args = parsedArgs[idx]
-            val res = runCatching { applySingleAction(context, repository, action, args, onOpenPanelPod) }
-            if (res.isSuccess) {
-                okCount++
-                logs += res.getOrThrow()
-                if (action.toolName == AgentToolRegistry.TOOL_BUILD_CUSTOM_CARD) {
-                    val cardId = action.stagedCustomCard?.manifest?.id
-                    if (!cardId.isNullOrBlank() && cardId !in existingIdsBefore) {
-                        installedCardsToRemove += cardId
-                    }
-                }
-            } else {
-                logs += "失败(${action.title}): ${res.exceptionOrNull()?.message ?: "未知错误"}"
+            runConfirmedBatchStep(exec, action, args) {
+                applySingleAction(context, repository, action, args, onOpenPanelPod)
             }
         }
-        if (stashCapture.skippedBinaryCount > 0 && okCount > 0) {
-            logs += "（注：有 ${stashCapture.skippedBinaryCount} 个大文件超出 16 MiB 撤销缓存上限，二进制附件不可撤销）"
+        if (stashCapture.skippedBinaryCount > 0 && exec.okCount > 0) {
+            exec.logs += "（注：有 ${stashCapture.skippedBinaryCount} 个大文件超出 16 MiB 撤销缓存上限，二进制附件不可撤销）"
         }
-        val undo = if (okCount > 0 && preSnapshot.isNotBlank()) {
+        val undo = if (exec.localMutatedCount > 0 && preSnapshot.isNotBlank()) {
             AgentUndoSnapshot(
-                description = logs.firstOrNull().orEmpty(),
+                description = exec.logs.firstOrNull().orEmpty(),
                 preMutationConfigJson = preSnapshot,
-                installedCardIdsToRemove = installedCardsToRemove.toList(),
+                installedCardIdsToRemove = exec.installedCardsToRemove.toList(),
                 hadPreviousLayoutLock = wasLocked,
                 postMutationConfigHash = sha256Hex(repository.exportConfigCode()),
                 preTransferStashJson = stashCapture.encodedItemsJson,
@@ -109,9 +98,9 @@ internal object SelfAgentActionRunner {
             if (stashCapture.backupFilePaths.isNotEmpty()) clearUndoStashCache(context)
             null
         }
-        AppRuntimeLogStore.info(RuntimeLogCategory.AI_AGENT, "BATCH_APPLIED", "已确认执行 $okCount/${actions.size} 项操作")
-        val summary = SelfAgentLayoutExtraExecutors.formatBatchSummary(okCount, actions.size, logs)
-        return AgentBatchCommitResult(okCount, summary, undo)
+        AppRuntimeLogStore.info(RuntimeLogCategory.AI_AGENT, "BATCH_APPLIED", "已确认执行 ${exec.okCount}/${actions.size} 项操作")
+        val summary = SelfAgentLayoutExtraExecutors.formatBatchSummary(exec.okCount, actions.size, exec.logs)
+        return AgentBatchCommitResult(exec.okCount, summary, undo)
     }
 
     fun undoSnapshot(context: Context, repository: MinusOneRepository, snapshot: AgentUndoSnapshot): Result<String> {
@@ -349,6 +338,37 @@ internal object SelfAgentActionRunner {
     }
 
     private fun str(obj: JsonObject, key: String): String = obj[key]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+}
+
+private data class BatchExecutionState(
+    val existingIdsBefore: Set<String>,
+    val installedCardsToRemove: LinkedHashSet<String> = linkedSetOf(),
+    val logs: MutableList<String> = mutableListOf(),
+    var okCount: Int = 0,
+    var localMutatedCount: Int = 0
+)
+
+private suspend fun runConfirmedBatchStep(
+    state: BatchExecutionState,
+    action: PendingAgentAction,
+    args: JsonObject,
+    runner: suspend () -> String
+) {
+    val res = runCatching { runner() }
+    res.exceptionOrNull()?.let { if (it is CancellationException) throw it }
+    if (res.isSuccess) {
+        state.okCount++
+        if (isLocalMutableAgentAction(action, args)) state.localMutatedCount++
+        state.logs += res.getOrThrow()
+        if (action.toolName == AgentToolRegistry.TOOL_BUILD_CUSTOM_CARD) {
+            val cardId = action.stagedCustomCard?.manifest?.id
+            if (!cardId.isNullOrBlank() && cardId !in state.existingIdsBefore) {
+                state.installedCardsToRemove += cardId
+            }
+        }
+    } else {
+        state.logs += "失败(${action.title}): ${res.exceptionOrNull()?.message ?: "未知错误"}"
+    }
 }
 
 private data class StashUndoCapture(

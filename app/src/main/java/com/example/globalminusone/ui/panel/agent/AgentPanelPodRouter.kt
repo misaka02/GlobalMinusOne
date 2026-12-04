@@ -99,8 +99,9 @@ internal fun dispatchAgentPanelPodTarget(
             }
             true
         }
-        clean == POD_TARGET_FILE_BROWSER && openBrowser != null -> {
-            postOnMainThread { onBeforeOpenPod(); panelActions.openFileBrowser() }
+        clean == POD_TARGET_FILE_BROWSER && panelActions.openFileBrowser != null -> {
+            val openFileBrowser = panelActions.openFileBrowser
+            postOnMainThread { onBeforeOpenPod(); openFileBrowser() }
             true
         }
         (clean == POD_TARGET_STASH || clean == POD_TARGET_MONITOR) && overlayHost != null -> {
@@ -194,7 +195,7 @@ private fun publishQuickPanelPod(
     )
 }
 
-private fun postOnMainThread(block: () -> Unit) {
+internal fun postOnMainThread(block: () -> Unit) {
     if (Looper.myLooper() == Looper.getMainLooper()) {
         block()
     } else {

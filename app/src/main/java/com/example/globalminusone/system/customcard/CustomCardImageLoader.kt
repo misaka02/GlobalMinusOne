@@ -11,6 +11,8 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Semaphore
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -27,8 +29,16 @@ internal object CustomCardImageLoader {
     const val MAX_RAW_IMAGE_SIDE_PX = 8192
     const val MAX_RAW_IMAGE_PIXELS = 36_000_000L
     private const val MAX_REMOTE_CACHE_KB = 12 * 1024
+    private const val MAX_CONCURRENT_PER_CARD = 2
+    private const val MAX_REQUESTS_PER_MINUTE = 12
+    private const val RATE_WINDOW_MS = 60_000L
     private const val HTTP_OK_START = 200
     private const val HTTP_OK_END = 299
+
+    private val inFlightPermits = ConcurrentHashMap<String, Semaphore>()
+    private val urlFetchLocks = Array(16) { Any() }
+    private val rateLock = Any()
+    private val requestTimestampsByCard = HashMap<String, ArrayDeque<Long>>()
 
     private val remoteCache = object : LruCache<String, Bitmap>(MAX_REMOTE_CACHE_KB) {
         override fun sizeOf(key: String, value: Bitmap): Int =
@@ -37,6 +47,24 @@ internal object CustomCardImageLoader {
 
     fun clearCache() {
         remoteCache.evictAll()
+    }
+
+    internal fun resetRateLimitsForTest() {
+        synchronized(rateLock) { requestTimestampsByCard.clear() }
+        inFlightPermits.clear()
+    }
+
+    internal fun tryAcquireCardImageQuota(cardId: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val cleanId = cardId.trim().ifBlank { return false }
+        synchronized(rateLock) {
+            val history = requestTimestampsByCard.getOrPut(cleanId) { ArrayDeque() }
+            while (history.isNotEmpty() && nowMs - history.first() >= RATE_WINDOW_MS) {
+                history.removeFirst()
+            }
+            if (history.size >= MAX_REQUESTS_PER_MINUTE) return false
+            history.addLast(nowMs)
+            return true
+        }
     }
 
     fun computeSafeImageSampleSize(
@@ -98,14 +126,27 @@ internal object CustomCardImageLoader {
     private fun loadRemoteHttpsImage(rawUrl: String, manifest: CustomCardManifest?): Bitmap? = runCatching {
         val safeManifest = manifest ?: return@runCatching null
         val validated = validateRemoteImageUrl(rawUrl, safeManifest).getOrThrow()
-        val cacheKey = "${safeManifest.id}|$rawUrl"
+        val perms = safeManifest.parsedPermissions().map { it.key }.sorted().joinToString(",")
+        val domains = safeManifest.normalizedDomains().sorted().joinToString(",")
+        val cacheKey = "${safeManifest.id}|$perms|$domains|$rawUrl"
         remoteCache.get(cacheKey)?.takeUnless { it.isRecycled }?.let { return@runCatching it }
-        val bytes = fetchRemoteImageBytes(validated, safeManifest) ?: return@runCatching null
-        val bmp = decodeSampledImageBytes(bytes) ?: return@runCatching null
-        if (bmp.allocationByteCount <= MAX_REMOTE_CACHE_KB * 512) {
-            remoteCache.put(cacheKey, bmp)
+        val sem = inFlightPermits.getOrPut(safeManifest.id) { Semaphore(MAX_CONCURRENT_PER_CARD) }
+        sem.acquire()
+        try {
+            synchronized(urlFetchLocks[cacheKey.hashCode() and 0x0F]) {
+                val cached = remoteCache.get(cacheKey)?.takeUnless { it.isRecycled }
+                if (cached != null) return@synchronized cached
+                if (!tryAcquireCardImageQuota(safeManifest.id)) return@synchronized null
+                val bytes = fetchRemoteImageBytes(validated, safeManifest) ?: return@synchronized null
+                val bmp = decodeSampledImageBytes(bytes) ?: return@synchronized null
+                if (bmp.allocationByteCount <= MAX_REMOTE_CACHE_KB * 512) {
+                    remoteCache.put(cacheKey, bmp)
+                }
+                bmp
+            }
+        } finally {
+            sem.release()
         }
-        bmp
     }.getOrNull()
 
     private fun fetchRemoteImageBytes(initialUrl: URL, manifest: CustomCardManifest): ByteArray? {

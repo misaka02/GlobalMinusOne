@@ -324,7 +324,7 @@ private fun OverviewPermissionsHealthCard(
                     Icon(Icons.Security, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(10.dp))
                     Text("运行环境与权限", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                    Text("${permissions.readyCount}/7 就绪", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = statusColor)
+                    Text("${permissions.readyCount}/6 就绪", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = statusColor)
                     Spacer(Modifier.width(4.dp))
                     Icon(arrowIcon, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                 }
@@ -338,7 +338,6 @@ private fun OverviewPermissionsHealthCard(
                 isAccessibilityEnabledInSettings = permissions.isAccessibilityEnabledInSettings,
                 isStorageGranted = permissions.isStorageGranted,
                 canWriteSettings = permissions.canWriteSettings,
-                isNotificationPolicyGranted = permissions.isNotificationPolicyGranted,
                 isUsageAccessGranted = permissions.isUsageAccessGranted,
                 isBatteryOptIgnored = permissions.isBatteryOptIgnored,
                 onCollapse = onCollapse

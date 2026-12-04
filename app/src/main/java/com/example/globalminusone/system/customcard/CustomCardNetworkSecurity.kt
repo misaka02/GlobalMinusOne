@@ -20,9 +20,7 @@ internal object CustomCardNetworkSecurity {
     const val MAX_HTTP_RESPONSE_BYTES = 512 * 1024
     const val MAX_REDIRECT_HOPS = 2
     private val blockedHeaders = setOf("host", "connection", "content-length", "transfer-encoding")
-    private val crossOriginSensitiveHeaders = setOf(
-        "authorization", "proxy-authorization", "cookie", "x-api-key", "x-auth-token"
-    )
+    private val crossOriginSafeHeaders = setOf("accept", "accept-language", "user-agent", "cache-control")
 
     fun isDisallowedAddress(address: InetAddress): Boolean {
         val basicBlocked = address.isAnyLocalAddress ||
@@ -70,7 +68,7 @@ internal object CustomCardNetworkSecurity {
     ): Map<String, String> {
         if (headers.isEmpty() || isSameOrigin(fromUrl, toUrl)) return headers
         return headers.filterKeys { key ->
-            key.trim().lowercase(Locale.ROOT) !in crossOriginSensitiveHeaders
+            key.trim().lowercase(Locale.ROOT) in crossOriginSafeHeaders
         }
     }
 
@@ -84,7 +82,8 @@ internal object CustomCardNetworkSecurity {
         require(location.isNotBlank()) { "重定向缺少 Location" }
         val nextRaw = currentUrl.toURI().resolve(location).toString()
         val nextUrl = validateHttpsUrlForCard(nextRaw, manifest).getOrThrow()
-        val downgradeMethod = responseCode in setOf(301, 302, 303) && source.method == "POST"
+        val sameOrigin = isSameOrigin(currentUrl, nextUrl)
+        val downgradeMethod = !sameOrigin || (responseCode in setOf(301, 302, 303) && source.method == "POST")
         val safeHeaders = sanitizeRedirectHeaders(currentUrl, nextUrl, source.headers)
         val nextSource = source.copy(
             method = if (downgradeMethod) "GET" else source.method,

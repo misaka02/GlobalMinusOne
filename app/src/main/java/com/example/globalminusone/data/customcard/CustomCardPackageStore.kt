@@ -27,11 +27,20 @@ internal data class LoadedCustomCard(
 internal object CustomCardStoreRegistry {
     private val _revision = MutableStateFlow(0L)
     val revision: StateFlow<Long> = _revision.asStateFlow()
+    private val _cardRevisions = MutableStateFlow<Map<String, Long>>(emptyMap())
+    val cardRevisions: StateFlow<Map<String, Long>> = _cardRevisions.asStateFlow()
     private val _errorRevision = MutableStateFlow(0L)
     val errorRevision: StateFlow<Long> = _errorRevision.asStateFlow()
 
-    fun notifyChanged() {
+    @Volatile
+    var onCardsMutatedHook: (() -> Unit)? = null
+
+    fun notifyChanged(cardId: String? = null) {
         _revision.update { it + 1L }
+        if (!cardId.isNullOrBlank()) {
+            _cardRevisions.update { cur -> cur + (cardId to ((cur[cardId] ?: 0L) + 1L)) }
+        }
+        onCardsMutatedHook?.invoke()
     }
 
     fun notifyErrorChanged() {
@@ -110,7 +119,7 @@ internal class CustomCardPackageStore(private val rootDir: File) {
                 )
                 CustomCardFileOps.swapDirectorySafely(stagingDir, targetDir, backupDir)
                 swapped = true
-                CustomCardStoreRegistry.notifyChanged()
+                CustomCardStoreRegistry.notifyChanged(cardId)
                 CustomCardInstallRecord(staged.manifest, meta)
             } finally {
                 if (!swapped) {
@@ -180,7 +189,7 @@ internal class CustomCardPackageStore(private val rootDir: File) {
             File(dir, FILE_META),
             json.encodeToString(CustomCardInstallMeta.serializer(), updated)
         )
-        CustomCardStoreRegistry.notifyChanged()
+        CustomCardStoreRegistry.notifyChanged(cardId)
         true
     }
 
@@ -219,7 +228,7 @@ internal class CustomCardPackageStore(private val rootDir: File) {
     fun deleteCard(cardId: String): Boolean = synchronized(storeLock) {
         val dir = safeCardDir(cardId) ?: return@synchronized false
         val removed = dir.deleteRecursively()
-        if (removed) CustomCardStoreRegistry.notifyChanged()
+        if (removed) CustomCardStoreRegistry.notifyChanged(cardId)
         removed
     }
 
@@ -249,6 +258,7 @@ internal class CustomCardPackageStore(private val rootDir: File) {
                 "卡片私有存储超过 256 KB 上限"
             }
             CustomCardFileOps.atomicWriteText(File(dir, FILE_STORAGE), encoded)
+            CustomCardStoreRegistry.onCardsMutatedHook?.invoke()
             updated.toMap()
         }
     }

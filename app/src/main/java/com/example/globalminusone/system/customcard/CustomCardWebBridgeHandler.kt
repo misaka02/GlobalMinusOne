@@ -41,7 +41,7 @@ internal interface WebCardHostCallbacks : WebCardWorkspaceCallbacks {
     fun showToast(message: String)
     fun copyText(text: String)
     fun readClipboard(): String
-    fun writeStash(text: String)
+    fun writeStash(text: String): Boolean
     fun openUri(url: String): Boolean
     fun requestExpandPod()
     fun openAiWindow(prompt: String): Boolean = false
@@ -296,8 +296,8 @@ internal object CustomCardWebBridgeHandler {
             require(CustomCardPermission.STASH_WRITE in perms) { "缺少 stash.write 权限" }
             val text = payload["text"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
             require(text.isNotEmpty()) { "写入中转站的内容为空" }
-            withContext(ioDispatcher) { callbacks.writeStash(text) }
-            JsonPrimitive(true)
+            val added = withContext(ioDispatcher) { callbacks.writeStash(text) }
+            JsonPrimitive(added)
         }
         "openUri" -> {
             require(CustomCardPermission.OPEN_URI in perms) { "缺少 open.uri 权限" }

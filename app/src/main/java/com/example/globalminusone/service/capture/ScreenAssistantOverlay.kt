@@ -456,24 +456,23 @@ internal class ScreenAssistantOverlay(
                     val cr = nr.coerceIn(cl + 2, bitmap.width)
                     val cb = nb.coerceIn(ct + 2, bitmap.height)
                     runCatching { Bitmap.createBitmap(bitmap, cl, ct, cr - cl, cb - ct) }.getOrNull()?.let { crop ->
-                        val updated = extractedSubImages[idx].copy(
-                            candidate = extractedSubImages[idx].candidate.copy(
-                                leftPx = cl,
-                                topPx = ct,
-                                rightPx = cr,
-                                bottomPx = cb,
+                        val prev = extractedSubImages[idx]
+                        val oldBmp = prev.bitmap
+                        val updated = prev.copy(
+                            candidate = prev.candidate.copy(
+                                leftPx = cl, topPx = ct, rightPx = cr, bottomPx = cb,
                                 sourceTag = "画面提图 · 已按框裁切"
                             ),
-                            bitmap = crop,
-                            rawEncodedBytes = null,
-                            rawExtension = "png",
-                            rawMimeType = "image/png",
-                            isUnderlyingOriginal = false
+                            bitmap = crop, rawEncodedBytes = null, rawExtension = "png",
+                            rawMimeType = "image/png", isUnderlyingOriginal = false
                         )
                         extractedSubImages = extractedSubImages.toMutableList().apply { set(idx, updated) }
                         presentation.selectSubImage(idx)
                         presentation.adjustingSubImageCrop = true
                         refreshAll()
+                        if (oldBmp !== bitmap && oldBmp !== crop && !oldBmp.isRecycled) {
+                            canvasView.post { if (!oldBmp.isRecycled) oldBmp.recycle() }
+                        }
                         hud.showBanner("✓ 已按选框重新裁切 (${cr - cl}×${cb - ct})")
                     }
                 }

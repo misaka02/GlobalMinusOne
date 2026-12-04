@@ -29,14 +29,13 @@ internal data class OverviewPermissionStatus(
     val isAccessibilityEnabledInSettings: Boolean,
     val isStorageGranted: Boolean,
     val canWriteSettings: Boolean,
-    val isNotificationPolicyGranted: Boolean,
     val isUsageAccessGranted: Boolean,
     val isBatteryOptIgnored: Boolean
 ) {
     val readyCount: Int
         get() = listOf(
             canDrawOverlays, isAccessibilityEnabled, isStorageGranted,
-            canWriteSettings, isNotificationPolicyGranted, isUsageAccessGranted, isBatteryOptIgnored
+            canWriteSettings, isUsageAccessGranted, isBatteryOptIgnored
         ).count { it }
 }
 

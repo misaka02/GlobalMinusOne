@@ -33,13 +33,14 @@ internal object SelfAgentWriteTools {
         repository: MinusOneRepository,
         toolName: String,
         args: JsonObject
-    ): AgentActionStagingResult = stageWriteAction(context.filesDir, repository, toolName, args)
+    ): AgentActionStagingResult = stageWriteAction(context.filesDir, repository, toolName, args, context)
 
     fun stageWriteAction(
         filesDir: File,
         repository: MinusOneRepository,
         toolName: String,
-        args: JsonObject
+        args: JsonObject,
+        context: Context? = null
     ): AgentActionStagingResult {
         val spec = AgentToolRegistry.findSpec(toolName)
             ?: return err("工具不在白名单内：$toolName")
@@ -49,7 +50,7 @@ internal object SelfAgentWriteTools {
             AgentToolRegistry.TOOL_UPDATE_SETTINGS -> stageSettingsAction(args, spec.tier)
             AgentToolRegistry.TOOL_MANAGE_SCENARIO -> stageScenarioAction(repository, args, spec.tier)
             AgentToolRegistry.TOOL_BUILD_CUSTOM_CARD -> stageCustomCardAction(filesDir, repository, args, spec.tier)
-            AgentToolRegistry.TOOL_INVOKE_FEATURE -> stageFeatureAction(args, spec.tier)
+            AgentToolRegistry.TOOL_INVOKE_FEATURE -> stageFeatureAction(args, spec.tier, context)
             AgentToolRegistry.TOOL_DELETE_ITEM -> stageDeleteAction(repository, args, spec.tier)
             AgentToolRegistry.TOOL_APPLY_PROFILE -> stageProfileAction(repository, args, spec.tier)
             else -> err("未知写入工具：$toolName")
@@ -174,7 +175,11 @@ internal object SelfAgentWriteTools {
         return AgentActionStagingResult(out, action)
     }
 
-    private fun stageFeatureAction(args: JsonObject, tier: AgentSafetyTier): AgentActionStagingResult {
+    private fun stageFeatureAction(
+        args: JsonObject,
+        tier: AgentSafetyTier,
+        context: Context? = null
+    ): AgentActionStagingResult {
         val feature = str(args, "feature")
         val errMsg = if (feature == "open_browser") {
             runCatching { SelfAgentLayoutExtraExecutors.resolveBrowserPodTarget(args) }.exceptionOrNull()?.message
@@ -185,11 +190,11 @@ internal object SelfAgentWriteTools {
             "enter_edit" -> "打开负一屏并进入布局编辑模式"
             "open_stash_pod" -> "弹出中转站浮舱"
             "open_monitor_pod" -> "弹出实时监控浮舱"
-            "open_browser" -> SelfAgentLayoutExtraExecutors.describeExtraLayoutStageOp(feature, 0, args).orEmpty()
+            "open_browser" -> SelfAgentLayoutExtraExecutors.describeBrowserFeatureOp(args)
             "open_file_browser" -> "打开负一屏文件浏览器"
             "open_settings" -> "打开主设置界面 (${str(args, "settingsScreen").ifBlank { "OVERVIEW" }})"
             "webdav_probe" -> "检测当前 WebDAV 配置与远端连接状态"
-            "webdav_upload" -> "将加密上传本地面板快照至 WebDAV"
+            "webdav_upload" -> SelfAgentLayoutExtraExecutors.describeWebDavUploadStageOp(context)
             else -> return err("不支持的功能 feature：$feature")
         }
         return staged(AgentToolRegistry.TOOL_INVOKE_FEATURE, "调用负一屏功能", desc, tier, args)

@@ -162,7 +162,7 @@ private fun TriggerWaySelectorCard(cfg: TriggerConfig, repository: MinusOneRepos
     val ways = TriggerWay.entries
     val summary = when (cfg.triggerWay) {
         TriggerWay.SLIDE -> "直接从屏幕边缘单次划动触发，仅展示手势条专属参数（已独立存档）"
-        TriggerWay.SECOND_SLIDE -> "第一次滑入高亮确认，二次滑出正式呼出，适合重度防误触（已独立存档）"
+        TriggerWay.SECOND_SLIDE -> "按住首次触边布防，二次滑动呼出，适合重度防误触（已独立存档）"
         TriggerWay.SIDE_PULLDOWN -> "沿侧边下滑跟手拉出，顺手内滑接力推进，仅展示侧边下滑专属参数（已独立存档）"
         TriggerWay.SUSPENSION_BALL -> "使用可自由停靠/贴边的桌面悬浮球，下方仅显示悬浮球专属逻辑"
         TriggerWay.NONE -> "所有屏幕边缘手势与悬浮球均已停用"

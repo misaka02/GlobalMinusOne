@@ -6,6 +6,8 @@ import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
+import android.os.Handler
+import android.os.Looper
 import android.service.notification.NotificationListenerService
 import com.example.globalminusone.system.media.MediaSessionMetadataBridge
 
@@ -18,6 +20,7 @@ class MediaSessionNotificationListener : NotificationListenerService() {
     private var activeListener: MediaSessionManager.OnActiveSessionsChangedListener? = null
     private val controllerCallbacks = LinkedHashMap<MediaController, MediaController.Callback>()
     private var latestControllers: List<MediaController> = emptyList()
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onListenerConnected() {
         super.onListenerConnected()
@@ -37,6 +40,7 @@ class MediaSessionNotificationListener : NotificationListenerService() {
     }
 
     private fun registerSessionsObserver() {
+        unregisterSessionsObserver()
         val mgr = getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager ?: return
         val component = ComponentName(this, MediaSessionNotificationListener::class.java)
         val listener = MediaSessionManager.OnActiveSessionsChangedListener { controllers ->
@@ -45,7 +49,7 @@ class MediaSessionNotificationListener : NotificationListenerService() {
         mediaSessionManager = mgr
         activeListener = listener
         runCatching {
-            mgr.addOnActiveSessionsChangedListener(listener, component)
+            mgr.addOnActiveSessionsChangedListener(listener, component, mainHandler)
             syncControllersAndPublish(mgr.getActiveSessions(component))
         }
     }
@@ -80,7 +84,7 @@ class MediaSessionNotificationListener : NotificationListenerService() {
                         MediaSessionMetadataBridge.updateFromControllers(latestControllers)
                     }
                 }
-                if (runCatching { ctrl.registerCallback(cb) }.isSuccess) {
+                if (runCatching { ctrl.registerCallback(cb, mainHandler) }.isSuccess) {
                     controllerCallbacks[ctrl] = cb
                 }
             }

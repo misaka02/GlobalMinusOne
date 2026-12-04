@@ -8,6 +8,7 @@ import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
+import android.os.Build
 import android.provider.Settings
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -192,14 +193,19 @@ internal object MediaSessionMetadataBridge {
 
     private fun encodeThumbnailJpeg(src: Bitmap): ByteArray? = runCatching {
         if (src.isRecycled || src.width <= 0 || src.height <= 0) return@runCatching null
-        val longest = max(src.width, src.height)
-        val bmp = if (longest > MAX_ART_DIM) {
-            val scale = MAX_ART_DIM.toFloat() / longest.toFloat()
-            val w = (src.width * scale).toInt().coerceAtLeast(1)
-            val h = (src.height * scale).toInt().coerceAtLeast(1)
-            Bitmap.createScaledBitmap(src, w, h, true)
+        val swSrc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && src.config == Bitmap.Config.HARDWARE) {
+            src.copy(Bitmap.Config.ARGB_8888, false) ?: return@runCatching null
         } else {
             src
+        }
+        val longest = max(swSrc.width, swSrc.height)
+        val bmp = if (longest > MAX_ART_DIM) {
+            val scale = MAX_ART_DIM.toFloat() / longest.toFloat()
+            val w = (swSrc.width * scale).toInt().coerceAtLeast(1)
+            val h = (swSrc.height * scale).toInt().coerceAtLeast(1)
+            Bitmap.createScaledBitmap(swSrc, w, h, true)
+        } else {
+            swSrc
         }
         try {
             ByteArrayOutputStream().use { out ->
@@ -207,7 +213,8 @@ internal object MediaSessionMetadataBridge {
                 out.toByteArray()
             }
         } finally {
-            if (bmp !== src && !bmp.isRecycled) bmp.recycle()
+            if (bmp !== swSrc && !bmp.isRecycled) bmp.recycle()
+            if (swSrc !== src && !swSrc.isRecycled) swSrc.recycle()
         }
     }.getOrNull()
 }
