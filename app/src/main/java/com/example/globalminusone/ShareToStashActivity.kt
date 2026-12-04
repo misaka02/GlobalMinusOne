@@ -23,7 +23,11 @@ internal const val MAX_STASH_SHARED_URIS = 10
 
 internal data class SharedFileMeta(val displayName: String, val sizeBytes: Long?)
 
-internal data class StashIngestOutcome(val savedCount: Int, val skippedOversizeCount: Int = 0)
+internal data class StashIngestOutcome(
+    val savedCount: Int,
+    val skippedOversizeCount: Int = 0,
+    val rejectedFullCount: Int = 0
+)
 
 internal fun isWithinStashCopyLimit(
     declaredSizeBytes: Long?,
@@ -40,9 +44,12 @@ internal fun sanitizeStashFileName(displayName: String): String {
 }
 
 internal fun formatStashIngestToast(outcome: StashIngestOutcome): String = when {
+    outcome.savedCount > 0 && outcome.rejectedFullCount > 0 ->
+        "已暂存 ${outcome.savedCount} 项到负一屏中转站，另有 ${outcome.rejectedFullCount} 项因 30 条均已置顶未写入"
     outcome.savedCount > 0 && outcome.skippedOversizeCount > 0 ->
         "已暂存 ${outcome.savedCount} 项到负一屏中转站，另有 ${outcome.skippedOversizeCount} 个文件超过 32 MB 限制已跳过"
     outcome.savedCount > 0 -> "已暂存 ${outcome.savedCount} 项到负一屏中转站"
+    outcome.rejectedFullCount > 0 -> "中转站已满（30 条均已置顶），无法继续暂存"
     outcome.skippedOversizeCount > 0 -> "分享文件超过 32 MB 暂存限制，未能加入中转站"
     else -> "未检测到可持久访问的分享内容"
 }
@@ -74,9 +81,9 @@ class ShareToStashActivity : ComponentActivity() {
         if (shareIntent == null) return StashIngestOutcome(savedCount = 0)
         var saved = 0
         var skippedOversize = 0
+        var rejectedFull = 0
         shareIntent.getStringExtra(Intent.EXTRA_TEXT)?.trim()?.takeIf { it.isNotEmpty() }?.let { txt ->
-            TransferStashStore.addText(this, txt)
-            saved++
+            if (TransferStashStore.addText(this, txt)) saved++ else rejectedFull++
         }
         val mime = shareIntent.type.orEmpty()
         extractUris(shareIntent).take(MAX_STASH_SHARED_URIS).forEach { uri ->
@@ -90,47 +97,53 @@ class ShareToStashActivity : ComponentActivity() {
             when (status) {
                 UriIngestStatus.SAVED -> saved++
                 UriIngestStatus.SKIPPED_OVERSIZE -> skippedOversize++
+                UriIngestStatus.REJECTED_FULL -> rejectedFull++
                 UriIngestStatus.FAILED -> Unit
             }
         }
-        return StashIngestOutcome(savedCount = saved, skippedOversizeCount = skippedOversize)
+        return StashIngestOutcome(
+            savedCount = saved,
+            skippedOversizeCount = skippedOversize,
+            rejectedFullCount = rejectedFull
+        )
     }
 
-    private enum class UriIngestStatus { SAVED, SKIPPED_OVERSIZE, FAILED }
+    private enum class UriIngestStatus { SAVED, SKIPPED_OVERSIZE, REJECTED_FULL, FAILED }
 
     private fun persistOrCopySharedUri(shareIntent: Intent, uri: Uri, mime: String): UriIngestStatus {
         val meta = querySharedFileMeta(uri)
         if (!isWithinStashCopyLimit(meta.sizeBytes)) {
-            return if (tryPersistReadableUri(shareIntent, uri, meta.displayName, mime)) {
-                UriIngestStatus.SAVED
-            } else {
-                UriIngestStatus.SKIPPED_OVERSIZE
-            }
+            val status = tryPersistReadableUri(shareIntent, uri, meta.displayName, mime)
+            return if (status == UriIngestStatus.FAILED) UriIngestStatus.SKIPPED_OVERSIZE else status
         }
         val cachedFile = copyUriToPrivateCache(uri, meta.displayName)
         if (cachedFile != null) {
             val ownUri = FileProvider.getUriForFile(this, "${packageName}.files", cachedFile)
-            TransferStashStore.addUri(this, ownUri.toString(), meta.displayName, mime, cachedFile.absolutePath)
-            return UriIngestStatus.SAVED
+            val added = TransferStashStore.addUri(
+                this, ownUri.toString(), meta.displayName, mime, cachedFile.absolutePath
+            )
+            if (added) return UriIngestStatus.SAVED
+            runCatching { if (cachedFile.exists()) cachedFile.delete() }
+            return UriIngestStatus.REJECTED_FULL
         }
-        return if (tryPersistReadableUri(shareIntent, uri, meta.displayName, mime)) {
-            UriIngestStatus.SAVED
-        } else {
-            UriIngestStatus.FAILED
-        }
+        return tryPersistReadableUri(shareIntent, uri, meta.displayName, mime)
     }
 
-    private fun tryPersistReadableUri(shareIntent: Intent, uri: Uri, displayName: String, mime: String): Boolean {
-        if ((shareIntent.flags and Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION) == 0) return false
+    private fun tryPersistReadableUri(shareIntent: Intent, uri: Uri, displayName: String, mime: String): UriIngestStatus {
+        if ((shareIntent.flags and Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION) == 0) return UriIngestStatus.FAILED
         val persisted = try {
             contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             true
         } catch (_: SecurityException) {
             false
         }
-        if (!persisted) return false
-        TransferStashStore.addUri(this, uri.toString(), displayName, mime)
-        return true
+        if (!persisted) return UriIngestStatus.FAILED
+        val added = TransferStashStore.addUri(this, uri.toString(), displayName, mime)
+        if (!added) {
+            runCatching { contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            return UriIngestStatus.REJECTED_FULL
+        }
+        return UriIngestStatus.SAVED
     }
 
     private fun copyUriToPrivateCache(uri: Uri, displayName: String): File? {

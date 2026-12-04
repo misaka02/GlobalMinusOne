@@ -29,7 +29,7 @@ internal interface ClipboardHistoryActions {
 }
 internal interface ClipboardTextAccess {
     fun readCurrentClipboardText(): String?
-    fun copyToClipboard(label: String, text: String)
+    fun copyToClipboard(label: String, text: String): Boolean
 }
 @Composable
 internal fun rememberClipboardHistoryActions(repository: MinusOneRepository): ClipboardHistoryActions = remember(repository) { clipboardHistoryActions(repository) }
@@ -46,7 +46,7 @@ internal fun clipboardHistoryActions(repository: MinusOneRepository): ClipboardH
 internal fun rememberClipboardTextAccess(system: SystemController): ClipboardTextAccess = remember(system) {
     object : ClipboardTextAccess {
         override fun readCurrentClipboardText() = system.readCurrentClipboardText()
-        override fun copyToClipboard(label: String, text: String) = system.copyToClipboard(label, text)
+        override fun copyToClipboard(label: String, text: String): Boolean = system.copyToClipboard(label, text)
     }
 }
 

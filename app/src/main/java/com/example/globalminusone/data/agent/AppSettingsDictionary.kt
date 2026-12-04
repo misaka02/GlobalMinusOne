@@ -1,6 +1,7 @@
 package com.example.globalminusone.data.agent
 
 import com.example.globalminusone.data.customcard.CustomCardPermission
+import com.example.globalminusone.data.customcard.DeclarativeSpecValidator
 
 internal data class AppSettingDocEntry(
     val section: String,
@@ -128,11 +129,7 @@ internal object AppSettingsDictionary {
 
     fun buildSdkSummaryMap(): Map<String, Any> = mapOf(
         "permissions" to CustomCardPermission.entries.map { "${it.key}: ${it.label}" },
-        "nodes" to listOf(
-            "text", "metric", "badge", "icon", "divider", "row", "column", "card", "box", "grid", "list",
-            "button", "input", "textarea", "toggle", "checkbox", "slider", "progress", "spacer",
-            "image", "tabs", "chips", "countdown", "timer", "sparkline", "bar_chart", "ring_progress", "collapsible"
-        ),
+        "nodes" to DeclarativeSpecValidator.ALLOWED_NODE_TYPES.sorted(),
         "expressions" to "支持 ?:, ??, ||, &&, == != > >= < <= (数值优先如 \"9\" < \"10\"), " +
             "contains/startsWith/endsWith, + - * / %, !, 函数 round/floor/ceil/abs/min/max/clamp/" +
             "num/str/fixed/percent/fmtTime/fmtBytes/len/upper/lower/trim/replace/nowMs/elapsedSec",
@@ -141,7 +138,13 @@ internal object AppSettingsDictionary {
             "todo_add/toggle/delete", "notes_set", "clipboard_copy", "trigger_gesture",
             "open_url/open_app/open_panel_page/open_ai", "haptic", "http_request", "actions链(when+confirm)"
         ),
-        "webApi" to "HTML卡可调用 window.GMO(card/props/host/storage/todos/notes/clipboard/" +
-            "actions/device/net/media/panel/haptic)，须带 <script id=\"gmo-manifest\" type=\"application/json\">"
+        "webApi" to "HTML卡须含 <script id=\"gmo-manifest\" type=\"application/json\">，可调用 Promise API：" +
+            "window.GMO.{capabilities(),getProps(),getTheme(),metrics()," +
+            "storage.{get(key?),set(k,v),remove(k),clear()},fetch(url,opts),fetchJson(url,opts)," +
+            "copy(text),readClipboard(),clipboardHistory(limit?),stash(text),stashList(limit?)," +
+            "notes.{get(),set(text)},todos.{list(),add(text),toggle(id),delete(id)}," +
+            "apps.{list(query?,limit?),launch(pkg)},usage.today(limit?)," +
+            "media.{status(),track(),command(cmd)},panel.{openAi(prompt?),openPage(target)}," +
+            "openUri(url),toast(msg),haptic(),expandPod(),onThemeChange(fn)}"
     )
 }

@@ -3,13 +3,13 @@ package com.example.globalminusone.system.ai
 import com.example.globalminusone.data.ai.AiPricingCatalog
 import com.example.globalminusone.data.ai.AiTokenUsage
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
-import java.util.Locale
 
 /**
  * Parses OpenAI-compatible token usage blocks (including streaming `stream_options` final chunks)
@@ -23,10 +23,8 @@ internal object AiUsageParser {
         put("include_usage", true)
     }
 
-    fun shouldRetryWithoutStreamOptions(error: Throwable?): Boolean {
-        val msg = error?.message.orEmpty()
-        return msg.startsWith("HTTP 400") || msg.startsWith("HTTP 422")
-    }
+    fun shouldRetryWithoutStreamOptions(error: Throwable?): Boolean =
+        AiClientCompatPolicy.shouldRetryWithoutStreamOptions(error)
 
     fun parseUsageFromJson(root: JsonObject): AiTokenUsage? {
         val usageObj = (root["usage"] as? JsonObject)
@@ -71,9 +69,10 @@ internal object AiUsageParser {
         messages: List<AiChatMessage>,
         reasoning: String,
         answer: String,
-        toolCalls: List<AiToolCallChunk> = emptyList()
+        toolCalls: List<AiToolCallChunk> = emptyList(),
+        tools: JsonArray? = null
     ): AiTokenUsage {
-        var promptTokens = 0
+        var promptTokens = if (!tools.isNullOrEmpty()) estimateTokensForText(tools.toString()) else 0
         messages.forEach { msg ->
             promptTokens += estimateTokensForText(msg.text)
             if (!msg.reasoningContent.isNullOrBlank()) promptTokens += estimateTokensForText(msg.reasoningContent)

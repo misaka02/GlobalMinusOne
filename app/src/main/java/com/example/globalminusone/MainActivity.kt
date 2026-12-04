@@ -138,11 +138,10 @@ class MainActivity : ComponentActivity() {
         val hasOverlayPermission = Settings.canDrawOverlays(this)
 
         // 支持点击桌面图标行为：直接呼出负一屏或进入设置
-        if (!permissionRequest && !forceSettings &&
-            state.advancedConfig.iconClickBehavior == IconClickBehavior.OPEN_NOS &&
-            hasOverlayPermission && state.triggerConfig.serviceEnabled
-        ) {
-            OverlayService.start(this, OverlayService.ACTION_TOGGLE_PANEL)
+        val directOpenEnabled = !permissionRequest && !forceSettings &&
+            state.advancedConfig.iconClickBehavior == IconClickBehavior.OPEN_NOS
+        val canOpenOverlay = hasOverlayPermission && state.triggerConfig.serviceEnabled
+        if (directOpenEnabled && canOpenOverlay && OverlayService.start(this, OverlayService.ACTION_TOGGLE_PANEL)) {
             finish()
             return
         }
@@ -191,10 +190,11 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         onReturnToPanel = {
-                            if (Settings.canDrawOverlays(this) && repository.state.value.triggerConfig.serviceEnabled) {
-                                OverlayService.start(this, OverlayService.ACTION_OPEN_PANEL)
+                            val canOpen = Settings.canDrawOverlays(this) &&
+                                repository.state.value.triggerConfig.serviceEnabled
+                            if (!canOpen || OverlayService.start(this, OverlayService.ACTION_OPEN_PANEL)) {
+                                finish()
                             }
-                            finish()
                         }
                     )
                 }

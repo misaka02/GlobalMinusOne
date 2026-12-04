@@ -26,7 +26,7 @@ class CardContentCapabilityTest {
     }
     private fun clipboard(history: History, read: () -> String?) = object : ClipboardTextAccess {
         override fun readCurrentClipboardText(): String? { history.calls += "readClipboard"; return read() }
-        override fun copyToClipboard(label: String, text: String) { history.calls += "copy:$label:$text" }
+        override fun copyToClipboard(label: String, text: String): Boolean { history.calls += "copy:$label:$text"; return true }
     }
     @Test fun explicitCaptureReadsClipboardBeforeRecordingWithoutEditingTheText() {
         val history = History()

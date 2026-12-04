@@ -45,6 +45,7 @@ internal interface WebCardHostCallbacks : WebCardWorkspaceCallbacks {
     fun openUri(url: String): Boolean
     fun requestExpandPod()
     fun openAiWindow(prompt: String): Boolean = false
+    fun openPanelPage(target: String): Boolean = false
     fun performHaptic() {}
 }
 
@@ -73,7 +74,7 @@ internal object CustomCardWebBridgeHandler {
             "getProps" -> JsonObject(props.mapValues { JsonPrimitive(it.value) })
             "getTheme" -> callbacks.readThemeJson()
             "metrics" -> withContext(ioDispatcher) { handleMetrics(context, manifest, callbacks) }
-            "storage.get", "storage.set", "storage.remove" ->
+            "storage.get", "storage.set", "storage.remove", "storage.clear" ->
                 withContext(ioDispatcher) { handleStorage(op, store, manifest.id, perms, payload, previewStorage) }
             "fetch" -> handleFetch(manifest, perms, payload)
             "stashList", "notes.get", "notes.set", "todos.list", "todos.add", "todos.toggle", "todos.delete" ->
@@ -129,6 +130,11 @@ internal object CustomCardWebBridgeHandler {
                 val value = payload["value"]?.jsonPrimitive?.contentOrNull ?: ""
                 if (previewStorage != null) synchronized(previewStorage) { previewStorage[key] = value }
                 else store?.mutateStorage(cardId) { it[key] = value }?.getOrThrow()
+                JsonPrimitive(true)
+            }
+            "storage.clear" -> {
+                if (previewStorage != null) synchronized(previewStorage) { previewStorage.clear() }
+                else store?.mutateStorage(cardId) { it.clear() }?.getOrThrow()
                 JsonPrimitive(true)
             }
             else -> {
@@ -313,6 +319,11 @@ internal object CustomCardWebBridgeHandler {
         "panel.openAi" -> {
             val prompt = payload["prompt"]?.jsonPrimitive?.contentOrNull.orEmpty().take(2000)
             JsonPrimitive(callbacks.openAiWindow(prompt))
+        }
+        "panel.openPage" -> {
+            val target = payload["target"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            require(target.isNotEmpty()) { "panel.openPage 缺少 target" }
+            JsonPrimitive(callbacks.openPanelPage(target))
         }
         "expandPod" -> {
             callbacks.requestExpandPod()

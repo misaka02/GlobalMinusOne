@@ -62,6 +62,7 @@ internal object SelfAgentWriteTools {
         val summary = when (op) {
             "add_todo" -> if (text.isBlank()) return err("add_todo 需要非空 text") else "新增待办：「${text.take(40)}」"
             "toggle_todo" -> if (str(args, "todoId").isBlank()) return err("toggle_todo 需要 todoId") else "切换待办完成状态"
+            "delete_todo" -> if (str(args, "todoId").isBlank()) return err("delete_todo 需要 todoId") else "删除指定待办"
             "set_note" -> "覆盖更新便签正文 (${text.length} 字)"
             "append_note" -> if (text.isBlank()) return err("append_note 需要非空 text") else "向便签追加「${text.take(40)}」"
             "clear_unpinned" -> "清空未置顶剪贴板与中转站"
@@ -81,11 +82,6 @@ internal object SelfAgentWriteTools {
     }
 
     private fun describeLayoutStageOp(op: String, pageIdx: Int, args: JsonObject): String? = when (op) {
-        "add_card" -> {
-            val typeName = str(args, "componentType").uppercase(Locale.ROOT)
-            val type = ComponentType.entries.firstOrNull { it.name == typeName } ?: return null
-            "向第 ${pageIdx + 1} 页添加「${str(args, "title").ifBlank { type.label }}」"
-        }
         "update_card" -> str(args, "cardId").takeIf { it.isNotBlank() }?.let { "修改卡片「$it」属性与位置" }
         "delete_card" -> str(args, "cardId").takeIf { it.isNotBlank() }?.let { "删除卡片「$it」" }
         "add_page" -> "新建面板页面「${str(args, "title").ifBlank { "新页面" }}」"
@@ -94,7 +90,7 @@ internal object SelfAgentWriteTools {
         "update_page" -> "更新第 ${pageIdx + 1} 页排版参数"
         "update_theme" -> "更新面板主题视觉参数"
         "update_trigger" -> "更新侧滑触发区灵敏度/宽度"
-        else -> null
+        else -> SelfAgentLayoutExtraExecutors.describeExtraLayoutStageOp(op, pageIdx, args)
     }
 
     private fun stageSettingsAction(args: JsonObject, tier: AgentSafetyTier): AgentActionStagingResult {
@@ -180,13 +176,20 @@ internal object SelfAgentWriteTools {
 
     private fun stageFeatureAction(args: JsonObject, tier: AgentSafetyTier): AgentActionStagingResult {
         val feature = str(args, "feature")
+        val errMsg = if (feature == "open_browser") {
+            runCatching { SelfAgentLayoutExtraExecutors.resolveBrowserPodTarget(args) }.exceptionOrNull()?.message
+        } else null
+        if (errMsg != null) return err(errMsg)
         val desc = when (feature) {
             "switch_page" -> "切换负一屏到第 ${(intArg(args, "pageIndex") ?: 0) + 1} 页"
             "enter_edit" -> "打开负一屏并进入布局编辑模式"
             "open_stash_pod" -> "弹出中转站浮舱"
             "open_monitor_pod" -> "弹出实时监控浮舱"
+            "open_browser" -> SelfAgentLayoutExtraExecutors.describeExtraLayoutStageOp(feature, 0, args).orEmpty()
+            "open_file_browser" -> "打开负一屏文件浏览器"
             "open_settings" -> "打开主设置界面 (${str(args, "settingsScreen").ifBlank { "OVERVIEW" }})"
             "webdav_probe" -> "检测当前 WebDAV 配置与远端连接状态"
+            "webdav_upload" -> "将加密上传本地面板快照至 WebDAV"
             else -> return err("不支持的功能 feature：$feature")
         }
         return staged(AgentToolRegistry.TOOL_INVOKE_FEATURE, "调用负一屏功能", desc, tier, args)
@@ -207,9 +210,33 @@ internal object SelfAgentWriteTools {
     }
 
     private fun stageProfileAction(repo: MinusOneRepository, args: JsonObject, tier: AgentSafetyTier): AgentActionStagingResult {
-        val pid = str(args, "profileId")
-        val profile = repo.state.value.profiles.firstOrNull { it.id == pid || it.name == pid } ?: return err("未找到方案：$pid")
-        return staged(AgentToolRegistry.TOOL_APPLY_PROFILE, "切换配置方案", "应用方案「${profile.name}」并替换当前页面", tier, args)
+        val op = str(args, "operation").lowercase(Locale.ROOT).ifBlank { "apply" }
+        return when (op) {
+            "save" -> {
+                val name = str(args, "name").ifBlank { str(args, "title") }
+                if (name.isBlank()) err("save 模式需要提供非空 name")
+                else staged(
+                    AgentToolRegistry.TOOL_APPLY_PROFILE,
+                    "保存配置方案",
+                    "将当前面板页面与设置另存为方案「$name」",
+                    AgentSafetyTier.WRITE_CONFIRM,
+                    args
+                )
+            }
+            "apply" -> {
+                val pid = str(args, "profileId")
+                val profile = repo.state.value.profiles.firstOrNull { it.id == pid || it.name == pid }
+                if (profile == null) err("未找到方案：$pid")
+                else staged(
+                    AgentToolRegistry.TOOL_APPLY_PROFILE,
+                    "切换配置方案",
+                    "应用方案「${profile.name}」并替换当前页面",
+                    tier,
+                    args
+                )
+            }
+            else -> err("不支持的方案操作：$op（可选 apply/save）")
+        }
     }
 
     private fun staged(tool: String, title: String, summary: String, tier: AgentSafetyTier, args: JsonObject) =

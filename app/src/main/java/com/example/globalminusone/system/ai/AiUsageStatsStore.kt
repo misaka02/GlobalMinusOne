@@ -48,7 +48,7 @@ internal object AiUsageStatsStore {
                     .getString(KEY_LEDGER, null)
                 val decoded = raw?.takeIf { it.isNotBlank() }?.let {
                     runCatching { json.decodeFromString<AiUsageLedgerSnapshot>(it) }.getOrNull()
-                } ?: AiUsageLedgerSnapshot(todayKey = dayKey, monthKey = monthKey)
+                }?.let(::sanitizeSnapshot) ?: AiUsageLedgerSnapshot(todayKey = dayKey, monthKey = monthKey)
                 _snapshot.value = rolloverIfNeeded(decoded, dayKey, monthKey)
                 loaded = true
             } else {
@@ -157,22 +157,45 @@ internal object AiUsageStatsStore {
         )
     }
 
+    private fun Double.safeCost(): Double = takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+
+    private fun sanitizeBucket(b: AiUsageBucket): AiUsageBucket = b.copy(
+        requestCount = b.requestCount.coerceAtLeast(0),
+        promptTokens = b.promptTokens.coerceAtLeast(0L),
+        completionTokens = b.completionTokens.coerceAtLeast(0L),
+        totalTokens = b.totalTokens.coerceAtLeast(0L),
+        cachedTokens = b.cachedTokens.coerceAtLeast(0L),
+        reasoningTokens = b.reasoningTokens.coerceAtLeast(0L),
+        costCny = b.costCny.safeCost(),
+        costUsd = b.costUsd.safeCost()
+    )
+
+    private fun sanitizeSnapshot(snap: AiUsageLedgerSnapshot): AiUsageLedgerSnapshot = snap.copy(
+        today = sanitizeBucket(snap.today),
+        month = sanitizeBucket(snap.month),
+        allTime = sanitizeBucket(snap.allTime),
+        bySlot = snap.bySlot.mapValues { (_, v) -> sanitizeBucket(v) },
+        byModel = snap.byModel.map { it.copy(bucket = sanitizeBucket(it.bucket)) }
+    )
+
     private fun accumulateBucket(
         bucket: AiUsageBucket,
         usage: AiTokenUsage,
         cost: AiCostResult
     ): AiUsageBucket {
-        val addUsd = if (cost.currencySymbol == "$") cost.totalCost else 0.0
-        val addCny = if (cost.currencySymbol == "$") 0.0 else cost.totalCost
-        return bucket.copy(
-            requestCount = bucket.requestCount + 1,
-            promptTokens = bucket.promptTokens + usage.promptTokens.coerceAtLeast(0),
-            completionTokens = bucket.completionTokens + usage.completionTokens.coerceAtLeast(0),
-            totalTokens = bucket.totalTokens + usage.totalTokens.coerceAtLeast(0),
-            cachedTokens = bucket.cachedTokens + usage.cachedTokens.coerceAtLeast(0),
-            reasoningTokens = bucket.reasoningTokens + usage.reasoningTokens.coerceAtLeast(0),
-            costCny = bucket.costCny + addCny,
-            costUsd = bucket.costUsd + addUsd
+        val safeBase = sanitizeBucket(bucket)
+        val safeTotal = cost.totalCost.safeCost()
+        val addUsd = if (cost.currencySymbol == "$") safeTotal else 0.0
+        val addCny = if (cost.currencySymbol == "$") 0.0 else safeTotal
+        return safeBase.copy(
+            requestCount = safeBase.requestCount + 1,
+            promptTokens = safeBase.promptTokens + usage.promptTokens.coerceAtLeast(0),
+            completionTokens = safeBase.completionTokens + usage.completionTokens.coerceAtLeast(0),
+            totalTokens = safeBase.totalTokens + usage.totalTokens.coerceAtLeast(0),
+            cachedTokens = safeBase.cachedTokens + usage.cachedTokens.coerceAtLeast(0),
+            reasoningTokens = safeBase.reasoningTokens + usage.reasoningTokens.coerceAtLeast(0),
+            costCny = (safeBase.costCny + addCny).safeCost(),
+            costUsd = (safeBase.costUsd + addUsd).safeCost()
         )
     }
 }

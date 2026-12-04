@@ -29,6 +29,7 @@ import kotlinx.coroutines.launch
 import com.example.globalminusone.service.overlay.AccessibilityServiceCapabilityPolicy
 import com.example.globalminusone.service.overlay.ActiveWindowTracker
 import com.example.globalminusone.service.overlay.NotificationEventGate
+import com.example.globalminusone.service.overlay.ScenarioAdjustmentTracker
 import com.example.globalminusone.service.overlay.captureAccessibilityScreenSnapshot
 import com.example.globalminusone.service.overlay.extractNotificationVerificationCode
 import com.example.globalminusone.service.overlay.isTrackableForegroundPackage
@@ -56,9 +57,7 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
     private var cachedPowerManager: android.os.PowerManager? = null
     private var serviceScope: CoroutineScope? = null
     private val inspectionDepth = java.util.concurrent.atomic.AtomicInteger(0)
-    private var activeScenarioPackage: String? = null
-    private var savedVolumeBeforeScenario: Int? = null
-    private var savedBrightnessBeforeScenario: Int? = null
+    private val scenarioTracker = ScenarioAdjustmentTracker()
     private var screenReceiverRegistered = false
     private val screenReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -160,7 +159,7 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
         when (event.eventType) {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
                 val pkg = event.packageName?.toString() ?: return
-                if (activeScenarioPackage != null) {
+                if (scenarioTracker.activePackage != null) {
                     val locked = cachedKeyguardManager?.isKeyguardLocked == true
                     val interactive = cachedPowerManager?.isInteractive != false
                     if (locked || !interactive) restoreScenario()
@@ -204,20 +203,22 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
             signals
         )
         if (scenario != null) {
-            if (activeScenarioPackage == null) {
-                savedVolumeBeforeScenario = sc.getMediaVolumePercent()
-                savedBrightnessBeforeScenario = sc.getBrightnessPercent()
-            }
-            activeScenarioPackage = pkg
-            if (scenario.volumePercent in 0..100) sc.setMediaVolumePercent(scenario.volumePercent)
-            if (scenario.brightnessPercent in 0..100) sc.setBrightnessPercent(scenario.brightnessPercent)
+            scenarioTracker.apply(
+                pkg = pkg,
+                volumeTarget = scenario.volumePercent,
+                brightnessTarget = scenario.brightnessPercent,
+                readVolume = sc::getMediaVolumePercent,
+                writeVolume = sc::setMediaVolumePercent,
+                readBrightness = sc::getBrightnessPercent,
+                writeBrightness = sc::setBrightnessPercent
+            )
             com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.info(
                 com.example.globalminusone.data.diagnostics.RuntimeLogCategory.SCENARIO,
                 "SCENARIO_MATCH",
                 "触发情景「${scenario.appLabel.ifBlank { pkg }}」",
                 refId = pkg
             )
-        } else if (activeScenarioPackage != null) {
+        } else if (scenarioTracker.activePackage != null) {
             restoreScenario()
         }
     }
@@ -300,11 +301,10 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
 
     private fun restoreScenario() {
         val sc = systemController
-        savedVolumeBeforeScenario?.takeIf { it in 0..100 }?.let { sc?.setMediaVolumePercent(it) }
-        savedBrightnessBeforeScenario?.takeIf { it in 0..100 }?.let { sc?.setBrightnessPercent(it) }
-        activeScenarioPackage = null
-        savedVolumeBeforeScenario = null
-        savedBrightnessBeforeScenario = null
+        scenarioTracker.restoreAll(
+            writeVolume = { sc?.setMediaVolumePercent(it) },
+            writeBrightness = { sc?.setBrightnessPercent(it) }
+        )
     }
 
     // --- 便捷系统级全局动作 ---

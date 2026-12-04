@@ -13,6 +13,7 @@ internal data class EmbeddedApplicationTarget(val component: ComponentName, val 
 /** Consolidated panel-level UI actions injected once by MinusOneOverlayContainer. */
 @Immutable
 internal class PanelActions(
+    val openBrowser: (() -> Unit)? = null,
     val openBrowserUrl: (String) -> Unit = {},
     val closePanelForExternalApp: (() -> Unit)? = null,
     val openEmbeddedApplication: ((EmbeddedApplicationTarget) -> Unit)? = null,

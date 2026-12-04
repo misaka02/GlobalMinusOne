@@ -27,12 +27,14 @@ import java.util.Locale
 
 private val SETTINGS_WRITABLE_SECTIONS = setOf("theme", "trigger", "ball", "advanced", "screen_assistant")
 
-private val LAYOUT_HANDLERS: Map<String, (MinusOneRepository, Int, JsonObject) -> String> = mapOf(
+private val LAYOUT_HANDLERS: Map<String, (MinusOneRepository, Int, JsonObject, Context?) -> String> = mapOf(
     "add_card" to ::execAddCard,
-    "update_card" to ::execUpdateCard,
-    "delete_card" to { repo, _, args -> execDeleteCard(repo, args) },
-    "add_page" to { repo, _, args -> execAddPage(repo, args) },
-    "add_sub_panel" to { repo, _, args ->
+    "update_card" to { repo, pageIdx, args, _ -> execUpdateCard(repo, pageIdx, args) },
+    "delete_card" to { repo, _, args, _ -> execDeleteCard(repo, args) },
+    "move_card" to { repo, _, args, _ -> SelfAgentLayoutExtraExecutors.execMoveCard(repo, args) },
+    "reorder_page" to { repo, _, args, _ -> SelfAgentLayoutExtraExecutors.execReorderPage(repo, args) },
+    "add_page" to { repo, _, args, _ -> execAddPage(repo, args) },
+    "add_sub_panel" to { repo, _, args, _ ->
         val name = str(args, "title").ifBlank { "子面板" }
         val inheritGeo = args["inheritGeometry"]?.jsonPrimitive?.booleanOrNull ?: true
         val layout = PageLayoutType.entries.firstOrNull {
@@ -42,13 +44,13 @@ private val LAYOUT_HANDLERS: Map<String, (MinusOneRepository, Int, JsonObject) -
             ?: error("新建子面板失败（布局可能已锁定）")
         "已新建子面板「${sp.name}」(ID=${sp.id})"
     },
-    "update_sub_panel" to { repo, _, args -> execUpdateSubPanel(repo, args) },
-    "update_page" to ::execUpdatePage,
-    "update_theme" to { repo, _, args ->
+    "update_sub_panel" to { repo, _, args, _ -> execUpdateSubPanel(repo, args) },
+    "update_page" to { repo, pageIdx, args, _ -> execUpdatePage(repo, pageIdx, args) },
+    "update_theme" to { repo, _, args, _ ->
         args["darkMode"]?.jsonPrimitive?.booleanOrNull?.let { repo.applyLightDarkPreset(it) }
         "已更新主题设置"
     },
-    "update_trigger" to { repo, _, args ->
+    "update_trigger" to { repo, _, args, _ ->
         val w = args["touchWidthPercent"]?.jsonPrimitive?.intOrNull
             ?: args["triggerWidthDp"]?.jsonPrimitive?.intOrNull
         repo.updateTriggerConfig { cfg ->
@@ -119,7 +121,7 @@ internal object SelfAgentMutationExecutors {
         return true
     }
 
-    fun applyLayoutMutation(repo: MinusOneRepository, args: JsonObject): String {
+    fun applyLayoutMutation(repo: MinusOneRepository, args: JsonObject, context: Context? = null): String {
         val op = str(args, "operation")
         if (op != "update_theme" && op != "update_trigger") {
             check(!repo.state.value.advancedConfig.layoutLocked) { "当前已开启布局锁定，无法修改面板或卡片" }
@@ -128,11 +130,11 @@ internal object SelfAgentMutationExecutors {
         val pageIdx = (args["pageIndex"]?.jsonPrimitive?.intOrNull ?: state.currentPageIndex)
             .coerceIn(0, (state.pages.size - 1).coerceAtLeast(0))
         val handler = LAYOUT_HANDLERS[op] ?: error("无效布局操作：$op")
-        return handler(repo, pageIdx, args)
+        return handler(repo, pageIdx, args, context)
     }
 }
 
-private fun execAddCard(repo: MinusOneRepository, pageIdx: Int, args: JsonObject): String {
+private fun execAddCard(repo: MinusOneRepository, pageIdx: Int, args: JsonObject, context: Context?): String {
     val type = ComponentType.valueOf(str(args, "componentType").uppercase(Locale.ROOT))
     val title = str(args, "title").ifBlank { type.label }
     var item = ComponentItem(
@@ -147,6 +149,7 @@ private fun execAddCard(repo: MinusOneRepository, pageIdx: Int, args: JsonObject
         w = args["w"]?.jsonPrimitive?.intOrNull?.coerceIn(2, 32) ?: type.defaultW,
         h = args["h"]?.jsonPrimitive?.intOrNull?.coerceIn(2, 60) ?: type.defaultH
     )
+    item = SelfAgentLayoutExtraExecutors.resolveAppIconCard(context, args, item)
     val presName = str(args, "presentationMode")
     LauncherCardPresentationMode.entries.firstOrNull { it.name.equals(presName, ignoreCase = true) }?.let {
         item = withCardPresentationMode(item, it)

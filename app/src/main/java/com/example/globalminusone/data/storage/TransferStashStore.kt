@@ -70,9 +70,12 @@ internal object TransferStashStore {
     }
 
     @Synchronized
-    fun addText(context: Context, text: String) {
+    fun addText(context: Context, text: String): Boolean {
         ensureLoaded(context)
-        saveItems(context, TransferStashOperations.addText(_items.value, text))
+        val res = TransferStashOperations.addTextChecked(_items.value, text)
+        if (!res.accepted) return false
+        saveItems(context, res.items)
+        return true
     }
 
     fun stashCacheDir(context: Context): File =
@@ -85,9 +88,17 @@ internal object TransferStashStore {
         title: String,
         mimeType: String = "",
         localCachePath: String = ""
-    ) {
+    ): Boolean {
         ensureLoaded(context)
-        saveItems(context, TransferStashOperations.addUri(_items.value, uriString, title, mimeType, localCachePath = localCachePath))
+        val res = TransferStashOperations.addUriChecked(
+            _items.value, uriString, title, mimeType, localCachePath = localCachePath
+        )
+        if (!res.accepted) {
+            cleanupRejectedStashCacheFile(context.applicationContext, _items.value, localCachePath)
+            return false
+        }
+        saveItems(context, res.items)
+        return true
     }
 
     @Synchronized
@@ -152,5 +163,20 @@ internal object TransferStashStore {
                 }
             }
         }
+    }
+}
+
+private fun cleanupRejectedStashCacheFile(
+    appContext: Context,
+    items: List<TransferStashItem>,
+    rawPath: String
+) {
+    val trimmed = rawPath.trim()
+    if (trimmed.isEmpty()) return
+    val rootDir = File(appContext.filesDir, "transfer_stash").canonicalFile
+    runCatching {
+        val f = File(trimmed).canonicalFile
+        val stillReferenced = items.any { it.localCachePath.isNotBlank() && File(it.localCachePath).canonicalFile == f }
+        if (f.parentFile == rootDir && !stillReferenced && f.exists()) f.delete()
     }
 }

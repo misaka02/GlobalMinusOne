@@ -1,8 +1,6 @@
 package com.example.globalminusone.ui.panel.customcard
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.util.Base64
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -43,26 +41,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.globalminusone.data.customcard.CustomCardFileOps
+import com.example.globalminusone.data.customcard.CustomCardManifest
 import com.example.globalminusone.data.customcard.DeclarativeAction
 import com.example.globalminusone.data.customcard.DeclarativeEvalContext
 import com.example.globalminusone.data.customcard.DeclarativeNode
 import com.example.globalminusone.data.customcard.DeclarativeTemplateEvaluator
 import com.example.globalminusone.data.customcard.parseTargetEpochMs
+import com.example.globalminusone.system.customcard.CustomCardImageLoader
 import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.panel.cards.CardColorPalette
 import com.example.globalminusone.ui.panel.cards.LocalPanelOpen
 import java.io.File
 import java.util.Locale
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.withContext
-
-private const val MAX_INLINE_IMAGE_BYTES = 256 * 1024
-private const val MAX_DECODE_SIDE_PX = 1024
-private const val MAX_RAW_IMAGE_SIDE_PX = 8192
-private const val MAX_RAW_IMAGE_PIXELS = 36_000_000L
 
 @Composable
 internal fun RenderCardOrBoxNode(
@@ -118,11 +110,12 @@ internal fun RenderImageNode(
     ctx: DeclarativeEvalContext,
     colors: CardColorPalette,
     cardDir: File?,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    manifest: CustomCardManifest? = null
 ) {
     val rawSrc = DeclarativeTemplateEvaluator.renderText(node.value.ifBlank { node.items }, ctx).trim()
-    val bmp by produceState<Bitmap?>(initialValue = null, key1 = rawSrc, key2 = cardDir) {
-        value = if (rawSrc.isEmpty()) null else withContext(Dispatchers.IO) { decodeCardImageSafely(rawSrc, cardDir) }
+    val bmp by produceState<Bitmap?>(initialValue = null, key1 = rawSrc, key2 = cardDir, key3 = manifest?.id) {
+        value = if (rawSrc.isEmpty()) null else CustomCardImageLoader.loadCardImage(rawSrc, cardDir, manifest)
     }
     val radius = (if (node.cornerRadius >= 0) node.cornerRadius else 8).coerceIn(0, 32).dp
     val boxMod = modifier
@@ -131,8 +124,12 @@ internal fun RenderImageNode(
         .clip(RoundedCornerShape(radius))
     val currentBmp = bmp
     if (currentBmp != null) {
-        val scale = if (node.scale.equals("fit", ignoreCase = true)) ContentScale.Fit else ContentScale.Crop
-        Image(bitmap = currentBmp.asImageBitmap(), contentDescription = node.label, contentScale = scale, modifier = boxMod)
+        Image(
+            bitmap = currentBmp.asImageBitmap(),
+            contentDescription = node.label,
+            contentScale = resolveDeclarativeImageScale(node.scale),
+            modifier = boxMod
+        )
     } else {
         Surface(shape = RoundedCornerShape(radius), color = colors.iconBackground.copy(alpha = 0.55f), modifier = boxMod) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -142,53 +139,19 @@ internal fun RenderImageNode(
     }
 }
 
+internal fun resolveDeclarativeImageScale(scale: String): ContentScale =
+    when (scale.trim().lowercase(Locale.ROOT)) {
+        "fit" -> ContentScale.Fit
+        "fill" -> ContentScale.FillBounds
+        else -> ContentScale.Crop
+    }
+
 internal fun computeSafeImageSampleSize(
     width: Int,
     height: Int,
-    maxSidePx: Int = MAX_DECODE_SIDE_PX,
-    maxPixels: Long = MAX_RAW_IMAGE_PIXELS
-): Int? {
-    if (width <= 0 || height <= 0) return null
-    if (maxOf(width, height) > MAX_RAW_IMAGE_SIDE_PX) return null
-    if (width.toLong() * height.toLong() > maxPixels) return null
-    var sample = 1
-    val halfW = width / 2
-    val halfH = height / 2
-    while (maxOf(halfW / sample, halfH / sample) >= maxSidePx) {
-        sample *= 2
-    }
-    return sample
-}
-
-private fun decodeSampledImageBytes(bytes: ByteArray): Bitmap? {
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-    val sample = computeSafeImageSampleSize(bounds.outWidth, bounds.outHeight) ?: return null
-    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-}
-
-private fun decodeSampledImageFile(file: File): Bitmap? {
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeFile(file.absolutePath, bounds)
-    val sample = computeSafeImageSampleSize(bounds.outWidth, bounds.outHeight) ?: return null
-    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-    return BitmapFactory.decodeFile(file.absolutePath, opts)
-}
-
-private fun decodeCardImageSafely(rawSrc: String, cardDir: File?): Bitmap? = runCatching {
-    if (rawSrc.startsWith("data:image/", ignoreCase = true)) {
-        val b64 = rawSrc.substringAfter("base64,", "")
-        if (b64.isEmpty() || b64.length > MAX_INLINE_IMAGE_BYTES * 2) return@runCatching null
-        val bytes = Base64.decode(b64, Base64.DEFAULT)
-        if (bytes.size > MAX_INLINE_IMAGE_BYTES) return@runCatching null
-        return@runCatching decodeSampledImageBytes(bytes)
-    }
-    val dir = cardDir ?: return@runCatching null
-    val resolved = CustomCardFileOps.resolveContainedFile(dir, rawSrc) ?: return@runCatching null
-    if (!resolved.isFile || resolved.length() > MAX_INLINE_IMAGE_BYTES * 4L) return@runCatching null
-    decodeSampledImageFile(resolved)
-}.getOrNull()
+    maxSidePx: Int = CustomCardImageLoader.MAX_DECODE_SIDE_PX,
+    maxPixels: Long = CustomCardImageLoader.MAX_RAW_IMAGE_PIXELS
+): Int? = CustomCardImageLoader.computeSafeImageSampleSize(width, height, maxSidePx, maxPixels)
 
 @Composable
 internal fun RenderTabsOrChipsNode(
@@ -279,19 +242,25 @@ internal fun RenderCountdownOrTimerNode(
         ctx
     ).trim()
     val targetEpochMs = parseTargetEpochMs(rawTarget)
-    val remainSec = if (targetEpochMs > 1_000_000_000L) {
-        ((targetEpochMs - nowMs) / 1000L).coerceAtLeast(0L)
-    } else {
-        targetEpochMs.coerceAtLeast(0L)
-    }
     val label = DeclarativeTemplateEvaluator.renderText(node.label, ctx)
-    val timeText = if (targetEpochMs > 1_000_000_000L && remainSec == 0L) "已结束" else formatClockSec(remainSec)
+    val timeText = resolveCountdownOrTimerText(node.type, targetEpochMs, nowMs)
     val fg = resolved.textColor ?: resolveToneColor(resolved.tone, colors, colors.accent)
     val fontSize = (if (node.fontSize in 8..36) node.fontSize else 18).sp
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = modifier) {
         if (label.isNotEmpty()) Text(label, color = colors.textSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(timeText, color = fg, style = TextStyle(fontSize = fontSize, fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"))
     }
+}
+
+internal fun resolveCountdownOrTimerText(nodeType: String, targetEpochMs: Long, nowMs: Long): String {
+    val isTimer = nodeType.equals("timer", ignoreCase = true)
+    val isEpoch = targetEpochMs > 1_000_000_000L
+    val displaySec = when {
+        !isEpoch -> targetEpochMs.coerceAtLeast(0L)
+        isTimer -> ((nowMs - targetEpochMs) / 1000L).coerceAtLeast(0L)
+        else -> ((targetEpochMs - nowMs) / 1000L).coerceAtLeast(0L)
+    }
+    return if (!isTimer && isEpoch && displaySec == 0L) "已结束" else formatClockSec(displaySec)
 }
 
 private fun formatClockSec(sec: Long): String {

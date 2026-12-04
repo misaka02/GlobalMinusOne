@@ -93,14 +93,21 @@ internal fun copyTextWithToast(
     return copied
 }
 
+/** Checks Android 13+ sensitive clipboard marker (passwords, OTP codes). */
+internal fun isSensitiveClipDescription(
+    description: ClipDescription?,
+    sdkInt: Int = Build.VERSION.SDK_INT
+): Boolean = sdkInt >= Build.VERSION_CODES.TIRAMISU &&
+    description?.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false) == true
+
 /**
- * Safely reads primary clipboard text, guarding against null clips, empty item lists, and ROM exceptions.
+ * Safely reads primary clipboard text, guarding against sensitive clips, null clips, empty item lists, and ROM exceptions.
  */
 internal fun readPrimaryClipTextSafely(context: Context): String {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return ""
     return runCatching {
         val clip = cm.primaryClip ?: return@runCatching ""
-        if (clip.itemCount <= 0) return@runCatching ""
+        if (isSensitiveClipDescription(clip.description) || clip.itemCount <= 0) return@runCatching ""
         clip.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
     }.getOrDefault("")
 }

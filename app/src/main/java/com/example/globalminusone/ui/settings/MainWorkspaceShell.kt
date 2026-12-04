@@ -395,6 +395,9 @@ private fun WorkspaceToolsTab(
                         com.example.globalminusone.ui.panel.agent.SelfAgentChatPanel(
                             repository = repository,
                             initialShowDiagnostics = pendingGroup == "DIAGNOSTICS",
+                            callbacks = com.example.globalminusone.ui.panel.agent.AgentChatCallbacks(
+                                onOpenPanelPod = { false }
+                            ),
                             modifier = Modifier.fillMaxSize()
                         )
                     }

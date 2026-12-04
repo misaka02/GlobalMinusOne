@@ -105,9 +105,10 @@ internal fun AgentUsageOverlayBody(
                 onCancel = { confirmClear = false },
                 onConfirmClear = {
                     confirmClear = false
+                    val appContext = context.applicationContext
                     scope.launch {
-                        withContext(Dispatchers.IO) { AiUsageStatsStore.clearAll(context) }
-                        Toast.makeText(context, "已清空全部 Tokens 与费用统计记录", Toast.LENGTH_SHORT).show()
+                        withContext(Dispatchers.IO) { AiUsageStatsStore.clearAll(appContext) }
+                        Toast.makeText(appContext, "已清空全部 Tokens 与费用统计记录", Toast.LENGTH_SHORT).show()
                     }
                 }
             )
@@ -128,8 +129,8 @@ private fun summarizeSessionUsage(messages: List<AgentChatUiMessage>): SessionUs
         prompt += u.promptTokens.coerceAtLeast(0)
         completion += u.completionTokens.coerceAtLeast(0)
         total += u.totalTokens.coerceAtLeast(0)
-        if (msg.currencySymbol == "$") usd += msg.costAmount.coerceAtLeast(0.0)
-        else cny += msg.costAmount.coerceAtLeast(0.0)
+        val safeCost = msg.costAmount.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+        if (msg.currencySymbol == "$") usd += safeCost else cny += safeCost
     }
     return SessionUsageAggregate(count, prompt, completion, total, cny, usd)
 }

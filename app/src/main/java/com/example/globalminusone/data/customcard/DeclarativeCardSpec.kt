@@ -121,7 +121,9 @@ data class DeclarativeCardSpec(
     val hideHeader: Boolean = false,
     val dataSource: DeclarativeHttpSource? = null,
     val body: List<DeclarativeNode> = emptyList(),
-    val expandedBody: List<DeclarativeNode> = emptyList()
+    val expandedBody: List<DeclarativeNode> = emptyList(),
+    val onMount: List<DeclarativeAction> = emptyList(),
+    val onPanelOpen: List<DeclarativeAction> = emptyList()
 )
 
 @Serializable

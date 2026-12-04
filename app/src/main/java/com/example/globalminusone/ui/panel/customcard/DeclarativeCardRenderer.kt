@@ -28,6 +28,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.globalminusone.data.customcard.CustomCardManifest
 import com.example.globalminusone.data.customcard.DeclarativeAction
 import com.example.globalminusone.data.customcard.DeclarativeEvalContext
 import com.example.globalminusone.data.customcard.DeclarativeNode
@@ -44,14 +45,15 @@ internal fun DeclarativeNodeList(
     isEditMode: Boolean,
     onAction: (DeclarativeAction, DeclarativeEvalContext) -> Unit,
     cardDir: File? = null,
-    onActionChain: ((List<DeclarativeAction>, String, DeclarativeEvalContext) -> Unit)? = null
+    onActionChain: ((List<DeclarativeAction>, String, DeclarativeEvalContext) -> Unit)? = null,
+    manifest: CustomCardManifest? = null
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
         nodes.forEach { node ->
             DeclarativeNodeItem(
                 node = node, ctx = ctx, colors = colors, isEditMode = isEditMode,
                 onAction = onAction, cardDir = cardDir, onActionChain = onActionChain,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth(), manifest = manifest
             )
         }
     }
@@ -67,7 +69,8 @@ private fun DeclarativeNodeItem(
     onAction: (DeclarativeAction, DeclarativeEvalContext) -> Unit,
     cardDir: File?,
     onActionChain: ((List<DeclarativeAction>, String, DeclarativeEvalContext) -> Unit)?,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    manifest: CustomCardManifest? = null
 ) {
     if (!DeclarativeTemplateEvaluator.evaluateCondition(node.visibleIf, ctx)) return
     val kind = node.type.trim().lowercase(Locale.ROOT)
@@ -79,7 +82,9 @@ private fun DeclarativeNodeItem(
         return
     }
     if (kind in CONTAINER_NODE_TYPES) {
-        RenderDeclarativeContainerNode(kind, node, ctx, colors, resolved, isEditMode, onAction, cardDir, onActionChain, modifier)
+        RenderDeclarativeContainerNode(
+            kind, node, ctx, colors, resolved, isEditMode, onAction, cardDir, onActionChain, modifier, manifest
+        )
         return
     }
     RenderDeclarativeLeafDisplayNode(
@@ -92,7 +97,8 @@ private fun DeclarativeNodeItem(
         onAction = onAction,
         cardDir = cardDir,
         onActionChain = onActionChain,
-        modifier = modifier
+        modifier = modifier,
+        manifest = manifest
     )
 }
 
@@ -108,7 +114,8 @@ private fun RenderDeclarativeLeafDisplayNode(
     onAction: (DeclarativeAction, DeclarativeEvalContext) -> Unit,
     cardDir: File?,
     onActionChain: ((List<DeclarativeAction>, String, DeclarativeEvalContext) -> Unit)?,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    manifest: CustomCardManifest? = null
 ) {
     val baseMod = modifier.applyNodeBoxStyle(node, resolved, colors)
     val clickMod = baseMod.applyNodeClickable(node, ctx, isEditMode, onAction, onActionChain)
@@ -122,9 +129,9 @@ private fun RenderDeclarativeLeafDisplayNode(
             color = colors.trackColor.copy(alpha = 0.7f),
             modifier = baseMod.padding(vertical = 2.dp)
         )
-        "list" -> RenderListNode(node, ctx, colors, isEditMode, onAction, cardDir, onActionChain, baseMod)
+        "list" -> RenderListNode(node, ctx, colors, isEditMode, onAction, cardDir, onActionChain, baseMod, manifest)
         "spacer" -> RenderSpacerNode(node, modifier)
-        "image" -> RenderImageNode(node, ctx, colors, cardDir, modifier)
+        "image" -> RenderImageNode(node, ctx, colors, cardDir, modifier, manifest)
         "tabs", "chips" -> RenderTabsOrChipsNode(node, ctx, colors, isEditMode, onAction, onActionChain, modifier)
         "countdown", "timer" -> RenderCountdownOrTimerNode(node, ctx, colors, resolved, baseMod)
         "sparkline" -> RenderSparklineNode(node, ctx, colors, resolved, baseMod)
@@ -145,17 +152,18 @@ private fun RenderDeclarativeContainerNode(
     onAction: (DeclarativeAction, DeclarativeEvalContext) -> Unit,
     cardDir: File?,
     onActionChain: ((List<DeclarativeAction>, String, DeclarativeEvalContext) -> Unit)?,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    manifest: CustomCardManifest? = null
 ) {
     val gap = if (node.spacing >= 0) node.spacing else 4
     when (kind) {
         "card", "box" -> RenderCardOrBoxNode(
             kind, node, ctx, colors, resolved, isEditMode, onAction, onActionChain, modifier
         ) { child, cCtx, cMod ->
-            DeclarativeNodeItem(child, cCtx, colors, isEditMode, onAction, cardDir, onActionChain, cMod)
+            DeclarativeNodeItem(child, cCtx, colors, isEditMode, onAction, cardDir, onActionChain, cMod, manifest)
         }
         "collapsible" -> RenderCollapsibleNode(node, ctx, colors, isEditMode, modifier) { child, cCtx, cMod ->
-            DeclarativeNodeItem(child, cCtx, colors, isEditMode, onAction, cardDir, onActionChain, cMod)
+            DeclarativeNodeItem(child, cCtx, colors, isEditMode, onAction, cardDir, onActionChain, cMod, manifest)
         }
         "column" -> Column(
             verticalArrangement = resolveVerticalArrangement(node.justify, gap),
@@ -164,7 +172,9 @@ private fun RenderDeclarativeContainerNode(
                 .applyNodeClickable(node, ctx, isEditMode, onAction, onActionChain)
         ) {
             node.children.forEach { child ->
-                DeclarativeNodeItem(child, ctx, colors, isEditMode, onAction, cardDir, onActionChain, Modifier.fillMaxWidth())
+                DeclarativeNodeItem(
+                    child, ctx, colors, isEditMode, onAction, cardDir, onActionChain, Modifier.fillMaxWidth(), manifest
+                )
             }
         }
         "row" -> Row(
@@ -180,12 +190,12 @@ private fun RenderDeclarativeContainerNode(
                     childType in WEIGHTED_ROW_TYPES -> Modifier.weight(1f)
                     else -> Modifier
                 }
-                DeclarativeNodeItem(child, ctx, colors, isEditMode, onAction, cardDir, onActionChain, childModifier)
+                DeclarativeNodeItem(child, ctx, colors, isEditMode, onAction, cardDir, onActionChain, childModifier, manifest)
             }
         }
         "grid" -> RenderDeclarativeGridNode(node, ctx, colors, isEditMode, onAction, modifier) {
                 child, childCtx, childColors, edit, act, childMod ->
-            DeclarativeNodeItem(child, childCtx, childColors, edit, act, cardDir, onActionChain, childMod)
+            DeclarativeNodeItem(child, childCtx, childColors, edit, act, cardDir, onActionChain, childMod, manifest)
         }
     }
 }
@@ -344,7 +354,8 @@ private fun RenderListNode(
     onAction: (DeclarativeAction, DeclarativeEvalContext) -> Unit,
     cardDir: File?,
     onActionChain: ((List<DeclarativeAction>, String, DeclarativeEvalContext) -> Unit)?,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    manifest: CustomCardManifest? = null
 ) {
     val template = node.itemTemplate ?: return
     val elements = DeclarativeTemplateEvaluator.resolveListFilteredSorted(node, ctx)
@@ -370,7 +381,8 @@ private fun RenderListNode(
                 onAction = onAction,
                 cardDir = cardDir,
                 onActionChain = onActionChain,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth(),
+                manifest = manifest
             )
         }
     }

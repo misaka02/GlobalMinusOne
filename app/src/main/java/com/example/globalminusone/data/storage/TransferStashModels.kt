@@ -8,6 +8,11 @@ import java.util.UUID
 @Serializable
 enum class TransferStashKind { TEXT, URI }
 
+internal data class TransferStashAddResult(
+    val items: List<TransferStashItem>,
+    val accepted: Boolean
+)
+
 @Serializable
 data class TransferStashItem(
     val id: String,
@@ -32,6 +37,17 @@ internal object TransferStashOperations {
         return runCatching { json.decodeFromString<List<TransferStashItem>>(raw) }.getOrDefault(emptyList())
     }
 
+    fun addTextChecked(
+        list: List<TransferStashItem>,
+        text: String,
+        nowMs: Long = System.currentTimeMillis(),
+        id: String = UUID.randomUUID().toString()
+    ): TransferStashAddResult {
+        if (text.trim().isEmpty()) return TransferStashAddResult(list, accepted = false)
+        val next = addText(list, text, nowMs, id)
+        return TransferStashAddResult(next, accepted = next.any { it.id == id })
+    }
+
     fun addText(
         list: List<TransferStashItem>,
         text: String,
@@ -51,6 +67,20 @@ internal object TransferStashOperations {
             pinned = existingPinned
         )
         return trimToLimit(listOf(entry) + filtered)
+    }
+
+    fun addUriChecked(
+        list: List<TransferStashItem>,
+        uriString: String,
+        title: String,
+        mimeType: String = "",
+        nowMs: Long = System.currentTimeMillis(),
+        id: String = UUID.randomUUID().toString(),
+        localCachePath: String = ""
+    ): TransferStashAddResult {
+        if (uriString.trim().isEmpty()) return TransferStashAddResult(list, accepted = false)
+        val next = addUri(list, uriString, title, mimeType, nowMs, id, localCachePath)
+        return TransferStashAddResult(next, accepted = next.any { it.id == id })
     }
 
     fun addUri(

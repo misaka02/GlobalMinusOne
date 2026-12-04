@@ -78,10 +78,12 @@ internal fun MainOverviewTab(
         if (!permissions.canDrawOverlays) {
             toggleMainOverlayService(context, repository, canDrawOverlays = false, enabled = true)
         } else {
-            if (!serviceEnabled) {
-                repository.updateTriggerConfig { it.copy(serviceEnabled = true) }
+            val enabledOk = serviceEnabled || repository.updateTriggerConfig { it.copy(serviceEnabled = true) }
+            if (enabledOk) {
+                OverlayService.start(context, OverlayService.ACTION_OPEN_PANEL)
+            } else {
+                Toast.makeText(context, "保存服务开关失败，请重试", Toast.LENGTH_SHORT).show()
             }
-            OverlayService.start(context, OverlayService.ACTION_OPEN_PANEL)
         }
     }
 
@@ -131,12 +133,19 @@ private fun toggleMainOverlayService(
             )
         }
         enabled -> {
-            repository.updateTriggerConfig { it.copy(serviceEnabled = true) }
-            OverlayService.start(context)
-            Toast.makeText(context, "正在启动全局负一屏", Toast.LENGTH_SHORT).show()
+            if (!repository.updateTriggerConfig { it.copy(serviceEnabled = true) }) {
+                Toast.makeText(context, "保存服务开关失败，请重试", Toast.LENGTH_SHORT).show()
+                return
+            }
+            if (OverlayService.start(context)) {
+                Toast.makeText(context, "正在启动全局负一屏", Toast.LENGTH_SHORT).show()
+            }
         }
         else -> {
-            repository.updateTriggerConfig { it.copy(serviceEnabled = false) }
+            if (!repository.updateTriggerConfig { it.copy(serviceEnabled = false) }) {
+                Toast.makeText(context, "保存服务开关失败，请重试", Toast.LENGTH_SHORT).show()
+                return
+            }
             OverlayService.stop(context)
             Toast.makeText(context, "已关闭全局负一屏", Toast.LENGTH_SHORT).show()
         }

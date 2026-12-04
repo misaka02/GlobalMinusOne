@@ -106,6 +106,7 @@ internal fun FloatingAiAgentWindow(
             ),
             onDiagnosticsChange = { showDiagnostics = it },
             onOverlayChange = { activeOverlay = it },
+            onDismissAiWindow = onDismiss,
             onClosePanel = onClosePanel
         )
     }
@@ -139,8 +140,14 @@ private fun FloatingAiWindowBody(
     windowActions: AgentWindowChromeActions,
     onDiagnosticsChange: (Boolean) -> Unit,
     onOverlayChange: (AgentActiveOverlay) -> Unit,
+    onDismissAiWindow: () -> Unit,
     onClosePanel: () -> Unit
 ) {
+    val onOpenPanelPod = rememberAgentPanelPodLauncher(
+        repository = repository,
+        onClosePanel = onClosePanel,
+        onBeforeOpenPod = onDismissAiWindow
+    )
     MaterialTheme(colorScheme = scheme) {
         SelfAgentChatPanel(
             repository = repository,
@@ -154,6 +161,7 @@ private fun FloatingAiWindowBody(
             externalOverlay = activeOverlay,
             onOverlayChange = onOverlayChange,
             callbacks = AgentChatCallbacks(
+                onOpenPanelPod = onOpenPanelPod,
                 onBeforeCaptureLaunch = { onClosePanel() }
             )
         )

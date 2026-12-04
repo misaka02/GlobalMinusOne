@@ -67,6 +67,7 @@ internal class SuspensionBallView(context: Context, private val host: Suspension
     private var edgeAnchorY = 0f
     private var mouseEntryAttempted = false
     private var suppressNormalUntilUp = false
+    private var immediateSingleTapConsumed = false
     private var screenInteractive = true
 
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
@@ -94,10 +95,13 @@ internal class SuspensionBallView(context: Context, private val host: Suspension
 
     private val gestureDetector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-            if (shouldIgnoreTapGesture()) return false
             val sb = host.suspensionBallConfig
             val act = sb.singleTapAction
-            if (act == GestureAction.NONE) return false
+            val blocked = shouldIgnoreTapGesture() ||
+                immediateSingleTapConsumed ||
+                isImmediateSingleTapBallMode(sb) ||
+                act == GestureAction.NONE
+            if (blocked) return false
             if (sb.vibrate) host.performTickHaptic(sb.useSystemVibrate)
             executeBallGesture(act)
             return true
@@ -245,6 +249,7 @@ internal class SuspensionBallView(context: Context, private val host: Suspension
         cancelSnapAnimation()
         recycleVelocityTracker()
         if (!active && isTouched) suppressNormalUntilUp = true
+        immediateSingleTapConsumed = false
         longPressHandled = false
         setBallDragging(false)
         hasMoved = true
@@ -332,6 +337,7 @@ internal class SuspensionBallView(context: Context, private val host: Suspension
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             hasMoved = false
             longPressHandled = false
+            immediateSingleTapConsumed = false
             isDragging = false
             mouseEntryAttempted = false
             cancelSnapAnimation()
@@ -448,10 +454,11 @@ internal class SuspensionBallView(context: Context, private val host: Suspension
                         executeBallGesture(act)
                     }
                 } else if (!longPressHandled) {
-                    val singleOnly = sbConfig.interactionMode == SuspensionBallInteractionMode.SIMPLE_TAP ||
-                        sbConfig.doubleTapAction == GestureAction.NONE
-                    if (singleOnly && sbConfig.singleTapAction != GestureAction.NONE &&
-                        TriggerGesturePolicy.isTap(hasMoved, dist, touchSlop.toFloat())) {
+                    if (isImmediateSingleTapBallMode(sbConfig) &&
+                        sbConfig.singleTapAction != GestureAction.NONE &&
+                        TriggerGesturePolicy.isTap(hasMoved, dist, touchSlop.toFloat())
+                    ) {
+                        immediateSingleTapConsumed = true
                         if (sbConfig.vibrate) host.performTickHaptic(sbConfig.useSystemVibrate)
                         executeBallGesture(sbConfig.singleTapAction)
                     }
@@ -465,6 +472,7 @@ internal class SuspensionBallView(context: Context, private val host: Suspension
                 cancelMouseEntry()
                 recycleVelocityTracker()
                 longPressHandled = false
+                immediateSingleTapConsumed = false
                 setBallDragging(false)
                 isTouched = false
                 feedback.onRelease(cancelOnly = true)
@@ -476,3 +484,7 @@ internal class SuspensionBallView(context: Context, private val host: Suspension
         return super.onTouchEvent(event)
     }
 }
+
+internal fun isImmediateSingleTapBallMode(config: SuspensionBallConfig): Boolean =
+    config.interactionMode == SuspensionBallInteractionMode.SIMPLE_TAP ||
+        config.doubleTapAction == GestureAction.NONE

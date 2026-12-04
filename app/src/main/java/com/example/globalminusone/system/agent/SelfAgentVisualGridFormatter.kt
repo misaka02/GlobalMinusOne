@@ -23,6 +23,9 @@ import kotlinx.serialization.json.put
  * and shared container layout policies so Self-Agent reads exact visual positions.
  */
 internal object SelfAgentVisualGridFormatter {
+    private const val PANEL_HORIZONTAL_PADDING_DP = 20f
+    private const val MIN_AVAILABLE_WIDTH_DP = 64f
+
     fun resolvePageAvailableWidthDp(
         context: Context,
         state: GlobalMinusOneState,
@@ -34,12 +37,13 @@ internal object SelfAgentVisualGridFormatter {
         val targetPercent = theme.panelWidthPercent.coerceIn(30, 100)
         val basePercent = measured.widthPercent.coerceIn(30, 100)
         if (measured.widthDp.isFinite() && measured.widthDp >= 120f) {
-            return (measured.widthDp * (targetPercent.toFloat() / basePercent.toFloat())).coerceAtLeast(120f)
+            val scaledWidth = measured.widthDp * (targetPercent.toFloat() / basePercent.toFloat())
+            return (scaledWidth - PANEL_HORIZONTAL_PADDING_DP).coerceAtLeast(MIN_AVAILABLE_WIDTH_DP)
         }
         val dm = context.resources.displayMetrics
         val density = dm.density.takeIf { it > 0f } ?: 3f
         val screenWidthDp = (dm.widthPixels / density).coerceAtLeast(320f)
-        return (screenWidthDp * targetPercent / 100f - 20f).coerceAtLeast(120f)
+        return (screenWidthDp * targetPercent / 100f - PANEL_HORIZONTAL_PADDING_DP).coerceAtLeast(MIN_AVAILABLE_WIDTH_DP)
     }
 
     fun resolveFontScale(context: Context, measured: MeasuredPanelLayoutMetrics): Float =

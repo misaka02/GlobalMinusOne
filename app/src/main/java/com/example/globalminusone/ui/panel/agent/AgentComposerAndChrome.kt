@@ -69,7 +69,7 @@ private val STARTER_ITEMS = listOf(
 internal enum class AgentActiveOverlay { NONE, SESSIONS, PRIVACY, MODEL_POOL, USAGE_STATS }
 
 internal data class AgentChatCallbacks(
-    val onOpenPanelPod: (String) -> Unit = {},
+    val onOpenPanelPod: (String) -> Boolean = { false },
     val onBeforeCaptureLaunch: () -> Unit = {}
 )
 

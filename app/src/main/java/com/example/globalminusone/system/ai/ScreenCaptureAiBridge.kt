@@ -83,7 +83,7 @@ internal object ScreenCaptureAiBridge {
     fun requestCapture(mode: AiCaptureMode, returnTarget: AiCaptureReturnTarget, nowMs: Long = System.currentTimeMillis()) {
         synchronized(lock) {
             pendingRequest = PendingAiCaptureRequest(mode = mode, returnTarget = returnTarget, createdAtMs = nowMs)
-            if (returnTarget.isPanelOverlayTarget) preservePanelContextUntilMs = nowMs + REQUEST_TTL_MS
+            preservePanelContextUntilMs = if (returnTarget.isPanelOverlayTarget) nowMs + REQUEST_TTL_MS else 0L
         }
     }
 

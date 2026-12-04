@@ -88,13 +88,11 @@ internal object CustomCardHostGateway {
                     if (code in setOf(301, 302, 303, 307, 308)) {
                         hops++
                         require(hops <= CustomCardNetworkSecurity.MAX_REDIRECT_HOPS) { "重定向次数过多" }
-                        val location = conn.getHeaderField("Location").orEmpty()
-                        require(location.isNotBlank()) { "重定向缺少 Location" }
-                        if (code in setOf(301, 302, 303) && currentSource.method == "POST") {
-                            currentSource = currentSource.copy(method = "GET", body = "")
-                        }
-                        val next = currentUrl.toURI().resolve(location).toString()
-                        currentUrl = validateHttpsUrlForCard(next, manifest).getOrThrow()
+                        val (nextUrl, nextSource) = CustomCardNetworkSecurity.resolveRedirectStep(
+                            currentUrl, code, conn.getHeaderField("Location").orEmpty(), currentSource, manifest
+                        )
+                        currentUrl = nextUrl
+                        currentSource = nextSource
                         continue
                     }
                     require(code in 200..299) { "HTTP 请求失败 ($code)" }
@@ -398,7 +396,7 @@ private fun executeStashAction(
     require(CustomCardPermission.STASH_WRITE in perms) { "缺少 stash.write 权限" }
     val payload = DeclarativeTemplateEvaluator.renderText(action.value, evalCtx).trim()
     require(payload.isNotEmpty()) { "写入中转站的内容为空" }
-    TransferStashStore.addText(context, payload)
+    require(TransferStashStore.addText(context, payload)) { "中转站已满（30 条均已置顶），请先清理" }
     return CustomCardActionOutcome(message = "已存入中转站")
 }
 

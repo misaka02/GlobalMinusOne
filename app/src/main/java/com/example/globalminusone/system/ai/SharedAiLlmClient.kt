@@ -83,17 +83,11 @@ internal object SharedAiLlmClient {
             val parsed = AiModelPoolPolicy.validateEndpointForConnect(endpoint, resolver).getOrThrow()
             val raw = executeHttp(parsed, method = "GET", apiKey = apiKey, body = null, timeoutMs = timeoutMs).getOrThrow()
             Result.success(parseModelsResponse(raw))
-        } catch (c: CancellationException) {
-            throw c
-        } catch (e: IOException) {
-            Result.failure(e)
-        } catch (e: IllegalStateException) {
-            Result.failure(e)
-        } catch (e: IllegalArgumentException) {
-            Result.failure(e)
-        } catch (e: SerializationException) {
-            Result.failure(e)
-        }
+        } catch (c: CancellationException) { throw c
+        } catch (e: IOException) { Result.failure(e)
+        } catch (e: IllegalStateException) { Result.failure(e)
+        } catch (e: IllegalArgumentException) { Result.failure(e)
+        } catch (e: SerializationException) { Result.failure(e) }
     }
 
     suspend fun chatCompletion(
@@ -107,17 +101,11 @@ internal object SharedAiLlmClient {
             val payload = buildChatPayload(request, stream = false).toString()
             val raw = executeHttp(parsed, "POST", request.apiKey, payload, request.timeoutMs).getOrThrow()
             Result.success(parseChatResponse(raw))
-        } catch (c: CancellationException) {
-            throw c
-        } catch (e: IOException) {
-            Result.failure(e)
-        } catch (e: IllegalStateException) {
-            Result.failure(e)
-        } catch (e: IllegalArgumentException) {
-            Result.failure(e)
-        } catch (e: SerializationException) {
-            Result.failure(e)
-        }
+        } catch (c: CancellationException) { throw c
+        } catch (e: IOException) { Result.failure(e)
+        } catch (e: IllegalStateException) { Result.failure(e)
+        } catch (e: IllegalArgumentException) { Result.failure(e)
+        } catch (e: SerializationException) { Result.failure(e) }
     }
 
     suspend fun chatCompletionStream(
@@ -129,23 +117,19 @@ internal object SharedAiLlmClient {
         try {
             val endpoint = AiModelPoolPolicy.resolveChatCompletionsEndpoint(request.baseUrl)
             val parsed = AiModelPoolPolicy.validateEndpointForConnect(endpoint, resolver).getOrThrow()
-            val payload = buildChatPayload(request, stream = true, includeUsage = true).toString()
+            val tryUsage = AiClientCompatPolicy.shouldSendStreamOptions(request.baseUrl)
+            val payload = buildChatPayload(request, stream = true, includeUsage = tryUsage).toString()
             val first = executeStreamingPost(parsed, request.apiKey, payload, request.timeoutMs, ioDispatcher, onDelta)
-            if (first.isFailure && AiUsageParser.shouldRetryWithoutStreamOptions(first.exceptionOrNull())) {
+            if (tryUsage && first.isFailure && AiClientCompatPolicy.shouldRetryWithoutStreamOptions(first.exceptionOrNull())) {
                 val noOpt = buildChatPayload(request, stream = true, includeUsage = false).toString()
                 executeStreamingPost(parsed, request.apiKey, noOpt, request.timeoutMs, ioDispatcher, onDelta)
+                    .onSuccess { AiClientCompatPolicy.markStreamOptionsUnsupported(request.baseUrl) }
             } else first
-        } catch (c: CancellationException) {
-            throw c
-        } catch (e: IOException) {
-            Result.failure(e)
-        } catch (e: IllegalStateException) {
-            Result.failure(e)
-        } catch (e: IllegalArgumentException) {
-            Result.failure(e)
-        } catch (e: SerializationException) {
-            Result.failure(e)
-        }
+        } catch (c: CancellationException) { throw c
+        } catch (e: IOException) { Result.failure(e)
+        } catch (e: IllegalStateException) { Result.failure(e)
+        } catch (e: IllegalArgumentException) { Result.failure(e)
+        } catch (e: SerializationException) { Result.failure(e) }
     }
 
     internal fun parseModelsResponse(rawBody: String): List<String> {
@@ -166,11 +150,11 @@ internal object SharedAiLlmClient {
         put("model", request.model)
         put("temperature", request.temperature)
         if (stream) { put("stream", true); if (includeUsage) put("stream_options", AiUsageParser.STREAM_OPTIONS_INCLUDE_USAGE) }
-        put("messages", buildJsonArray { request.messages.forEach { add(encodeMessage(it)) } })
+        put("messages", buildJsonArray { request.messages.forEach { add(encodeMessage(it, request.model)) } })
         request.tools?.takeIf { it.isNotEmpty() }?.let { put("tools", it) }
     }
 
-    private fun encodeMessage(msg: AiChatMessage): JsonObject = buildJsonObject {
+    private fun encodeMessage(msg: AiChatMessage, model: String): JsonObject = buildJsonObject {
         put("role", msg.role)
         msg.toolCallId?.let { put("tool_call_id", it) }
         msg.toolName?.let { put("name", it) }
@@ -185,7 +169,11 @@ internal object SharedAiLlmClient {
         } else {
             put("content", msg.text)
         }
-        if (msg.role == "assistant" && msg.reasoningContent != null) put("reasoning_content", msg.reasoningContent)
+        if (msg.role == "assistant") {
+            AiClientCompatPolicy.sanitizeReasoningContentForRequest(model, msg.reasoningContent)?.let {
+                put("reasoning_content", it)
+            }
+        }
         if (msg.toolCalls.isNotEmpty()) {
             put("tool_calls", buildJsonArray {
                 msg.toolCalls.forEach { tc ->

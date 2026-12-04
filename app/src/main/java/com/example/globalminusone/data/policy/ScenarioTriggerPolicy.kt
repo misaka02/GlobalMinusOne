@@ -90,3 +90,8 @@ internal fun effectiveTriggerWidthPercent(baseWidthPercent: Int, narrowEdgeWidth
     val base = baseWidthPercent.coerceIn(1, 20)
     return if (narrowEdgeWidth) (base / 2).coerceIn(1, 10) else base
 }
+
+internal fun hasActiveConditionalScenarioRules(state: GlobalMinusOneState): Boolean =
+    state.advancedConfig.scenarioModes.any {
+        it.enabled && it.systemCondition != ScenarioSystemCondition.ANY
+    }

@@ -199,10 +199,16 @@ internal object CustomCardBackupCodec {
         includeStorage: Boolean
     ) {
         val store = CustomCardPackageStore.forAppFilesDir(filesDir)
+        val existingById = store.listInstalled().associateBy { it.manifest.id }
         cards.forEach { item ->
+            val localMeta = existingById[item.cardId]?.meta
+            val mergedEnabled = if (localMeta != null) localMeta.enabled && item.state.enabled else item.state.enabled
+            val mergedRevoked = (localMeta?.revokedPermissions.orEmpty() + item.state.revokedPermissions)
+                .distinct()
+                .sorted()
             val meta = CustomCardInstallMeta(
-                enabled = item.state.enabled,
-                revokedPermissions = item.state.revokedPermissions
+                enabled = mergedEnabled,
+                revokedPermissions = mergedRevoked
             )
             store.commitImport(item.staged, overrideMeta = meta).getOrThrow()
             if (includeStorage) {

@@ -16,7 +16,10 @@ internal object AgentPromptBuilder {
                 "禁止按 cards 数组下标顺序或 0-based 坐标自行心算。"
         )
         sb.appendLine("3. 排障时先调用 get_runtime_health 与 query_runtime_logs；添加组件或修改设置前先查 lookup_app_catalog。")
-        sb.appendLine("4. 写操作会自动进入用户确认卡片并附带一键撤销保护，不要假装已经改动成功。")
+        sb.appendLine(
+            "4. 写操作会自动进入用户确认卡片并附带一键撤销保护，不要假装已经改动成功；" +
+                "批量大改前可先建议或执行 apply_config_profile(operation=\"save\") 备份方案。"
+        )
         sb.appendLine(
             "5. 若布局锁定导致无法修改，可提示用户先解锁 layoutLocked。" +
                 "若后端不支持原生 tool_calls，只输出一个 ```json {\"tool\":\"工具名\",\"args\":{...}}``` 代码块。"
@@ -37,8 +40,12 @@ internal object AgentPromptBuilder {
         )
         sb.appendLine(
             "- 原生感节点：text/metric/badge/icon/divider/row/column/card/box/grid/list/" +
-                "button/input/textarea/toggle/checkbox/slider/progress/spacer/image/" +
+                "button/input/textarea/toggle(别名switch)/checkbox/slider/progress/spacer/image(支持scale=fill与https)/" +
                 "tabs/chips/countdown/timer/sparkline/bar_chart/ring_progress/collapsible。"
+        )
+        sb.appendLine(
+            "- 生命周期与宿主机绑定：spec 支持 onMount / onPanelOpen 动作链；" +
+                "支持 host.mediaAvailable / host.mediaTitle / host.mediaArtist / host.mediaPlaying。"
         )
         sb.appendLine(
             "- 安全表达式与样式：支持 {{host.battery < 20 ? '低电量' : '正常'}}、> < >= <= && || ?? ?: " +
@@ -52,7 +59,8 @@ internal object AgentPromptBuilder {
         )
         sb.appendLine(
             "- HTML 单文件卡：须含 <script id=\"gmo-manifest\" type=\"application/json\">，" +
-                "可调用 window.GMO（含 media.track/panel.openAi/haptic 等）。"
+                "可调用 window.GMO.{capabilities/getProps/getTheme/metrics/storage.*/fetch/fetchJson/" +
+                "copy/todos.*/notes.*/media.track/panel.openAi/panel.openPage/haptic}。"
         )
     }
 

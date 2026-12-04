@@ -5,6 +5,7 @@ import com.example.globalminusone.data.GlobalMinusOneState
 import com.example.globalminusone.data.ShowSideMode
 import com.example.globalminusone.data.TriggerPosition
 import com.example.globalminusone.data.TriggerSide
+import com.example.globalminusone.data.policy.ScenarioRuntimeSignals
 import com.example.globalminusone.data.policy.resolveScenarioTriggerProtection
 
 /** Shared visibility rules for both edge triggers and newly created floating balls. */
@@ -17,10 +18,15 @@ internal object OverlayVisibilityPolicy {
         foregroundPackage: String,
         isLandscape: Boolean,
         panelVisible: Boolean,
-        now: Long = System.currentTimeMillis()
+        now: Long = System.currentTimeMillis(),
+        signals: ScenarioRuntimeSignals? = null
     ): Boolean = state.triggerConfig.run {
+        val effectiveSignals = signals ?: ScenarioRuntimeSignals(
+            foregroundPackage = foregroundPackage,
+            isLandscape = isLandscape
+        )
         serviceEnabled && !isBlacklisted(state, foregroundPackage) &&
-            !resolveScenarioTriggerProtection(state, foregroundPackage).hideTrigger &&
+            !resolveScenarioTriggerProtection(state, foregroundPackage, effectiveSignals).hideTrigger &&
             !(isLandscape && hideInLandscape) && !panelVisible && !isTempDisabled(now)
     }
 

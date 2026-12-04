@@ -228,7 +228,8 @@ internal object CustomCardWebSecurity {
                 storage:{
                   get:function(k){return call('storage.get',k==null?{}:{key:String(k)});},
                   set:function(k,v){return call('storage.set',{key:String(k),value:v==null?'':String(v)});},
-                  remove:function(k){return call('storage.remove',{key:String(k)});}
+                  remove:function(k){return call('storage.remove',{key:String(k)});},
+                  clear:function(){return call('storage.clear',{});}
                 },
                 fetch:function(url,opts){
                   var o=opts||{};
@@ -267,7 +268,8 @@ internal object CustomCardWebSecurity {
                   command:function(cmd){return call('media.command',{command:String(cmd==null?'':cmd)});}
                 },
                 panel:{
-                  openAi:function(prompt){return call('panel.openAi',{prompt:String(prompt==null?'':prompt)});}
+                  openAi:function(prompt){return call('panel.openAi',{prompt:String(prompt==null?'':prompt)});},
+                  openPage:function(target){return call('panel.openPage',{target:String(target==null?'':target)});}
                 },
                 openUri:function(url){return call('openUri',{url:String(url==null?'':url)});},
                 toast:function(msg){return call('toast',{message:String(msg==null?'':msg)});},

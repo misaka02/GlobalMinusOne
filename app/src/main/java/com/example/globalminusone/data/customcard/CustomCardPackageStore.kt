@@ -88,9 +88,8 @@ internal class CustomCardPackageStore(private val rootDir: File) {
             val targetDir = File(rootDir, cardId)
             val previousStorage = File(targetDir, FILE_STORAGE).takeIf { it.isFile }?.readBytes()
             val previousMeta = readInstallRecordFromDir(targetDir, json)?.meta
-            val declaredPermKeys = staged.manifest.parsedPermissions().map { it.key }.toSet()
             val preservedRevoked = (overrideMeta?.revokedPermissions ?: previousMeta?.revokedPermissions.orEmpty())
-                .filter { it in declaredPermKeys }
+                .filter { CustomCardPermission.fromKey(it) != null }
                 .distinct()
                 .sorted()
             val stagingDir = File(rootDir, "$cardId.staging-${UUID.randomUUID()}")
@@ -100,7 +99,7 @@ internal class CustomCardPackageStore(private val rootDir: File) {
                 check(stagingDir.mkdirs()) { "无法创建临时安装目录" }
                 CustomCardFileOps.writeStagingContents(stagingDir, staged.files, previousStorage)
                 val meta = CustomCardInstallMeta(
-                    enabled = overrideMeta?.enabled ?: true,
+                    enabled = overrideMeta?.enabled ?: previousMeta?.enabled ?: true,
                     installedAtMs = System.currentTimeMillis(),
                     lastError = "",
                     revokedPermissions = preservedRevoked

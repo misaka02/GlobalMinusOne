@@ -20,8 +20,8 @@ internal fun stashTextToTransfer(
 ) {
     val clean = rawText.trim()
     if (clean.isEmpty()) return
-    TransferStashStore.addText(context, clean)
-    val msg = "已暂存文字至中转站"
+    val added = TransferStashStore.addText(context, clean)
+    val msg = if (added) "已暂存文字至中转站" else "中转站已满（30 条均已置顶），无法继续暂存"
     if (feedback != null) feedback(msg) else Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
 }
 
@@ -59,8 +59,9 @@ private fun writeBytesToStash(
     return try {
         FileOutputStream(outFile).use { it.write(bytes) }
         val ownUri = FileProvider.getUriForFile(context, "${context.packageName}.files", outFile)
-        TransferStashStore.addUri(context, ownUri.toString(), fileName, mime, outFile.absolutePath)
-        true
+        val added = TransferStashStore.addUri(context, ownUri.toString(), fileName, mime, outFile.absolutePath)
+        if (!added) runCatching { if (outFile.exists()) outFile.delete() }
+        added
     } catch (cancelled: CancellationException) {
         runCatching { if (outFile.exists()) outFile.delete() }
         throw cancelled
@@ -77,26 +78,30 @@ private fun writeBitmapToStash(
     bitmap: Bitmap
 ): Boolean {
     if (bitmap.isRecycled) return false
-    val safeBmp = if (bitmap.config == Bitmap.Config.HARDWARE) {
-        bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return false
-    } else bitmap
+    val safeBmp = toSoftwareBitmapOrNull(bitmap) ?: return false
     val outFile = File(dir, fileName)
     return try {
         val compressed = FileOutputStream(outFile).use { safeBmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
-        if (!compressed) {
-            runCatching { if (outFile.exists()) outFile.delete() }
-            return false
-        }
-        val ownUri = FileProvider.getUriForFile(context, "${context.packageName}.files", outFile)
-        TransferStashStore.addUri(context, ownUri.toString(), fileName, "image/png", outFile.absolutePath)
-        true
+        val added = if (compressed) {
+            val ownUri = FileProvider.getUriForFile(context, "${context.packageName}.files", outFile)
+            TransferStashStore.addUri(context, ownUri.toString(), fileName, "image/png", outFile.absolutePath)
+        } else false
+        if (!added) deleteFileQuietly(outFile)
+        added
     } catch (cancelled: CancellationException) {
-        runCatching { if (outFile.exists()) outFile.delete() }
+        deleteFileQuietly(outFile)
         throw cancelled
     } catch (_: Exception) {
-        runCatching { if (outFile.exists()) outFile.delete() }
+        deleteFileQuietly(outFile)
         false
     } finally {
         if (safeBmp !== bitmap && !safeBmp.isRecycled) safeBmp.recycle()
     }
+}
+
+private fun toSoftwareBitmapOrNull(bitmap: Bitmap): Bitmap? =
+    if (bitmap.config == Bitmap.Config.HARDWARE) bitmap.copy(Bitmap.Config.ARGB_8888, false) else bitmap
+
+private fun deleteFileQuietly(file: File) {
+    runCatching { if (file.exists()) file.delete() }
 }

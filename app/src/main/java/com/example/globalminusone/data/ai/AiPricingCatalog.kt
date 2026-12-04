@@ -119,14 +119,18 @@ internal object AiPricingCatalog {
         BuiltinPriceSpec("qwen2.5vl", 0.8, 2.0, "¥", "Qwen2.5-VL 参考价")
     )
 
+    private fun Double.sanitizeNonNegative(): Double = takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+
     fun normalizeCurrency(raw: String?): String = if (raw?.trim() == "$") "$" else "¥"
 
     fun resolveRate(profile: AiProviderProfile?, model: String): AiModelPriceRate {
         val sym = normalizeCurrency(profile?.currencySymbol)
-        if (profile != null && (profile.inputPricePerMillion > 0.0 || profile.outputPricePerMillion > 0.0)) {
+        val safeIn = profile?.inputPricePerMillion?.sanitizeNonNegative() ?: 0.0
+        val safeOut = profile?.outputPricePerMillion?.sanitizeNonNegative() ?: 0.0
+        if (profile != null && (safeIn > 0.0 || safeOut > 0.0)) {
             return AiModelPriceRate(
-                inputPerMillion = profile.inputPricePerMillion.coerceAtLeast(0.0),
-                outputPerMillion = profile.outputPricePerMillion.coerceAtLeast(0.0),
+                inputPerMillion = safeIn,
+                outputPerMillion = safeOut,
                 currencySymbol = sym,
                 isReference = false,
                 matchedLabel = "自定义单价"
@@ -153,12 +157,14 @@ internal object AiPricingCatalog {
 
     fun computeCost(profile: AiProviderProfile?, model: String, usage: AiTokenUsage): AiCostResult {
         val rate = resolveRate(profile, model)
-        val inputCost = (usage.promptTokens.coerceAtLeast(0) / 1_000_000.0) * rate.inputPerMillion
-        val outputCost = (usage.completionTokens.coerceAtLeast(0) / 1_000_000.0) * rate.outputPerMillion
+        val safeInRate = rate.inputPerMillion.sanitizeNonNegative()
+        val safeOutRate = rate.outputPerMillion.sanitizeNonNegative()
+        val inputCost = ((usage.promptTokens.coerceAtLeast(0) / 1_000_000.0) * safeInRate).sanitizeNonNegative()
+        val outputCost = ((usage.completionTokens.coerceAtLeast(0) / 1_000_000.0) * safeOutRate).sanitizeNonNegative()
         return AiCostResult(
             inputCost = inputCost,
             outputCost = outputCost,
-            totalCost = inputCost + outputCost,
+            totalCost = (inputCost + outputCost).sanitizeNonNegative(),
             currencySymbol = rate.currencySymbol,
             isEstimatedPrice = rate.isReference
         )
@@ -185,8 +191,10 @@ internal object AiPricingCatalog {
 
     fun formatDualCurrencyCost(costCny: Double, costUsd: Double): String {
         val parts = ArrayList<String>(2)
-        if (costCny > 0.0) parts += formatCost(costCny, "¥")
-        if (costUsd > 0.0) parts += formatCost(costUsd, "$")
+        val safeCny = costCny.sanitizeNonNegative()
+        val safeUsd = costUsd.sanitizeNonNegative()
+        if (safeCny > 0.0) parts += formatCost(safeCny, "¥")
+        if (safeUsd > 0.0) parts += formatCost(safeUsd, "$")
         return if (parts.isEmpty()) "¥0" else parts.joinToString(" · ")
     }
 }

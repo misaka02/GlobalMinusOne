@@ -54,7 +54,7 @@ internal object SelfAgentActionRunner {
         context: Context,
         repository: MinusOneRepository,
         actions: List<PendingAgentAction>,
-        onOpenPanelPod: (String) -> Unit
+        onOpenPanelPod: (String) -> Boolean
     ): AgentBatchCommitResult {
         val preState = repository.state.value
         val wasLocked = preState.advancedConfig.layoutLocked
@@ -110,7 +110,8 @@ internal object SelfAgentActionRunner {
             null
         }
         AppRuntimeLogStore.info(RuntimeLogCategory.AI_AGENT, "BATCH_APPLIED", "已确认执行 $okCount/${actions.size} 项操作")
-        return AgentBatchCommitResult(okCount, logs.joinToString("\n"), undo)
+        val summary = SelfAgentLayoutExtraExecutors.formatBatchSummary(okCount, actions.size, logs)
+        return AgentBatchCommitResult(okCount, summary, undo)
     }
 
     fun undoSnapshot(context: Context, repository: MinusOneRepository, snapshot: AgentUndoSnapshot): Result<String> {
@@ -156,20 +157,24 @@ internal object SelfAgentActionRunner {
         repo: MinusOneRepository,
         action: PendingAgentAction,
         args: JsonObject,
-        onOpenPanelPod: (String) -> Unit
+        onOpenPanelPod: (String) -> Boolean
     ): String = when (action.toolName) {
         AgentToolRegistry.TOOL_MANAGE_CONTENT -> applyContentAction(context, repo, args)
-        AgentToolRegistry.TOOL_UPDATE_LAYOUT -> SelfAgentMutationExecutors.applyLayoutMutation(repo, args)
+        AgentToolRegistry.TOOL_UPDATE_LAYOUT -> SelfAgentMutationExecutors.applyLayoutMutation(repo, args, context)
         AgentToolRegistry.TOOL_UPDATE_SETTINGS -> SelfAgentMutationExecutors.applySettingsMutation(context, repo, args)
         AgentToolRegistry.TOOL_MANAGE_SCENARIO -> applyScenarioAction(repo, args)
         AgentToolRegistry.TOOL_BUILD_CUSTOM_CARD -> applyCustomCardInstall(context, repo, action)
         AgentToolRegistry.TOOL_INVOKE_FEATURE -> applyFeatureAction(context, repo, args, onOpenPanelPod)
         AgentToolRegistry.TOOL_DELETE_ITEM -> applyDeleteAction(context, repo, args)
         AgentToolRegistry.TOOL_APPLY_PROFILE -> {
-            val pid = str(args, "profileId")
-            val targetId = repo.state.value.profiles.firstOrNull { it.id == pid || it.name == pid }?.id ?: pid
-            check(repo.applyConfigProfile(targetId)) { "应用方案失败（可能处于锁定状态）" }
-            "已应用配置方案"
+            if (str(args, "operation").equals("save", ignoreCase = true)) {
+                SelfAgentLayoutExtraExecutors.execSaveProfile(repo, args)
+            } else {
+                val pid = str(args, "profileId")
+                val targetId = repo.state.value.profiles.firstOrNull { it.id == pid || it.name == pid }?.id ?: pid
+                check(repo.applyConfigProfile(targetId)) { "应用方案失败（可能处于锁定状态）" }
+                "已应用配置方案"
+            }
         }
         else -> error("未知动作")
     }
@@ -179,6 +184,7 @@ internal object SelfAgentActionRunner {
         return when (str(args, "operation")) {
             "add_todo" -> { repo.addTodo(text); "已添加待办：$text" }
             "toggle_todo" -> { repo.toggleTodo(str(args, "todoId")); "已切换待办状态" }
+            "delete_todo" -> SelfAgentLayoutExtraExecutors.execDeleteTodo(repo, args)
             "set_note" -> { repo.updateNoteText(text); "已更新便签正文" }
             "append_note" -> {
                 val cur = repo.state.value.noteText
@@ -284,7 +290,7 @@ internal object SelfAgentActionRunner {
         context: Context,
         repo: MinusOneRepository,
         args: JsonObject,
-        onOpenPanelPod: (String) -> Unit
+        onOpenPanelPod: (String) -> Boolean
     ): String = when (str(args, "feature")) {
         "switch_page" -> {
             val idx = args["pageIndex"]?.jsonPrimitive?.intOrNull ?: 0
@@ -296,10 +302,17 @@ internal object SelfAgentActionRunner {
             (context.applicationContext as? PanelVisibilityRequestsOwner)?.panelVisibilityRequests?.open(context)
             "已打开负一屏并进入编辑模式"
         }
-        "open_stash_pod" -> { onOpenPanelPod("STASH"); "已触发中转站浮舱" }
-        "open_monitor_pod" -> { onOpenPanelPod("MONITOR"); "已触发实时监控浮舱" }
+        "open_stash_pod" -> SelfAgentLayoutExtraExecutors.execPanelPodTarget(POD_TARGET_STASH, "打开中转站浮舱", onOpenPanelPod)
+        "open_monitor_pod" -> SelfAgentLayoutExtraExecutors.execPanelPodTarget(POD_TARGET_MONITOR, "打开实时监控浮舱", onOpenPanelPod)
+        "open_browser" -> SelfAgentLayoutExtraExecutors.execPanelPodTarget(
+            SelfAgentLayoutExtraExecutors.resolveBrowserPodTarget(args),
+            "打开内置浏览器",
+            onOpenPanelPod
+        )
+        "open_file_browser" ->
+            SelfAgentLayoutExtraExecutors.execPanelPodTarget(POD_TARGET_FILE_BROWSER, "打开文件浏览器", onOpenPanelPod)
         "open_settings" -> {
-            AppAndIntentLauncher.launchMainSettings(context, str(args, "settingsScreen").ifBlank { "MAIN" })
+            AppAndIntentLauncher.launchMainSettings(context, str(args, "settingsScreen").ifBlank { "OVERVIEW" })
             "已跳转目标设置页面"
         }
         "webdav_probe" -> {
@@ -312,6 +325,7 @@ internal object SelfAgentActionRunner {
                 )
             }
         }
+        "webdav_upload" -> SelfAgentLayoutExtraExecutors.execWebDavUpload(context, repo)
         else -> error("未知功能")
     }
 

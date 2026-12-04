@@ -3,6 +3,7 @@ package com.example.globalminusone.data.backup
 import androidx.compose.runtime.Immutable
 import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.ComponentType
+import com.example.globalminusone.data.FileBrowserConfig
 import com.example.globalminusone.data.GlobalMinusOneState
 import com.example.globalminusone.data.PageConfig
 import com.example.globalminusone.data.PageLayoutType
@@ -220,34 +221,61 @@ fun scopeStateForExport(
                 pages = listOf(placeholder),
                 currentPageIndex = 0,
                 subPanels = emptyList(),
+                subPanelLibrary = emptyList(),
+                profiles = emptyList(),
+                activeProfileId = "",
+                favoriteApps = emptyList(),
+                appAppearanceOverrides = emptyMap(),
                 todos = emptyList(),
                 clipboardHistory = emptyList(),
-                boundWidgets = emptyList()
+                fileBrowserConfig = FileBrowserConfig(),
+                boundWidgets = emptyList(),
+                noteText = "",
+                cards = emptyList(),
+                quickActions = emptyList()
             )
         }
-        BackupExportMode.SELECTED_PAGES -> {
-            val seed = clean.pages.filter { it.id in selectedPageIds }.ifEmpty {
-                listOfNotNull(clean.pages.getOrNull(clean.currentPageIndex) ?: clean.pages.firstOrNull())
-            }
-            val (collectedPages, collectedSubPanels) = collectReferencedSubPanels(
-                seed,
-                clean.subPanels.associateBy { it.id },
-                clean.pages
-            )
-            val normalizedPages = if (collectedPages.any { it.subPanelId.isEmpty() }) {
-                collectedPages
-            } else {
-                listOf(collectedPages.first().copy(subPanelId = "")) + collectedPages.drop(1)
-            }
-            clean.copy(
-                pages = normalizedPages,
-                currentPageIndex = 0,
-                subPanels = collectedSubPanels,
-                todos = emptyList(),
-                clipboardHistory = emptyList()
-            )
-        }
+        BackupExportMode.SELECTED_PAGES -> scopeSelectedPagesForExport(clean, selectedPageIds)
     }
+}
+
+private fun scopeSelectedPagesForExport(
+    clean: GlobalMinusOneState,
+    selectedPageIds: Set<String>
+): GlobalMinusOneState {
+    val seed = clean.pages.filter { it.id in selectedPageIds }.ifEmpty {
+        listOfNotNull(clean.pages.getOrNull(clean.currentPageIndex) ?: clean.pages.firstOrNull())
+    }
+    val (collectedPages, collectedSubPanels) = collectReferencedSubPanels(
+        seed,
+        clean.subPanels.associateBy { it.id },
+        clean.pages
+    )
+    val normalizedPages = if (collectedPages.any { it.subPanelId.isEmpty() }) {
+        collectedPages
+    } else {
+        listOf(collectedPages.first().copy(subPanelId = "")) + collectedPages.drop(1)
+    }
+    val activeWidgetIds = normalizedPages.flatMap { it.components.flattenComponents() }
+        .mapNotNullTo(HashSet()) { item ->
+            item.widgetId.takeIf { item.type == ComponentType.APP_WIDGET && it >= 0 }
+        }
+    return clean.copy(
+        pages = normalizedPages,
+        currentPageIndex = 0,
+        subPanels = collectedSubPanels,
+        subPanelLibrary = emptyList(),
+        profiles = emptyList(),
+        activeProfileId = "",
+        favoriteApps = emptyList(),
+        todos = emptyList(),
+        clipboardHistory = emptyList(),
+        fileBrowserConfig = FileBrowserConfig(),
+        boundWidgets = clean.boundWidgets.filter { it.appWidgetId in activeWidgetIds },
+        noteText = "",
+        cards = emptyList(),
+        quickActions = emptyList()
+    )
 }
 
 private fun remapComponentTreeIds(items: List<ComponentItem>, subPanelIdMap: Map<String, String>): List<ComponentItem> =

@@ -27,6 +27,9 @@ import com.example.globalminusone.system.ai.AiToolCallChunk
 import com.example.globalminusone.system.ai.AiUsageParser
 import com.example.globalminusone.system.ai.AiUsageStatsStore
 import com.example.globalminusone.system.ai.CapturedScreenAttachment
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -47,11 +50,12 @@ internal data class AgentStreamConfig(
     val latestUserText: String,
     val attachment: CapturedScreenAttachment?,
     val customCardFilesDir: File? = null,
-    val readToolExecutor: ((String, JsonObject, AgentPrivacySettings, CapturedScreenAttachment?) -> String)? = null
+    val readToolExecutor: ((String, JsonObject, AgentPrivacySettings, CapturedScreenAttachment?) -> String)? = null,
+    val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    val privacyProvider: () -> AgentPrivacySettings = { privacy }
 )
 
 private data class AgentToolLoopState(
-    val privacy: AgentPrivacySettings,
     val attachment: CapturedScreenAttachment?,
     val traces: MutableList<AgentToolExecutionTrace>,
     val stagedActions: MutableList<PendingAgentAction>
@@ -108,22 +112,24 @@ internal suspend fun runStreamingAgentLoop(
     streamExecutor: AgentStreamExecutor,
     patchBubble: (Long, (AgentChatUiMessage) -> AgentChatUiMessage) -> Unit
 ) {
-    val allowCardFallback = AgentPromptBuilder.shouldIncludeCustomCardGuide(cfg.latestUserText)
+    val includeCustomCard = SelfAgentContextOptimizer.shouldMountCustomCardTool(cfg.latestUserText, historySnapshot)
     val prompt = AgentPromptBuilder.buildSystemPrompt(
         cfg.attachment != null,
-        allowCardFallback
+        includeCustomCard
     )
     val llmHistory = buildHistoryMessages(historySnapshot, prompt, cfg.attachment, cfg.profile.supportsVision, assistantId)
     val traces = mutableListOf<AgentToolExecutionTrace>()
     val stagedActions = mutableListOf<PendingAgentAction>()
-    val loopState = AgentToolLoopState(cfg.privacy, cfg.attachment, traces, stagedActions)
-    val toolsArray = if (cfg.profile.supportsTools) AgentToolRegistry.buildOpenAiToolsArray() else null
+    val loopState = AgentToolLoopState(cfg.attachment, traces, stagedActions)
+    val toolsArray = if (cfg.profile.supportsTools) AgentToolRegistry.buildOpenAiToolsArray(includeCustomCard) else null
     val tracker = StreamTimingTracker()
 
     for (step in 0 until STREAM_MAX_TOOL_STEPS) {
+        if (step > 0) SelfAgentContextOptimizer.stripHistoryImages(llmHistory)
         val resp = invokeStreamingStep(cfg, llmHistory, toolsArray, tracker, loopState, assistantId, streamExecutor, patchBubble)
             ?: return
-        val stepUsage = resp.usage ?: AiUsageParser.estimateUsageForRequest(llmHistory, resp.reasoning, resp.text, resp.toolCalls)
+        val stepUsage = resp.usage
+            ?: AiUsageParser.estimateUsageForRequest(llmHistory, resp.reasoning, resp.text, resp.toolCalls, toolsArray)
         tracker.recordStepUsage(stepUsage)
         tracker.onStepCompleted(resp.reasoning, hasAnswerText = resp.text.isNotBlank())
         val parsedCalls = parseToolCalls(resp.toolCalls, resp.text)
@@ -175,7 +181,9 @@ private suspend fun invokeStreamingStep(
         tracker.finalizeDuration()
         val accumulated = tracker.usageAcc
         val recordedCost = if (accumulated != null && cfg.context != null) {
-            AiUsageStatsStore.recordUsage(cfg.context, AiUsageSlot.AGENT, cfg.profile, cfg.model, accumulated)
+            withContext(cfg.ioDispatcher) {
+                AiUsageStatsStore.recordUsage(cfg.context, AiUsageSlot.AGENT, cfg.profile, cfg.model, accumulated)
+            }
         } else {
             accumulated?.let { AiPricingCatalog.computeCost(cfg.profile, cfg.model, it) }
         }
@@ -211,7 +219,7 @@ private fun resolveStreamingStatus(isThinking: Boolean, answerText: String): Str
 }
 
 @Suppress("LongParameterList")
-private fun finishLoopSuccess(
+private suspend fun finishLoopSuccess(
     cfg: AgentStreamConfig,
     assistantId: Long,
     resp: AiChatResponse,
@@ -228,7 +236,9 @@ private fun finishLoopSuccess(
     }
     val totalUsage = tracker.usageAcc
     val cost = if (totalUsage != null && cfg.context != null) {
-        AiUsageStatsStore.recordUsage(cfg.context, AiUsageSlot.AGENT, cfg.profile, cfg.model, totalUsage)
+        withContext(cfg.ioDispatcher) {
+            AiUsageStatsStore.recordUsage(cfg.context, AiUsageSlot.AGENT, cfg.profile, cfg.model, totalUsage)
+        }
     } else {
         totalUsage?.let { AiPricingCatalog.computeCost(cfg.profile, cfg.model, it) }
     }
@@ -305,6 +315,7 @@ private fun buildHistoryMessages(
     val recent = allMessages
         .filter { it.id != excludeMessageId && it.role != AgentMessageRole.SYSTEM_NOTICE }
         .takeLast(STREAM_MAX_HISTORY_TURNS * 2)
+    val fullFromIdx = (recent.size - SelfAgentContextOptimizer.RECENT_FULL_MESSAGES).coerceAtLeast(0)
     recent.forEachIndexed { idx, m ->
         val isLastUser = idx == recent.lastIndex && m.role == AgentMessageRole.USER
         if (isLastUser && latestAttachment != null) {
@@ -315,7 +326,8 @@ private fun buildHistoryMessages(
             val img = latestAttachment.imageBase64Jpeg.takeIf { supportsVision && it.isNotBlank() }
             list += AiChatMessage("user", fullText, imageBase64Jpeg = img)
         } else {
-            list += AiChatMessage(if (m.role == AgentMessageRole.USER) "user" else "assistant", m.text)
+            val bodyText = if (idx < fullFromIdx) SelfAgentContextOptimizer.truncateOlderHistoryText(m.text) else m.text
+            list += AiChatMessage(if (m.role == AgentMessageRole.USER) "user" else "assistant", bodyText)
         }
     }
     return list
@@ -348,11 +360,12 @@ private fun dispatchToolCall(
     }
     return runCatching {
         if (spec.tier == AgentSafetyTier.READ_ONLY) {
-            val res = cfg.readToolExecutor?.invoke(call.name, args, loopState.privacy, loopState.attachment)
+            val currentPrivacy = cfg.privacyProvider()
+            val res = cfg.readToolExecutor?.invoke(call.name, args, currentPrivacy, loopState.attachment)
                 ?: SelfAgentReadTools.executeReadTool(
                     checkNotNull(cfg.context) { "缺少 Context" },
                     cfg.repo,
-                    loopState.privacy,
+                    currentPrivacy,
                     call.name,
                     args,
                     loopState.attachment

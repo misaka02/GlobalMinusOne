@@ -422,8 +422,10 @@ internal fun ClipboardCardContent(records: List<ClipboardRecord>, history: Clipb
                             val rowContext = androidx.compose.ui.platform.LocalContext.current
                             IconButton(
                                 onClick = {
-                                    com.example.globalminusone.data.storage.TransferStashStore.addText(rowContext, record.text)
-                                    android.widget.Toast.makeText(rowContext, "已推入中转站", android.widget.Toast.LENGTH_SHORT).show()
+                                    val added = com.example.globalminusone.data.storage.TransferStashStore
+                                        .addText(rowContext, record.text)
+                                    val msg = if (added) "已推入中转站" else "中转站已满（30 条均已置顶）"
+                                    android.widget.Toast.makeText(rowContext, msg, android.widget.Toast.LENGTH_SHORT).show()
                                 },
                                 modifier = Modifier.size(22.dp)
                             ) {

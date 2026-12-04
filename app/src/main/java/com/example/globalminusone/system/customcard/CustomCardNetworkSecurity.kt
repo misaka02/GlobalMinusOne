@@ -20,6 +20,9 @@ internal object CustomCardNetworkSecurity {
     const val MAX_HTTP_RESPONSE_BYTES = 512 * 1024
     const val MAX_REDIRECT_HOPS = 2
     private val blockedHeaders = setOf("host", "connection", "content-length", "transfer-encoding")
+    private val crossOriginSensitiveHeaders = setOf(
+        "authorization", "proxy-authorization", "cookie", "x-api-key", "x-auth-token"
+    )
 
     fun isDisallowedAddress(address: InetAddress): Boolean {
         val basicBlocked = address.isAnyLocalAddress ||
@@ -50,6 +53,45 @@ internal object CustomCardNetworkSecurity {
         require(!host.isNullOrBlank()) { "请求地址缺少有效域名" }
         require(host in manifest.normalizedDomains()) { "域名 $host 不在卡片白名单内" }
         uri.toURL()
+    }
+
+    fun isSameOrigin(first: URL, second: URL): Boolean {
+        val portA = if (first.port > 0) first.port else first.defaultPort
+        val portB = if (second.port > 0) second.port else second.defaultPort
+        return first.protocol.equals(second.protocol, ignoreCase = true) &&
+            first.host.equals(second.host, ignoreCase = true) &&
+            portA == portB
+    }
+
+    fun sanitizeRedirectHeaders(
+        fromUrl: URL,
+        toUrl: URL,
+        headers: Map<String, String>
+    ): Map<String, String> {
+        if (headers.isEmpty() || isSameOrigin(fromUrl, toUrl)) return headers
+        return headers.filterKeys { key ->
+            key.trim().lowercase(Locale.ROOT) !in crossOriginSensitiveHeaders
+        }
+    }
+
+    fun resolveRedirectStep(
+        currentUrl: URL,
+        responseCode: Int,
+        location: String,
+        source: DeclarativeHttpSource,
+        manifest: CustomCardManifest
+    ): Pair<URL, DeclarativeHttpSource> {
+        require(location.isNotBlank()) { "重定向缺少 Location" }
+        val nextRaw = currentUrl.toURI().resolve(location).toString()
+        val nextUrl = validateHttpsUrlForCard(nextRaw, manifest).getOrThrow()
+        val downgradeMethod = responseCode in setOf(301, 302, 303) && source.method == "POST"
+        val safeHeaders = sanitizeRedirectHeaders(currentUrl, nextUrl, source.headers)
+        val nextSource = source.copy(
+            method = if (downgradeMethod) "GET" else source.method,
+            body = if (downgradeMethod) "" else source.body,
+            headers = safeHeaders
+        )
+        return nextUrl to nextSource
     }
 
     fun verifyAndListPublicAddresses(host: String): List<InetAddress> =

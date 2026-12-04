@@ -751,8 +751,7 @@ class SystemController(private val context: Context) {
         return try {
             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
             val clip = clipboard?.primaryClip ?: return null
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                clip.description?.extras?.getBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, false) == true) return null
+            if (isSensitiveClipDescription(clip.description)) return null
             clip.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
         } catch (e: Exception) {
             Log.e("SystemController", "Failed to read clipboard text", e)
@@ -760,17 +759,8 @@ class SystemController(private val context: Context) {
         }
     }
 
-    fun copyToClipboard(label: String, text: String) {
-        try {
-            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-            val clip = ClipData.newPlainText(label, text)
-            clipboard?.setPrimaryClip(clip)
-            Toast.makeText(context, "已复制到剪贴板", Toast.LENGTH_SHORT).show()
-        } catch (e: Exception) {
-            Log.e("SystemController", "Failed to copy text to clipboard", e)
-            Toast.makeText(context, "复制失败: ${e.message}", Toast.LENGTH_SHORT).show()
-        }
-    }
+    fun copyToClipboard(label: String, text: String): Boolean =
+        copyTextWithToast(context, label, text, successMessage = "已复制到剪贴板")
 
     @Suppress("DEPRECATION")
     fun performTickHaptic(useSystemVibrate: Boolean = false) {

@@ -58,7 +58,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
-internal val INTERACTIVE_LEAF_TYPES = setOf("icon", "input", "textarea", "toggle", "checkbox", "slider")
+internal val INTERACTIVE_LEAF_TYPES = setOf("icon", "input", "textarea", "toggle", "switch", "checkbox", "slider")
 
 @Composable
 internal fun RenderDeclarativeInteractiveLeaf(
@@ -74,7 +74,7 @@ internal fun RenderDeclarativeInteractiveLeaf(
         "icon" -> RenderDeclarativeIconNode(node, ctx, colors, modifier)
         "input" -> RenderDeclarativeInputNode(node, ctx, colors, isEditMode, false, onAction, modifier)
         "textarea" -> RenderDeclarativeInputNode(node, ctx, colors, isEditMode, true, onAction, modifier)
-        "toggle" -> RenderDeclarativeToggleNode(node, ctx, colors, isEditMode, false, onAction, modifier)
+        "toggle", "switch" -> RenderDeclarativeToggleNode(node, ctx, colors, isEditMode, false, onAction, modifier)
         "checkbox" -> RenderDeclarativeToggleNode(node, ctx, colors, isEditMode, true, onAction, modifier)
         "slider" -> RenderDeclarativeSliderNode(node, ctx, colors, isEditMode, onAction, modifier)
     }

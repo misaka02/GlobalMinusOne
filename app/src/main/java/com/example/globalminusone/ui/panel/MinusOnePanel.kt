@@ -543,6 +543,11 @@ internal fun MinusOneOverlayContainer(
     }
     val panelActions = remember(context, repository, browserSession) {
         PanelActions(
+            openBrowser = {
+                previewFileShortcut = null
+                showFileBrowser = false
+                showBrowser = true
+            },
             openBrowserUrl = { url ->
                 val target = browserDestination(url)
                 if (target != null && browserSession.openTab(target)) {

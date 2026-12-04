@@ -76,7 +76,8 @@ internal class CustomCardBridgeGuard(
             "readClipboard",
             "clipboardHistory",
             "openUri",
-            "apps.launch"
+            "apps.launch",
+            "panel.openPage"
         )
         private val RATE_LIMITED_METHODS = setOf(
             "toast",
@@ -87,9 +88,11 @@ internal class CustomCardBridgeGuard(
             "notes.set",
             "storage.set",
             "storage.remove",
+            "storage.clear",
             "openUri",
             "apps.launch",
             "panel.openAi",
+            "panel.openPage",
             "haptic"
         )
     }

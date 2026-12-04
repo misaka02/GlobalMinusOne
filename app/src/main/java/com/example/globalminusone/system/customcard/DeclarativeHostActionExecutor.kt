@@ -10,6 +10,8 @@ import com.example.globalminusone.data.customcard.DeclarativeTemplateEvaluator
 import com.example.globalminusone.data.customcard.resolveJsonPathText
 import com.example.globalminusone.system.SystemAccessibilityActions
 import com.example.globalminusone.system.SystemAccessibilityActionsOwner
+import com.example.globalminusone.system.media.ActiveMediaTrack
+import com.example.globalminusone.system.media.MediaSessionMetadataBridge
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -80,7 +82,20 @@ internal object DeclarativeHostActionExecutor {
             extras["usageTotalMinutes"] = usage["totalMinutes"]?.jsonPrimitive?.content ?: "0"
             (usage["topApps"] as? JsonArray)?.let { lists["usageTopApps"] = it }
         }
+        if (CustomCardPermission.MEDIA_CONTROL in perms) {
+            appendMediaHostBindings(extras, MediaSessionMetadataBridge.activeTrack.value)
+        }
         return DeclarativeHostSnapshot(extras = extras, lists = lists)
+    }
+
+    internal fun appendMediaHostBindings(extras: MutableMap<String, String>, track: ActiveMediaTrack?) {
+        extras["mediaAvailable"] = (track != null).toString()
+        extras["mediaTitle"] = track?.title.orEmpty()
+        extras["mediaArtist"] = track?.artist.orEmpty()
+        extras["mediaPackage"] = track?.packageName.orEmpty()
+        extras["mediaPlaying"] = (track?.isPlaying == true).toString()
+        extras["mediaPositionMs"] = (track?.positionMs ?: 0L).toString()
+        extras["mediaDurationMs"] = (track?.durationMs ?: 0L).toString()
     }
 
     fun isIoAction(type: String): Boolean = type.trim().lowercase(Locale.ROOT) in IO_ACTIONS

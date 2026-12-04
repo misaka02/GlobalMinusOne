@@ -30,11 +30,13 @@ import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.customcard.CustomCardPackageStore
+import com.example.globalminusone.data.customcard.CustomCardPermission
 import com.example.globalminusone.data.customcard.CustomCardRuntime
 import com.example.globalminusone.data.customcard.DeclarativeAction
 import com.example.globalminusone.data.customcard.DeclarativeCardSpec
 import com.example.globalminusone.data.customcard.DeclarativeEvalContext
 import com.example.globalminusone.data.customcard.DeclarativeNode
+import com.example.globalminusone.data.customcard.DeclarativeTemplateEvaluator
 import com.example.globalminusone.data.customcard.LoadedCustomCard
 import com.example.globalminusone.system.ai.ScreenCaptureAiBridge
 import com.example.globalminusone.system.customcard.CustomCardHostGateway
@@ -63,6 +65,35 @@ internal data class CustomCardRuntimeViewState(
 internal class CustomCardSlotState(initialStorage: Map<String, String>) {
     var viewState by mutableStateOf(CustomCardRuntimeViewState(storageValues = initialStorage))
     val actionMutex = Mutex()
+    var mountedExecuted: Boolean = false
+    var lastPanelActive: Boolean = false
+}
+
+internal fun buildSlotEvalContext(
+    card: LoadedCustomCard,
+    propsJson: String,
+    viewState: CustomCardRuntimeViewState
+): DeclarativeEvalContext {
+    val hasStoragePerm = CustomCardPermission.STORAGE in card.record.effectivePermissions()
+    val safeStorage = if (hasStoragePerm) viewState.storageValues else emptyMap()
+    val props = DeclarativeTemplateEvaluator.mergeProps(card.record.manifest, propsJson)
+    return DeclarativeEvalContext(
+        props = props,
+        storage = safeStorage,
+        host = viewState.hostMetrics,
+        data = viewState.remoteData,
+        hostLists = viewState.hostLists
+    )
+}
+
+internal fun openCustomCardPanelPage(repository: MinusOneRepository?, target: String): Boolean {
+    val repo = repository ?: return false
+    val pages = repo.state.value.pages
+    val idx = target.toIntOrNull()?.let { raw -> if (raw in 1..pages.size) raw - 1 else raw }
+        ?: pages.indexOfFirst { it.id == target || it.name == target }
+    if (idx !in pages.indices) return false
+    repo.setCurrentPageIndex(idx)
+    return true
 }
 
 internal object CustomCardPanelMemoryCache {
@@ -107,15 +138,7 @@ internal fun buildDeclarativeHostCallbacks(repository: MinusOneRepository?): Dec
             repo.deleteTodo(id)
             return true
         }
-        override fun openPanelPage(target: String): Boolean {
-            val repo = repository ?: return false
-            val pages = repo.state.value.pages
-            val idx = target.toIntOrNull()?.let { raw -> if (raw in 1..pages.size) raw - 1 else raw }
-                ?: pages.indexOfFirst { it.id == target || it.name == target }
-            if (idx !in pages.indices) return false
-            repo.setCurrentPageIndex(idx)
-            return true
-        }
+        override fun openPanelPage(target: String): Boolean = openCustomCardPanelPage(repository, target)
         override fun openAiWindow(prompt: String): Boolean {
             ScreenCaptureAiBridge.openPanelAiWindow(diagnostics = false, prefillPrompt = prompt)
             return true

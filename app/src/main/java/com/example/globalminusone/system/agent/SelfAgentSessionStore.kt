@@ -104,13 +104,14 @@ internal object SelfAgentSessionStore {
         context: Context,
         sessionId: String,
         messages: List<AgentChatUiMessage>,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        updateActiveId: Boolean = true
     ): List<PersistedAgentSession> {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val existing = decodeSessions(prefs.getString(KEY_SESSIONS, null)).toMutableList()
         val persistedMsgs = toPersistedMessages(messages)
         if (persistedMsgs.isEmpty()) {
-            prefs.edit().putString(KEY_ACTIVE_ID, sessionId).apply()
+            if (updateActiveId) prefs.edit().putString(KEY_ACTIVE_ID, sessionId).apply()
             return existing
         }
         val title = deriveTitle(messages)
@@ -120,7 +121,7 @@ internal object SelfAgentSessionStore {
         val trimmed = existing.sortedByDescending { it.updatedAtMs }.take(MAX_SESSIONS)
         prefs.edit()
             .putString(KEY_SESSIONS, encodeSessions(trimmed))
-            .putString(KEY_ACTIVE_ID, sessionId)
+            .apply { if (updateActiveId) putString(KEY_ACTIVE_ID, sessionId) }
             .apply()
         return trimmed
     }

@@ -252,7 +252,7 @@ internal object ScreenOcrCoordinator {
             return@withContext OcrRecognitionResult(emptyList(), "视觉大模型 OCR", "尚未配置视觉大模型 API Key")
         }
         val endpoint = if (baseUrl.endsWith("/chat/completions")) baseUrl else "$baseUrl/chat/completions"
-        val b64 = encodeBitmapJpegBase64(bitmap, maxDim = 1440, quality = 85)
+        val b64 = encodeBitmapJpegBase64(bitmap, maxDim = 1080, quality = 82)
         val prompt = """
             Detect every visible readable text line/block in this image (${bitmap.width}x${bitmap.height}).
             Return STRICT JSON array ONLY with NO markdown:

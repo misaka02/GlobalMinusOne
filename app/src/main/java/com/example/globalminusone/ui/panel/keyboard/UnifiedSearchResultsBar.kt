@@ -3,6 +3,8 @@ package com.example.globalminusone.ui.panel.keyboard
 import android.content.Context
 import android.content.Intent
 import android.widget.Toast
+import com.example.globalminusone.system.agent.POD_TARGET_MONITOR
+import com.example.globalminusone.system.agent.POD_TARGET_STASH
 import com.example.globalminusone.system.copyTextWithToast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -56,7 +58,9 @@ import com.example.globalminusone.system.SystemController
 import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.PlatformPinyinProvider
 import com.example.globalminusone.ui.collectStateSlice
+import com.example.globalminusone.ui.panel.LocalPanelActions
 import com.example.globalminusone.ui.panel.PanelPalette
+import com.example.globalminusone.ui.panel.agent.dispatchAgentPanelPodTarget
 import com.example.globalminusone.ui.panel.cards.AppMenuEnvironment
 import com.example.globalminusone.ui.panel.cards.CardColorPalette
 import com.example.globalminusone.ui.panel.cards.rememberClipboardTextAccess
@@ -256,6 +260,7 @@ private fun SpotlightQuickPodBody(
     when {
         isAgent -> {
             val repo = remember(context) { MinusOneRepository.getInstance(context) }
+            val panelActions = LocalPanelActions.current
             com.example.globalminusone.ui.panel.agent.SelfAgentChatPanel(
                 repository = repo,
                 initialShowDiagnostics = initialDiagnostics,
@@ -267,8 +272,28 @@ private fun SpotlightQuickPodBody(
                         onClosePanel()
                     },
                     onOpenPanelPod = { podTarget ->
-                        val nextKind = if (podTarget == "MONITOR") FloatingPodKind.LIVE_MONITOR else FloatingPodKind.TRANSFER_STASH
-                        openSpotlightQuickPod(context, podContext, nextKind, onClosePanel)
+                        if (podTarget == POD_TARGET_MONITOR || podTarget == POD_TARGET_STASH) {
+                            val nextKind = if (podTarget == POD_TARGET_MONITOR) {
+                                FloatingPodKind.LIVE_MONITOR
+                            } else {
+                                FloatingPodKind.TRANSFER_STASH
+                            }
+                            openSpotlightQuickPod(context, podContext, nextKind, onClosePanel)
+                            podContext.overlayHost != null
+                        } else {
+                            dispatchAgentPanelPodTarget(
+                                context = context,
+                                repository = repo,
+                                overlayHost = podContext.overlayHost,
+                                panelActions = panelActions,
+                                palette = podContext.panelPalette,
+                                activeSide = podContext.activeSide,
+                                ownerToken = podContext.ownerToken,
+                                target = podTarget,
+                                onBeforeOpenPod = { podContext.overlayHost?.dismiss() },
+                                onClosePanel = onClosePanel
+                            )
+                        }
                     }
                 )
             )

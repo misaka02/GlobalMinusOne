@@ -135,9 +135,10 @@ private fun grabClipboardIntoStash(context: Context, clipboardAccess: ClipboardT
     val txt = clipboardAccess.readCurrentClipboardText()?.trim().orEmpty()
     if (txt.isEmpty()) {
         Toast.makeText(context, "剪贴板为空", Toast.LENGTH_SHORT).show()
-    } else {
-        TransferStashStore.addText(context, txt)
+    } else if (TransferStashStore.addText(context, txt)) {
         Toast.makeText(context, "已收入临时中转站", Toast.LENGTH_SHORT).show()
+    } else {
+        Toast.makeText(context, "中转站已满（30 条均已置顶）", Toast.LENGTH_SHORT).show()
     }
 }
 
@@ -216,15 +217,25 @@ private fun startStashCrossAppDrag(
     }
 }
 
+internal fun dispatchStashTextCopy(
+    copyAction: () -> Boolean,
+    onSuccess: () -> Unit
+): Boolean {
+    if (!copyAction()) return false
+    onSuccess()
+    return true
+}
+
 private fun dispatchStashEntry(
     context: Context,
     entry: TransferStashItem,
     clipboardAccess: ClipboardTextAccess
 ) {
     if (entry.kind == TransferStashKind.TEXT) {
-        clipboardAccess.copyToClipboard(entry.title, entry.textPayload)
-        Toast.makeText(context, "已复制并准备粘贴", Toast.LENGTH_SHORT).show()
-        TransferStashStore.consumeAfterUse(context, entry.id)
+        dispatchStashTextCopy({ clipboardAccess.copyToClipboard(entry.title, entry.textPayload) }) {
+            Toast.makeText(context, "已复制并准备粘贴", Toast.LENGTH_SHORT).show()
+            TransferStashStore.consumeAfterUse(context, entry.id)
+        }
         return
     }
     val uri = runCatching { Uri.parse(entry.uriString) }.getOrNull() ?: return

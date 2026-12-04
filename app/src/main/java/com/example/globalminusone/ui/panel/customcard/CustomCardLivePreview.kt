@@ -289,7 +289,8 @@ private fun PreviewDeclarativeSurface(
             isEditMode = false,
             onAction = { action, ctx ->
                 handlePreviewDeclarativeAction(context, action, ctx, memStorage, { refreshTick++ }, onDiagnostic)
-            }
+            },
+            manifest = if (untrustedPreview) null else manifest
         )
     }
 }

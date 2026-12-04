@@ -17,8 +17,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.graphics.Color
 import com.example.globalminusone.system.copyTextWithToast
 import androidx.compose.material3.FilledTonalButton
@@ -99,7 +102,8 @@ internal fun WebCustomCardSurface(
     val manifest = loaded.record.manifest
     var crashCounter by remember(item.id, manifest.id) { mutableIntStateOf(0) }
     var renderCrashed by remember(item.id, manifest.id, reloadTrigger) { mutableStateOf(false) }
-    var latestDiagnostic by remember(item.id, manifest.id, reloadTrigger) { mutableStateOf<String?>(null) }
+    var diagnostics by remember(item.id, manifest.id, reloadTrigger) { mutableStateOf<List<String>>(emptyList()) }
+    var diagnosticsExpanded by remember(item.id, manifest.id, reloadTrigger) { mutableStateOf(false) }
 
     Box(modifier = modifier.fillMaxSize()) {
         when {
@@ -108,36 +112,29 @@ internal fun WebCustomCardSurface(
             renderCrashed -> WebCardCrashFallbackBox(manifest.name) { renderCrashed = false; crashCounter++ }
             !isPodView && !slotMounted -> WebCardPlaceholderBox(manifest.name, "HTML/JS 卡片 · 切至当前页后加载")
             !isPodView && slotKey !in activeSlots -> WebCardStandbyCover(
-                title = manifest.name,
-                description = manifest.description.ifBlank { "同屏活跃 Web 卡片已达上限，点击立即唤醒" },
-                onWake = { WebCustomCardSlotRegistry.promote(slotKey) }
-            )
+                manifest.name, manifest.description.ifBlank { "同屏活跃 Web 卡片已达上限，点击立即唤醒" }
+            ) { WebCustomCardSlotRegistry.promote(slotKey) }
             else -> {
                 val props = remember(manifest, item.customCardPropsJson) {
                     DeclarativeTemplateEvaluator.mergeProps(manifest, item.customCardPropsJson)
                 }
-                key(
-                    item.id,
-                    manifest.id,
-                    loaded.record.meta.installedAtMs,
-                    loaded.record.meta.revokedPermissions,
-                    reloadTrigger,
-                    crashCounter,
-                    isPodView
-                ) {
+                val meta = loaded.record.meta
+                key(item.id, manifest.id, meta.installedAtMs, meta.revokedPermissions, reloadTrigger, crashCounter, isPodView) {
                     SandboxedWebViewHost(
                         cardDir = cardDir, loaded = loaded, props = props, active = webActive,
                         isPodView = isPodView, store = store, repository = repository,
                         onExpandPod = onExpandPod, onCrash = { renderCrashed = true },
-                        onDiagnostic = { latestDiagnostic = it }
+                        onDiagnostic = { msg -> diagnostics = appendWebCardDiagnostic(diagnostics, msg) }
                     )
                 }
             }
         }
-        latestDiagnostic?.let { diag ->
+        if (diagnostics.isNotEmpty()) {
             WebCardDiagnosticPill(
-                message = diag,
-                onDismiss = { latestDiagnostic = null },
+                history = diagnostics,
+                expanded = diagnosticsExpanded,
+                onToggleExpand = { diagnosticsExpanded = !diagnosticsExpanded },
+                onDismiss = { diagnostics = emptyList(); diagnosticsExpanded = false },
                 modifier = Modifier.align(Alignment.BottomCenter).padding(4.dp)
             )
         }
@@ -321,33 +318,98 @@ private fun WebCardCrashFallbackBox(title: String, onReload: () -> Unit) {
     }
 }
 
+internal const val MAX_WEB_CARD_DIAGNOSTICS = 10
+
+internal fun appendWebCardDiagnostic(
+    history: List<String>,
+    message: String,
+    maxEntries: Int = MAX_WEB_CARD_DIAGNOSTICS
+): List<String> {
+    val clean = message.trim()
+    if (clean.isEmpty() || maxEntries <= 0) return history
+    return (history + clean).takeLast(maxEntries)
+}
+
 @Composable
 private fun WebCardDiagnosticPill(
-    message: String,
+    history: List<String>,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    Row(
+    val latest = history.lastOrNull().orEmpty()
+    val allText = history.mapIndexed { idx, line -> "${idx + 1}. $line" }.joinToString("\n")
+    Column(
         modifier = modifier
             .fillMaxWidth()
             .background(Color(0xE67F1D1D), RoundedCornerShape(8.dp))
             .padding(horizontal = 8.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        Text(
-            text = message,
-            color = Color.White,
-            fontSize = 10.sp,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f).clickable {
-                copyTextWithToast(context, "gmo_card_err", message, "已复制报错信息")
+        if (expanded) {
+            WebCardDiagnosticHistoryPanel(
+                history = history,
+                onCopyAll = { copyTextWithToast(context, "gmo_card_err_all", allText, "已复制全部 ${history.size} 条报错") },
+                onCollapse = onToggleExpand,
+                onClear = onDismiss
+            )
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = if (history.size > 1) "[${history.size}] $latest" else latest,
+                color = Color.White,
+                fontSize = 10.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).clickable(onClick = onToggleExpand)
+            )
+            Text(
+                text = if (expanded) "收起" else "历史(${history.size})",
+                color = Color(0xFFFEE2E2),
+                fontSize = 10.sp,
+                modifier = Modifier.clickable(onClick = onToggleExpand)
+            )
+            Text("复制", color = Color(0xFFFCA5A5), fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier.clickable { copyTextWithToast(context, "gmo_card_err", latest, "已复制报错信息") })
+            Text("✕", color = Color.White, fontSize = 11.sp, modifier = Modifier.clickable(onClick = onDismiss))
+        }
+    }
+}
+
+@Composable
+private fun WebCardDiagnosticHistoryPanel(
+    history: List<String>,
+    onCopyAll: () -> Unit,
+    onCollapse: () -> Unit,
+    onClear: () -> Unit
+) {
+    val context = LocalContext.current
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 132.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            history.forEachIndexed { idx, entry ->
+                Text(
+                    text = "${idx + 1}. $entry",
+                    color = Color(0xFFFEE2E2),
+                    fontSize = 9.5.sp,
+                    modifier = Modifier.fillMaxWidth().clickable {
+                        copyTextWithToast(context, "gmo_card_err_item", entry, "已复制第 ${idx + 1} 条报错")
+                    }
+                )
             }
-        )
-        Text("复制", color = Color(0xFFFCA5A5), fontSize = 10.sp, fontWeight = FontWeight.Bold,
-            modifier = Modifier.clickable { copyTextWithToast(context, "gmo_card_err", message, "已复制报错信息") })
-        Text("✕", color = Color.White, fontSize = 11.sp, modifier = Modifier.clickable(onClick = onDismiss))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("复制全部", color = Color(0xFFFCA5A5), fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier.clickable(onClick = onCopyAll))
+            Text("收起", color = Color.White, fontSize = 10.sp, modifier = Modifier.clickable(onClick = onCollapse))
+            Text("清空", color = Color(0xFFFEE2E2), fontSize = 10.sp, modifier = Modifier.clickable(onClick = onClear))
+        }
     }
 }

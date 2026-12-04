@@ -42,7 +42,7 @@ import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.OverlayLayerStatus
 import com.example.globalminusone.data.policy.resolvePanelOpenTarget
 import com.example.globalminusone.data.policy.resolveScenarioTriggerProtection
-import com.example.globalminusone.system.ScenarioSignalProbe.readSignals
+import com.example.globalminusone.service.overlay.ScenarioConditionMonitor
 import com.example.globalminusone.data.resolvedPanelOpenCloseMs
 import com.example.globalminusone.data.ShowSideMode
 import com.example.globalminusone.data.SuspensionBallConfig
@@ -155,6 +155,7 @@ class OverlayService : Service() {
     private var eyeProtectionView: View? = null
     private var brightnessWindowHost: OverlayBrightnessWindowHost? = null
     private var powerGuard: OverlayPowerGuard? = null
+    private var scenarioConditionMonitor: ScenarioConditionMonitor? = null
     private var regionScreenshotOverlay: RegionScreenshotOverlay? = null
     private var screenAssistantOverlay: ScreenAssistantOverlay? = null
     private var browseResumePill: ScreenAssistantBrowseResumePill? = null
@@ -230,6 +231,11 @@ class OverlayService : Service() {
                     repository.retainedWidgetIdsForHost().isNotEmpty() },
                 onScreenInteractiveChanged = { suspensionBallView?.setScreenInteractive(it) }
             ).also { it.register() }
+        }
+        if (scenarioConditionMonitor == null) {
+            scenarioConditionMonitor = ScenarioConditionMonitor(this, serviceScope) {
+                if (initialized && !windowCoordination.destroying) updateTriggerViews()
+            }
         }
         if (!::applicationWindows.isInitialized) applicationWindows = EmbeddedApplicationWindowHost(this, repository, serviceScope) { pending ->
             setExternalAuthorizationPending(windowCoordination.requestAuthorization(
@@ -471,6 +477,8 @@ class OverlayService : Service() {
 
         powerGuard?.destroy()
         powerGuard = null
+        scenarioConditionMonitor?.destroy()
+        scenarioConditionMonitor = null
         if (::widgetHostManager.isInitialized) widgetHostManager.stopListening()
 
         if (::systemController.isInitialized) {
@@ -502,6 +510,7 @@ class OverlayService : Service() {
                     updateTriggerViews()
                     updateSuspensionBallView()
                 }
+                if (changes.triggers) scenarioConditionMonitor?.syncRules(current)
                 if (changes.triggers && !overlayLayerChanged) { updateTriggerViews(); checkTempDisabled() }
                 else if (changes.triggers) checkTempDisabled()
                 if (changes.ball && !overlayLayerChanged) {
@@ -540,8 +549,9 @@ class OverlayService : Service() {
             var lastNarrowEdge = false
             repository.currentForegroundPackage.collect { pkg ->
                 systemController.onForegroundPackageChanged(pkg)
+                val st = repository.state.value
                 val narrowNow = resolveScenarioTriggerProtection(
-                    repository.state.value, pkg, readSignals(this@OverlayService, pkg)
+                    st, pkg, ScenarioConditionMonitor.readSignalsIfNeeded(this@OverlayService, st, pkg)
                 ).narrowEdgeWidth
                 if (narrowNow != lastNarrowEdge) { lastNarrowEdge = narrowNow; updateTriggerViews() }
                 else updateTriggerViewsVisibility()
@@ -887,7 +897,9 @@ class OverlayService : Service() {
         openSessionTokenState.intValue += 1
         val st = repository.state.value
         val fg = repository.currentForegroundPackage.value
-        resolvePanelOpenTarget(st, fg, readSignals(this, fg))?.let { t ->
+        resolvePanelOpenTarget(
+            st, fg, ScenarioConditionMonitor.readSignalsIfNeeded(this, st, fg)
+        )?.let { t ->
             if (t.pageIndex != st.currentPageIndex) repository.setCurrentPageIndex(t.pageIndex)
         }
         panelMotionController.cancel(resetVelocity = false)
@@ -1316,7 +1328,10 @@ class OverlayService : Service() {
             }.getOrDefault(0)
         } else 0
         val pkg = repository.currentForegroundPackage.value
-        val narrow = resolveScenarioTriggerProtection(repository.state.value, pkg, readSignals(this, pkg)).narrowEdgeWidth
+        val st = repository.state.value
+        val narrow = resolveScenarioTriggerProtection(
+            st, pkg, ScenarioConditionMonitor.readSignalsIfNeeded(this, st, pkg)
+        ).narrowEdgeWidth
         val layout = calculateEdgeTriggerWindowLayout(
             position, screenWidth, screenHeight, density, config, systemGestureInsets, imeBottomPx, narrow
         )
@@ -1468,8 +1483,9 @@ class OverlayService : Service() {
             panelWindowBinding.hasView && panelComposeView.visibility == View.VISIBLE && !windowCoordination.panelClosing) {
             animateClosePanel()
         }
+        val signals = ScenarioConditionMonitor.readSignalsIfNeeded(this, state, currentPkg, isLandscape)
         val shouldShow = !windowCoordination.authorizationPending &&
-                OverlayVisibilityPolicy.shouldShowTrigger(state, currentPkg, isLandscape, isExpanded)
+                OverlayVisibilityPolicy.shouldShowTrigger(state, currentPkg, isLandscape, isExpanded, signals = signals)
 
         val sidePull = config.triggerWay == TriggerWay.SIDE_PULLDOWN
         val isEdgeBar = config.triggerWay == TriggerWay.SLIDE || config.triggerWay == TriggerWay.SECOND_SLIDE || sidePull
@@ -1496,7 +1512,9 @@ class OverlayService : Service() {
         override val triggerConfig: TriggerConfig get() = repository.state.value.triggerConfig
         override val panelWidthPercent: Int get() = repository.state.value.themeConfig.panelWidthPercent
         override val forceSecondSlide: Boolean get() = repository.currentForegroundPackage.value.let { pkg ->
-            resolveScenarioTriggerProtection(repository.state.value, pkg, readSignals(this@OverlayService, pkg)).forceSecondSlide
+            val st = repository.state.value
+            val signals = ScenarioConditionMonitor.readSignalsIfNeeded(this@OverlayService, st, pkg)
+            resolveScenarioTriggerProtection(st, pkg, signals).forceSecondSlide
         }
         override val foregroundPackage: String get() = repository.currentForegroundPackage.value
         override var activeSide: TriggerSide

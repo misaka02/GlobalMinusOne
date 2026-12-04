@@ -169,9 +169,10 @@ internal class WebCardRuntimeBridge(
         }
         override fun readClipboard(): String = readPrimaryClipTextSafely(appContext)
         override fun writeStash(text: String) {
-            TransferStashStore.addText(appContext, text)
+            val added = TransferStashStore.addText(appContext, text)
+            val msg = if (added) "已存入临时中转站" else "中转站已满（30 条均已置顶）"
             config.scope.launch(Dispatchers.Main) {
-                Toast.makeText(appContext, "已存入临时中转站", Toast.LENGTH_SHORT).show()
+                Toast.makeText(appContext, msg, Toast.LENGTH_SHORT).show()
             }
         }
         override fun openUri(url: String): Boolean =
@@ -213,6 +214,8 @@ internal class WebCardRuntimeBridge(
             )
             return true
         }
+        override fun openPanelPage(target: String): Boolean =
+            openCustomCardPanelPage(config.repository, target)
         override fun performHaptic() {
             config.scope.launch(Dispatchers.Main) {
                 runCatching {

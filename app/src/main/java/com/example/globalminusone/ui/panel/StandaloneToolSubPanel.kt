@@ -23,6 +23,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.operations.SubPanelKind
+import com.example.globalminusone.system.ai.AiCaptureReturnTarget
+import com.example.globalminusone.ui.panel.agent.AgentChatCallbacks
+import com.example.globalminusone.ui.panel.agent.SelfAgentChatPanel
+import com.example.globalminusone.ui.panel.agent.rememberAgentPanelPodLauncher
 import com.example.globalminusone.ui.panel.cards.CardColorPalette
 import com.example.globalminusone.ui.panel.cards.LocalCardColors
 import com.example.globalminusone.ui.panel.file.FileBrowserPanel
@@ -80,10 +84,11 @@ internal fun StandaloneToolSubPanel(
                         )
                         SubPanelKind.LIVE_MONITOR -> LiveSystemMonitorPod(repository, onRequestClose)
                         SubPanelKind.APP_USAGE -> AppUsageDetailPod(repository, onRequestClose)
-                        SubPanelKind.AI_AGENT -> com.example.globalminusone.ui.panel.agent.SelfAgentChatPanel(
+                        SubPanelKind.AI_AGENT -> SelfAgentChatPanel(
                             repository = repository,
-                            returnTarget = com.example.globalminusone.system.ai.AiCaptureReturnTarget.PANEL_SUB_AI,
-                            callbacks = com.example.globalminusone.ui.panel.agent.AgentChatCallbacks(
+                            returnTarget = AiCaptureReturnTarget.PANEL_SUB_AI,
+                            callbacks = AgentChatCallbacks(
+                                onOpenPanelPod = rememberAgentPanelPodLauncher(repository, onRequestClose),
                                 onBeforeCaptureLaunch = onRequestClose
                             )
                         )

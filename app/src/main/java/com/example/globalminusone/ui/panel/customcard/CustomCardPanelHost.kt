@@ -19,6 +19,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -101,6 +102,10 @@ internal fun CustomCardPanelSlot(
         active = panelActive && loaded?.record?.manifest?.runtime != CustomCardRuntime.WEBVIEW,
         loaded = loaded, propsJson = item.customCardPropsJson, refreshTrigger = refreshTrigger,
         store = store, repository = repository, slotState = slotState
+    )
+    BindDeclarativeLifecycleEffect(
+        panelActive = panelActive, isEditMode = isEditMode, loaded = loaded,
+        propsJson = item.customCardPropsJson, slotState = slotState, onLaunchChain = ::launchChain
     )
 
     CustomCardPopOutFrame(
@@ -270,6 +275,43 @@ private fun WebCustomCardInlineContainer(
 }
 
 @Composable
+private fun BindDeclarativeLifecycleEffect(
+    panelActive: Boolean,
+    isEditMode: Boolean,
+    loaded: LoadedCustomCard?,
+    propsJson: String,
+    slotState: CustomCardSlotState,
+    onLaunchChain: (List<DeclarativeAction>, DeclarativeEvalContext) -> Unit
+) {
+    val latestLaunch by rememberUpdatedState(onLaunchChain)
+    val enabledSpec = activeDeclarativeSpecOrNull(loaded, isEditMode)
+    LaunchedEffect(loaded, isEditMode, slotState) {
+        if (enabledSpec == null || slotState.mountedExecuted) return@LaunchedEffect
+        slotState.mountedExecuted = true
+        if (enabledSpec.onMount.isNotEmpty() && loaded != null) {
+            latestLaunch(enabledSpec.onMount, buildSlotEvalContext(loaded, propsJson, slotState.viewState))
+        }
+    }
+    LaunchedEffect(panelActive, loaded, isEditMode, slotState) {
+        val wasActive = slotState.lastPanelActive
+        slotState.lastPanelActive = panelActive
+        val openedNow = !wasActive && panelActive
+        if (openedNow && enabledSpec != null && enabledSpec.onPanelOpen.isNotEmpty() && loaded != null) {
+            latestLaunch(enabledSpec.onPanelOpen, buildSlotEvalContext(loaded, propsJson, slotState.viewState))
+        }
+    }
+}
+
+private fun activeDeclarativeSpecOrNull(
+    loaded: LoadedCustomCard?,
+    isEditMode: Boolean
+): com.example.globalminusone.data.customcard.DeclarativeCardSpec? {
+    if (isEditMode || loaded == null || !loaded.record.meta.enabled) return null
+    if (loaded.record.manifest.runtime != CustomCardRuntime.DECLARATIVE) return null
+    return loaded.spec
+}
+
+@Composable
 private fun BindCustomCardDataEffect(
     active: Boolean,
     loaded: LoadedCustomCard?,
@@ -362,16 +404,7 @@ private fun CustomCardSlotBody(
     }
     val card = loaded ?: return
     val spec = card.spec ?: return
-    val hasStoragePerm = CustomCardPermission.STORAGE in card.record.effectivePermissions()
-    val safeStorage = if (hasStoragePerm) viewState.storageValues else emptyMap()
-    val props = DeclarativeTemplateEvaluator.mergeProps(card.record.manifest, item.customCardPropsJson)
-    val evalCtx = DeclarativeEvalContext(
-        props = props,
-        storage = safeStorage,
-        host = viewState.hostMetrics,
-        data = viewState.remoteData,
-        hostLists = viewState.hostLists
-    )
+    val evalCtx = buildSlotEvalContext(card, item.customCardPropsJson, viewState)
     val nodes = if (isPodView && spec.expandedBody.isNotEmpty()) spec.body + spec.expandedBody else spec.body
     val bodyScroll = rememberScrollState()
     val canScrollBody = !isEditMode && (bodyScroll.canScrollForward || bodyScroll.canScrollBackward)
@@ -404,7 +437,8 @@ private fun CustomCardSlotBody(
         }
         DeclarativeNodeList(
             nodes = nodes, ctx = evalCtx, colors = colors, isEditMode = isEditMode,
-            onAction = onAction, cardDir = card.cardDir, onActionChain = onActionChain
+            onAction = onAction, cardDir = card.cardDir, onActionChain = onActionChain,
+            manifest = card.record.effectiveManifest()
         )
     }
 }
