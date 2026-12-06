@@ -79,7 +79,13 @@ internal object SelfAgentWriteTools {
         }
         val pageIdx = intArg(args, "pageIndex") ?: repo.state.value.currentPageIndex
         val summary = describeLayoutStageOp(op, pageIdx, args) ?: return err("无效或缺少参数的布局操作：$op")
-        return staged(AgentToolRegistry.TOOL_UPDATE_LAYOUT, "面板结构调整", summary, tier, args)
+        val boundArgs = when (op) {
+            "move_card", "reorder_page" -> SelfAgentUndoAndApprovalSupport.attachStablePageBindings(repo, args, includeTargetPage = true)
+            "add_card", "update_card", "delete_card", "update_page" ->
+                SelfAgentUndoAndApprovalSupport.attachStablePageBindings(repo, args, includeTargetPage = false)
+            else -> args
+        }
+        return staged(AgentToolRegistry.TOOL_UPDATE_LAYOUT, "面板结构调整", summary, tier, boundArgs)
     }
 
     private fun describeLayoutStageOp(op: String, pageIdx: Int, args: JsonObject): String? = when (op) {
@@ -222,7 +228,10 @@ internal object SelfAgentWriteTools {
             "custom_card" -> "卸载自定义卡片 (${str(args, "id")})"
             else -> return err("不支持的删除目标：$target")
         }
-        return staged(AgentToolRegistry.TOOL_DELETE_ITEM, "高风险删除确认", desc, tier, args)
+        val boundArgs = if (target == "page") {
+            SelfAgentUndoAndApprovalSupport.attachStablePageBindings(repo, args, includeTargetPage = false)
+        } else args
+        return staged(AgentToolRegistry.TOOL_DELETE_ITEM, "高风险删除确认", desc, tier, boundArgs)
     }
 
     private fun stageProfileAction(repo: MinusOneRepository, args: JsonObject, tier: AgentSafetyTier): AgentActionStagingResult {

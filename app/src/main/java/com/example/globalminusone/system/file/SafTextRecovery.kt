@@ -5,19 +5,32 @@ import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.Properties
 import java.util.UUID
 
 data class SafTextRecovery(val id: String, val targetKey: String, val targetName: String,
     val createdAt: Long, val originalHash: String)
 data class SafTextRestoreReview(val recovery: SafTextRecovery, val currentHash: String, val currentPreview: String)
+data class OrphanSafRecovery(
+    val id: String,
+    val fileName: String,
+    val sizeBytes: Long,
+    val lastModifiedMs: Long,
+    val reason: String
+)
 
 /** Bounded, persistent originals. Provider writes are never claimed to be atomic. */
 internal class SafTextRecoveryStore(private val directory: File,
     private val maxBytes: Long = 8L * 1024 * 1024, private val maxRecords: Int = 8) {
-    companion object { private val lock = Any() }
+    companion object {
+        private val lock = Any()
+        private val UUID_REGEX = Regex("[a-f0-9-]{36}")
+    }
     private fun part(id: String, suffix: String): File {
-        require(id.matches(Regex("[a-f0-9-]{36}")))
+        require(UUID_REGEX.matches(id))
         return File(directory, "$id.$suffix")
     }
     private fun records(): List<SafTextRecovery> = directory.listFiles().orEmpty()
@@ -73,19 +86,63 @@ internal class SafTextRecoveryStore(private val directory: File,
         val record = SafTextRecovery(UUID.randomUUID().toString(), target, name, System.currentTimeMillis(), textFingerprint(bytes))
         val data = part(record.id, "txt")
         val metadata = part(record.id, "properties")
+        val metadataTmp = part(record.id, "properties.tmp")
         try {
             FileOutputStream(data).use { it.write(bytes); it.fd.sync() }
             val p = Properties().apply {
                 setProperty("target", target); setProperty("name", name)
                 setProperty("created", record.createdAt.toString()); setProperty("sha256", record.originalHash)
             }
-            FileOutputStream(metadata).use { p.store(it, "GMO original text recovery"); it.fd.sync() }
+            FileOutputStream(metadataTmp).use { p.store(it, "GMO original text recovery"); it.fd.sync() }
+            try {
+                Files.move(
+                    metadataTmp.toPath(),
+                    metadata.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING
+                )
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(metadataTmp.toPath(), metadata.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
             original(record) // Verify persisted bytes before opening the provider for truncation.
         } catch (e: Exception) {
-            metadata.delete(); data.delete() // The provider has not been touched.
+            metadataTmp.delete(); metadata.delete(); data.delete() // The provider has not been touched.
             throw e
         }
         return record
+    }
+    fun listOrphans(): List<OrphanSafRecovery> = synchronized(lock) {
+        if (!directory.isDirectory) return@synchronized emptyList()
+        val knownIds = records().mapTo(HashSet()) { it.id }
+        directory.listFiles().orEmpty()
+            .filter {
+                it.isFile && it.extension == "txt" &&
+                    UUID_REGEX.matches(it.nameWithoutExtension) &&
+                    it.nameWithoutExtension !in knownIds
+            }
+            .map { txtFile ->
+                val id = txtFile.nameWithoutExtension
+                val reason = if (part(id, "properties").isFile) {
+                    "元数据损坏，无法自动关联原目标"
+                } else {
+                    "缺少目标元数据"
+                }
+                OrphanSafRecovery(id, txtFile.name, txtFile.length(), txtFile.lastModified(), reason)
+            }
+            .sortedByDescending { it.lastModifiedMs }
+    }
+    fun orphanFile(orphan: OrphanSafRecovery): File = synchronized(lock) {
+        part(orphan.id, "txt").also {
+            check(it.isFile && it.length() <= MAX_EDIT_TEXT_BYTES) {
+                "未关联原文备份不存在或超出编辑上限"
+            }
+        }
+    }
+    fun dismissOrphan(orphan: OrphanSafRecovery): Boolean = synchronized(lock) {
+        part(orphan.id, "properties.tmp").delete()
+        part(orphan.id, "properties").delete()
+        part(orphan.id, "txt").delete()
+        !part(orphan.id, "txt").exists()
     }
     private fun complete(record: SafTextRecovery) {
         // Metadata first: a crash leaves at worst a quota-counted orphan original, never a false recovery record.

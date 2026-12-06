@@ -101,6 +101,16 @@ internal object PageOperations {
         return swap(pages, pageIndex, targetIndex)
     }
 
+    fun movePage(pages: List<PageConfig>, fromIndex: Int, toIndex: Int): PageListChange? {
+        if (fromIndex !in pages.indices || toIndex !in pages.indices) return null
+        if (pages[fromIndex].subPanelId != pages[toIndex].subPanelId) return null
+        if (fromIndex == toIndex) return PageListChange(pages, toIndex)
+        val mutable = pages.toMutableList()
+        val moved = mutable.removeAt(fromIndex)
+        mutable.add(toIndex, moved)
+        return PageListChange(mutable, toIndex)
+    }
+
     private fun swap(pages: List<PageConfig>, pageIndex: Int, targetIndex: Int): PageListChange {
         val mutable = pages.toMutableList()
         val temp = mutable[pageIndex]

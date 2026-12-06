@@ -1,21 +1,62 @@
 package com.example.globalminusone.system.file
 
+import android.content.Context
 import android.provider.DocumentsContract
 import android.webkit.MimeTypeMap
 import java.io.File
+import java.util.UUID
+import kotlinx.serialization.Serializable
 import com.example.globalminusone.system.privilege.RootFileSnapshot
 import com.example.globalminusone.system.privilege.RootReadRequest
 import com.example.globalminusone.system.privilege.RootWritePolicy
 import com.example.globalminusone.system.privilege.UserRootSession
 import com.example.globalminusone.system.privilege.normalizeRootPath
 
-internal data class RootRecoveryRecord(val target: String, val backupPath: String, val originalHash: String, val newHash: String, val status: String, val completed: Boolean = false)
+@Serializable
+internal data class RootRecoveryRecord(
+    val target: String,
+    val backupPath: String,
+    val originalHash: String,
+    val newHash: String,
+    val status: String,
+    val completed: Boolean = false,
+    val id: String = UUID.randomUUID().toString(),
+    val createdAtMs: Long = System.currentTimeMillis()
+)
 
 /** Root mutations require an explicit scope or a one-use per-file reviewed content approval. */
 internal object RootFileIo {
     const val READ_ONLY_REASON = "此Root目标尚未解锁；配置文本需逐文件核对/差异确认，批量操作只在专用工作目录"
     private val recovery = kotlinx.coroutines.flow.MutableStateFlow<List<RootRecoveryRecord>>(emptyList())
     val recoveryRecords: kotlinx.coroutines.flow.StateFlow<List<RootRecoveryRecord>> = recovery
+    private val persistenceLock = Any()
+    @Volatile
+    private var receiptFile: File? = null
+
+    fun initPersistence(context: Context) {
+        val target = File(context.applicationContext.filesDir, "root-recovery-receipts.json")
+        initPersistenceFile(target)
+    }
+
+    internal fun initPersistenceFile(file: File?, forceReload: Boolean = false) {
+        synchronized(persistenceLock) {
+            if (!forceReload && receiptFile == file) return
+            receiptFile = file
+            recovery.value = if (file != null) RootRecoveryReceiptStore.load(file) else emptyList()
+        }
+    }
+
+    fun dismissRecoveryRecord(record: RootRecoveryRecord) {
+        updateRecoveryList { list -> list.filterNot { it.id == record.id } }
+    }
+
+    private fun updateRecoveryList(transform: (List<RootRecoveryRecord>) -> List<RootRecoveryRecord>) {
+        synchronized(persistenceLock) {
+            val next = transform(recovery.value).takeLast(RootRecoveryReceiptStore.MAX_PERSISTED_RECORDS)
+            recovery.value = next
+            receiptFile?.let { RootRecoveryReceiptStore.saveAtomic(it, next) }
+        }
+    }
     fun checkSession() { check(UserRootSession.authorizedEpoch() != null) { "Root会话无效；请显式授权，操作不会自行重试su" } }
     fun path(location: BrowserLocation): String = normalizeRootPath(requireNotNull(location.path))
     fun location(path: String): BrowserLocation {
@@ -64,13 +105,17 @@ internal object RootFileIo {
         val change = RootWritePolicy.consume(path(location), bytes)
         val directory = "/data/local/.gmo-recovery-" + java.util.UUID.randomUUID().toString().replace("-", "")
         val record = RootRecoveryRecord(path(location), "$directory/original", change.snapshot.hash, change.newHash, "事务待完成；超时也保留此恢复位置")
-        recovery.value = (recovery.value + record).takeLast(8)
+        updateRecoveryList { it + record }
         try {
             val response = UserRootSession.runMutationRequest(RootMutationRequest.SaveText(change, bytes, directory)).toString(Charsets.UTF_8).split('\u0000')
             check(response.size == 3 && response[0] == record.backupPath && response[1] == change.newHash) { "保存回读协议无效，未宣称成功；请检查备份" }
-            recovery.value = recovery.value.map { if (it == record) it.copy(status = "保存并读回一致；owner/mode/SELinux保持", completed = true) else it }
+            updateRecoveryList { list ->
+                list.map { if (it.id == record.id) it.copy(status = "保存并读回一致；owner/mode/SELinux保持", completed = true) else it }
+            }
         } catch (e: Exception) {
-            recovery.value = recovery.value.map { if (it == record) it.copy(status = "事务失败/中断；备份可能已生成，请重新授权后核对并回滚") else it }
+            updateRecoveryList { list ->
+                list.map { if (it.id == record.id) it.copy(status = "事务失败/中断；备份可能已生成，请重新授权后核对并回滚") else it }
+            }
             throw e
         }
     }

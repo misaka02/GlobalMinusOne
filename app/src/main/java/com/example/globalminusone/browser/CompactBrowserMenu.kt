@@ -106,3 +106,22 @@ internal fun CompactBrowserToolMenu(
         }
     }
 }
+
+@Composable
+internal fun BrowserPrivateExternalOpenDialog(
+    url: String,
+    onDismiss: () -> Unit,
+    onConfirmOpen: () -> Unit
+) {
+    CompactBrowserPanel("在外部普通浏览器打开？", onDismiss, footer = {
+        TextButton(onClick = onDismiss) { Text("取消") }
+        TextButton(onClick = onConfirmOpen) {
+            Text("仍要在外部打开", color = MaterialTheme.colorScheme.error)
+        }
+    }) {
+        Text(
+            "外部浏览器不会继承本应用的无痕隔离配置，可能会在普通模式中保存浏览历史与 Cookie。\n目标链接：${url.take(160)}",
+            modifier = Modifier.padding(16.dp)
+        )
+    }
+}

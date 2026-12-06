@@ -130,3 +130,21 @@ internal fun detectWebDavPreUploadConflict(
         WebDavUploadOutcome.Conflict("当前 WebDAV 服务端未提供强 ETag，为防止多端静默互盖请确认后手动覆盖")
     else -> null
 }
+
+internal fun parseUncompressedPositiveLength(contentEncoding: String?, contentLength: Long): Long? {
+    val enc = contentEncoding?.trim().orEmpty()
+    val plain = enc.isEmpty() || enc.equals("identity", ignoreCase = true)
+    return if (plain) contentLength.takeIf { it > 0L } else null
+}
+
+internal fun hasLengthConflict(expectedBytes: Long?, actualBytes: Long?): Boolean {
+    val exp = expectedBytes ?: return false
+    val act = actualBytes ?: return false
+    return exp > 0L && act > 0L && act != exp
+}
+
+internal fun formatHttpError(prefix: String, code: Int): String = when (code) {
+    401, 403 -> "$prefix：WebDAV 账号或密码认证失败（HTTP $code）"
+    404 -> "$prefix：远端目录或文件不存在（HTTP 404）"
+    else -> "$prefix（HTTP $code）"
+}

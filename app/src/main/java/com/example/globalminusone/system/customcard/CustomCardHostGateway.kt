@@ -171,6 +171,7 @@ internal object CustomCardHostGateway {
         fresh to extras
     }
 
+    @Suppress("LongParameterList")
     suspend fun executeActionChain(
         context: Context,
         store: CustomCardPackageStore,
@@ -178,7 +179,8 @@ internal object CustomCardHostGateway {
         actions: List<DeclarativeAction>,
         evalCtx: DeclarativeEvalContext,
         hostCallbacks: DeclarativeHostCallbacks? = null,
-        ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+        manifestGuard: (suspend () -> CustomCardManifest)? = null
     ): Result<CustomCardActionOutcome> {
         var curCtx = evalCtx
         var lastStorage: Map<String, String>? = null
@@ -187,8 +189,11 @@ internal object CustomCardHostGateway {
         var needHaptic = false
         var lastMsg = ""
         for (act in actions) {
+            val activeManifest = if (manifestGuard != null) {
+                runCatchingCancellable { manifestGuard() }.getOrElse { return Result.failure(it) }
+            } else manifest
             if (!DeclarativeTemplateEvaluator.evaluateCondition(act.whenExpr, curCtx)) continue
-            val res = executeActionAsync(context, store, manifest, act, curCtx, hostCallbacks, ioDispatcher)
+            val res = executeActionAsync(context, store, activeManifest, act, curCtx, hostCallbacks, ioDispatcher, manifestGuard)
             val outcome = res.getOrElse { return Result.failure(it) }
             outcome.updatedStorage?.let { st ->
                 lastStorage = st
@@ -210,6 +215,7 @@ internal object CustomCardHostGateway {
         )
     }
 
+    @Suppress("LongParameterList")
     suspend fun executeActionAsync(
         context: Context,
         store: CustomCardPackageStore,
@@ -217,12 +223,13 @@ internal object CustomCardHostGateway {
         action: DeclarativeAction,
         evalCtx: DeclarativeEvalContext,
         hostCallbacks: DeclarativeHostCallbacks? = null,
-        ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+        manifestGuard: (suspend () -> CustomCardManifest)? = null
     ): Result<CustomCardActionOutcome> {
         val perms = manifest.parsedPermissions()
         val type = action.type.trim().lowercase(Locale.ROOT)
         if (type == "http_request") {
-            return executeHttpRequestAction(store, manifest, perms, action, evalCtx, ioDispatcher)
+            return executeHttpRequestAction(store, manifest, perms, action, evalCtx, ioDispatcher, manifestGuard)
         }
         if (type == "clipboard_to_storage") {
             return runCatchingCancellable {
@@ -230,10 +237,10 @@ internal object CustomCardHostGateway {
                 require(CustomCardPermission.STORAGE in perms) { "缺少 storage 权限" }
                 val key = action.key.trim().ifEmpty { "clip" }
                 val clip = readPrimaryClipTextSafely(context)
+                val postManifest = manifestGuard?.invoke() ?: manifest
+                require(CustomCardPermission.STORAGE in postManifest.parsedPermissions()) { "缺少 storage 权限" }
                 val updated = withContext(ioDispatcher) {
-                    store.mutateStorage(manifest.id) { current ->
-                        current[key] = clip
-                    }.getOrThrow()
+                    store.mutateStorage(postManifest.id) { current -> current[key] = clip }.getOrThrow()
                 }
                 CustomCardActionOutcome(message = "已读取剪贴板", updatedStorage = updated)
             }
@@ -246,13 +253,15 @@ internal object CustomCardHostGateway {
         return executeAction(context, store, manifest, action, evalCtx, hostCallbacks)
     }
 
+    @Suppress("LongParameterList")
     private suspend fun executeHttpRequestAction(
         store: CustomCardPackageStore,
         manifest: CustomCardManifest,
         perms: Set<CustomCardPermission>,
         action: DeclarativeAction,
         evalCtx: DeclarativeEvalContext,
-        ioDispatcher: CoroutineDispatcher
+        ioDispatcher: CoroutineDispatcher,
+        manifestGuard: (suspend () -> CustomCardManifest)? = null
     ): Result<CustomCardActionOutcome> = runCatchingCancellable {
         require(CustomCardPermission.NETWORK in perms) { "缺少 network 权限" }
         val guard = httpGuardsByCard.getOrPut(manifest.id) { CustomCardBridgeGuard() }
@@ -267,7 +276,10 @@ internal object CustomCardHostGateway {
             body = resolvedBody
         )
         val resp = guard.withFetchSlot { fetchHttpsText(src, manifest, resolvedUrl, ioDispatcher).getOrThrow() }
-        val nextStorage = persistHttpResponseStorageIfAllowed(store, manifest.id, perms, action, resp.body, ioDispatcher)
+        val postManifest = manifestGuard?.invoke() ?: manifest
+        val nextStorage = persistHttpResponseStorageIfAllowed(
+            store, postManifest.id, postManifest.parsedPermissions(), action, resp.body, ioDispatcher
+        )
         val msg = DeclarativeTemplateEvaluator.renderText(action.message, evalCtx)
         CustomCardActionOutcome(message = msg, requestRefresh = true, updatedStorage = nextStorage)
     }.recoverCatching { err ->

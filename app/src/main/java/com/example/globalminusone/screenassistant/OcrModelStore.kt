@@ -236,7 +236,10 @@ internal data class OcrModelPack(
         get() = listOfNotNull(detAsset, recAsset, dictAsset)
 }
 
-internal class NativeOcrReleaseIndexUnavailable(cause: Exception) : IOException("无法读取原生 OCR 引擎发布目录", cause)
+internal class NativeOcrReleaseIndexUnavailable(
+    cause: Exception,
+    message: String = "无法读取原生 OCR 引擎发布目录"
+) : IOException(message, cause)
 
 @Serializable
 internal data class NativeOcrMember(
@@ -324,14 +327,13 @@ internal class NativeOcrPublishedCatalog(
         refreshGate.withLock {
             val known = cached()
             val mirror = runCatching { OcrCatalogPolicy.normalizeMirrorPrefix(mirrorPrefixProvider()) }.getOrDefault("")
-            val source = if (mirror.isNotEmpty()) {
-                runCatching { fetchAtom(http, mirror) }.getOrNull() ?: fetchApi(http)
-            } else {
-                try {
-                    fetchApi(http)
-                } catch (err: NativeOcrReleaseIndexUnavailable) {
-                    runCatching { fetchAtom(http, "") }.getOrNull() ?: throw err
-                }
+            val source = try {
+                fetchApi(http)
+            } catch (err: NativeOcrReleaseIndexUnavailable) {
+                throw NativeOcrReleaseIndexUnavailable(
+                    err,
+                    "无法从官方 GitHub API 获取可信校验摘要，已拒绝从未认证来源更新原生 OCR"
+                )
             }
             if (source == null) {
                 check(known == null) { "原生 OCR 更新目录暂不可用，已保留现有校验状态" }
@@ -356,10 +358,8 @@ internal class NativeOcrPublishedCatalog(
                 }
             }
             val resp = response ?: throw (lastErr ?: IOException("原生 OCR 目录下载失败"))
-            source.size?.let { check(resp.body.size.toLong() == it) { "原生 OCR 目录下载不完整" } }
-            source.sha256?.let {
-                check(OcrModelStore.sha256Hex(resp.body) == it) { "原生 OCR 目录校验值不匹配" }
-            }
+            check(resp.body.size.toLong() == source.size) { "原生 OCR 目录下载不完整" }
+            check(OcrModelStore.sha256Hex(resp.body) == source.sha256) { "原生 OCR 目录校验值不匹配" }
             val raw = resp.body.decodeToString(throwOnInvalidSequence = true)
             val incoming = parse(raw)
             check(incoming.revision == source.revision) { "原生 OCR 目录修订号与发布标签不一致" }
@@ -381,7 +381,7 @@ internal class NativeOcrPublishedCatalog(
         }
     }
 
-    private data class ReleaseSource(val revision: Long, val tag: String, val url: String, val size: Long?, val sha256: String?)
+    private data class ReleaseSource(val revision: Long, val tag: String, val url: String, val size: Long, val sha256: String)
     private fun JsonObject.str(key: String) = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
 
     private fun fetchApi(http: CatalogHttp): ReleaseSource? {
@@ -421,16 +421,6 @@ internal class NativeOcrPublishedCatalog(
             "原生 OCR 目录发布元数据无效"
         }
         return ReleaseSource(rev, tag, url, size, sum)
-    }
-
-    private fun fetchAtom(http: CatalogHttp, mirrorPrefix: String): ReleaseSource? {
-        val resp = http.get(OcrCatalogPolicy.applyMirrorPrefix("$OFFICIAL_RELEASES.atom", mirrorPrefix), null, 512 * 1024)
-        if (resp.code != 200) return null
-        val (rev, tag) = OcrCatalogPolicy.parseAtomReleaseTags(resp.body.decodeToString(throwOnInvalidSequence = true))
-            .mapNotNull { t -> TAG.matchEntire(t)?.groupValues?.get(1)?.toLongOrNull()?.let { it to t } }
-            .maxByOrNull { it.first }
-            ?: return null
-        return ReleaseSource(rev, tag, "$OFFICIAL_RELEASES/download/$tag/$CATALOG_NAME", null, null)
     }
 
     companion object {

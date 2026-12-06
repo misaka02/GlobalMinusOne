@@ -86,7 +86,7 @@ internal class ScreenAssistantCanvasView(
     private val topBarBottomProvider: () -> Int,
     onHideFloatingBar: () -> Unit,
     onStateUpdated: () -> Unit,
-    onSubImageAdjusted: (Int, Int, Int, Int, Int) -> Unit = { _, _, _, _, _ -> },
+    onSubImageAdjusted: (String, Int, Int, Int, Int) -> Unit = { _, _, _, _, _ -> },
     private val onScrollUnderlying: ((Float, Float, Float, Float) -> Unit)? = null,
     onCanvasTouchActiveChanged: (Boolean) -> Unit = {},
     onSnapSubImageAtRegion: (List<Pair<Int, Int>>) -> Unit = {}

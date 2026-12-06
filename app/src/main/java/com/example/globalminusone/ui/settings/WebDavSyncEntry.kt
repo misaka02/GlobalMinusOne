@@ -159,27 +159,20 @@ private suspend fun executeWebDavRestore(
     preview: WebDavDownloadPreview,
     selection: BackupImportSelection,
     onSuccessClear: () -> Unit
-): String {
-    val store = NativeBackupStore(context, repository)
-    val result = runCatching {
-        withContext(Dispatchers.IO) {
-            store.restoreSelective(preview.backup, selection)
-            if (preview.isPrimarySnapshot && preview.remoteValidator.isNotBlank()) {
-                WebDavSyncCredentialsStore.updateLastSyncMetadata(context, remoteValidator = preview.remoteValidator, clearConflict = true)
-            }
+): String = runCatching {
+    withContext(Dispatchers.IO) {
+        NativeBackupStore(context, repository).restoreSelective(preview.backup, selection)
+        if (preview.isPrimarySnapshot && preview.remoteValidator.isNotBlank()) {
+            val gen = preview.configGeneration.takeIf { it > 0L }
+            WebDavSyncCredentialsStore.updateLastSyncMetadata(
+                context, remoteValidator = preview.remoteValidator, clearConflict = true, expectedGeneration = gen
+            )
         }
     }
-    return result.fold(
-        onSuccess = {
-            onSuccessClear()
-            "已从 WebDAV 加密快照恢复，恢复前备份已保留在“分层备份与恢复”中。"
-        },
-        onFailure = { err ->
-            if (err is CancellationException) throw err
-            err.message ?: "恢复失败"
-        }
-    )
-}
+}.fold(
+    onSuccess = { onSuccessClear(); "已从 WebDAV 加密快照恢复，恢复前备份已保留在“分层备份与恢复”中。" },
+    onFailure = { err -> if (err is CancellationException) throw err else err.message ?: "恢复失败" }
+)
 
 @Composable
 private fun WebDavSyncDialogs(

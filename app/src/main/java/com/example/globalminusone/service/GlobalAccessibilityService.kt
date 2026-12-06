@@ -13,11 +13,13 @@ import android.widget.Toast
 import com.example.globalminusone.data.ActivityStatisticsStore
 import com.example.globalminusone.data.AdvancedConfig
 import com.example.globalminusone.data.MinusOneRepository
+import com.example.globalminusone.data.ScenarioModeItem
 import com.example.globalminusone.data.state.advancedConfigFlow
 import com.example.globalminusone.service.capture.runBoundedBlockingWork
 import com.example.globalminusone.system.SystemAccessibilityActions
 import com.example.globalminusone.system.SystemController
 import com.example.globalminusone.system.copyTextSafely
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -30,8 +32,10 @@ import com.example.globalminusone.service.overlay.AccessibilityServiceCapability
 import com.example.globalminusone.service.overlay.ActiveWindowTracker
 import com.example.globalminusone.service.overlay.NotificationEventGate
 import com.example.globalminusone.service.overlay.ScenarioAdjustmentTracker
+import com.example.globalminusone.service.overlay.SharedPreferencesScenarioRestorePersistence
 import com.example.globalminusone.service.overlay.captureAccessibilityScreenSnapshot
 import com.example.globalminusone.service.overlay.extractNotificationVerificationCodeFromFields
+import com.example.globalminusone.service.overlay.isNonActivityWindowClass
 import com.example.globalminusone.service.overlay.isTrackableForegroundPackage
 import com.example.globalminusone.service.overlay.isVerifiedActivityClass
 
@@ -56,14 +60,18 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
     private var cachedKeyguardManager: android.app.KeyguardManager? = null
     private var cachedPowerManager: android.os.PowerManager? = null
     private var serviceScope: CoroutineScope? = null
-    private val inspectionDepth = java.util.concurrent.atomic.AtomicInteger(0)
-    private val scenarioTracker = ScenarioAdjustmentTracker()
+    private lateinit var scenarioTracker: ScenarioAdjustmentTracker
+    private val foregroundGeneration = AtomicLong(0L)
+    private var lastObservedScenarioModes: List<ScenarioModeItem>? = null
     private var screenReceiverRegistered = false
     private val screenReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> restoreScenario()
-                Intent.ACTION_USER_PRESENT -> ActivityStatisticsStore.get(this@GlobalAccessibilityService).recordUnlock()
+                Intent.ACTION_USER_PRESENT -> {
+                    ActivityStatisticsStore.get(this@GlobalAccessibilityService).recordUnlock()
+                    reevaluateActiveScenario()
+                }
             }
         }
     }
@@ -81,12 +89,23 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
         instance = this
         _connectedState.value = true
         com.example.globalminusone.system.accessibility.AccessibilityKeepAliveStore.resetPulseFailures(this)
-        systemController = SystemController(this)
+        val sc = SystemController(this)
+        systemController = sc
+        scenarioTracker = ScenarioAdjustmentTracker(SharedPreferencesScenarioRestorePersistence(this))
+        if (cachedPowerManager?.isInteractive != false && cachedKeyguardManager?.isKeyguardLocked != true) {
+            scenarioTracker.recoverPendingOnStartup(
+                sc::getMediaVolumePercent, sc::setMediaVolumePercent, sc::getBrightnessPercent, sc::setBrightnessPercent
+            )
+        }
         val repo = MinusOneRepository.getInstance(this)
         applyServiceCapabilities(repo.state.value.advancedConfig, inspectingScreenNow = false)
+        lastObservedScenarioModes = repo.state.value.advancedConfig.scenarioModes
         val initialPkg = runCatching { rootInActiveWindow?.packageName?.toString() }.getOrNull()
         if (isTrackableForegroundPackage(packageName, initialPkg) && initialPkg != null) {
-            val snap = activeWindowTracker.record(initialPkg, "", false, System.currentTimeMillis())
+            val snap = activeWindowTracker.record(
+                initialPkg, "", isVerifiedActivity = false, System.currentTimeMillis(), trustRootFallback = true
+            )
+            foregroundGeneration.incrementAndGet()
             _activeWindow.value = snap.current
             _recentActivities.value = snap.history
             repo.updateForegroundPackage(initialPkg)
@@ -96,7 +115,10 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
         serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).apply {
             launch {
                 repo.advancedConfigFlow().collect { adv ->
-                    applyServiceCapabilities(adv, inspectionDepth.get() > 0)
+                    applyServiceCapabilities(adv, inspectingScreenNow = false)
+                    val prevModes = lastObservedScenarioModes
+                    lastObservedScenarioModes = adv.scenarioModes
+                    if (prevModes != null && prevModes != adv.scenarioModes) reevaluateActiveScenario()
                 }
             }
         }
@@ -117,6 +139,7 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
 
     private fun resetServiceSession() {
         restoreScenario()
+        lastObservedScenarioModes = null
         unregisterScreenReceiver()
         serviceScope?.cancel()
         serviceScope = null
@@ -148,6 +171,11 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
         super.onDestroy()
     }
 
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        reevaluateActiveScenario()
+    }
+
     override fun onInterrupt() {
         Log.w(TAG, "GlobalAccessibilityService interrupted")
     }
@@ -159,7 +187,7 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
         when (event.eventType) {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
                 val pkg = event.packageName?.toString() ?: return
-                if (scenarioTracker.activePackage != null) {
+                if (::scenarioTracker.isInitialized && scenarioTracker.activePackage != null) {
                     val locked = cachedKeyguardManager?.isKeyguardLocked == true
                     val interactive = cachedPowerManager?.isInteractive != false
                     if (locked || !interactive) restoreScenario()
@@ -169,13 +197,18 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
                     try {
                         val rawClass = event.className?.toString().orEmpty()
                         val verified = isVerifiedActivityClass(packageManager, pkg, rawClass, activityVerifyCache)
-                        val snap = activeWindowTracker.record(pkg, rawClass, verified, System.currentTimeMillis())
+                        val rootFallback = !verified && !isNonActivityWindowClass(rawClass) &&
+                            runCatching { rootInActiveWindow?.packageName?.toString() == pkg }.getOrDefault(false)
+                        val snap = activeWindowTracker.record(
+                            pkg, rawClass, verified, System.currentTimeMillis(), trustRootFallback = rootFallback
+                        )
                         _activeWindow.value = snap.current
                         _recentActivities.value = snap.history
-                        repo.updateForegroundPackage(pkg)
-
-                        // 检查并应用情景模式（含退出应用后自动恢复先前音量与亮度）
-                        applyScenarioForPackage(pkg, repo)
+                        if (snap.foregroundAdopted && snap.current.packageName.isNotBlank()) {
+                            foregroundGeneration.incrementAndGet()
+                            repo.updateForegroundPackage(snap.current.packageName)
+                            applyScenarioForPackage(snap.current.packageName, repo)
+                        }
                     } catch (e: Throwable) {
                         Log.e(TAG, "Error handling window state changed: $pkg", e)
                     }
@@ -203,7 +236,7 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
             repo.state.value.advancedConfig.scenarioModes,
             signals
         )
-        if (scenario != null) {
+        if (::scenarioTracker.isInitialized && scenario != null) {
             scenarioTracker.apply(
                 pkg = pkg,
                 volumeTarget = scenario.volumePercent,
@@ -219,7 +252,7 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
                 "触发情景「${scenario.appLabel.ifBlank { pkg }}」",
                 refId = pkg
             )
-        } else if (scenarioTracker.activePackage != null) {
+        } else if (::scenarioTracker.isInitialized && scenarioTracker.activePackage != null) {
             restoreScenario()
         }
     }
@@ -300,14 +333,24 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
     }
 
     fun reevaluateActiveScenario() {
-        val repo = MinusOneRepository.getInstance(this)
-        val pkg = repo.currentForegroundPackage.value.ifBlank { _activeWindow.value.packageName }
-        if (pkg.isNotBlank()) mainHandler.post { applyScenarioForPackage(pkg, repo) }
+        val expectedGen = foregroundGeneration.get()
+        mainHandler.post {
+            if (instance !== this || foregroundGeneration.get() != expectedGen) return@post
+            val repo = MinusOneRepository.getInstance(this)
+            val livePkg = activeWindowTracker.currentTrustedPackage().ifBlank { repo.currentForegroundPackage.value }
+            if (livePkg.isNotBlank()) applyScenarioForPackage(livePkg, repo)
+        }
     }
 
     private fun restoreScenario() {
+        if (!::scenarioTracker.isInitialized) return
         val sc = systemController
-        scenarioTracker.restoreAll({ sc?.setMediaVolumePercent(it) == true }, { sc?.setBrightnessPercent(it) == true })
+        scenarioTracker.restoreAll(
+            writeVolume = { sc?.setMediaVolumePercent(it) == true },
+            writeBrightness = { sc?.setBrightnessPercent(it) == true },
+            readVolume = { sc?.getMediaVolumePercent() },
+            readBrightness = { sc?.getBrightnessPercent() }
+        )
     }
 
     // --- 便捷系统级全局动作 ---
@@ -363,23 +406,12 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
             .build()
         mainHandler.postDelayed({ finish(false) }, dur + 900L)
         val accepted = runCatching {
-            dispatchGesture(
-                gesture,
-                object : AccessibilityService.GestureResultCallback() {
-                    override fun onCompleted(gestureDescription: android.accessibilityservice.GestureDescription?) {
-                        finish(true)
-                    }
-
-                    override fun onCancelled(gestureDescription: android.accessibilityservice.GestureDescription?) {
-                        finish(false)
-                    }
-                },
-                mainHandler
-            )
+            dispatchGesture(gesture, object : AccessibilityService.GestureResultCallback() {
+                override fun onCompleted(gd: android.accessibilityservice.GestureDescription?) = finish(true)
+                override fun onCancelled(gd: android.accessibilityservice.GestureDescription?) = finish(false)
+            }, mainHandler)
         }.getOrDefault(false)
-        if (!accepted) {
-            finish(false)
-        }
+        if (!accepted) finish(false)
     }
 
     override fun performBack(): Boolean = performGlobalAction(GLOBAL_ACTION_BACK)
@@ -388,72 +420,45 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
 
     override fun performRecents(): Boolean = performGlobalAction(GLOBAL_ACTION_RECENTS)
 
-    override fun performLockScreen(): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
-        } else {
-            false
-        }
-    }
+    override fun performLockScreen(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
 
-    override fun performScreenshot(): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT)
-        } else {
-            false
-        }
-    }
+    override fun performScreenshot(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT)
 
-    /**
-     * Silently captures the full display buffer into a mutable software ARGB_8888 Bitmap on Android 11+ (API 30+)
-     * without triggering the system's full-screen screenshot sound/toast/thumbnail UI or MediaProjection dialogs,
-     * so RegionScreenshotOverlay can freeze and crop any custom rectangle interactively.
-     */
+    /** Captures display buffer as software ARGB_8888 Bitmap on API 30+ without system screenshot UI. */
     fun captureSilentScreenBitmap(
         retryOnRateLimit: Boolean = true,
         onResult: (android.graphics.Bitmap?, Int) -> Unit
     ) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            onResult(null, -1)
-            return
-        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) { onResult(null, -1); return }
         try {
-            takeScreenshot(
-                android.view.Display.DEFAULT_DISPLAY,
-                screenshotExecutor,
-                object : TakeScreenshotCallback {
-                    override fun onSuccess(screenshot: ScreenshotResult) {
-                        var hwBitmap: android.graphics.Bitmap? = null
-                        val hwBuffer = screenshot.hardwareBuffer
-                        try {
-                            hwBitmap = android.graphics.Bitmap.wrapHardwareBuffer(hwBuffer, screenshot.colorSpace)
-                            val swBitmap = hwBitmap?.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
-                            if (swBitmap != null) {
-                                mainHandler.post { onResult(swBitmap, 0) }
-                            } else {
-                                mainHandler.post { onResult(null, ERROR_TAKE_SCREENSHOT_INTERNAL_ERROR) }
-                            }
-                        } catch (t: Throwable) {
-                            Log.e(TAG, "Failed converting HardwareBuffer to ARGB_8888 bitmap", t)
-                            mainHandler.post { onResult(null, ERROR_TAKE_SCREENSHOT_INTERNAL_ERROR) }
-                        } finally {
-                            runCatching { hwBuffer.close() }
-                            runCatching { hwBitmap?.recycle() }
-                        }
-                    }
-
-                    override fun onFailure(errorCode: Int) {
-                        if (retryOnRateLimit && errorCode == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
-                            mainHandler.postDelayed({
-                                captureSilentScreenBitmap(retryOnRateLimit = false, onResult = onResult)
-                            }, 1050L)
-                            return
-                        }
-                        Log.w(TAG, "takeScreenshot failed with errorCode=$errorCode")
-                        mainHandler.post { onResult(null, errorCode) }
+            takeScreenshot(android.view.Display.DEFAULT_DISPLAY, screenshotExecutor, object : TakeScreenshotCallback {
+                override fun onSuccess(screenshot: ScreenshotResult) {
+                    var hwBitmap: android.graphics.Bitmap? = null
+                    val hwBuffer = screenshot.hardwareBuffer
+                    try {
+                        hwBitmap = android.graphics.Bitmap.wrapHardwareBuffer(hwBuffer, screenshot.colorSpace)
+                        val swBitmap = hwBitmap?.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
+                        val code = if (swBitmap != null) 0 else ERROR_TAKE_SCREENSHOT_INTERNAL_ERROR
+                        mainHandler.post { onResult(swBitmap, code) }
+                    } catch (t: Throwable) {
+                        Log.e(TAG, "Failed converting HardwareBuffer to ARGB_8888 bitmap", t)
+                        mainHandler.post { onResult(null, ERROR_TAKE_SCREENSHOT_INTERNAL_ERROR) }
+                    } finally {
+                        runCatching { hwBuffer.close() }
+                        runCatching { hwBitmap?.recycle() }
                     }
                 }
-            )
+                override fun onFailure(errorCode: Int) {
+                    if (retryOnRateLimit && errorCode == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
+                        mainHandler.postDelayed({ captureSilentScreenBitmap(false, onResult) }, 1050L)
+                        return
+                    }
+                    Log.w(TAG, "takeScreenshot failed with errorCode=$errorCode")
+                    mainHandler.post { onResult(null, errorCode) }
+                }
+            })
         } catch (t: Throwable) {
             Log.e(TAG, "takeScreenshot threw exception", t)
             onResult(null, -2)
@@ -461,20 +466,13 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
     }
 
     override fun performNotifications(): Boolean = performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
-
     override fun performQuickSettings(): Boolean = performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
-
     override fun performPowerDialog(): Boolean = performGlobalAction(GLOBAL_ACTION_POWER_DIALOG)
-
     override fun performSplitScreen(): Boolean = performGlobalAction(GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN)
 
     override fun performLastApp(): Boolean {
         val success = performRecents()
-        if (success) {
-            mainHandler.postDelayed({
-                performRecents()
-            }, 120L)
-        }
+        if (success) mainHandler.postDelayed({ performRecents() }, 120L)
         return success
     }
 
@@ -482,24 +480,15 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
     suspend fun captureAccessibilitySnapshot(
         timeoutMs: Long = 520L
     ): com.example.globalminusone.screenassistant.AccessibilityScreenSnapshot {
-        val advancedConfig = MinusOneRepository.getInstance(this).state.value.advancedConfig
-        val prevDepth = inspectionDepth.getAndIncrement()
-        val inspecting = prevDepth + 1 > 0
-        applyServiceCapabilities(advancedConfig, inspectingScreenNow = inspecting)
         val deadlineMs = android.os.SystemClock.elapsedRealtime() + timeoutMs
-        return try {
-            captureAccessibilityScreenSnapshot(
-                service = this,
-                screenSize = captureDisplaySize(),
-                tag = TAG,
-                justEnabledInspection = (prevDepth == 0)
-            ) { pass ->
-                val remainingMs = deadlineMs - android.os.SystemClock.elapsedRealtime()
-                if (remainingMs <= 0L) null else runBoundedBlockingWork(timeoutMs = remainingMs, block = pass)
-            }
-        } finally {
-            val stillInspecting = inspectionDepth.decrementAndGet().coerceAtLeast(0) > 0
-            applyServiceCapabilities(advancedConfig, inspectingScreenNow = stillInspecting)
+        return captureAccessibilityScreenSnapshot(
+            service = this,
+            screenSize = captureDisplaySize(),
+            tag = TAG,
+            justEnabledInspection = false
+        ) { pass ->
+            val remainingMs = deadlineMs - android.os.SystemClock.elapsedRealtime()
+            if (remainingMs <= 0L) null else runBoundedBlockingWork(timeoutMs = remainingMs, block = pass)
         }
     }
 

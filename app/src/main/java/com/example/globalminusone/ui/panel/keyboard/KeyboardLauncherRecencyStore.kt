@@ -2,7 +2,17 @@ package com.example.globalminusone.ui.panel.keyboard
 
 import android.content.Context
 import androidx.compose.runtime.mutableIntStateOf
+import com.example.globalminusone.data.AppAppearanceOverride
+import com.example.globalminusone.data.policy.AppQuickSearchMatcher
+import com.example.globalminusone.data.policy.IndexedSearchApp
 import com.example.globalminusone.data.policy.computeFrecencyRankOrder
+import com.example.globalminusone.system.AppAndIntentLauncher
+import com.example.globalminusone.ui.PlatformPinyinProvider
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * Lightweight persisted MRU + launch-frequency store backed by private SharedPreferences so
@@ -77,5 +87,88 @@ internal object KeyboardLauncherRecencyStore {
             .putString(KEY_RECENTS, serializedRecents)
             .putString(KEY_COUNTS, serializedCounts)
             .apply()
+    }
+}
+
+internal data class KeyboardSearchMatchWindow(
+    val candidates: List<KeyboardCandidateEntry> = emptyList(),
+    val reachableKeys: Set<Char>? = null,
+    val isReady: Boolean = false
+)
+
+/**
+ * Process-shared app search index and bounded Top-K matcher so multiple keyboard launcher cards
+ * share one background index build and never block keystrokes with synchronous Int.MAX_VALUE sorts.
+ */
+internal object KeyboardSharedAppIndexCache {
+    const val DEFAULT_TOP_K_WINDOW = 48
+    const val EXPANDED_TOP_K_WINDOW = 240
+
+    private val buildMutex = Mutex()
+    @Volatile private var cachedKey: Pair<Int, Int>? = null
+    @Volatile private var cachedIndex: List<IndexedSearchApp<KeyboardCandidateEntry>> = emptyList()
+
+    fun peekCached(listGen: Int, appearancesHash: Int): List<IndexedSearchApp<KeyboardCandidateEntry>>? =
+        cachedIndex.takeIf { cachedKey == (listGen to appearancesHash) && it.isNotEmpty() }
+
+    suspend fun getOrBuild(
+        context: Context,
+        listGen: Int,
+        appearances: Map<String, AppAppearanceOverride>,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+        computeDispatcher: CoroutineDispatcher = Dispatchers.Default
+    ): List<IndexedSearchApp<KeyboardCandidateEntry>> {
+        val key = listGen to appearances.hashCode()
+        peekCached(listGen, key.second)?.let { return it }
+        return buildMutex.withLock {
+            peekCached(listGen, key.second)?.let { return@withLock it }
+            val apps = withContext(ioDispatcher) { AppAndIntentLauncher.getInstalledApps(context) }
+            val built = withContext(computeDispatcher) {
+                val entries = apps.map { app ->
+                    val custom = appearances[app.packageName]
+                    KeyboardCandidateEntry(
+                        packageName = app.packageName,
+                        label = custom?.displayName?.takeIf { it.isNotBlank() } ?: app.label,
+                        iconUri = custom?.iconUri.orEmpty()
+                    )
+                }
+                AppQuickSearchMatcher.indexApps(
+                    apps = entries,
+                    label = { it.label },
+                    packageName = { it.packageName },
+                    provider = PlatformPinyinProvider.instance
+                )
+            }
+            cachedIndex = built
+            cachedKey = key
+            built
+        }
+    }
+
+    fun computeBoundedMatchWindow(
+        indexedApps: List<IndexedSearchApp<KeyboardCandidateEntry>>,
+        query: String,
+        isT9: Boolean,
+        recentPackages: List<String>,
+        maxWindow: Int = DEFAULT_TOP_K_WINDOW,
+        t9Chars: List<Char> = T9_SEARCH_CHARS,
+        qwertyChars: List<Char> = QWERTY_SEARCH_CHARS
+    ): KeyboardSearchMatchWindow {
+        if (indexedApps.isEmpty()) return KeyboardSearchMatchWindow(emptyList(), null, isReady = false)
+        val safeLimit = maxWindow.coerceIn(1, EXPANDED_TOP_K_WINDOW)
+        val matched = AppQuickSearchMatcher.matchApps(
+            indexedApps, query, t9Mode = isT9, recentPackages = recentPackages, maxResults = safeLimit
+        )
+        val reachable = if (query.isEmpty()) null else {
+            AppQuickSearchMatcher.nextReachableKeys(
+                indexedApps, query, if (isT9) t9Chars else qwertyChars, isT9
+            )
+        }
+        return KeyboardSearchMatchWindow(candidates = matched, reachableKeys = reachable, isReady = true)
+    }
+
+    fun resetForTests() {
+        cachedKey = null
+        cachedIndex = emptyList()
     }
 }

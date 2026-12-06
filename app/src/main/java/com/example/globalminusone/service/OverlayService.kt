@@ -1,9 +1,6 @@
 package com.example.globalminusone.service
 
 import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
 import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -29,7 +26,6 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
@@ -41,6 +37,7 @@ import com.example.globalminusone.data.GestureAction
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.OverlayLayerStatus
 import com.example.globalminusone.data.policy.resolvePanelOpenTarget
+import com.example.globalminusone.data.policy.TriggerPauseClock
 import com.example.globalminusone.data.policy.resolveScenarioTriggerProtection
 import com.example.globalminusone.service.overlay.ScenarioConditionMonitor
 import com.example.globalminusone.data.resolvedPanelOpenCloseMs
@@ -78,6 +75,11 @@ import com.example.globalminusone.service.overlay.EdgeTriggerView
 import com.example.globalminusone.service.embedded.EmbeddedApplicationWindowHost
 import com.example.globalminusone.service.overlay.OverlayBrightnessWindowHost
 import com.example.globalminusone.service.overlay.OverlayPowerGuard
+import com.example.globalminusone.service.overlay.OverlayStartReceipt
+import com.example.globalminusone.service.overlay.WidgetLifecycleReconciler
+import com.example.globalminusone.service.overlay.buildOverlayForegroundNotification
+import com.example.globalminusone.service.overlay.createOverlayForegroundChannel
+import com.example.globalminusone.service.overlay.dispatchOverlayForegroundCommand
 import com.example.globalminusone.service.capture.OverlayCaptureConfig
 import com.example.globalminusone.service.capture.OverlayCaptureSession
 import com.example.globalminusone.service.capture.OverlayCaptureSettings
@@ -156,6 +158,14 @@ class OverlayService : Service() {
     private var brightnessWindowHost: OverlayBrightnessWindowHost? = null
     private var powerGuard: OverlayPowerGuard? = null
     private var scenarioConditionMonitor: ScenarioConditionMonitor? = null
+    private var widgetReconciler: WidgetLifecycleReconciler? = null
+    private val triggerPauseClock = TriggerPauseClock()
+    private var timeChangeReceiverRegistered = false
+    private val timeChangeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (initialized && !windowCoordination.destroying) { checkTempDisabled(); updateTriggerViewsVisibility() }
+        }
+    }
     private var regionScreenshotOverlay: RegionScreenshotOverlay? = null
     private var screenAssistantOverlay: ScreenAssistantOverlay? = null
     private var browseResumePill: ScreenAssistantBrowseResumePill? = null
@@ -225,6 +235,15 @@ class OverlayService : Service() {
             updateSourceLayout = { view, params -> suspensionBallHost.updateBallLayout(view, params) }
         )
         if (!::widgetHostManager.isInitialized) widgetHostManager = WidgetHostManager.getInstance(this)
+        if (widgetReconciler == null) {
+            widgetReconciler = WidgetLifecycleReconciler(widgetHostManager::deleteWidgetId).apply {
+                reconcileStartupOrphans(
+                    widgetHostManager.allocatedWidgetIds(),
+                    repository.committedDiskWidgetIds(),
+                    repository.retainedWidgetIdsForHost()
+                )
+            }
+        }
         if (powerGuard == null) {
             powerGuard = OverlayPowerGuard(this, serviceScope, widgetHostManager,
                 hasWidgets = { !repository.state.value.advancedConfig.widgetSafeMode &&
@@ -309,6 +328,12 @@ class OverlayService : Service() {
             )
         }
         brightnessWindowHost?.registerScreenOff()
+        if (!timeChangeReceiverRegistered) {
+            val tf = IntentFilter().apply { addAction(Intent.ACTION_TIME_CHANGED); addAction(Intent.ACTION_TIMEZONE_CHANGED) }
+            timeChangeReceiverRegistered = runCatching {
+                ContextCompat.registerReceiver(this, timeChangeReceiver, tf, ContextCompat.RECEIVER_NOT_EXPORTED); true
+            }.getOrDefault(false)
+        }
         // Mark once before starting collectors, which can immediately emit current state.
         initialized = true
         serviceScope.launch {
@@ -429,9 +454,8 @@ class OverlayService : Service() {
             animateClosePanel()
         }
         if (::applicationWindows.isInitialized) applicationWindows.onConfigurationChanged()
-        updateTriggerViews()
-        updateSuspensionBallView()
-        publishRunningState()
+        GlobalAccessibilityService.instance?.reevaluateActiveScenario()
+        updateTriggerViews(); updateSuspensionBallView(); publishRunningState()
     }
 
     override fun onDestroy() {
@@ -441,14 +465,11 @@ class OverlayService : Service() {
         Log.d(TAG, "OverlayService onDestroy")
         repository.setOverlayServiceRunning(false)
         repository.setPanelExpanded(false)
-        repository.flushPendingPersistence()
-
+        repository.flushPendingPersistenceAsync()
         panelMotionController.cancel(resetVelocity = true)
-        tempDisableJob?.cancel()
-        if (packageReceiverRegistered) {
-            packageReceiverRegistered = false
-            runCatching { unregisterReceiver(packageChangeReceiver) }
-        }
+        tempDisableJob?.cancel(); triggerPauseClock.clearSessionPause()
+        if (timeChangeReceiverRegistered) { timeChangeReceiverRegistered = false; runCatching { unregisterReceiver(timeChangeReceiver) } }
+        if (packageReceiverRegistered) { packageReceiverRegistered = false; runCatching { unregisterReceiver(packageChangeReceiver) } }
         brightnessWindowHost?.destroy()
         brightnessWindowHost = null
         captureSession.cancelRegionCapture()
@@ -495,13 +516,23 @@ class OverlayService : Service() {
     // --- 状态与前台包名监听 ---
     private fun observeRepository() {
         serviceScope.launch {
+            repository.persistedDiskRevision.collect { rev ->
+                widgetReconciler?.onDiskRevisionCommitted(
+                    rev, repository.committedDiskWidgetIds(), repository.retainedWidgetIdsForHost()
+                )
+            }
+        }
+        serviceScope.launch {
             var previous: com.example.globalminusone.data.GlobalMinusOneState? = null
-            var retainedWidgetIds = emptySet<Int>()
+            var retainedWidgetIds = repository.retainedWidgetIdsForHost()
             repository.state.collect { current ->
                 val currentRetainedWidgetIds = repository.retainedWidgetIdsForHost()
-                val removedWidgetIds = retainedWidgetIds - currentRetainedWidgetIds
-                removedWidgetIds.forEach(widgetHostManager::deleteWidgetId)
-                retainedWidgetIds = currentRetainedWidgetIds
+                if (currentRetainedWidgetIds != retainedWidgetIds) {
+                    widgetReconciler?.onMemoryRetainedChanged(
+                        retainedWidgetIds, currentRetainedWidgetIds, repository.currentPersistenceRevision()
+                    )
+                    retainedWidgetIds = currentRetainedWidgetIds
+                }
                 powerGuard?.syncWidgetPresence()
                 val prev = previous
                 val changes = overlayUpdates(prev, current)
@@ -563,15 +594,27 @@ class OverlayService : Service() {
     }
 
     private fun checkTempDisabled() {
-        val config = repository.state.value.triggerConfig
-        val now = System.currentTimeMillis()
-        if (config.isTempDisabled(now)) {
-            val remainingMs = config.tempDisabledUntilMs - now
+        val until = repository.state.value.triggerConfig.tempDisabledUntilMs
+        val status = triggerPauseClock.evaluate(until, System.currentTimeMillis(), android.os.SystemClock.elapsedRealtime())
+        if (status.paused) {
             tempDisableJob?.cancel()
             tempDisableJob = serviceScope.launch {
-                delay(remainingMs)
+                while (true) {
+                    val cur = triggerPauseClock.evaluate(
+                        repository.state.value.triggerConfig.tempDisabledUntilMs,
+                        System.currentTimeMillis(),
+                        android.os.SystemClock.elapsedRealtime()
+                    )
+                    if (!cur.paused) break
+                    delay(cur.remainingMs.coerceAtLeast(100L))
+                }
+                if (repository.state.value.triggerConfig.tempDisabledUntilMs > 0L) repository.resumeTriggerNow()
                 updateTriggerViewsVisibility()
             }
+        } else {
+            tempDisableJob?.cancel()
+            tempDisableJob = null
+            if (until > 0L) repository.resumeTriggerNow()
         }
     }
 
@@ -1487,8 +1530,13 @@ class OverlayService : Service() {
             animateClosePanel()
         }
         val signals = ScenarioConditionMonitor.readSignalsIfNeeded(this, state, currentPkg, isLandscape)
+        val paused = triggerPauseClock.evaluate(
+            config.tempDisabledUntilMs, System.currentTimeMillis(), android.os.SystemClock.elapsedRealtime()
+        ).paused
         val shouldShow = !windowCoordination.authorizationPending &&
-                OverlayVisibilityPolicy.shouldShowTrigger(state, currentPkg, isLandscape, isExpanded, signals = signals)
+            OverlayVisibilityPolicy.shouldShowTrigger(
+                state, currentPkg, isLandscape, isExpanded, signals = signals, isTempPaused = paused
+            )
 
         val sidePull = config.triggerWay == TriggerWay.SIDE_PULLDOWN
         val isEdgeBar = config.triggerWay == TriggerWay.SLIDE || config.triggerWay == TriggerWay.SECOND_SLIDE || sidePull
@@ -1574,49 +1622,10 @@ class OverlayService : Service() {
 
     // --- 前台服务常驻通知 ---
 
-    private fun createNotificationChannel() {
-        val channel = NotificationChannel(
-            CHANNEL_ID,
-            "全局负一屏常驻服务",
-            NotificationManager.IMPORTANCE_LOW
-        ).apply {
-            description = "维持全局负一屏边缘手势与桌面小部件运行"
-            setShowBadge(false)
-        }
-        val nm = getSystemService(NotificationManager::class.java)
-        nm?.createNotificationChannel(channel)
-    }
+    private fun createNotificationChannel() = createOverlayForegroundChannel(this, CHANNEL_ID)
 
-    private fun buildNotification(): Notification {
-        val mainIntent = Intent(this, MainActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            putExtra("force_settings", true)
-        }
-        val mainPendingIntent = PendingIntent.getActivity(
-            this,
-            0,
-            mainIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val toggleIntent = Intent(this, OverlayService::class.java).setAction(ACTION_TOGGLE_PANEL)
-        val togglePendingIntent = PendingIntent.getService(
-            this,
-            1,
-            toggleIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("全局负一屏运行中")
-            .setContentText("从屏幕边缘向内轻扫即可呼出负一屏")
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentIntent(mainPendingIntent)
-            .addAction(0, "立即呼出负一屏", togglePendingIntent)
-            .setOngoing(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .build()
-    }
+    private fun buildNotification(): Notification =
+        buildOverlayForegroundNotification(this, OverlayService::class.java, CHANNEL_ID, ACTION_TOGGLE_PANEL)
 
     companion object {
         private const val TAG = "OverlayService"
@@ -1633,30 +1642,17 @@ class OverlayService : Service() {
         const val ACTION_SCREEN_ASSISTANT = "com.example.globalminusone.action.SCREEN_ASSISTANT"
         const val ACTION_BREENO_TOUCH = "com.example.globalminusone.action.BREENO_TOUCH"
 
-        fun start(context: Context, action: String = ACTION_START, silentOnReject: Boolean = false): Boolean {
-            if (action == ACTION_STOP) {
-                stop(context)
-                return true
-            }
-            if (!Settings.canDrawOverlays(context) ||
-                !MinusOneRepository.getInstance(context).state.value.triggerConfig.serviceEnabled) {
-                if (action == ACTION_SCREEN_ASSISTANT || action == ACTION_REGION_SCREENSHOT) {
-                    Toast.makeText(context, "请先启用全局负一屏服务并授权悬浮窗", Toast.LENGTH_SHORT).show()
-                }
-                return false
-            }
-            val intent = Intent(context, OverlayService::class.java).setAction(action)
-            return try {
-                ContextCompat.startForegroundService(context, intent)
-                true
-            } catch (failure: SecurityException) {
-                reportStartRejected(context, failure, silentOnReject)
-                false
-            } catch (failure: IllegalStateException) {
-                // Includes ForegroundServiceStartNotAllowedException on API31+.
-                reportStartRejected(context, failure, silentOnReject)
-                false
-            }
+        fun start(context: Context, action: String = ACTION_START, silentOnReject: Boolean = false): Boolean =
+            dispatch(context, action, silentOnReject).accepted
+
+        internal fun dispatch(context: Context, action: String = ACTION_START, silentOnReject: Boolean = false): OverlayStartReceipt {
+            if (action == ACTION_STOP) { stop(context); return OverlayStartReceipt.REQUEST_ACCEPTED }
+            val repo = MinusOneRepository.getInstance(context)
+            return dispatchOverlayForegroundCommand(
+                context, OverlayService::class.java, action, repo.state.value.triggerConfig.serviceEnabled,
+                repo.isOverlayServiceRunning.value, repo.isPanelExpanded.value, silentOnReject,
+                action == ACTION_SCREEN_ASSISTANT || action == ACTION_REGION_SCREENSHOT, ACTION_OPEN_PANEL
+            ) { failure, silent -> reportStartRejected(context, failure, silent) }
         }
 
         fun stop(context: Context) {

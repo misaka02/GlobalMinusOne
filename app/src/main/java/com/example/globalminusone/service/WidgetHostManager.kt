@@ -352,6 +352,10 @@ class WidgetHostManager private constructor(context: Context) {
 
     fun allocateWidgetId(): Int = appWidgetHost.allocateAppWidgetId()
 
+    fun allocatedWidgetIds(): Set<Int> = runCatching {
+        appWidgetHost.appWidgetIds.toSet()
+    }.getOrDefault(emptySet())
+
     fun deleteWidgetId(appWidgetId: Int) {
         try {
             hostViewCache.remove(appWidgetId)?.let { view ->

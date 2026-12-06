@@ -49,8 +49,13 @@ internal object SelfAgentLayoutExtraExecutors {
         val sourcePage = pages.firstOrNull { it.components.findComponent(cardId) != null }
             ?: error("未找到卡片：$cardId")
         val sourceIdx = pages.indexOfFirst { it.id == sourcePage.id }
-        val targetIdx = (intArg(args, "targetPageIndex") ?: intArg(args, "pageIndex") ?: sourceIdx)
-            .also { check(it in pages.indices) { "目标页码越界：$it" } }
+        val targetIdx = SelfAgentUndoAndApprovalSupport.resolveBoundPageIndex(
+            repo = repo,
+            args = args,
+            idKey = ARG_RESOLVED_TARGET_PAGE_ID,
+            indexKey = "targetPageIndex",
+            fallbackIndex = intArg(args, "pageIndex") ?: sourceIdx
+        )
         val targetPage = pages[targetIdx]
         val targetContainerId = str(args, "targetContainerId").ifBlank { str(args, "containerId") }
             .takeIf { it.isNotBlank() }
@@ -76,20 +81,13 @@ internal object SelfAgentLayoutExtraExecutors {
         val state = repo.state.value
         val pages = state.pages
         check(pages.size >= 2) { "当前仅 1 个页面，无需调整页面顺序" }
-        val pageIdx = intArg(args, "pageIndex") ?: state.currentPageIndex
-        check(pageIdx in pages.indices) { "页码越界：$pageIdx" }
+        val pageIdx = SelfAgentUndoAndApprovalSupport.resolveBoundPageIndex(
+            repo, args, idKey = ARG_RESOLVED_PAGE_ID, indexKey = "pageIndex", fallbackIndex = state.currentPageIndex
+        )
         val targetIdx = intArg(args, "targetPageIndex")
         if (targetIdx != null) {
             check(targetIdx in pages.indices) { "目标页码越界：$targetIdx" }
-            var cur = pageIdx
-            while (cur > targetIdx) {
-                check(repo.swapPageLeft(cur)) { "页面左移失败（布局可能已锁定）" }
-                cur--
-            }
-            while (cur < targetIdx) {
-                check(repo.swapPageRight(cur)) { "页面右移失败（布局可能已锁定）" }
-                cur++
-            }
+            check(repo.movePage(pageIdx, targetIdx)) { "页面调整顺序失败（布局可能已锁定或跨子面板）" }
             return "已将原第 ${pageIdx + 1} 页调整至第 ${targetIdx + 1} 页"
         }
         val dir = str(args, "direction").uppercase(Locale.ROOT)

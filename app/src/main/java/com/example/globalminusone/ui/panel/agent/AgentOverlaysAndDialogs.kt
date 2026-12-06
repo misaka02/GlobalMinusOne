@@ -59,6 +59,12 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+internal fun shouldPromptCrossProviderSwitch(
+    active: ResolvedAiTarget?,
+    next: ResolvedAiTarget,
+    hasMessages: Boolean
+): Boolean = active != null && next.profile.id != active.profile.id && hasMessages
+
 @Composable
 internal fun ActiveModelSelectorPill(
     saConfig: ScreenAssistantConfig,
@@ -76,21 +82,33 @@ internal fun ActiveModelSelectorPill(
     var pendingProviderSwitch by remember { mutableStateOf<ResolvedAiTarget?>(null) }
 
     ModelSelectorPillChip(active = active, onClick = { pickerOpen = true }, modifier = modifier)
-    if (pickerOpen) {
-        SearchableAiModelPickerModal(
+    when {
+        pendingProviderSwitch != null -> CrossProviderSwitchConfirmDialog(
+            target = pendingProviderSwitch,
+            onDismiss = { pendingProviderSwitch = null }
+        ) { next, newChat ->
+            pendingProviderSwitch = null
+            scope.launch {
+                withContext(Dispatchers.IO) {
+                    AiModelPoolStore.selectActiveModel(appContext, AiUsageSlot.AGENT, next.profile.id, next.model)
+                }
+                if (newChat) SelfAgentOrchestrator.startNewSession(appContext)
+            }
+        }
+        pickerOpen -> SearchableAiModelPickerModal(
             slot = AiUsageSlot.AGENT,
             choices = allChoices,
             active = active,
             onDismiss = { pickerOpen = false },
             onManage = onOpenModelPool,
             onSelect = { t ->
-                val crossProvider = active != null && t.profile.id != active.profile.id &&
-                    SelfAgentOrchestrator.messages.value.isNotEmpty()
-                if (crossProvider) {
-                    pickerOpen = false
-                    pendingProviderSwitch = t
-                } else {
-                    scope.launch {
+                pickerOpen = false
+                scope.launch {
+                    SelfAgentOrchestrator.ensureSessionsLoaded(appContext)
+                    val hasMessages = SelfAgentOrchestrator.messages.value.isNotEmpty()
+                    if (shouldPromptCrossProviderSwitch(active, t, hasMessages)) {
+                        pendingProviderSwitch = t
+                    } else {
                         withContext(Dispatchers.IO) {
                             AiModelPoolStore.selectActiveModel(appContext, AiUsageSlot.AGENT, t.profile.id, t.model)
                         }
@@ -98,15 +116,6 @@ internal fun ActiveModelSelectorPill(
                 }
             }
         )
-    }
-    CrossProviderSwitchConfirmDialog(pendingProviderSwitch, { pendingProviderSwitch = null }) { next, newChat ->
-        pendingProviderSwitch = null
-        scope.launch {
-            withContext(Dispatchers.IO) {
-                AiModelPoolStore.selectActiveModel(appContext, AiUsageSlot.AGENT, next.profile.id, next.model)
-            }
-            if (newChat) SelfAgentOrchestrator.startNewSession(appContext)
-        }
     }
 }
 
@@ -154,15 +163,23 @@ private fun CrossProviderSwitchConfirmDialog(
             onDismissRequest = onDismiss,
             title = { Text("切换至其他模型服务商") },
             text = { Text(body) },
-            confirmButton = { TextButton(onClick = { onConfirm(target, true) }) { Text("开启新对话（推荐）") } },
-            dismissButton = { TextButton(onClick = { onConfirm(target, false) }) { Text("保留当前对话") } }
+            confirmButton = { TextButton(onClick = { onConfirm(target, true) }) { Text("开启新对话") } },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = onDismiss) { Text("取消") }
+                    TextButton(onClick = { onConfirm(target, false) }) { Text("保留当前对话") }
+                }
+            }
         )
     } else {
         com.example.globalminusone.ui.settings.WorkspaceDialogFrame(
             title = "切换至其他模型服务商",
             onDismiss = onDismiss,
-            confirmButton = { TextButton(onClick = { onConfirm(target, true) }) { Text("开启新对话（推荐）") } },
-            dismissButton = { TextButton(onClick = { onConfirm(target, false) }) { Text("保留当前对话") } }
+            confirmButton = { TextButton(onClick = { onConfirm(target, true) }) { Text("开启新对话") } },
+            dismissButton = {
+                TextButton(onClick = onDismiss) { Text("取消") }
+                TextButton(onClick = { onConfirm(target, false) }) { Text("保留当前对话") }
+            }
         ) { Text(body) }
     }
 }
@@ -364,11 +381,13 @@ private fun SessionHistoryRow(
 @Composable
 internal fun AgentPrivacyOverlayBody(
     privacy: AgentPrivacySettings,
-    onUpdatePrivacy: (AgentPrivacySettings) -> Unit
+    onUpdatePrivacy: (AgentPrivacySettings) -> Unit,
+    hasMessages: Boolean = false,
+    onStartFreshSession: (() -> Unit)? = null
 ) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
-            "默认全部关闭。仅当对应开关开启时，AI 才能读取该模块内容；API Key 永不开放读取。",
+            "默认全部关闭。仅当对应开关开启时，AI 才能读取该模块内容；API Key 永不开放读取。撤权仅停止后续读取并自动隔离撤权前历史上下文，已发给模型的内容无法撤回。",
             fontSize = 11.5.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -383,6 +402,11 @@ internal fun AgentPrivacyOverlayBody(
         }
         PrivacyToggleRow("允许 AI 读取临时中转站", privacy.allowReadStash) {
             onUpdatePrivacy(privacy.copy(allowReadStash = it))
+        }
+        if (hasMessages && onStartFreshSession != null) {
+            FilledTonalButton(onClick = onStartFreshSession, modifier = Modifier.fillMaxWidth()) {
+                Text("清空历史上下文并开启新对话", fontSize = 12.sp)
+            }
         }
     }
 }

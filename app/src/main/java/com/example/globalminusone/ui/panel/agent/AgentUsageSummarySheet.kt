@@ -49,8 +49,23 @@ private data class SessionUsageAggregate(
     val completionTokens: Long,
     val totalTokens: Long,
     val costCny: Double,
-    val costUsd: Double
-)
+    val costUsd: Double,
+    val unknownPriceCount: Int,
+    val freeCount: Int,
+    val estimatedCount: Int
+) {
+    fun toBucket(): AiUsageBucket = AiUsageBucket(
+        requestCount = messageCount,
+        promptTokens = promptTokens,
+        completionTokens = completionTokens,
+        totalTokens = totalTokens,
+        costCny = costCny,
+        costUsd = costUsd,
+        unknownPriceRequests = unknownPriceCount,
+        freeRequests = freeCount,
+        estimatedPriceRequests = estimatedCount
+    )
+}
 
 @Composable
 internal fun AgentUsageOverlayBody(
@@ -77,7 +92,13 @@ internal fun AgentUsageOverlayBody(
                 tokensLine = "${AiPricingCatalog.formatTokenCount(sessionTotals.promptTokens)}↑ / " +
                     "${AiPricingCatalog.formatTokenCount(sessionTotals.completionTokens)}↓ · 共 " +
                     "${AiPricingCatalog.formatTokenCount(sessionTotals.totalTokens)} tok",
-                costLine = AiPricingCatalog.formatDualCurrencyCost(sessionTotals.costCny, sessionTotals.costUsd)
+                costLine = AiPricingCatalog.formatBucketCost(sessionTotals.toBucket())
+            )
+        }
+        item(key = "pricing_note") {
+            Text(
+                "注：未配置单价的云端模型记为「单价未知」而非 ¥0；内置参考价仅作估算，不代表供应商实际账单。",
+                fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
         item(key = "global_periods") {
@@ -87,22 +108,16 @@ internal fun AgentUsageOverlayBody(
                 PeriodBucketTile("累计", ledger.allTime, Modifier.weight(1f))
             }
         }
-        item(key = "slots_card") {
-            SlotBreakdownCard(ledger.bySlot)
-        }
+        item(key = "slots_card") { SlotBreakdownCard(ledger.bySlot) }
         if (ledger.byModel.isNotEmpty()) {
             item(key = "models_header") {
                 Text("按模型明细（近 ${ledger.byModel.size} 项）", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
             }
-            items(ledger.byModel.take(15), key = { it.key }) { entry ->
-                ModelUsageRow(entry)
-            }
+            items(ledger.byModel.take(15), key = { it.key }) { entry -> ModelUsageRow(entry) }
         }
         item(key = "clear_ledger") {
             ClearLedgerRow(
-                confirmClear = confirmClear,
-                onRequestClear = { confirmClear = true },
-                onCancel = { confirmClear = false },
+                confirmClear = confirmClear, onRequestClear = { confirmClear = true }, onCancel = { confirmClear = false },
                 onConfirmClear = {
                     confirmClear = false
                     val appContext = context.applicationContext
@@ -123,6 +138,9 @@ private fun summarizeSessionUsage(messages: List<AgentChatUiMessage>): SessionUs
     var total = 0L
     var cny = 0.0
     var usd = 0.0
+    var unknownCount = 0
+    var freeCount = 0
+    var estCount = 0
     messages.forEach { msg ->
         val u = msg.usage ?: return@forEach
         count++
@@ -130,9 +148,14 @@ private fun summarizeSessionUsage(messages: List<AgentChatUiMessage>): SessionUs
         completion += u.completionTokens.coerceAtLeast(0)
         total += u.totalTokens.coerceAtLeast(0)
         val safeCost = msg.costAmount.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+        when {
+            msg.costUnknown -> unknownCount++
+            safeCost == 0.0 && !msg.costEstimated -> freeCount++
+            msg.costEstimated -> estCount++
+        }
         if (msg.currencySymbol == "$") usd += safeCost else cny += safeCost
     }
-    return SessionUsageAggregate(count, prompt, completion, total, cny, usd)
+    return SessionUsageAggregate(count, prompt, completion, total, cny, usd, unknownCount, freeCount, estCount)
 }
 
 @Composable
@@ -163,7 +186,7 @@ private fun PeriodBucketTile(label: String, bucket: AiUsageBucket, modifier: Mod
         Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(label, fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(
-                AiPricingCatalog.formatDualCurrencyCost(bucket.costCny, bucket.costUsd),
+                AiPricingCatalog.formatBucketCost(bucket),
                 style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -194,7 +217,7 @@ private fun SlotBreakdownCard(bySlot: Map<String, AiUsageBucket>) {
                     Text("${slot.label} (${b.requestCount}次)", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(
                         "${AiPricingCatalog.formatTokenCount(b.totalTokens)} tok · " +
-                            AiPricingCatalog.formatDualCurrencyCost(b.costCny, b.costUsd),
+                            AiPricingCatalog.formatBucketCost(b),
                         style = TextStyle(fontSize = 11.sp, fontFeatureSettings = "tnum")
                     )
                 }
@@ -227,7 +250,7 @@ private fun ModelUsageRow(entry: AiModelUsageEntry) {
             }
             Column(horizontalAlignment = Alignment.End) {
                 Text(
-                    AiPricingCatalog.formatDualCurrencyCost(entry.bucket.costCny, entry.bucket.costUsd),
+                    AiPricingCatalog.formatBucketCost(entry.bucket),
                     style = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum")
                 )
                 Text(
@@ -274,7 +297,8 @@ internal fun MessageUsageMetaRow(msg: AgentChatUiMessage, modifier: Modifier = M
         usage = usage,
         costAmount = msg.costAmount,
         currencySymbol = msg.currencySymbol,
-        costEstimated = msg.costEstimated
+        costEstimated = msg.costEstimated,
+        costUnknown = msg.costUnknown
     )
     Text(
         text = text,

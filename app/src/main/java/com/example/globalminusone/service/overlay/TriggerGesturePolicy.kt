@@ -1,6 +1,131 @@
 package com.example.globalminusone.service.overlay
 
+import com.example.globalminusone.data.TriggerPosition
+import kotlin.math.abs
+
 internal enum class TriggerSwipeDirection { UP, DOWN, LEFT, RIGHT }
+
+internal enum class SecondSlideStrokeResult {
+    ARMED,
+    DISCARDED
+}
+
+/**
+ * Enforces a true two-swipe anti-accidental-touch gate: the first stroke only arms
+ * when it swipes inward by at least the configured swipe distance, and cancels cleanly
+ * on interruption or focus/package changes.
+ */
+internal class SecondSlideGuard {
+    private var priming = false
+    private var primingStartX = 0f
+    private var primingStartY = 0f
+    private var primingQualified = false
+    private var armedAtMs = 0L
+    private var armedForegroundPkg = ""
+    private var armedX = 0f
+    private var armedY = 0f
+
+    val isArmed: Boolean
+        get() = armedAtMs > 0L
+
+    fun tryConsumeArmed(
+        x: Float,
+        y: Float,
+        foregroundPkg: String,
+        nowMs: Long,
+        timeoutMs: Long,
+        maxDriftPx: Float
+    ): Boolean {
+        val elapsed = nowMs - armedAtMs
+        val valid = armedAtMs > 0L &&
+            foregroundPkg == armedForegroundPkg &&
+            elapsed in 0L..timeoutMs &&
+            kotlin.math.hypot(x - armedX, y - armedY) <= maxDriftPx
+        clearArmed()
+        return valid
+    }
+
+    fun beginPriming(x: Float, y: Float) {
+        priming = true
+        primingStartX = x
+        primingStartY = y
+        primingQualified = false
+    }
+
+    /** Returns true at the exact moment this first stroke qualifies as an inward swipe. */
+    fun updatePriming(
+        x: Float,
+        y: Float,
+        position: TriggerPosition,
+        minDistanceDp: Int,
+        density: Float
+    ): Boolean {
+        if (!priming || primingQualified) return false
+        val qualified = isQualifiedInwardSwipe(position, x - primingStartX, y - primingStartY, minDistanceDp, density)
+        if (qualified) primingQualified = true
+        return qualified
+    }
+
+    fun finishPriming(
+        x: Float,
+        y: Float,
+        foregroundPkg: String,
+        position: TriggerPosition,
+        minDistanceDp: Int,
+        density: Float,
+        nowMs: Long
+    ): SecondSlideStrokeResult {
+        val qualified = priming && (primingQualified ||
+            isQualifiedInwardSwipe(position, x - primingStartX, y - primingStartY, minDistanceDp, density))
+        priming = false
+        primingQualified = false
+        if (!qualified) {
+            clearArmed()
+            return SecondSlideStrokeResult.DISCARDED
+        }
+        armedAtMs = nowMs
+        armedForegroundPkg = foregroundPkg
+        armedX = x
+        armedY = y
+        return SecondSlideStrokeResult.ARMED
+    }
+
+    fun cancel() {
+        priming = false
+        primingQualified = false
+        clearArmed()
+    }
+
+    fun clearArmed() {
+        armedAtMs = 0L
+        armedForegroundPkg = ""
+    }
+
+    companion object {
+        internal fun isQualifiedInwardSwipe(
+            position: TriggerPosition,
+            dx: Float,
+            dy: Float,
+            minimumDistanceDp: Int,
+            density: Float
+        ): Boolean {
+            if (!dx.isFinite() || !dy.isFinite()) return false
+            val absDx = abs(dx)
+            val absDy = abs(dy)
+            val vertical = position == TriggerPosition.TOP || position == TriggerPosition.BOTTOM
+            val axisOk = if (vertical) absDy >= absDx else absDx >= absDy
+            if (!axisOk) return false
+            val inwardDist = when (position) {
+                TriggerPosition.LEFT -> dx
+                TriggerPosition.RIGHT -> -dx
+                TriggerPosition.TOP -> dy
+                TriggerPosition.BOTTOM -> -dy
+                TriggerPosition.BOTH -> absDx
+            }
+            return inwardDist > 0f && TriggerGesturePolicy.reachesSwipeDistance(inwardDist, minimumDistanceDp, density)
+        }
+    }
+}
 
 /** Action distance is a user preference; touch slop remains the independent tap/move boundary. */
 internal object TriggerGesturePolicy {

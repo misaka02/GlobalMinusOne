@@ -198,7 +198,8 @@ private fun SandboxedWebViewHost(
                             null
                         )
                     }
-                }
+                },
+                mountedRevision = com.example.globalminusone.data.customcard.CustomCardStoreRegistry.currentCardRevision(manifest.id)
             )
             mountWebCardIntoHolder(viewCtx, context.applicationContext, mountConfig, holder, active)
         }

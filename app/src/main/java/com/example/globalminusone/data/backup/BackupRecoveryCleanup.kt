@@ -13,22 +13,52 @@ internal object BackupRecoveryCleanup {
         return runCatching {
             ZipFile(file).use { zf ->
                 val cfgEntry = zf.getEntry("configuration.json") ?: return@use false
-                zf.getInputStream(cfgEntry).use { NativeBackupCodec.readBounded(it, 8_000_000) }
-                if (zf.getEntry("manifest.json") != null) {
-                    file.inputStream().use { NativeBackupCodec.read(it) }
-                }
-                true
+                if (cfgEntry.isDirectory || cfgEntry.size > 8_000_000L) return@use false
+                val cfgBytes = zf.getInputStream(cfgEntry).use { NativeBackupCodec.readBounded(it, 8_000_000) }
+                if (cfgBytes.isEmpty()) return@use false
+                zf.getEntry("manifest.json")?.let { verifyManifestEntries(zf, it, cfgBytes) } ?: true
             }
         }.getOrDefault(false)
+    }
+
+    private fun verifyManifestEntries(
+        zf: ZipFile,
+        manifestEntry: java.util.zip.ZipEntry,
+        cfgBytes: ByteArray
+    ): Boolean {
+        if (manifestEntry.isDirectory || manifestEntry.size > 128_000L) return false
+        val manifestRaw = zf.getInputStream(manifestEntry)
+            .use { NativeBackupCodec.readBounded(it, 128_000) }
+            .toString(Charsets.UTF_8)
+        val manifest = NativeBackupCodec.json.decodeFromString<BackupManifest>(manifestRaw)
+        val validHeader = manifest.format == "GlobalMinusOne" && manifest.version == 1
+        val expectedCfgHash = manifest.hashes["configuration.json"]
+        if (!validHeader || expectedCfgHash == null || NativeBackupCodec.sha256(cfgBytes) != expectedCfgHash) {
+            return false
+        }
+        val entryNames = LinkedHashSet<String>()
+        val entries = zf.entries()
+        while (entries.hasMoreElements()) {
+            val entry = entries.nextElement()
+            if (entry.isDirectory) return false
+            if (entry.name != "manifest.json") entryNames.add(entry.name)
+        }
+        return entryNames == manifest.hashes.keys
     }
 
     fun pruneOldRecoveryZips(
         filesDir: File,
         keepCount: Int = DEFAULT_KEEP_RECOVERY_COUNT,
         staleTmpAgeMs: Long = 5 * 60_000L
-    ): List<File> {
+    ): List<File> = pruneOldRecoveryZipsInternal(filesDir, keepCount, staleTmpAgeMs).first
+
+    private fun pruneOldRecoveryZipsInternal(
+        filesDir: File,
+        keepCount: Int = DEFAULT_KEEP_RECOVERY_COUNT,
+        staleTmpAgeMs: Long = 5 * 60_000L
+    ): Pair<List<File>, Boolean> {
         val recoveryDir = File(filesDir, "native-backup-recovery")
-        if (!recoveryDir.isDirectory) return emptyList()
+        if (!recoveryDir.isDirectory) return emptyList<File>() to false
         val nowMs = System.currentTimeMillis()
         val entries = recoveryDir.listFiles().orEmpty()
         entries.filter {
@@ -38,17 +68,19 @@ internal object BackupRecoveryCleanup {
         val archives = entries
             .filter { it.isFile && it.name.startsWith("before-") && it.extension == "zip" }
             .sortedWith(compareByDescending<File> { it.lastModified() }.thenByDescending { it.name })
+        val journal = RestoreTransactionJournal.readPending(filesDir)
+        val protectedZipName = journal?.recoveryFileName
         val (readable, corrupt) = archives.partition(::isReadableRecoveryZip)
         val keepLimit = keepCount.coerceAtLeast(1)
         val kept = readable.take(keepLimit)
         readable.drop(keepLimit).forEach { oldZip ->
-            runCatching { oldZip.delete() }
+            if (oldZip.name != protectedZipName) runCatching { oldZip.delete() }
         }
         // Keep up to keepLimit unreadable zips untouched when present so recovery artifact checks remain fail-safe.
         corrupt.drop(keepLimit).forEach { oldBad ->
-            runCatching { oldBad.delete() }
+            if (oldBad.name != protectedZipName) runCatching { oldBad.delete() }
         }
-        return kept
+        return kept to corrupt.isNotEmpty()
     }
 
     fun pruneOldRecoveryArtifacts(
@@ -57,12 +89,9 @@ internal object BackupRecoveryCleanup {
         keepRecoveryCount: Int = DEFAULT_KEEP_RECOVERY_COUNT,
         protectedAssetDirs: Set<String> = emptySet()
     ) {
-        val keptZips = pruneOldRecoveryZips(filesDir, keepRecoveryCount)
-        val recoveryDir = File(filesDir, "native-backup-recovery")
-        val hasCorruptArchive = recoveryDir.listFiles()
-            ?.any { it.isFile && it.name.startsWith("before-") && it.extension == "zip" && !isReadableRecoveryZip(it) }
-            ?: false
-        if (hasCorruptArchive) return
+        val journal = RestoreTransactionJournal.readPending(filesDir)
+        val (keptZips, hasCorruptArchive) = pruneOldRecoveryZipsInternal(filesDir, keepRecoveryCount)
+        if (hasCorruptArchive || journal != null) return
         val assetsRoot = File(filesDir, "native-backup-assets")
         if (!assetsRoot.isDirectory) return
         // Fail-safe: abort asset cleanup if any retained recovery snapshot cannot be parsed.

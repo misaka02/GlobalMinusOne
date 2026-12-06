@@ -33,6 +33,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Pattern;
 
 /**
@@ -63,6 +64,7 @@ public final class ShizukuPrivilegedService extends Binder {
     private static final long OCR_HANDSHAKE_TIMEOUT_MS = 10_000L;
     private static final long OCR_RPC_TIMEOUT_MS = 30_000L;
     private final int ownerUid;
+    private final ReentrantLock ocrQueueLock = new ReentrantLock(true);
     private final Object ocrLock = new Object();
     private final StringBuilder ocrStderrRing = new StringBuilder();
     private volatile java.lang.Process ocrDaemon;
@@ -439,57 +441,65 @@ public final class ShizukuPrivilegedService extends Binder {
     }
 
     private void handleOcrRpc(Parcel data, Parcel reply) throws Exception {
-        synchronized (ocrLock) {
-            boolean hasFrame = data.readInt() == 1;
-            ParcelFileDescriptor framePfd = hasFrame ? ParcelFileDescriptor.CREATOR.createFromParcel(data) : null;
-            String jsonLine = data.readString();
-            if (jsonLine == null || jsonLine.indexOf('\n') >= 0 || jsonLine.indexOf('\r') >= 0) {
-                if (framePfd != null) framePfd.close();
-                throw new IllegalArgumentException("Invalid JSON-Line request");
+        final long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(OCR_RPC_TIMEOUT_MS);
+        boolean hasFrame = data.readInt() == 1;
+        ParcelFileDescriptor framePfd = hasFrame ? ParcelFileDescriptor.CREATOR.createFromParcel(data) : null;
+        String jsonLine = data.readString();
+        if (jsonLine == null || jsonLine.indexOf('\n') >= 0 || jsonLine.indexOf('\r') >= 0) {
+            if (framePfd != null) framePfd.close();
+            throw new IllegalArgumentException("Invalid JSON-Line request");
+        }
+        long waitMs = ShizukuOcrProcessSupport.remainingMillis(deadlineNanos, "queue wait");
+        if (!ocrQueueLock.tryLock(waitMs, TimeUnit.MILLISECONDS)) {
+            if (framePfd != null) framePfd.close();
+            throw new IllegalStateException("Native OCR queue wait timed out after " + waitMs + "ms");
+        }
+        ExecutorService ioExec = ShizukuOcrProcessSupport.newIoExecutor("gmo-ocr-io");
+        File reqFile = null;
+        try {
+            if (framePfd != null) {
+                reqFile = new File(WORK_ROOT, "req.raw");
+                ShizukuOcrProcessSupport.copyBoundedWithTimeout(
+                        ioExec,
+                        new ParcelFileDescriptor.AutoCloseInputStream(framePfd),
+                        reqFile,
+                        32L * 1024L * 1024L,
+                        deadlineNanos
+                );
             }
-            File reqFile = null;
+            final BufferedWriter writer;
+            final BufferedReader reader;
+            final ExecutorService readExec;
+            synchronized (ocrLock) {
+                ensureOcrDaemonStarted(ioExec, deadlineNanos);
+                writer = ocrWriter;
+                reader = ocrReader;
+                readExec = ocrReadExecutor;
+            }
+            String responseLine;
             try {
-                if (framePfd != null) {
-                    reqFile = new File(WORK_ROOT, "req.raw");
-                    try (InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(framePfd);
-                         FileOutputStream out = new FileOutputStream(reqFile)) {
-                        byte[] buf = new byte[65536];
-                        long total = 0L;
-                        int n;
-                        while ((n = in.read(buf)) >= 0) {
-                            if (n == 0) continue;
-                            total += n;
-                            if (total > 32L * 1024L * 1024L) throw new IllegalStateException("Frame exceeds limit");
-                            out.write(buf, 0, n);
-                        }
-                    }
-                }
-                ensureOcrDaemonStarted();
-                ocrWriter.write(jsonLine);
-                ocrWriter.write('\n');
-                ocrWriter.flush();
-                String responseLine;
-                try {
-                    responseLine = ShizukuOcrProcessSupport.readLineWithTimeout(ocrReadExecutor, ocrReader, OCR_RPC_TIMEOUT_MS);
-                } catch (Exception readErr) {
-                    stopOcrDaemon();
-                    throw readErr;
-                }
-                if (responseLine == null) {
-                    stopOcrDaemon();
-                    throw new IllegalStateException("gmo-ocr-native daemon exited unexpectedly");
-                }
-                reply.writeNoException();
-                reply.writeString(responseLine);
-            } finally {
-                if (reqFile != null && reqFile.exists()) {
-                    reqFile.delete();
-                }
+                ShizukuOcrProcessSupport.writeLineWithTimeout(ioExec, writer, jsonLine, deadlineNanos);
+                responseLine = ShizukuOcrProcessSupport.readLineBeforeDeadline(readExec, reader, deadlineNanos, "execution");
+            } catch (Exception ioErr) {
+                stopOcrDaemon();
+                throw ioErr;
             }
+            if (responseLine == null) {
+                stopOcrDaemon();
+                throw new IllegalStateException("gmo-ocr-native daemon exited unexpectedly");
+            }
+            reply.writeNoException();
+            reply.writeString(responseLine);
+        } finally {
+            ioExec.shutdownNow();
+            if (reqFile != null && reqFile.exists()) {
+                reqFile.delete();
+            }
+            ocrQueueLock.unlock();
         }
     }
 
-    private void ensureOcrDaemonStarted() throws Exception {
+    private void ensureOcrDaemonStarted(ExecutorService ioExec, long deadlineNanos) throws Exception {
         if (ocrDaemon != null && isProcessAlive(ocrDaemon) && ocrWriter != null && ocrReader != null && ocrReadExecutor != null) {
             return;
         }
@@ -510,11 +520,11 @@ public final class ShizukuPrivilegedService extends Binder {
         ocrReadExecutor = ShizukuOcrProcessSupport.newReadExecutor();
         ocrWriter = new BufferedWriter(new OutputStreamWriter(ocrDaemon.getOutputStream(), StandardCharsets.UTF_8));
         ocrReader = new BufferedReader(new InputStreamReader(ocrDaemon.getInputStream(), StandardCharsets.UTF_8));
-        ocrWriter.write("{\"id\":\"boot\",\"cmd\":\"ping\"}\n");
-        ocrWriter.flush();
+        long handshakeDeadline = Math.min(deadlineNanos, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(OCR_HANDSHAKE_TIMEOUT_MS));
         String pong = null;
         try {
-            pong = ShizukuOcrProcessSupport.readLineWithTimeout(ocrReadExecutor, ocrReader, OCR_HANDSHAKE_TIMEOUT_MS);
+            ShizukuOcrProcessSupport.writeLineWithTimeout(ioExec, ocrWriter, "{\"id\":\"boot\",\"cmd\":\"ping\"}", handshakeDeadline);
+            pong = ShizukuOcrProcessSupport.readLineBeforeDeadline(ocrReadExecutor, ocrReader, handshakeDeadline, "handshake");
         } catch (Exception ignored) {
         }
         if (pong == null || (!pong.contains("\"pong\"") && !pong.contains("\"ok\":true") && !pong.contains("\"ok\": true"))) {

@@ -53,17 +53,27 @@ internal object QuickActionIntentGuard {
     }
 
     fun validateIntentTarget(context: Context, uri: String, intent: Intent) {
+        validateSingleIntentTarget(context, uri, intent)
+        val selector = intent.selector
+        if (selector != null && selector !== intent) {
+            validateSingleIntentTarget(context, selector.dataString ?: uri, selector)
+        }
+    }
+
+    private fun validateSingleIntentTarget(context: Context, uri: String, intent: Intent) {
         val dataUri = intent.data
         validateUriAndAuthority(context.packageName, uri, dataUri?.scheme, dataUri?.authority)
-        val effAuth = (dataUri?.authority ?: if (uri.trim().startsWith("content:", true)) {
-            runCatching { URI(uri.trim()).authority }.getOrNull()
-        } else null)?.trim().orEmpty()
-        if (effAuth.isNotEmpty()) {
-            @Suppress("DEPRECATION")
-            val ownProvider = runCatching {
-                context.packageManager.resolveContentProvider(effAuth, 0)?.packageName == context.packageName
-            }.getOrDefault(false)
-            require(!ownProvider) { "禁止访问本应用私有文件" }
+        val trimmed = uri.trim()
+        val isContentTarget = trimmed.startsWith("content:", true) || dataUri?.scheme.equals("content", true)
+        if (isContentTarget) {
+            val effAuth = (dataUri?.authority ?: runCatching { URI(trimmed).authority }.getOrNull())?.trim().orEmpty()
+            if (effAuth.isNotEmpty()) {
+                @Suppress("DEPRECATION")
+                val ownProvider = runCatching {
+                    context.packageManager.resolveContentProvider(effAuth, 0)?.packageName == context.packageName
+                }.getOrDefault(false)
+                require(!ownProvider) { "禁止访问本应用私有文件" }
+            }
         }
         val resolved = intent.component?.let {
             @Suppress("DEPRECATION")

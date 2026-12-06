@@ -13,14 +13,14 @@ internal data class EmbeddedApplicationTarget(val component: ComponentName, val 
 /** Consolidated panel-level UI actions injected once by MinusOneOverlayContainer. */
 @Immutable
 internal class PanelActions(
-    val openBrowser: (() -> Unit)? = null,
-    val openBrowserUrl: (String) -> Unit = {},
+    val openBrowser: (() -> Boolean)? = null,
+    val openBrowserUrl: (String) -> Boolean = { false },
     val closePanelForExternalApp: (() -> Unit)? = null,
     val openEmbeddedApplication: ((EmbeddedApplicationTarget) -> Unit)? = null,
     val exitPanelEdit: (() -> Unit)? = null,
     val openNewPageModal: (() -> Unit)? = null,
     val addToContainer: ((String) -> Unit)? = null,
-    val openFileBrowser: (() -> Unit)? = null,
+    val openFileBrowser: (() -> Boolean)? = null,
     val openFileShortcut: (ComponentItem) -> Unit = {},
     val selectImage: (ComponentItem) -> Unit = {},
     val openSubPanel: (String, androidx.compose.ui.geometry.Rect?) -> Unit = { _, _ -> }

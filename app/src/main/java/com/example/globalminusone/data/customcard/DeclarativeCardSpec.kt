@@ -53,7 +53,8 @@ data class DeclarativeAction(
     val body: String = "",
     val saveToKey: String = "",
     val responseMap: Map<String, String> = emptyMap(),
-    val failMessage: String = ""
+    val failMessage: String = "",
+    val targetMode: String = ""
 )
 
 @Immutable

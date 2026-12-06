@@ -120,7 +120,6 @@ fun AppKeyboardLauncherCard(
     var showAllCandidates by remember(item.id, query) { mutableStateOf(false) }
     var activeLayout by rememberSaveable(item.id, spec.layout) { mutableStateOf(spec.layout) }
     var activeOrderMode by rememberSaveable(item.id, spec.candidateOrderMode) { mutableStateOf(spec.candidateOrderMode) }
-    var installedApps by remember(listGen) { mutableStateOf<List<InstalledAppInfo>>(emptyList()) }
     var cardBoundsInWindow by remember { mutableStateOf(IntRect.Zero) }
     val ownerToken = remember { Any() }
     val pageActive = if (podExpanded || candidatePopupExpanded || query.isNotEmpty()) {
@@ -140,32 +139,18 @@ fun AppKeyboardLauncherCard(
         }
     }
 
-    LaunchedEffect(context, listGen) {
-        installedApps = withContext(Dispatchers.IO) {
-            AppAndIntentLauncher.getInstalledApps(context)
-        }
-    }
-
     val indexedApps by produceState<List<IndexedSearchApp<KeyboardCandidateEntry>>>(
-        initialValue = emptyList(),
-        key1 = installedApps,
-        key2 = appearances
+        initialValue = KeyboardSharedAppIndexCache.peekCached(listGen, appearances.hashCode()).orEmpty(),
+        key1 = context,
+        key2 = listGen,
+        key3 = appearances
     ) {
-        value = withContext(Dispatchers.Default) {
-            val entries = installedApps.map { app ->
-                val custom: AppAppearanceOverride? = appearances[app.packageName]
-                KeyboardCandidateEntry(
-                    packageName = app.packageName,
-                    label = custom?.displayName?.takeIf { it.isNotBlank() } ?: app.label,
-                    iconUri = custom?.iconUri.orEmpty()
-                )
-            }
-            AppQuickSearchMatcher.indexApps(
-                apps = entries,
-                label = { it.label },
-                packageName = { it.packageName },
-                provider = PlatformPinyinProvider.instance
-            )
+        val hit = KeyboardSharedAppIndexCache.peekCached(listGen, appearances.hashCode())
+        if (hit != null) {
+            value = hit
+        } else {
+            value = emptyList()
+            value = KeyboardSharedAppIndexCache.getOrBuild(context, listGen, appearances)
         }
     }
 
@@ -181,17 +166,33 @@ fun AppKeyboardLauncherCard(
     }
     var overlayDismissedForQuery by remember(item.id) { mutableStateOf(false) }
     val recencySnapshot = remember(KeyboardLauncherRecencyStore.snapshot().first, query) { KeyboardLauncherRecencyStore.snapshot().second }
-    val allMatchedCandidates = remember(indexedApps, query, isT9, recencySnapshot) {
-        AppQuickSearchMatcher.matchApps(indexedApps, query, t9Mode = isT9, recentPackages = recencySnapshot, maxResults = Int.MAX_VALUE)
+    val matchLimit = if (showAllCandidates) {
+        KeyboardSharedAppIndexCache.EXPANDED_TOP_K_WINDOW
+    } else {
+        maxOf(spec.maxCandidates * 4, KeyboardSharedAppIndexCache.DEFAULT_TOP_K_WINDOW)
     }
+    val matchWindow by produceState(
+        initialValue = KeyboardSearchMatchWindow(),
+        key1 = indexedApps,
+        key2 = query,
+        key3 = Triple(isT9, recencySnapshot, matchLimit)
+    ) {
+        if (indexedApps.isEmpty()) {
+            value = KeyboardSearchMatchWindow()
+        } else {
+            value = withContext(Dispatchers.Default) {
+                KeyboardSharedAppIndexCache.computeBoundedMatchWindow(
+                    indexedApps = indexedApps, query = query, isT9 = isT9,
+                    recentPackages = recencySnapshot, maxWindow = matchLimit
+                )
+            }
+        }
+    }
+    val allMatchedCandidates = matchWindow.candidates
     val candidates = remember(allMatchedCandidates, query, showAllCandidates, spec.maxCandidates) {
         if (query.isNotEmpty() || showAllCandidates) allMatchedCandidates else allMatchedCandidates.take(spec.maxCandidates)
     }
-    val reachableKeys = remember(indexedApps, query, isT9) {
-        if (query.isEmpty()) null else AppQuickSearchMatcher.nextReachableKeys(
-            indexedApps, query, if (isT9) T9_SEARCH_CHARS else QWERTY_SEARCH_CHARS, isT9
-        )
-    }
+    val reachableKeys = matchWindow.reachableKeys
     fun resetOverlayAfterPick() {
         overlayDismissedForQuery = true
         if (spec.clearAfterLaunch) query = ""
@@ -326,7 +327,7 @@ fun AppKeyboardLauncherCard(
                     candidates = candidates,
                     query = query,
                     showAppLabels = spec.showAppLabels,
-                    isLoadingApps = installedApps.isEmpty(),
+                    isLoadingApps = indexedApps.isEmpty(),
                     kbdColors = podVisuals.kbdColors,
                     accentColor = palette.accent,
                     activeSide = activeSide,
@@ -364,7 +365,7 @@ fun AppKeyboardLauncherCard(
         LaunchedEffect(
             overlayHost, shouldShowFloatingOverlay, activeSide, query, activeLayout, activeOrderMode, candidates,
             extraResults, allMatchedCandidates.size, showAllCandidates,
-            reachableKeys, installedApps.isEmpty(), podExpanded, candidatePopupExpanded, isEditMode,
+            reachableKeys, indexedApps.isEmpty(), podExpanded, candidatePopupExpanded, isEditMode,
             pageActive, singleIconMode, spec.showAppLabels, spec.showNumberRow, podStyle, podVisuals,
             cardBoundsInWindow
         ) {
@@ -644,7 +645,7 @@ fun AppKeyboardLauncherCard(
                         Box(Modifier.fillMaxWidth(), contentAlignment = stripAlign) {
                             KeyboardCandidateStrip(
                                 context = context, candidates = candidates, query = query,
-                                showAppLabels = spec.showAppLabels, isLoadingApps = installedApps.isEmpty(),
+                                showAppLabels = spec.showAppLabels, isLoadingApps = indexedApps.isEmpty(),
                                 kbdColors = kbdColors, accentColor = palette.accent,
                                 activeSide = activeSide, orderMode = activeOrderMode, enabled = !isEditMode,
                                 modifier = Modifier.widthIn(max = podDims.candidateMaxStripWidthDp.dp).fillMaxWidth().height(inlineBarH.dp),

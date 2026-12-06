@@ -28,12 +28,21 @@ data class AiTokenUsage(
     }
 }
 
+@Serializable
+enum class AiPriceConfidence(val label: String) {
+    CUSTOM("自定义单价"),
+    LOCAL_FREE("本地免费"),
+    REFERENCE("参考估算"),
+    UNKNOWN("单价未知")
+}
+
 data class AiModelPriceRate(
     val inputPerMillion: Double,
     val outputPerMillion: Double,
     val currencySymbol: String,
     val isReference: Boolean,
-    val matchedLabel: String = ""
+    val matchedLabel: String = "",
+    val priceConfidence: AiPriceConfidence = if (isReference) AiPriceConfidence.REFERENCE else AiPriceConfidence.CUSTOM
 )
 
 data class AiCostResult(
@@ -41,7 +50,8 @@ data class AiCostResult(
     val outputCost: Double,
     val totalCost: Double,
     val currencySymbol: String,
-    val isEstimatedPrice: Boolean
+    val isEstimatedPrice: Boolean,
+    val priceConfidence: AiPriceConfidence = if (isEstimatedPrice) AiPriceConfidence.REFERENCE else AiPriceConfidence.CUSTOM
 )
 
 @Serializable
@@ -53,7 +63,10 @@ data class AiUsageBucket(
     val cachedTokens: Long = 0L,
     val reasoningTokens: Long = 0L,
     val costCny: Double = 0.0,
-    val costUsd: Double = 0.0
+    val costUsd: Double = 0.0,
+    val unknownPriceRequests: Int = 0,
+    val freeRequests: Int = 0,
+    val estimatedPriceRequests: Int = 0
 )
 
 @Serializable
@@ -133,13 +146,17 @@ internal object AiPricingCatalog {
                 outputPerMillion = safeOut,
                 currencySymbol = sym,
                 isReference = false,
-                matchedLabel = "自定义单价"
+                matchedLabel = "自定义单价",
+                priceConfidence = AiPriceConfidence.CUSTOM
             )
         }
-        if (profile != null && (AiModelPoolPolicy.isLocalHostUrl(profile.baseUrl) ||
-                profile.name.contains("ollama", ignoreCase = true))
-        ) {
-            return AiModelPriceRate(0.0, 0.0, "¥", isReference = false, matchedLabel = "本地免费")
+        if (profile != null && AiModelPoolPolicy.isLocalHostUrl(profile.baseUrl)) {
+            return AiModelPriceRate(
+                0.0, 0.0, "¥",
+                isReference = false,
+                matchedLabel = "本地免费",
+                priceConfidence = AiPriceConfidence.LOCAL_FREE
+            )
         }
         val normalized = model.trim().substringAfterLast('/').lowercase(Locale.ROOT)
         val matched = builtinSpecs.firstOrNull { normalized.contains(it.needle) }
@@ -149,10 +166,16 @@ internal object AiPricingCatalog {
                 outputPerMillion = matched.outputPerMillion,
                 currencySymbol = matched.currencySymbol,
                 isReference = true,
-                matchedLabel = matched.label
+                matchedLabel = matched.label,
+                priceConfidence = AiPriceConfidence.REFERENCE
             )
         }
-        return AiModelPriceRate(0.0, 0.0, sym, isReference = true, matchedLabel = "未配置单价")
+        return AiModelPriceRate(
+            0.0, 0.0, sym,
+            isReference = true,
+            matchedLabel = "单价未知",
+            priceConfidence = AiPriceConfidence.UNKNOWN
+        )
     }
 
     fun computeCost(profile: AiProviderProfile?, model: String, usage: AiTokenUsage): AiCostResult {
@@ -166,7 +189,8 @@ internal object AiPricingCatalog {
             outputCost = outputCost,
             totalCost = (inputCost + outputCost).sanitizeNonNegative(),
             currencySymbol = rate.currencySymbol,
-            isEstimatedPrice = rate.isReference
+            isEstimatedPrice = rate.isReference,
+            priceConfidence = rate.priceConfidence
         )
     }
 
@@ -196,5 +220,26 @@ internal object AiPricingCatalog {
         if (safeCny > 0.0) parts += formatCost(safeCny, "¥")
         if (safeUsd > 0.0) parts += formatCost(safeUsd, "$")
         return if (parts.isEmpty()) "¥0" else parts.joinToString(" · ")
+    }
+
+    fun formatBucketCost(bucket: AiUsageBucket): String {
+        val safeCny = bucket.costCny.sanitizeNonNegative()
+        val safeUsd = bucket.costUsd.sanitizeNonNegative()
+        val hasMonetary = safeCny > 0.0 || safeUsd > 0.0
+        if (hasMonetary) {
+            val base = formatDualCurrencyCost(safeCny, safeUsd)
+            return when {
+                bucket.unknownPriceRequests > 0 -> "$base + 未知(${bucket.unknownPriceRequests}次)"
+                bucket.estimatedPriceRequests > 0 -> "$base(估)"
+                else -> base
+            }
+        }
+        return when {
+            bucket.requestCount <= 0 -> "--"
+            bucket.unknownPriceRequests > 0 && bucket.freeRequests > 0 -> "本地免费+未知(${bucket.unknownPriceRequests}次)"
+            bucket.unknownPriceRequests > 0 -> "单价未知"
+            bucket.freeRequests > 0 -> "本地免费"
+            else -> "¥0"
+        }
     }
 }

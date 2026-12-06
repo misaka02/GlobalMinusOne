@@ -382,13 +382,13 @@ private fun readSseCompletion(
     var totalChars = 0
     BufferedReader(InputStreamReader(inputStream, Charsets.UTF_8)).use { reader ->
         var done = false
-        var line = reader.readLine()
+        var line = AiClientCompatPolicy.readBoundedSseLine(reader, MAX_STREAM_CHARS - totalChars)
         while (line != null && !done) {
             if (!isStillActive()) throw CancellationException("Streaming cancelled")
-            totalChars += line.length
+            totalChars += line.length + 1
             require(totalChars <= MAX_STREAM_CHARS) { "流式响应超出安全上限" }
             done = consumeSseLine(line, json, parser, toolBuilders, counters, onDelta)
-            if (!done) line = reader.readLine()
+            if (!done) line = AiClientCompatPolicy.readBoundedSseLine(reader, MAX_STREAM_CHARS - totalChars)
         }
     }
     check(counters.validPayloads > 0 || counters.malformedPayloads == 0) {

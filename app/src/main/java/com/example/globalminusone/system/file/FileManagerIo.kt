@@ -499,7 +499,8 @@ class FileManagerIo(context: Context, private val browser: FileBrowserIo) {
         check(browser.list(actualParent).none { it.name == checked && it.location.key != entry.location.key }) { "目标已有同名项目，未覆盖" }
         return if (entry.location.path != null) {
             val file = checkedFile(entry.location); val dest = File(checkedFile(actualParent), checked)
-            check(file.renameTo(dest)) { "重命名失败，请检查写入权限" }; BrowserLocation(checked, path = dest.absolutePath)
+            FileManagerConditionalOps.renameLocalWithoutOverwrite(file, dest)
+            BrowserLocation(checked, path = dest.absolutePath)
         } else {
             val renamed = DocumentsContract.renameDocument(resolver, uri(entry.location, true), checked) ?: error("提供方不支持重命名")
             BrowserLocation(checked, entry.location.rootUri, DocumentsContract.getDocumentId(renamed), singleDocumentUri = if (entry.location.singleDocumentUri != null) renamed.toString() else null)
@@ -553,11 +554,14 @@ class FileManagerIo(context: Context, private val browser: FileBrowserIo) {
             check(target.file.delete()) { "删除失败：${entry.name}" }
         } ?: check(DocumentsContract.deleteDocument(resolver, uri(entry.location, true))) { "提供方拒绝删除：${entry.name}" }
     }
-    suspend fun delete(entry: BrowserEntry, parent: BrowserLocation) = withContext(Dispatchers.IO) { deleteOne(entry); changed(parent) }
+    suspend fun delete(entry: BrowserEntry, parent: BrowserLocation) =
+        withContext(Dispatchers.IO) { try { deleteOne(entry) } finally { changed(parent) } }
 
     /** Deletes an entry from Storage Analyzer and updates cached scan/duplicate results in-place without re-scanning. */
     suspend fun deleteKeepingAnalyzerCache(entry: BrowserEntry) = withContext(Dispatchers.IO) {
-        deleteOne(entry)
+        try { deleteOne(entry) } catch (e: Exception) {
+            browser.invalidateAllDirectories(); clearScanCache(); throw e
+        }
         browser.invalidateAllDirectories()
         synchronized(scans) {
             for (k in scans.keys.toList()) {
@@ -574,6 +578,16 @@ class FileManagerIo(context: Context, private val browser: FileBrowserIo) {
                 }
             }
         }
+    }
+
+    suspend fun deleteVerifiedDuplicateKeepingAnalyzerCache(
+        entry: BrowserEntry, survivingPeers: List<BrowserEntry>, expectedSha256: String, expectedSize: Long
+    ) = withContext(Dispatchers.IO) {
+        val res = DuplicateDeleteGuard.verifyDuplicateHasIdenticalSurvivor(
+            entry, survivingPeers, expectedSha256, expectedSize
+        ) { loc -> if (loc.rootAccess) RootFileIo.read(loc, 32 * 1024 * 1024).inputStream() else input(loc) }
+        if (res is DuplicateDeleteCheckResult.ChangedNeedsManualConfirm) throw DuplicateStaleException(res.reason)
+        deleteKeepingAnalyzerCache(entry)
     }
 
     /** Deletes a verified empty directory from Storage Analyzer and updates cached scan stats in-place. */
@@ -633,32 +647,7 @@ class FileManagerIo(context: Context, private val browser: FileBrowserIo) {
             if (entry.location.rootAccess) {
                 RootFileIo.write(entry.location, bytes)
             } else if (entry.location.path != null) {
-                val file = checkedFile(entry.location)
-                val temporary = File.createTempFile(".gmo-text-", ".tmp", file.parentFile)
-                try {
-                    java.io.FileOutputStream(temporary).use { it.write(bytes); it.fd.sync() }
-                    try {
-                        java.nio.file.Files.move(temporary.toPath(), file.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-                    } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
-                        // Keep the original recoverable until the replacement is complete.
-                        val backup = File.createTempFile(".gmo-original-", ".tmp", file.parentFile)
-                        var keepBackup = false
-                        try {
-                            java.nio.file.Files.copy(file.toPath(), backup.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-                            try {
-                                java.nio.file.Files.move(temporary.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-                            } catch (failure: Exception) {
-                                try {
-                                    java.nio.file.Files.move(backup.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-                                } catch (restoreFailure: Exception) {
-                                    keepBackup = true
-                                    failure.addSuppressed(java.io.IOException("原文保存在 ${backup.absolutePath}，自动恢复失败", restoreFailure))
-                                }
-                                throw failure
-                            }
-                        } finally { if (!keepBackup) backup.delete() }
-                    }
-                } finally { temporary.delete() }
+                FileManagerConditionalOps.writeLocalTextConditionally(checkedFile(entry.location), expectedFingerprint, bytes)
             } else {
                 val target = uri(entry.location, true)
                 fun replace(value: ByteArray) {
@@ -706,42 +695,25 @@ class FileManagerIo(context: Context, private val browser: FileBrowserIo) {
             changed(parent ?: entry.location); browser.invalidateDirectory(entry.location); clearScanCache()
         }
     }
+    suspend fun listOrphanTextRecoveries(): List<OrphanSafRecovery> =
+        withContext(Dispatchers.IO) { textRecovery.listOrphans() }
+    suspend fun dismissOrphanTextRecovery(orphan: OrphanSafRecovery): Boolean =
+        withContext(Dispatchers.IO) { textRecovery.dismissOrphan(orphan) }
+    suspend fun shareOrphanTextRecovery(orphan: OrphanSafRecovery) =
+        withContext(Dispatchers.IO) { shareRecoveryFile(textRecovery.orphanFile(orphan)) }
     suspend fun shareTextRecovery(entry: BrowserEntry, record: SafTextRecovery) = withContext(Dispatchers.IO) {
-        checkedRecovery(entry, record)
-        val content = androidx.core.content.FileProvider.getUriForFile(app, app.packageName + ".files", textRecovery.original(record))
+        checkedRecovery(entry, record); shareRecoveryFile(textRecovery.original(record))
+    }
+    private suspend fun shareRecoveryFile(file: File) {
+        val uri = androidx.core.content.FileProvider.getUriForFile(app, app.packageName + ".files", file)
         val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-            type = "text/plain"; putExtra(android.content.Intent.EXTRA_STREAM, content)
-            clipData = android.content.ClipData.newRawUri("原文备份", content)
-            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            type = "text/plain"; putExtra(android.content.Intent.EXTRA_STREAM, uri)
+            clipData = android.content.ClipData.newRawUri("原文备份", uri); addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         val chooser = android.content.Intent.createChooser(send, "分享原文备份")
             .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        withContext(Dispatchers.Main) { check(startActivitySafely(app, chooser, failureMessage = null)) { "无法打开系统分享界面" } }
-    }
-    private suspend fun copyOne(entry: BrowserEntry, destination: BrowserLocation, depth: Int, onProgress: suspend (String) -> Unit): BrowserLocation {
-        currentCoroutineContext().ensureActive(); check(depth < 64) { "目录嵌套过深" }
-        val created = create(destination, entry.name, if (entry.isDirectory) DocumentsContract.Document.MIME_TYPE_DIR else entry.mimeType)
-        try {
-            onProgress(entry.name)
-            if (entry.isDirectory) browser.list(entry.location).forEach { child ->
-                check(child.blockedReason == null) { "无法复制受保护目录" }; copyOne(child, created, depth + 1, onProgress)
-            } else input(entry.location).use { source -> output(created).use { target ->
-                val buffer = ByteArray(64 * 1024)
-                while (true) {
-                    currentCoroutineContext().ensureActive()
-                    val read = source.read(buffer); if (read < 0) break
-                    target.write(buffer, 0, read)
-                }
-                target.flush()
-            } }
-            return created
-        } catch (failure: Exception) {
-            // Remove only the newly-created partial copy, never the source or a pre-existing target.
-            withContext(NonCancellable + Dispatchers.IO) {
-                runCatching { deleteOne(BrowserEntry(created, entry.name, entry.isDirectory, entry.mimeType, null, null)) }
-                    .onFailure { failure.addSuppressed(it) }
-            }
-            throw failure
+        withContext(Dispatchers.Main) {
+            check(startActivitySafely(app, chooser, failureMessage = null)) { "无法打开系统分享界面" }
         }
     }
     /** ExternalStorageProvider document IDs let mixed SAF/shared paths share the same safety check. */
@@ -804,13 +776,27 @@ class FileManagerIo(context: Context, private val browser: FileBrowserIo) {
         }
         return false
     }
+    private suspend fun tryAtomicMove(entry: BrowserEntry, srcParent: BrowserLocation, dest: BrowserLocation): Boolean {
+        val clean = validatedFileName(entry.name)
+        if (entry.location.path != null && dest.path != null) {
+            return FileManagerTransferHelper.tryAtomicLocalMove(checkedFile(entry.location), checkedFile(dest), clean) != null
+        }
+        val safSameRoot = entry.location.path == null && dest.path == null && srcParent.rootUri == dest.rootUri &&
+            entry.location.rootUri == dest.rootUri && srcParent.documentId != null && dest.documentId != null
+        if (!safSameRoot) return false
+        val names = browser.list(dest).mapTo(HashSet()) { it.name }
+        return FileManagerTransferHelper.tryAtomicSafMove(
+            resolver, uri(entry.location, true), uri(srcParent, true), uri(dest, true),
+            clean, names, requireNotNull(dest.rootUri)
+        ) != null
+    }
+
     suspend fun transfer(entry: BrowserEntry, sourceParent: BrowserLocation, destination: BrowserLocation, move: Boolean, onProgress: suspend (String) -> Unit) = withContext(Dispatchers.IO) {
         check(entry.blockedReason == null) { entry.blockedReason ?: "无法操作此项目" }
         if (entry.location.rootAccess || destination.rootAccess) {
             check(entry.location.rootAccess && destination.rootAccess) { "禁止私有Root文件跨模式复制/导出；请在Root工作目录内操作" }
             RootFileIo.copy(entry, destination, move); changed(sourceParent); changed(destination); return@withContext
         }
-        check(entry.blockedReason == null) { "受保护项目不能复制或移动" }
         check(canWrite(destination)) { "目标位置只读，请先授权写入" }
         if (move) check(canWrite(entry.location)) { "源位置只读，不能移动；可选择复制" }
         check(entry.location.key != destination.key) { "不能复制到自身" }
@@ -822,16 +808,26 @@ class FileManagerIo(context: Context, private val browser: FileBrowserIo) {
             val inside = if (android.os.Build.VERSION.SDK_INT >= 29) {
                 runCatching { DocumentsContract.isChildDocument(resolver, uri(entry.location), uri(destination)) }
                     .getOrElse { error("无法确认目标是否位于源目录内，请选择另一个授权根") }
-            } else {
-                isSafDescendantOnLegacy(entry.location, destination)
-            }
+            } else isSafDescendantOnLegacy(entry.location, destination)
             check(!inside) { "不能复制目录到自身的子目录" }
         }
-        copyOne(entry, destination, 0, onProgress)
-        if (move) {
-            try { currentCoroutineContext().ensureActive(); deleteOne(entry) }
-            catch (e: Exception) { changed(destination); throw java.io.IOException("已复制到目标，但源项目未完全删除：${entry.name}；请检查两端，不要重复移动", e) }
+        if (move && tryAtomicMove(entry, sourceParent, destination)) {
+            changed(sourceParent); changed(destination); return@withContext
         }
+        val manifest = FileManagerTransferHelper.VerifiedCopyManifest()
+        val adapter = object : FileManagerTransferHelper.TreeCopyAdapter {
+            override suspend fun createNode(parent: BrowserLocation, name: String, isDir: Boolean, mime: String) =
+                create(parent, name, mime)
+            override suspend fun listChildren(location: BrowserLocation) = browser.list(location)
+            override fun openInput(location: BrowserLocation) = input(location)
+            override fun openOutput(location: BrowserLocation) = output(location)
+            override suspend fun deletePartial(entry: BrowserEntry) = deleteOne(entry)
+            override suspend fun onProgress(name: String) = onProgress(name)
+        }
+        FileManagerTransferHelper.copyTreeComputingManifest(entry, destination, 0, adapter, manifest)
+        if (move) FileManagerTransferHelper.verifyAndDeleteMovedSource(
+            entry, manifest, ::input, browser::list, { deleteOne(entry) }, { changed(destination) }
+        )
         changed(sourceParent); changed(destination)
     }
     fun changed(@Suppress("UNUSED_PARAMETER") location: BrowserLocation) { browser.invalidateAllDirectories(); clearScanCache() }

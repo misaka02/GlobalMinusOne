@@ -30,13 +30,14 @@ internal object ScenarioSignalProbe {
         status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
     }.getOrDefault(false)
 
+    internal fun isBluetoothAudioOutputType(type: Int, sdkInt: Int = Build.VERSION.SDK_INT): Boolean =
+        type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+            type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+            (sdkInt >= Build.VERSION_CODES.S &&
+                (type == AudioDeviceInfo.TYPE_BLE_HEADSET || type == AudioDeviceInfo.TYPE_BLE_SPEAKER))
+
     private fun isBluetoothAudioConnected(context: Context): Boolean = runCatching {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@runCatching false
-        am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { dev ->
-            dev.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
-                dev.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                    (dev.type == AudioDeviceInfo.TYPE_BLE_HEADSET || dev.type == AudioDeviceInfo.TYPE_BLE_SPEAKER))
-        }
+        am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { dev -> isBluetoothAudioOutputType(dev.type) }
     }.getOrDefault(false)
 }

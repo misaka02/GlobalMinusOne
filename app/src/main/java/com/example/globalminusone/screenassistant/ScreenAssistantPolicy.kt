@@ -401,3 +401,51 @@ internal object OcrExtensionGeometry {
         return if (rr <= rl || rb <= rt) null else ScaledRect(rl, rt, rr, rb)
     }
 }
+
+/**
+ * Transparent network destination disclosure for online screen translation engines, distinguishing
+ * default keyless traditional AUTO fallback (Bing/Edge -> Google -> MyMemory) from configured LLM APIs.
+ */
+internal object ScreenTranslateNetworkDisclosure {
+    private const val PREFS_NAME = "gmo_translate_disclosure_v1"
+    private const val KEY_ACKED = "online_translate_notice_acked"
+
+    fun describeActiveDestination(config: com.example.globalminusone.data.ScreenAssistantConfig): String =
+        when (config.translateEngine) {
+            com.example.globalminusone.data.ScreenTranslateEngine.OFFLINE_LEXICON ->
+                "离线词库（不向外部发送识别文本）"
+            com.example.globalminusone.data.ScreenTranslateEngine.BILIBILI_INDEX ->
+                "B站免费 Index-Translate 在线神经翻译（仅在触发翻译时发送识别文本）"
+            com.example.globalminusone.data.ScreenTranslateEngine.LLM_API -> {
+                val host = runCatching { java.net.URI(config.llmBaseUrl.trim()).host.orEmpty() }
+                    .getOrDefault("").ifBlank { "已配置大模型接口" }
+                "自定义大模型接口（$host · 仅在触发翻译时发送识别文本）"
+            }
+            com.example.globalminusone.data.ScreenTranslateEngine.TRADITIONAL_FREE -> when (config.traditionalProvider) {
+                com.example.globalminusone.data.TraditionalTranslateProvider.AUTO ->
+                    "在线传统翻译 AUTO（默认优先 Bing/Edge，失败或未译时自动回退 Google / MyMemory）"
+                com.example.globalminusone.data.TraditionalTranslateProvider.BING_WEB ->
+                    "Bing / Edge 在线翻译（仅发送识别文本）"
+                com.example.globalminusone.data.TraditionalTranslateProvider.GOOGLE_WEB ->
+                    "Google 网页在线翻译（仅发送识别文本）"
+                com.example.globalminusone.data.TraditionalTranslateProvider.MY_MEMORY ->
+                    "MyMemory 在线翻译（仅发送识别文本）"
+                com.example.globalminusone.data.TraditionalTranslateProvider.CUSTOM_LIBRE ->
+                    "自定义 LibreTranslate 接口（仅发送识别文本）"
+            }
+        }
+
+    fun buildFirstTimeOnlineNotice(config: com.example.globalminusone.data.ScreenAssistantConfig): String? {
+        if (config.translateEngine == com.example.globalminusone.data.ScreenTranslateEngine.OFFLINE_LEXICON) return null
+        return "首次在线翻译提示：当前将使用 ${describeActiveDestination(config)}；仅发送 OCR 识别出的文字片段，不自动上传整张截图，可在设置中随时切换离线或自定义接口。"
+    }
+
+    fun hasAcknowledgedOnlineNotice(context: android.content.Context): Boolean =
+        context.applicationContext.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
+            .getBoolean(KEY_ACKED, false)
+
+    fun markOnlineNoticeAcknowledged(context: android.content.Context) {
+        context.applicationContext.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_ACKED, true).apply()
+    }
+}

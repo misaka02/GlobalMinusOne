@@ -235,3 +235,116 @@ internal object CustomCardFileOps {
         return files
     }
 }
+
+internal data class ImportCommitPlan(
+    val previousStorage: ByteArray?,
+    val meta: CustomCardInstallMeta
+)
+
+internal fun CustomCardPackageStore.inspectImportTransition(
+    staged: StagedCustomCardPackage,
+    sourceHint: String = ""
+): CustomCardImportInspection {
+    val existing = listInstalled().firstOrNull { it.manifest.id == staged.manifest.id }
+    val incomingSig = CustomCardPackageStore.computePublisherSignature(staged.manifest, sourceHint)
+    if (existing == null) {
+        return CustomCardImportInspection(
+            existingRecord = null, isPublisherChanged = false,
+            incomingPublisherSignature = incomingSig,
+            newlyRequestedPermissions = staged.manifest.permissions.distinct().sorted(),
+            willIsolatePreviousStorage = false
+        )
+    }
+    val prevSig = existing.meta.publisherSignature.ifBlank {
+        CustomCardPackageStore.computePublisherSignature(existing.manifest)
+    }
+    val publisherChanged = existing.manifest.runtime != staged.manifest.runtime || prevSig != incomingSig
+    val prevGranted = existing.meta.grantedPermissionsSnapshot.ifEmpty { existing.manifest.permissions }.toSet()
+    val newlyRequested = staged.manifest.permissions.filter { it !in prevGranted }.distinct().sorted()
+    return CustomCardImportInspection(
+        existingRecord = existing, isPublisherChanged = publisherChanged,
+        incomingPublisherSignature = incomingSig,
+        newlyRequestedPermissions = newlyRequested, willIsolatePreviousStorage = publisherChanged
+    )
+}
+
+internal fun ensureRootReadyForImport(store: CustomCardPackageStore, rootDir: File) {
+    if (!rootDir.exists() && !rootDir.mkdirs() && !rootDir.isDirectory) {
+        error("无法创建自定义卡片目录：${rootDir.path}")
+    }
+    if (!store.recoveryAttempted) {
+        store.recoveryAttempted = true
+        CustomCardFileOps.recoverOrphanedCardDirs(rootDir)
+    }
+}
+
+@Suppress("LongParameterList")
+internal fun buildImportCommitPlan(
+    store: CustomCardPackageStore,
+    targetDir: File,
+    staged: StagedCustomCardPackage,
+    overrideMeta: CustomCardInstallMeta?,
+    sourceHint: String,
+    preserveStorageOnPublisherChange: Boolean
+): ImportCommitPlan {
+    val transition = store.inspectImportTransition(staged, sourceHint)
+    val previousMeta = transition.existingRecord?.meta
+    val keepStorage = !transition.isPublisherChanged || preserveStorageOnPublisherChange || overrideMeta != null
+    val previousStorage = if (keepStorage) {
+        File(targetDir, CustomCardPackageStore.FILE_STORAGE).takeIf { it.isFile }?.readBytes()
+    } else null
+    val baseRevoked = when {
+        overrideMeta != null -> overrideMeta.revokedPermissions
+        transition.isPublisherChanged ->
+            previousMeta?.revokedPermissions.orEmpty() +
+                staged.manifest.parsedPermissions().filter { it.sensitive }.map { it.key }
+        else -> previousMeta?.revokedPermissions.orEmpty()
+    }
+    val preservedRevoked = baseRevoked.filter { CustomCardPermission.fromKey(it) != null }.distinct().sorted()
+    // Preserving the user's prior disabled flag and revocations prevents an author-field change from re-enabling access.
+    val resolvedEnabled = overrideMeta?.enabled ?: (previousMeta?.enabled ?: true)
+    val resolvedSig = overrideMeta?.publisherSignature?.ifBlank { transition.incomingPublisherSignature }
+        ?: transition.incomingPublisherSignature
+    val meta = CustomCardInstallMeta(
+        enabled = resolvedEnabled, installedAtMs = System.currentTimeMillis(), lastError = "",
+        revokedPermissions = preservedRevoked, publisherSignature = resolvedSig,
+        installedVersion = staged.manifest.version,
+        grantedPermissionsSnapshot = staged.manifest.permissions.filterNot { it in preservedRevoked }.distinct().sorted()
+    )
+    return ImportCommitPlan(previousStorage, meta)
+}
+
+@Suppress("LongParameterList")
+internal fun commitPreparedImport(
+    cardId: String,
+    targetDir: File,
+    rootDir: File,
+    staged: StagedCustomCardPackage,
+    plan: ImportCommitPlan,
+    json: kotlinx.serialization.json.Json
+): CustomCardInstallRecord {
+    val stagingDir = File(rootDir, "$cardId.staging-${java.util.UUID.randomUUID()}")
+    val backupDir = File(rootDir, "$cardId.backup-${java.util.UUID.randomUUID()}")
+    var swapped = false
+    var preserveBackup = false
+    try {
+        check(stagingDir.mkdirs()) { "无法创建临时安装目录" }
+        CustomCardFileOps.writeStagingContents(stagingDir, staged.files, plan.previousStorage)
+        CustomCardFileOps.atomicWriteText(
+            File(stagingDir, CustomCardPackageStore.FILE_META),
+            json.encodeToString(CustomCardInstallMeta.serializer(), plan.meta)
+        )
+        CustomCardFileOps.swapDirectorySafely(stagingDir, targetDir, backupDir)
+        swapped = true
+        CustomCardStoreRegistry.notifyChanged(cardId)
+        return CustomCardInstallRecord(staged.manifest, plan.meta)
+    } catch (e: CustomCardFileOps.CustomCardSwapRollbackIncompleteException) {
+        preserveBackup = true
+        throw e
+    } finally {
+        if (!swapped) {
+            stagingDir.deleteRecursively()
+            if (!preserveBackup) backupDir.deleteRecursively()
+        }
+    }
+}

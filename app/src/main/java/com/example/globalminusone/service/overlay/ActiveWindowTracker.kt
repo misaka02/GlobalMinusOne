@@ -13,7 +13,9 @@ data class ActiveWindowInfo(
 
 data class ActiveWindowSnapshot(
     val current: ActiveWindowInfo = ActiveWindowInfo(),
-    val history: List<ActiveWindowInfo> = emptyList()
+    val history: List<ActiveWindowInfo> = emptyList(),
+    val transientOverlay: ActiveWindowInfo? = null,
+    val foregroundAdopted: Boolean = true
 )
 
 private val NON_ACTIVITY_PREFIXES = listOf(
@@ -75,23 +77,49 @@ internal fun isVerifiedActivityClass(
  */
 internal class ActiveWindowTracker(private val maxHistory: Int = 8) {
     private var current = ActiveWindowInfo()
+    private var lastTransientOverlay: ActiveWindowInfo? = null
     private val history = ArrayDeque<ActiveWindowInfo>()
+
+    @Synchronized
+    fun currentTrustedPackage(): String = current.packageName
 
     @Synchronized
     fun record(
         packageName: String,
         rawClassName: String,
         isVerifiedActivity: Boolean,
-        nowMs: Long
+        nowMs: Long,
+        trustRootFallback: Boolean = false
     ): ActiveWindowSnapshot {
         val cleanClass = if (isVerifiedActivity) rawClassName.trim() else ""
+        val samePackage = current.packageName == packageName
+        if (!isVerifiedActivity && !samePackage && !trustRootFallback) {
+            val transient = ActiveWindowInfo(
+                packageName = packageName,
+                className = rawClassName.trim(),
+                updatedAtMs = nowMs
+            )
+            lastTransientOverlay = transient
+            return ActiveWindowSnapshot(
+                current = current,
+                history = history.toList(),
+                transientOverlay = transient,
+                foregroundAdopted = false
+            )
+        }
         val nextClass = when {
             cleanClass.isNotEmpty() -> cleanClass
-            current.packageName == packageName -> current.className
+            samePackage -> current.className
             else -> ""
         }
         val next = ActiveWindowInfo(packageName = packageName, className = nextClass, updatedAtMs = nowMs)
         current = next
+        lastTransientOverlay = null
+        pushHistory(next)
+        return ActiveWindowSnapshot(current = current, history = history.toList(), transientOverlay = null)
+    }
+
+    private fun pushHistory(next: ActiveWindowInfo) {
         val head = history.firstOrNull()
         val sameEntry = head != null && head.packageName == next.packageName &&
             (head.className == next.className || head.className.isEmpty())
@@ -102,12 +130,12 @@ internal class ActiveWindowTracker(private val maxHistory: Int = 8) {
             history.addFirst(next)
             while (history.size > maxHistory) history.removeLast()
         }
-        return ActiveWindowSnapshot(current = current, history = history.toList())
     }
 
     @Synchronized
     fun clear(): ActiveWindowSnapshot {
         current = ActiveWindowInfo()
+        lastTransientOverlay = null
         history.clear()
         return ActiveWindowSnapshot()
     }

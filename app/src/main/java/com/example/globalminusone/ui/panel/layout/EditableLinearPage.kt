@@ -37,6 +37,7 @@ import kotlinx.coroutines.flow.collect
 import kotlin.math.roundToInt
 import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.GlobalMinusOneState
+import com.example.globalminusone.data.LinearReorderOutcome
 import com.example.globalminusone.data.LinearReorderSession
 import com.example.globalminusone.data.MAX_CARD_SPACING_DP
 import com.example.globalminusone.data.MIN_CARD_SPACING_DP
@@ -313,7 +314,14 @@ internal fun EditableLinearPage(page: PageConfig, pageIndex: Int, state: GlobalM
                                 .pointerInput(page.id, item.id) {
                                     detectStationaryDragGestures(ownership, editModeDrag = true, onTap = { repository.selectComponent(item.id) }, onDragStart = start@{ point ->
                                         reorderSession = repository.beginLinearReorder(page.id)
-                                        if (reorderSession == null) return@start
+                                        if (reorderSession == null) {
+                                            if (state.advancedConfig.layoutLocked) {
+                                                android.widget.Toast.makeText(
+                                                    context, "布局已锁定，请先解锁后再拖拽排序", android.widget.Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
+                                            return@start
+                                        }
                                         origin = latestStarts.getValue(item.id)
                                         pointerOrigin = dragTargetCoordinates?.takeIf { it.isAttached }?.localToRoot(point)?.y
                                             ?: (viewport.bounds.top + origin - scroll.value + point.y)
@@ -329,10 +337,19 @@ internal fun EditableLinearPage(page: PageConfig, pageIndex: Int, state: GlobalM
                                         if (dragTrash?.consumeDropOnTrash() == true) {
                                             removeDraggedCardWithToast(context, repository, page.id, item)
                                         } else {
-                                            reorderSession?.let { repository.commitLinearReorder(it, previewOrder) }
+                                            reorderSession?.let { session ->
+                                                reportLinearReorderOutcome(
+                                                    context, repository.commitLinearReorderDetailed(session, previewOrder)
+                                                )
+                                            }
                                         }
                                         moving = null; previewOrder = null; reorderSession = null; viewport.end()
                                     }, onDragCancel = {
+                                        if (moving != null && previewOrder != null && previewOrder != latestOrder) {
+                                            android.widget.Toast.makeText(
+                                                context, "已取消拖拽排序", android.widget.Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
                                         moving = null; previewOrder = null; reorderSession = null; viewport.end(); dragTrash?.cancelDrag()
                                     }, positionInStableSpace = { point ->
                                         dragTargetCoordinates?.takeIf { it.isAttached }?.localToRoot(point) ?: point
@@ -369,4 +386,14 @@ private fun LinearCardResizeGrip(item: ComponentItem, sx: Float, sy: Float, colu
         }, contentAlignment = Alignment.BottomEnd) {
         CardResizeGripMark(palette.accent, Modifier.padding(8.dp))
     }
+}
+
+private fun reportLinearReorderOutcome(context: android.content.Context, outcome: LinearReorderOutcome) {
+    val msg = when (outcome) {
+        LinearReorderOutcome.APPLIED, LinearReorderOutcome.NO_CHANGE -> null
+        LinearReorderOutcome.LOCKED_OR_INACTIVE -> "布局已锁定或编辑已结束，排序未保存"
+        LinearReorderOutcome.TARGET_CHANGED -> "页面卡片已变动，已取消本次排序"
+        LinearReorderOutcome.WRITE_REJECTED -> "保存排序失败，已恢复原顺序"
+    }
+    msg?.let { android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_SHORT).show() }
 }

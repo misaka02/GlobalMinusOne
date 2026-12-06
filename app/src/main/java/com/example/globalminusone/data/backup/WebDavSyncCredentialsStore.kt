@@ -38,6 +38,11 @@ internal data class WebDavSyncConfig(
     val conflictPending: Boolean = false
 )
 
+internal data class VersionedWebDavConfig(
+    val generation: Long,
+    val config: WebDavSyncConfig
+)
+
 /**
  * Isolated credential storage for optional WebDAV sync. Never written to `GlobalMinusOneState`
  * or backup snapshots; password & passphrase are encrypted via AndroidKeyStore AES-256-GCM.
@@ -64,39 +69,28 @@ internal object WebDavSyncCredentialsStore {
     private const val KEY_LAST_AUTO_SYNC_DIGEST = "last_auto_sync_digest"
     private const val KEY_CONFLICT_PENDING = "conflict_pending"
 
+    private val stateLock = Any()
     private val configGenerationCounter = AtomicLong(1L)
     val currentConfigGeneration: Long get() = configGenerationCounter.get()
     private val _metadataVersion = MutableStateFlow(0L)
     val metadataVersion: StateFlow<Long> = _metadataVersion.asStateFlow()
 
-    @Synchronized
-    private fun getOrCreateKey(): SecretKey {
-        val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
-        val existing = ks.getKey(KEY_ALIAS, null) as? SecretKey
-        if (existing != null) return existing
-        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
-        val spec = KeyGenParameterSpec.Builder(
-            KEY_ALIAS,
-            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-        )
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .setKeySize(256)
-            .build()
-        gen.init(spec)
-        return gen.generateKey()
+    fun loadVersioned(context: Context): VersionedWebDavConfig = synchronized(stateLock) {
+        VersionedWebDavConfig(configGenerationCounter.get(), loadUnlocked(context))
     }
 
-    fun load(context: Context): WebDavSyncConfig {
+    fun load(context: Context): WebDavSyncConfig = synchronized(stateLock) { loadUnlocked(context) }
+
+    private fun loadUnlocked(context: Context): WebDavSyncConfig {
         val p = webDavPrefs(context)
         val historyPaths = p.getString(KEY_HISTORY_PATHS, "").orEmpty()
             .lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
         return WebDavSyncConfig(
             serverUrl = p.getString(KEY_SERVER_URL, "").orEmpty(),
             username = p.getString(KEY_USERNAME, "").orEmpty(),
-            password = decryptField(p.getString(KEY_PASSWORD, "").orEmpty()),
+            password = decryptWebDavField(p.getString(KEY_PASSWORD, "").orEmpty()),
             remotePath = p.getString(KEY_REMOTE_PATH, DEFAULT_WEB_DAV_REMOTE_PATH).orEmpty(),
-            encryptionPassphrase = decryptField(p.getString(KEY_PASSPHRASE, "").orEmpty()),
+            encryptionPassphrase = decryptWebDavField(p.getString(KEY_PASSPHRASE, "").orEmpty()),
             lastSyncSummary = p.getString(KEY_LAST_SYNC, "").orEmpty(),
             lastRemoteValidator = p.getString(KEY_LAST_VALIDATOR, "").orEmpty(),
             historyRetentionCount = sanitizeHistoryRetentionCount(p.getInt(KEY_HISTORY_RETENTION, 0)),
@@ -106,14 +100,14 @@ internal object WebDavSyncCredentialsStore {
         )
     }
 
-    fun save(context: Context, config: WebDavSyncConfig): Boolean {
-        val encPass = encryptOrNull(config.password) ?: return false
-        val encPhrase = encryptOrNull(config.encryptionPassphrase) ?: return false
+    fun save(context: Context, config: WebDavSyncConfig): Boolean = synchronized(stateLock) {
+        val encPass = encryptWebDavOrNull(config.password) ?: return@synchronized false
+        val encPhrase = encryptWebDavOrNull(config.encryptionPassphrase) ?: return@synchronized false
         val p = webDavPrefs(context)
         val cleanUrl = config.serverUrl.trim()
         val cleanPath = config.remotePath.trim().ifBlank { DEFAULT_WEB_DAV_REMOTE_PATH }
         val cleanUser = config.username.trim()
-        val prevPassphrase = decryptField(p.getString(KEY_PASSPHRASE, "").orEmpty())
+        val prevPassphrase = decryptWebDavField(p.getString(KEY_PASSPHRASE, "").orEmpty())
         val passphraseChanged = prevPassphrase != config.encryptionPassphrase
         val endpointChanged = isWebDavEndpointOrAccountChanged(
             prevUrl = p.getString(KEY_SERVER_URL, "").orEmpty(),
@@ -123,29 +117,15 @@ internal object WebDavSyncCredentialsStore {
             newPath = cleanPath,
             newUser = cleanUser
         )
-        p.edit()
-            .putString(KEY_SERVER_URL, cleanUrl)
-            .putString(KEY_USERNAME, cleanUser)
-            .putString(KEY_REMOTE_PATH, cleanPath)
-            .putInt(KEY_HISTORY_RETENTION, sanitizeHistoryRetentionCount(config.historyRetentionCount))
-            .putBoolean(KEY_AUTO_SYNC_WIFI, config.autoSyncWifiEnabled)
-            .apply {
-                if (endpointChanged) {
-                    remove(KEY_HISTORY_PATHS)
-                    remove(KEY_LAST_VALIDATOR)
-                    remove(KEY_CONFLICT_PENDING)
-                }
-                if (endpointChanged || passphraseChanged) remove(KEY_LAST_AUTO_SYNC_DIGEST)
-                if (encPass.isEmpty()) remove(KEY_PASSWORD) else putString(KEY_PASSWORD, encPass)
-                if (encPhrase.isEmpty()) remove(KEY_PASSPHRASE) else putString(KEY_PASSPHRASE, encPhrase)
-            }
-            .apply()
+        p.edit().apply {
+            applyWebDavConfigFields(this, cleanUrl, cleanUser, cleanPath, config, encPass, encPhrase, endpointChanged, passphraseChanged)
+        }.commit()
         if (endpointChanged || passphraseChanged) {
             configGenerationCounter.incrementAndGet()
             WebDavAutoSyncCoordinator.onSyncConfigChanged(context)
         }
         _metadataVersion.update { it + 1L }
-        return true
+        true
     }
 
     fun updateLastSyncMetadata(
@@ -155,19 +135,23 @@ internal object WebDavSyncCredentialsStore {
         clearConflict: Boolean = false,
         expectedGeneration: Long? = null
     ) {
-        if (expectedGeneration != null && configGenerationCounter.get() != expectedGeneration) return
-        webDavPrefs(context).edit().apply {
-            summary?.let { putString(KEY_LAST_SYNC, it) }
-            remoteValidator?.let { putString(KEY_LAST_VALIDATOR, it) }
-            if (clearConflict) remove(KEY_CONFLICT_PENDING)
-        }.apply()
-        _metadataVersion.update { it + 1L }
+        synchronized(stateLock) {
+            if (expectedGeneration != null && configGenerationCounter.get() != expectedGeneration) return
+            webDavPrefs(context).edit().apply {
+                summary?.let { putString(KEY_LAST_SYNC, it) }
+                remoteValidator?.let { putString(KEY_LAST_VALIDATOR, it) }
+                if (clearConflict) remove(KEY_CONFLICT_PENDING)
+            }.commit()
+            _metadataVersion.update { it + 1L }
+        }
     }
 
     fun markConflictPending(context: Context, pending: Boolean, expectedGeneration: Long? = null) {
-        if (expectedGeneration != null && configGenerationCounter.get() != expectedGeneration) return
-        webDavPrefs(context).edit().putBoolean(KEY_CONFLICT_PENDING, pending).apply()
-        _metadataVersion.update { it + 1L }
+        synchronized(stateLock) {
+            if (expectedGeneration != null && configGenerationCounter.get() != expectedGeneration) return
+            webDavPrefs(context).edit().putBoolean(KEY_CONFLICT_PENDING, pending).commit()
+            _metadataVersion.update { it + 1L }
+        }
     }
 
     fun isAutoSyncEligibleFast(context: Context): Boolean = webDavPrefs(context).let {
@@ -176,10 +160,10 @@ internal object WebDavSyncCredentialsStore {
             it.getString(KEY_PASSPHRASE, "").orEmpty().isNotBlank()
     }
 
-    fun loadTargetMetadataFast(context: Context): WebDavTargetMetadata {
+    fun loadTargetMetadataFast(context: Context): WebDavTargetMetadata = synchronized(stateLock) {
         val p = webDavPrefs(context)
         val gen = configGenerationCounter.get()
-        return WebDavTargetMetadata(
+        WebDavTargetMetadata(
             serverUrl = p.getString(KEY_SERVER_URL, "").orEmpty().trim(),
             remotePath = p.getString(KEY_REMOTE_PATH, DEFAULT_WEB_DAV_REMOTE_PATH).orEmpty()
                 .trim().ifBlank { DEFAULT_WEB_DAV_REMOTE_PATH },
@@ -189,66 +173,122 @@ internal object WebDavSyncCredentialsStore {
     }
 
     fun setAutoSyncWifiEnabled(context: Context, enabled: Boolean) {
-        webDavPrefs(context).edit().putBoolean(KEY_AUTO_SYNC_WIFI, enabled).apply()
+        synchronized(stateLock) {
+            webDavPrefs(context).edit().putBoolean(KEY_AUTO_SYNC_WIFI, enabled).commit()
+        }
     }
 
     fun isPendingAutoSync(context: Context): Boolean = webDavPrefs(context).getBoolean(KEY_PENDING_AUTO_SYNC, false)
 
     fun markPendingAutoSync(context: Context, pending: Boolean, expectedGeneration: Long? = null) {
-        if (expectedGeneration != null && configGenerationCounter.get() != expectedGeneration) return
-        webDavPrefs(context).edit().putBoolean(KEY_PENDING_AUTO_SYNC, pending).apply()
+        synchronized(stateLock) {
+            if (expectedGeneration != null && configGenerationCounter.get() != expectedGeneration) return
+            webDavPrefs(context).edit().putBoolean(KEY_PENDING_AUTO_SYNC, pending).commit()
+        }
     }
 
     fun loadLastAutoSyncDigest(context: Context): String =
         webDavPrefs(context).getString(KEY_LAST_AUTO_SYNC_DIGEST, "").orEmpty()
 
     fun saveLastAutoSyncDigest(context: Context, digest: String, expectedGeneration: Long? = null) {
-        if (expectedGeneration != null && configGenerationCounter.get() != expectedGeneration) return
-        webDavPrefs(context).edit().putString(KEY_LAST_AUTO_SYNC_DIGEST, digest).apply()
-    }
-
-    fun updateHistorySnapshotPaths(context: Context, paths: List<String>) {
-        webDavPrefs(context).edit()
-            .putString(KEY_HISTORY_PATHS, paths.map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n"))
-            .apply()
-        _metadataVersion.update { it + 1L }
-    }
-
-    private fun encryptOrNull(raw: String): String? {
-        if (raw.isEmpty()) return ""
-        return try {
-            SecretCipherEnvelope.encryptWithKey(raw, getOrCreateKey())
-        } catch (e: GeneralSecurityException) {
-            Log.w(TAG, "Failed encrypting WebDAV secret", e)
-            null
-        } catch (e: IllegalStateException) {
-            Log.w(TAG, "Keystore unavailable", e)
-            null
-        } catch (e: IOException) {
-            Log.w(TAG, "Keystore I/O failed", e)
-            null
-        } catch (e: ProviderException) {
-            Log.w(TAG, "Keystore provider error", e)
-            null
+        synchronized(stateLock) {
+            if (expectedGeneration != null && configGenerationCounter.get() != expectedGeneration) return
+            webDavPrefs(context).edit().putString(KEY_LAST_AUTO_SYNC_DIGEST, digest).commit()
         }
     }
 
-    private fun decryptField(stored: String): String {
-        if (stored.isBlank() || !SecretCipherEnvelope.isEncrypted(stored)) return ""
-        return try {
-            SecretCipherEnvelope.decryptWithKey(stored, getOrCreateKey())
-        } catch (e: GeneralSecurityException) {
-            Log.w(TAG, "Failed decrypting WebDAV secret", e)
-            ""
-        } catch (e: IllegalArgumentException) {
-            Log.w(TAG, "Corrupt WebDAV secret envelope", e)
-            ""
-        } catch (e: IOException) {
-            Log.w(TAG, "Keystore I/O decrypt error", e)
-            ""
-        } catch (e: ProviderException) {
-            Log.w(TAG, "Keystore provider error", e)
-            ""
+    fun updateHistorySnapshotPaths(context: Context, paths: List<String>, expectedGeneration: Long? = null) {
+        synchronized(stateLock) {
+            if (expectedGeneration != null && configGenerationCounter.get() != expectedGeneration) return
+            webDavPrefs(context).edit()
+                .putString(KEY_HISTORY_PATHS, paths.map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n"))
+                .commit()
+            _metadataVersion.update { it + 1L }
         }
+    }
+}
+
+@Suppress("LongParameterList")
+private fun applyWebDavConfigFields(
+    editor: android.content.SharedPreferences.Editor,
+    cleanUrl: String,
+    cleanUser: String,
+    cleanPath: String,
+    config: WebDavSyncConfig,
+    encPass: String,
+    encPhrase: String,
+    endpointChanged: Boolean,
+    passphraseChanged: Boolean
+) {
+    editor.putString("server_url", cleanUrl)
+        .putString("username", cleanUser)
+        .putString("remote_path", cleanPath)
+        .putInt("history_retention_count", sanitizeHistoryRetentionCount(config.historyRetentionCount))
+        .putBoolean("auto_sync_wifi_enabled", config.autoSyncWifiEnabled)
+    if (endpointChanged) {
+        editor.remove("history_snapshot_paths").remove("last_remote_validator").remove("conflict_pending")
+    }
+    if (endpointChanged || passphraseChanged) editor.remove("last_auto_sync_digest")
+    if (encPass.isEmpty()) editor.remove("password_enc") else editor.putString("password_enc", encPass)
+    if (encPhrase.isEmpty()) editor.remove("passphrase_enc") else editor.putString("passphrase_enc", encPhrase)
+}
+
+private const val KEYSTORE_TAG = "WebDavSyncStore"
+private const val KEYSTORE_PROVIDER_NAME = "AndroidKeyStore"
+private const val KEYSTORE_ALIAS = "gmo_webdav_sync_secret_v1"
+private val keystoreLock = Any()
+
+private fun getOrCreateWebDavKey(): SecretKey = synchronized(keystoreLock) {
+    val ks = KeyStore.getInstance(KEYSTORE_PROVIDER_NAME).apply { load(null) }
+    val existing = ks.getKey(KEYSTORE_ALIAS, null) as? SecretKey
+    if (existing != null) return@synchronized existing
+    val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER_NAME)
+    val spec = KeyGenParameterSpec.Builder(
+        KEYSTORE_ALIAS,
+        KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+    )
+        .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+        .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+        .setKeySize(256)
+        .build()
+    gen.init(spec)
+    gen.generateKey()
+}
+
+private fun encryptWebDavOrNull(raw: String): String? {
+    if (raw.isEmpty()) return ""
+    return try {
+        SecretCipherEnvelope.encryptWithKey(raw, getOrCreateWebDavKey())
+    } catch (e: GeneralSecurityException) {
+        Log.w(KEYSTORE_TAG, "Failed encrypting WebDAV secret", e)
+        null
+    } catch (e: IllegalStateException) {
+        Log.w(KEYSTORE_TAG, "Keystore unavailable", e)
+        null
+    } catch (e: IOException) {
+        Log.w(KEYSTORE_TAG, "Keystore I/O failed", e)
+        null
+    } catch (e: ProviderException) {
+        Log.w(KEYSTORE_TAG, "Keystore provider error", e)
+        null
+    }
+}
+
+private fun decryptWebDavField(stored: String): String {
+    if (stored.isBlank() || !SecretCipherEnvelope.isEncrypted(stored)) return ""
+    return try {
+        SecretCipherEnvelope.decryptWithKey(stored, getOrCreateWebDavKey())
+    } catch (e: GeneralSecurityException) {
+        Log.w(KEYSTORE_TAG, "Failed decrypting WebDAV secret", e)
+        ""
+    } catch (e: IllegalArgumentException) {
+        Log.w(KEYSTORE_TAG, "Corrupt WebDAV secret envelope", e)
+        ""
+    } catch (e: IOException) {
+        Log.w(KEYSTORE_TAG, "Keystore I/O decrypt error", e)
+        ""
+    } catch (e: ProviderException) {
+        Log.w(KEYSTORE_TAG, "Keystore provider error", e)
+        ""
     }
 }

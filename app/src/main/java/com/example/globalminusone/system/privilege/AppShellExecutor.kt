@@ -5,20 +5,44 @@ import android.os.IBinder
 import android.os.Parcel
 import android.os.SystemClock
 import com.example.globalminusone.data.policy.ShellExecutionMode
+import com.example.globalminusone.system.ShizukuShellService
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.io.File
-import com.example.globalminusone.system.ShizukuShellService
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+
+internal enum class ShellExecutionStatus {
+    COMPLETED,
+    NON_ZERO_EXIT,
+    TIMED_OUT,
+    OUTPUT_LIMIT_EXCEEDED,
+    CANCELLED,
+    ERROR
+}
+
+internal fun inferShellStatus(exitCode: Int?, timedOut: Boolean): ShellExecutionStatus = when {
+    timedOut -> ShellExecutionStatus.TIMED_OUT
+    exitCode == 0 -> ShellExecutionStatus.COMPLETED
+    exitCode != null -> ShellExecutionStatus.NON_ZERO_EXIT
+    else -> ShellExecutionStatus.ERROR
+}
 
 internal data class AppShellResult(
     val exitCode: Int?,
     val output: String,
     val timedOut: Boolean,
     val elapsedMs: Long = 0L,
-    val modeUsed: ShellExecutionMode = ShellExecutionMode.NORMAL
+    val modeUsed: ShellExecutionMode = ShellExecutionMode.NORMAL,
+    val status: ShellExecutionStatus = inferShellStatus(exitCode, timedOut),
+    val outputTruncated: Boolean = false
 )
 
 /**
@@ -28,9 +52,13 @@ internal data class AppShellResult(
  * - [ShellExecutionMode.ROOT]: serialized `UserRootSession` (requires explicit Root grant)
  */
 internal object AppShellExecutor {
-    private const val LOCAL_OUTPUT_LIMIT_BYTES = 65_536L
-    private const val LOCAL_DISPLAY_LIMIT_BYTES = 16_384
+    internal const val LOCAL_OUTPUT_LIMIT_BYTES = 65_536
+    internal const val LOCAL_DISPLAY_LIMIT_BYTES = 16_384
     private val shizukuGate = Mutex()
+
+    private fun monotonicNowMs(): Long =
+        runCatching { SystemClock.elapsedRealtime() }.getOrDefault(0L)
+            .let { if (it > 0L) it else System.nanoTime() / 1_000_000L }
 
     suspend fun execute(
         context: Context,
@@ -40,67 +68,157 @@ internal object AppShellExecutor {
     ): AppShellResult {
         require(command.isNotBlank() && command.length <= 4096) { "命令需为1～4096字符" }
         val boundedSec = timeoutSec.coerceIn(2, 60)
-        val startedAt = SystemClock.elapsedRealtime()
+        val startedAt = monotonicNowMs()
         return when (mode) {
-            ShellExecutionMode.NORMAL -> executeLocal(context, command, boundedSec, startedAt)
+            ShellExecutionMode.NORMAL -> executeLocal(command, boundedSec, startedAt)
             ShellExecutionMode.SHIZUKU -> executeViaShizuku(context.applicationContext, command, boundedSec, startedAt)
             ShellExecutionMode.ROOT -> executeViaRoot(command, boundedSec, startedAt)
         }
     }
 
     private suspend fun executeLocal(
-        context: Context,
         command: String,
         timeoutSec: Int,
         startedAt: Long
+    ): AppShellResult = executeBoundedLocalProcess(
+        commandArgs = listOf("/system/bin/sh", "-c", command),
+        timeoutMs = timeoutSec * 1000L,
+        startedAtMs = startedAt
+    )
+
+    internal suspend fun executeBoundedLocalProcess(
+        commandArgs: List<String>,
+        timeoutMs: Long,
+        outputLimitBytes: Int = LOCAL_OUTPUT_LIMIT_BYTES,
+        displayLimitBytes: Int = LOCAL_DISPLAY_LIMIT_BYTES,
+        startedAtMs: Long = monotonicNowMs()
     ): AppShellResult = withContext(Dispatchers.IO) {
-        val output = File.createTempFile("shell-result-", ".txt", context.cacheDir)
-        var process: Process? = null
+        val process = ProcessBuilder(commandArgs).redirectErrorStream(true).start()
+        val displayBuffer = ByteArrayOutputStream(minOf(displayLimitBytes, 8192))
+        val totalBytes = AtomicLong(0L)
+        val limitExceeded = AtomicBoolean(false)
+        val reader = startBoundedReaderThread(
+            process, displayBuffer, totalBytes, limitExceeded, outputLimitBytes, displayLimitBytes
+        )
+        var hitTimeout = false
         try {
-            process = ProcessBuilder("/system/bin/sh", "-c", command)
-                .redirectErrorStream(true)
-                .redirectOutput(output)
-                .start()
-            val timeoutMs = timeoutSec * 1000L
-            while (process.isAlive &&
-                output.length() < LOCAL_OUTPUT_LIMIT_BYTES &&
-                SystemClock.elapsedRealtime() - startedAt < timeoutMs
-            ) {
-                delay(50)
+            hitTimeout = awaitProcessWithTimeout(process, startedAtMs, timeoutMs, limitExceeded)
+            reader.join(500)
+            if (reader.isAlive) {
+                runCatching { process.inputStream.close() }
+                reader.join(200)
             }
-            val stopped = process.isAlive
-            val hitOutputLimit = stopped && output.length() >= LOCAL_OUTPUT_LIMIT_BYTES
-            val hitTimeout = stopped && !hitOutputLimit
-            if (stopped) process.destroyForcibly()
-            val bytes = readBoundedBytes(output, LOCAL_DISPLAY_LIMIT_BYTES)
-            val truncatedByDisplay = output.length() > bytes.size
-            val suffix = when {
-                hitOutputLimit -> "\n（输出超过 64 KB 上限已停止并截断）"
-                truncatedByDisplay -> "\n（输出已截断）"
-                else -> ""
-            }
-            AppShellResult(
-                exitCode = if (stopped) null else process.exitValue(),
-                output = decodeUtf8Bounded(bytes, truncated = hitOutputLimit || truncatedByDisplay) + suffix,
-                timedOut = hitTimeout,
-                elapsedMs = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0L),
-                modeUsed = ShellExecutionMode.NORMAL
+            buildBoundedLocalResult(
+                process = process,
+                bytes = synchronized(displayBuffer) { displayBuffer.toByteArray() },
+                totalRead = totalBytes.get(),
+                hitOutputLimit = limitExceeded.get(),
+                hitTimeout = hitTimeout,
+                elapsedMs = (monotonicNowMs() - startedAtMs).coerceAtLeast(0L)
             )
         } finally {
-            process?.takeIf { it.isAlive }?.destroyForcibly()
-            output.delete()
+            withContext(NonCancellable) {
+                if (process.isAlive) process.destroyForcibly()
+                runCatching { process.inputStream.close() }
+                reader.join(200)
+            }
         }
     }
 
-    private fun readBoundedBytes(file: File, maxBytes: Int): ByteArray = file.inputStream().use { input ->
-        val buffer = ByteArray(maxBytes)
-        var offset = 0
-        while (offset < maxBytes) {
-            val n = input.read(buffer, offset, maxBytes - offset)
-            if (n <= 0) break
-            offset += n
+    private fun startBoundedReaderThread(
+        process: Process,
+        displayBuffer: ByteArrayOutputStream,
+        totalBytes: AtomicLong,
+        limitExceeded: AtomicBoolean,
+        outputLimitBytes: Int,
+        displayLimitBytes: Int
+    ): Thread = Thread({
+        val chunk = ByteArray(4096)
+        try {
+            process.inputStream.use { input ->
+                var read = input.read(chunk)
+                while (read > 0 && !limitExceeded.get()) {
+                    appendChunkWithLimit(chunk, read, displayBuffer, displayLimitBytes)
+                    if (totalBytes.addAndGet(read.toLong()) > outputLimitBytes) {
+                        limitExceeded.set(true)
+                        process.destroyForcibly()
+                    } else {
+                        read = input.read(chunk)
+                    }
+                }
+            }
+        } catch (_: IOException) {
+            // Stream closed on timeout or limit abort.
         }
-        if (offset == maxBytes) buffer else buffer.copyOf(offset)
+    }, "gmo-shell-reader").apply {
+        isDaemon = true
+        start()
+    }
+
+    private fun appendChunkWithLimit(
+        chunk: ByteArray,
+        read: Int,
+        displayBuffer: ByteArrayOutputStream,
+        displayLimitBytes: Int
+    ) {
+        synchronized(displayBuffer) {
+            val remaining = displayLimitBytes - displayBuffer.size()
+            if (remaining > 0) displayBuffer.write(chunk, 0, minOf(read, remaining))
+        }
+    }
+
+    private suspend fun awaitProcessWithTimeout(
+        process: Process,
+        startedAtMs: Long,
+        timeoutMs: Long,
+        limitExceeded: AtomicBoolean
+    ): Boolean {
+        while (!limitExceeded.get()) {
+            currentCoroutineContext().ensureActive()
+            if (process.waitFor(50L, TimeUnit.MILLISECONDS)) return false
+            if (monotonicNowMs() - startedAtMs >= timeoutMs) {
+                process.destroyForcibly()
+                process.waitFor(500L, TimeUnit.MILLISECONDS)
+                return true
+            }
+        }
+        process.destroyForcibly()
+        process.waitFor(500L, TimeUnit.MILLISECONDS)
+        return false
+    }
+
+    private fun buildBoundedLocalResult(
+        process: Process,
+        bytes: ByteArray,
+        totalRead: Long,
+        hitOutputLimit: Boolean,
+        hitTimeout: Boolean,
+        elapsedMs: Long
+    ): AppShellResult {
+        val truncatedByDisplay = totalRead > bytes.size
+        val suffix = when {
+            hitOutputLimit -> "\n（输出超过 64 KB 上限已停止并截断）"
+            truncatedByDisplay -> "\n（输出已截断）"
+            else -> ""
+        }
+        val finishedNormally = !hitTimeout && !hitOutputLimit && !process.isAlive
+        val code = if (finishedNormally) process.exitValue() else null
+        val status = when {
+            hitOutputLimit -> ShellExecutionStatus.OUTPUT_LIMIT_EXCEEDED
+            hitTimeout -> ShellExecutionStatus.TIMED_OUT
+            code == 0 -> ShellExecutionStatus.COMPLETED
+            code != null -> ShellExecutionStatus.NON_ZERO_EXIT
+            else -> ShellExecutionStatus.ERROR
+        }
+        return AppShellResult(
+            exitCode = code,
+            output = decodeUtf8Bounded(bytes, truncated = hitOutputLimit || truncatedByDisplay) + suffix,
+            timedOut = hitTimeout || hitOutputLimit,
+            elapsedMs = elapsedMs,
+            modeUsed = ShellExecutionMode.NORMAL,
+            status = status,
+            outputTruncated = hitOutputLimit || truncatedByDisplay
+        )
     }
 
     internal fun decodeUtf8Bounded(bytes: ByteArray, truncated: Boolean): String {

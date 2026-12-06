@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.PersistableBundle
+import android.os.SystemClock
 import android.widget.Toast
 import java.security.MessageDigest
 import java.util.Locale
@@ -17,18 +18,24 @@ private const val DEFAULT_COPY_FAILED_MESSAGE = "复制失败，请检查剪贴�
 private const val DEFAULT_ACTIVITY_FAILED_MESSAGE = "当前系统不支持打开此页面"
 private const val SENSITIVE_CLIP_TTL_MS = 120_000L
 private const val MAX_SENSITIVE_GUARD_ENTRIES = 16
+internal const val EXTRA_IS_SENSITIVE_COMPAT = "android.content.extra.IS_SENSITIVE"
+internal const val EXTRA_GMO_SENSITIVE = "com.example.globalminusone.extra.IS_SENSITIVE"
 
 internal enum class ClipboardCopyStatus { FULL, PARTIAL_TRUNCATED, FAILED }
 
 private val sensitiveGuardLock = Any()
 private val sensitiveClipboardDigests = LinkedHashMap<String, Long>()
 
+internal fun monotonicClipboardNowMs(): Long =
+    runCatching { SystemClock.elapsedRealtime() }.getOrDefault(0L)
+        .let { if (it > 0L) it else System.nanoTime() / 1_000_000L }
+
 private fun sha256ClipboardText(text: String): String =
     MessageDigest.getInstance("SHA-256")
         .digest(text.toByteArray(Charsets.UTF_8))
         .joinToString("") { "%02x".format(Locale.ROOT, it) }
 
-internal fun recordSensitiveClipboardText(text: String, nowMs: Long = System.currentTimeMillis()) {
+internal fun recordSensitiveClipboardText(text: String, nowMs: Long = monotonicClipboardNowMs()) {
     if (text.isEmpty()) return
     val digest = sha256ClipboardText(text)
     val expiry = nowMs + SENSITIVE_CLIP_TTL_MS
@@ -46,7 +53,7 @@ internal fun recordSensitiveClipboardText(text: String, nowMs: Long = System.cur
     }
 }
 
-internal fun isLocallyRecordedSensitiveText(text: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+internal fun isLocallyRecordedSensitiveText(text: String, nowMs: Long = monotonicClipboardNowMs()): Boolean {
     if (text.isEmpty()) return false
     val digest = sha256ClipboardText(text)
     synchronized(sensitiveGuardLock) {
@@ -102,9 +109,14 @@ internal fun copyTextWithStatus(
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         ?: return ClipboardCopyStatus.FAILED
     val clip = ClipData.newPlainText(label, safeText)
-    if (sensitive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+    if (sensitive) {
         clip.description.extras = PersistableBundle().apply {
-            putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+            } else {
+                putBoolean(EXTRA_IS_SENSITIVE_COMPAT, true)
+            }
+            putBoolean(EXTRA_GMO_SENSITIVE, true)
         }
     }
     if (!runCatching { cm.setPrimaryClip(clip) }.isSuccess) return ClipboardCopyStatus.FAILED
@@ -165,12 +177,18 @@ internal fun copyTextWithToast(
     return copied
 }
 
-/** Checks Android 13+ sensitive clipboard marker (passwords, OTP codes). */
+internal fun hasSensitiveClipMarker(
+    readBooleanExtra: (String) -> Boolean
+): Boolean = readBooleanExtra(EXTRA_IS_SENSITIVE_COMPAT) || readBooleanExtra(EXTRA_GMO_SENSITIVE)
+
+/** Checks Android 13+ and pre-13 compatible sensitive clipboard markers (passwords, OTP codes). */
 internal fun isSensitiveClipDescription(
     description: ClipDescription?,
-    sdkInt: Int = Build.VERSION.SDK_INT
-): Boolean = sdkInt >= Build.VERSION_CODES.TIRAMISU &&
-    description?.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false) == true
+    @Suppress("UNUSED_PARAMETER") sdkInt: Int = Build.VERSION.SDK_INT
+): Boolean {
+    val extras = description?.extras ?: return false
+    return hasSensitiveClipMarker { key -> extras.getBoolean(key, false) }
+}
 
 /**
  * Safely reads primary clipboard text, guarding against sensitive clips, null clips, empty item lists, and ROM exceptions.

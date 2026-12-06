@@ -9,14 +9,30 @@ internal fun extractNotificationVerificationCode(text: String): String? {
     return after.find(text)?.groupValues?.get(1) ?: before.find(text)?.groupValues?.get(1)
 }
 
-/** Matches OTP digits within individual notification fields so separated title + body do not fuse falsely. */
+private val OTP_LABEL_REGEX = Regex(
+    "(?:验证码|校验码|verification\\s+code|security\\s+code|one[ -]time\\s+(?:code|password))",
+    RegexOption.IGNORE_CASE
+)
+private val NON_OTP_NOISE_REGEX = Regex(
+    "(?:订单|运单|快递|物流|账单|发票|手机|电话|尾号|卡号|金额|余额|消费|支付成功|order|tracking|invoice|phone|account)",
+    RegexOption.IGNORE_CASE
+)
+private val STANDALONE_CODE_REGEX = Regex(
+    "^(?:(?:为|是|code|otp)?[\\s:：#\\-【\\[(（]*)?(\\d{4,8})(?![\\d年/\\-.])(?:[\\s,，。!！;；)）】\\]]|$|有效|分钟|秒|内|valid|expire)",
+    RegexOption.IGNORE_CASE
+)
+
+/** Matches OTP digits within individual notification fields, with guarded cross-field support without digit fusion. */
 internal fun extractNotificationVerificationCodeFromFields(fields: Iterable<CharSequence>): String? {
-    for (field in fields) {
-        val text = field.toString().trim()
-        if (text.isEmpty()) continue
-        extractNotificationVerificationCode(text)?.let { return it }
-    }
-    return null
+    val normalized = fields.map { it.toString().trim() }.filter { it.isNotEmpty() }
+    normalized.firstNotNullOfOrNull(::extractNotificationVerificationCode)?.let { return it }
+    val labelIndices = normalized.indices.filter { OTP_LABEL_REGEX.containsMatchIn(normalized[it]) }
+    if (labelIndices.isEmpty()) return null
+    return normalized.withIndex()
+        .filter { (idx, text) ->
+            labelIndices.any { it != idx } && !NON_OTP_NOISE_REGEX.containsMatchIn(text)
+        }
+        .firstNotNullOfOrNull { (_, text) -> STANDALONE_CODE_REGEX.find(text)?.groupValues?.get(1) }
 }
 
 /** Bounded, process-local notification deduplication; never retains notification text. */

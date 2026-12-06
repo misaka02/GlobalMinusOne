@@ -66,14 +66,16 @@ fun NativeBackupPayload.isFullBackupExport(): Boolean =
     exportSummary == null || exportSummary.exportMode == BackupExportMode.FULL.name
 
 fun NativeBackupPayload.includesBrowserData(): Boolean {
+    if (isSettingsOnlyExport() || !isFullBackupExport()) return false
     exportSummary?.includesBrowserData?.let { return it }
     if (configurationOnly) return false
-    return isFullBackupExport()
+    return true
 }
 
 fun NativeBackupPayload.includesProfiles(): Boolean {
+    if (isSettingsOnlyExport() || !isFullBackupExport()) return false
     exportSummary?.includesProfiles?.let { return it }
-    return isFullBackupExport()
+    return true
 }
 
 fun BackupImportSelection.sanitizeForPayload(payload: NativeBackupPayload): BackupImportSelection {
@@ -256,6 +258,7 @@ fun scopeStateForExport(
             val placeholder = PageConfig(name = "设置模板占位页", layoutType = PageLayoutType.GRID)
             clean.copy(
                 themeConfig = clean.themeConfig.copy(bgImageUri = ""),
+                advancedConfig = BackupTemplateSanitizer.sanitizeAdvancedConfigForTemplate(clean.advancedConfig),
                 pages = listOf(placeholder),
                 currentPageIndex = 0,
                 subPanels = emptyList(),
@@ -299,6 +302,7 @@ private fun scopeSelectedPagesForExport(
             item.widgetId.takeIf { item.type == ComponentType.APP_WIDGET && it >= 0 }
         }
     return clean.copy(
+        advancedConfig = BackupTemplateSanitizer.sanitizeAdvancedConfigForTemplate(clean.advancedConfig),
         pages = normalizedPages,
         currentPageIndex = 0,
         subPanels = collectedSubPanels,
@@ -306,6 +310,10 @@ private fun scopeSelectedPagesForExport(
         profiles = emptyList(),
         activeProfileId = "",
         favoriteApps = emptyList(),
+        appAppearanceOverrides = BackupTemplateSanitizer.filterAppAppearanceOverridesForPages(
+            clean.appAppearanceOverrides,
+            normalizedPages
+        ),
         todos = emptyList(),
         clipboardHistory = emptyList(),
         fileBrowserConfig = FileBrowserConfig(),
@@ -438,12 +446,18 @@ fun mergeSelectedBackupState(
             .filter { it.appWidgetId in activeWidgetIds }
     }
 
+    val resolvedAdvancedConfig = when {
+        !selection.importThemeAndPanel -> current.advancedConfig
+        fullRestore -> incoming.advancedConfig
+        else -> BackupTemplateSanitizer.mergeTemplateAdvancedConfig(current.advancedConfig, incoming.advancedConfig)
+    }
+
     return current.copy(
         editMode = false,
         selectedComponentId = null,
         themeConfig = baseTheme,
         appearanceConfig = if (selection.importThemeAndPanel) incoming.appearanceConfig else current.appearanceConfig,
-        advancedConfig = if (selection.importThemeAndPanel) incoming.advancedConfig else current.advancedConfig,
+        advancedConfig = resolvedAdvancedConfig,
         triggerConfig = if (selection.importTriggersAndBall) incoming.triggerConfig else current.triggerConfig,
         suspensionBallConfig = if (selection.importTriggersAndBall) incoming.suspensionBallConfig else current.suspensionBallConfig,
         profiles = if (selection.importProfiles) incoming.profiles else current.profiles,

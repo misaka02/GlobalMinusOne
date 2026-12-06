@@ -7,7 +7,12 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
 import androidx.core.content.ContextCompat
 import com.example.globalminusone.data.GlobalMinusOneState
 import com.example.globalminusone.data.policy.ScenarioRuntimeSignals
@@ -30,8 +35,9 @@ private data class WatchedScenarioConditions(
 }
 
 /**
- * Observes system broadcasts and 07:00/22:00 day-night boundaries only when enabled
- * conditional scenario rules actually require them, avoiding unnecessary probes when idle.
+ * Observes system broadcasts, AudioManager output-device changes for classic + BLE audio,
+ * and 07:00/22:00 day-night boundaries only when active rules require them, retrying failed
+ * registrations with bounded backoff.
  */
 internal class ScenarioConditionMonitor(
     private val context: Context,
@@ -39,9 +45,12 @@ internal class ScenarioConditionMonitor(
     private val onConditionChanged: () -> Unit
 ) {
     private var activeConditions = WatchedScenarioConditions()
+    private var lastRequestedConditions = WatchedScenarioConditions()
     private var watchedActions: Set<String> = emptySet()
     private var receiverRegistered = false
+    private var audioCallbackRegistered = false
     private var nightBoundaryJob: Job? = null
+    private var retryJob: Job? = null
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
@@ -56,6 +65,20 @@ internal class ScenarioConditionMonitor(
         }
     }
 
+    private val audioCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+            if (addedDevices?.any { ScenarioSignalProbe.isBluetoothAudioOutputType(it.type) } == true) {
+                onConditionChanged()
+            }
+        }
+
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+            if (removedDevices?.any { ScenarioSignalProbe.isBluetoothAudioOutputType(it.type) } == true) {
+                onConditionChanged()
+            }
+        }
+    }
+
     fun syncRules(state: GlobalMinusOneState) {
         val enabledConditions = state.advancedConfig.scenarioModes
             .asSequence()
@@ -67,20 +90,50 @@ internal class ScenarioConditionMonitor(
             bluetooth = ScenarioSystemCondition.BLUETOOTH_AUDIO in enabledConditions,
             night = ScenarioSystemCondition.NIGHT in enabledConditions
         )
-        if (next == activeConditions && (!next.hasBroadcasts || receiverRegistered)) return
-        unregisterReceiverIfNeeded()
-        val registeredOk = !next.hasBroadcasts || registerReceiverFor(next)
-        activeConditions = if (registeredOk) next else next.copy(charging = false, bluetooth = false, night = false)
+        lastRequestedConditions = next
+        val healthy = next == activeConditions &&
+            (!next.hasBroadcasts || receiverRegistered) &&
+            (!next.bluetooth || audioCallbackRegistered)
+        if (healthy) return
+        applyConditions(next, retryAttempt = 0)
+    }
+
+    private fun applyConditions(next: WatchedScenarioConditions, retryAttempt: Int) {
+        unregisterCallbacks()
+        retryJob?.cancel()
+        retryJob = null
+        val receiverOk = !next.hasBroadcasts || registerReceiverFor(next)
+        val audioOk = !next.bluetooth || registerAudioCallback()
+        activeConditions = if (receiverOk && audioOk) next else WatchedScenarioConditions()
         nightBoundaryJob?.cancel()
         nightBoundaryJob = if (next.night) launchNightBoundaryWatcher() else null
+        if (!receiverOk || !audioOk) {
+            scheduleRetry(next, retryAttempt)
+        }
+    }
+
+    private fun scheduleRetry(target: WatchedScenarioConditions, attempt: Int) {
+        val delayMs = computeRetryDelayMs(attempt) ?: return
+        retryJob = scope.launch {
+            delay(delayMs)
+            val healthy = target == activeConditions &&
+                (!target.hasBroadcasts || receiverRegistered) &&
+                (!target.bluetooth || audioCallbackRegistered)
+            if (isActive && lastRequestedConditions == target && !healthy) {
+                applyConditions(target, attempt + 1)
+            }
+        }
     }
 
     fun destroy() {
         activeConditions = WatchedScenarioConditions()
+        lastRequestedConditions = WatchedScenarioConditions()
         watchedActions = emptySet()
+        retryJob?.cancel()
+        retryJob = null
         nightBoundaryJob?.cancel()
         nightBoundaryJob = null
-        unregisterReceiverIfNeeded()
+        unregisterCallbacks()
     }
 
     private fun registerReceiverFor(conditions: WatchedScenarioConditions): Boolean {
@@ -107,14 +160,33 @@ internal class ScenarioConditionMonitor(
         receiverRegistered = runCatching {
             ContextCompat.registerReceiver(context, receiver, filter, flags)
             true
+        }.onFailure { err ->
+            Log.w(TAG, "Scenario receiver registration failed; retry scheduled", err)
         }.getOrDefault(false)
         return receiverRegistered
     }
 
-    private fun unregisterReceiverIfNeeded() {
-        if (!receiverRegistered) return
-        receiverRegistered = false
-        runCatching { context.unregisterReceiver(receiver) }
+    private fun registerAudioCallback(): Boolean {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+        audioCallbackRegistered = runCatching {
+            am.registerAudioDeviceCallback(audioCallback, Handler(Looper.getMainLooper()))
+            true
+        }.onFailure { err ->
+            Log.w(TAG, "AudioDeviceCallback registration failed; retry scheduled", err)
+        }.getOrDefault(false)
+        return audioCallbackRegistered
+    }
+
+    private fun unregisterCallbacks() {
+        if (receiverRegistered) {
+            receiverRegistered = false
+            runCatching { context.unregisterReceiver(receiver) }
+        }
+        if (audioCallbackRegistered) {
+            audioCallbackRegistered = false
+            (context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager)
+                ?.let { am -> runCatching { am.unregisterAudioDeviceCallback(audioCallback) } }
+        }
     }
 
     private fun launchNightBoundaryWatcher(): Job = scope.launch {
@@ -126,7 +198,12 @@ internal class ScenarioConditionMonitor(
     }
 
     companion object {
+        private const val TAG = "ScenarioConditionMon"
         private const val MIN_BOUNDARY_DELAY_MS = 1_000L
+        private val RETRY_DELAYS_MS = longArrayOf(2_000L, 6_000L, 15_000L)
+
+        internal fun computeRetryDelayMs(attempt: Int): Long? =
+            RETRY_DELAYS_MS.getOrNull(attempt)
 
         fun readSignalsIfNeeded(
             context: Context,
@@ -141,20 +218,16 @@ internal class ScenarioConditionMonitor(
 
         internal fun millisUntilNextNightBoundary(nowMs: Long = System.currentTimeMillis()): Long {
             val cal = Calendar.getInstance().apply { timeInMillis = nowMs }
-            val sevenAm = nextTargetMillis(cal, 7)
-            val tenPm = nextTargetMillis(cal, 22)
-            return (minOf(sevenAm, tenPm) - nowMs).coerceAtLeast(MIN_BOUNDARY_DELAY_MS)
-        }
-
-        private fun nextTargetMillis(base: Calendar, hourOfDay: Int): Long {
-            val target = (base.clone() as Calendar).apply {
-                set(Calendar.HOUR_OF_DAY, hourOfDay)
-                set(Calendar.MINUTE, 0)
-                set(Calendar.SECOND, 0)
-                set(Calendar.MILLISECOND, 0)
-                if (timeInMillis <= base.timeInMillis) add(Calendar.DAY_OF_YEAR, 1)
+            val nextTargetMs = listOf(7, 22).minOf { hour ->
+                (cal.clone() as Calendar).apply {
+                    set(Calendar.HOUR_OF_DAY, hour)
+                    set(Calendar.MINUTE, 0)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                    if (timeInMillis <= nowMs) add(Calendar.DAY_OF_YEAR, 1)
+                }.timeInMillis
             }
-            return target.timeInMillis
+            return (nextTargetMs - nowMs).coerceAtLeast(MIN_BOUNDARY_DELAY_MS)
         }
     }
 }

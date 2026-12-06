@@ -25,3 +25,32 @@ internal class LinearReorderSession(
     internal val baseline: PanelEditSnapshot,
     internal val componentIds: List<String>
 )
+
+internal enum class LinearReorderOutcome {
+    APPLIED,
+    NO_CHANGE,
+    LOCKED_OR_INACTIVE,
+    TARGET_CHANGED,
+    WRITE_REJECTED
+}
+
+internal fun evaluateLinearReorder(
+    state: GlobalMinusOneState,
+    activeBaseline: PanelEditSnapshot?,
+    session: LinearReorderSession,
+    order: List<String>?
+): Pair<LinearReorderOutcome, Int> {
+    if (!state.editMode || state.advancedConfig.layoutLocked || activeBaseline !== session.baseline) {
+        return LinearReorderOutcome.LOCKED_OR_INACTIVE to -1
+    }
+    val index = state.pages.indexOfFirst { it.id == session.pageId && it.layoutType == PageLayoutType.LINEAR }
+    if (index < 0 || order == null) return LinearReorderOutcome.TARGET_CHANGED to -1
+    val currentIds = state.pages[index].components.map { it.id }
+    val validOrder = currentIds == session.componentIds &&
+        order.size == session.componentIds.size &&
+        order.toSet().size == order.size &&
+        order.toSet() == session.componentIds.toSet()
+    if (!validOrder) return LinearReorderOutcome.TARGET_CHANGED to -1
+    if (order == currentIds) return LinearReorderOutcome.NO_CHANGE to index
+    return LinearReorderOutcome.APPLIED to index
+}

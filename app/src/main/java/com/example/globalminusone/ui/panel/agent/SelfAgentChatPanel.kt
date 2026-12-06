@@ -65,6 +65,7 @@ internal fun SelfAgentChatPanel(
     val undoSnap by SelfAgentOrchestrator.undoSnapshot.collectAsState()
     val sessions by SelfAgentOrchestrator.sessions.collectAsState()
     val activeSessionId by SelfAgentOrchestrator.activeSessionId.collectAsState()
+    val sessionsReady by SelfAgentOrchestrator.sessionsReady.collectAsState()
     val deliveredCapture by ScreenCaptureAiBridge.deliveredAttachment.collectAsState()
     val panelAiWindow by ScreenCaptureAiBridge.panelAiWindow.collectAsState()
 
@@ -77,13 +78,7 @@ internal fun SelfAgentChatPanel(
     val setOverlay: (AgentActiveOverlay) -> Unit = { internalOverlay = it; onOverlayChange(it) }
     val draft = rememberSessionDraftState(activeSessionId)
 
-    LaunchedEffect(context) { SelfAgentOrchestrator.ensureSessionsLoaded(context); SelfAgentOrchestrator.loadPrivacy(context) }
-    LaunchedEffect(deliveredCapture) {
-        if (deliveredCapture != null) { draft.attachment = ScreenCaptureAiBridge.consumeDeliveredAttachment(); setDiag(false) }
-    }
-    LaunchedEffect(panelAiWindow.requestToken) {
-        ScreenCaptureAiBridge.consumePanelAiPrefill().takeIf { it.isNotEmpty() }?.let { draft.text = it; setDiag(false) }
-    }
+    BindAgentDraftEffects(context, sessionsReady, deliveredCapture, panelAiWindow.requestToken, draft, setDiag)
     AgentInternalBackEffect(
         activeOverlay != AgentActiveOverlay.NONE, moreMenuOpen,
         { setOverlay(AgentActiveOverlay.NONE) }, { moreMenuOpen = false }
@@ -106,14 +101,48 @@ internal fun SelfAgentChatPanel(
         onSelectMode = { moreMenuOpen = false; setDiag(it) },
         onNewChat = {
             moreMenuOpen = false; setDiag(false); setOverlay(AgentActiveOverlay.NONE)
-            draft.clearCurrent()
             SelfAgentOrchestrator.startNewSession(context)
+            draft.switchTo(SelfAgentOrchestrator.activeSessionId.value)
+            draft.clearCurrent()
         },
         onMoreMenuChange = { moreMenuOpen = it }, onOverlayChange = setOverlay, modifier = modifier
     )
 }
 
-private class SessionDraftState(private val activeSessionIdProvider: () -> String) {
+@Suppress("LongParameterList")
+@Composable
+private fun BindAgentDraftEffects(
+    context: Context,
+    sessionsReady: Boolean,
+    deliveredCapture: CapturedScreenAttachment?,
+    requestToken: Long,
+    draft: SessionDraftState,
+    setDiag: (Boolean) -> Unit
+) {
+    val latestSetDiag by rememberUpdatedState(setDiag)
+    LaunchedEffect(context) {
+        SelfAgentOrchestrator.ensureSessionsLoaded(context)
+        SelfAgentOrchestrator.loadPrivacy(context)
+    }
+    LaunchedEffect(deliveredCapture, sessionsReady) {
+        if (sessionsReady && deliveredCapture != null) {
+            draft.switchTo(SelfAgentOrchestrator.activeSessionId.value)
+            draft.attachment = ScreenCaptureAiBridge.consumeDeliveredAttachment()
+            latestSetDiag(false)
+        }
+    }
+    LaunchedEffect(requestToken, sessionsReady) {
+        if (sessionsReady) {
+            ScreenCaptureAiBridge.consumePanelAiPrefill().takeIf { it.isNotEmpty() }?.let {
+                draft.switchTo(SelfAgentOrchestrator.activeSessionId.value)
+                draft.text = it
+                latestSetDiag(false)
+            }
+        }
+    }
+}
+
+internal class SessionDraftState(private val activeSessionIdProvider: () -> String) {
     private val textBySession = mutableStateMapOf<String, String>()
     private val attachBySession = mutableStateMapOf<String, CapturedScreenAttachment?>()
     var lastSessionId by mutableStateOf(activeSessionIdProvider())
@@ -274,7 +303,7 @@ private fun SelfAgentMainStage(
     val actions = remember(uiState.busy, repository, callbacks) {
         AgentBubbleActions(
             onConfirmActions = { id ->
-                scope.launch { SelfAgentOrchestrator.confirmMessageActions(context, repository, id, callbacks.onOpenPanelPod) }
+                SelfAgentOrchestrator.launchConfirmMessageActions(context, repository, id, callbacks.onOpenPanelPod)
             },
             onDismissActions = { id -> SelfAgentOrchestrator.dismissMessageActions(id, context) },
             onRegenerateLast = { scope.launch { SelfAgentOrchestrator.regenerateLastReply(context, repository) } },
@@ -372,9 +401,12 @@ private fun AgentActiveOverlayHost(
                 onSelectSession = { SelfAgentOrchestrator.switchSession(context, it); onDismiss() },
                 onDeleteSession = { SelfAgentOrchestrator.deleteSession(context, it) }
             )
-            AgentActiveOverlay.PRIVACY -> AgentPrivacyOverlayBody(privacy) {
-                SelfAgentOrchestrator.updatePrivacy(context, it)
-            }
+            AgentActiveOverlay.PRIVACY -> AgentPrivacyOverlayBody(
+                privacy = privacy,
+                hasMessages = sessionMessages.isNotEmpty(),
+                onUpdatePrivacy = { SelfAgentOrchestrator.updatePrivacy(context, it) },
+                onStartFreshSession = { SelfAgentOrchestrator.startNewSession(context); onDismiss() }
+            )
             AgentActiveOverlay.MODEL_POOL -> AgentModelPoolOverlayBody(saConfig)
             AgentActiveOverlay.USAGE_STATS -> AgentUsageOverlayBody(sessionMessages)
             AgentActiveOverlay.NONE -> {}

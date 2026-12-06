@@ -11,6 +11,7 @@ import android.content.pm.PackageManager
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.provider.Settings
+import android.util.Log
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -57,6 +58,8 @@ class RadioController(context: Context) {
     val bluetooth = bluetoothMutable.asStateFlow()
     private val operation = Mutex()
     private var observers = 0
+    private var wifiReceiverRegistered = false
+    private var btReceiverRegistered = false
     private val observationScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var bluetoothRefreshJob: Job? = null
     private var bluetoothRefreshPending = false
@@ -71,37 +74,54 @@ class RadioController(context: Context) {
     }
     private fun supported(kind: RadioKind) = app.packageManager.hasSystemFeature(
         if (kind == RadioKind.WIFI) PackageManager.FEATURE_WIFI else PackageManager.FEATURE_BLUETOOTH)
-    fun startObserving() {
-        if (observers++ == 0) {
-            runCatching {
+    internal val receiversHealthy: Boolean
+        get() = (!supported(RadioKind.WIFI) || wifiReceiverRegistered) &&
+            (!supported(RadioKind.BLUETOOTH) || btReceiverRegistered)
+    private fun ensureReceiversRegistered() {
+        if (supported(RadioKind.WIFI) && !wifiReceiverRegistered) {
+            wifiReceiverRegistered = runCatching {
                 ContextCompat.registerReceiver(
                     app, wifiReceiver, IntentFilter(WifiManager.WIFI_STATE_CHANGED_ACTION),
                     ContextCompat.RECEIVER_NOT_EXPORTED
                 )
-            }
-            runCatching {
+                true
+            }.onFailure { Log.w("RadioController", "Wi-Fi receiver registration failed", it) }.getOrDefault(false)
+        }
+        if (supported(RadioKind.BLUETOOTH) && !btReceiverRegistered) {
+            btReceiverRegistered = runCatching {
                 ContextCompat.registerReceiver(
                     app, btReceiver, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED),
                     ContextCompat.RECEIVER_EXPORTED
                 )
-            }
+                true
+            }.onFailure { Log.w("RadioController", "Bluetooth receiver registration failed", it) }.getOrDefault(false)
         }
+    }
+    fun startObserving() {
+        observers++
+        ensureReceiversRegistered()
         refreshWifi(); refreshBluetoothPublic()
     }
     fun stopObserving() {
         if (observers > 0 && --observers == 0) {
             cancelBluetoothObservationRefresh()
+            unregisterReceivers()
+        }
+    }
+    private fun unregisterReceivers() {
+        if (wifiReceiverRegistered) {
+            wifiReceiverRegistered = false
             runCatching { app.unregisterReceiver(wifiReceiver) }
+        }
+        if (btReceiverRegistered) {
+            btReceiverRegistered = false
             runCatching { app.unregisterReceiver(btReceiver) }
         }
     }
     fun release() {
         cancelBluetoothObservationRefresh()
         observationScope.cancel()
-        if (observers > 0) {
-            runCatching { app.unregisterReceiver(wifiReceiver) }
-            runCatching { app.unregisterReceiver(btReceiver) }
-        }
+        unregisterReceivers()
         observers = 0; shizuku.close()
     }
     private fun refreshWifi(): RadioState {
@@ -163,6 +183,7 @@ class RadioController(context: Context) {
     }
     suspend fun refresh(kind: RadioKind): RadioState {
         if (!supported(kind)) return RadioState.Unsupported.also { update(kind, it) }
+        if (observers > 0) ensureReceiversRegistered()
         var state = if (kind == RadioKind.WIFI) refreshWifi() else readBluetoothPublic()
         if (state == RadioState.Unknown && (backend.value == Backend.SHIZUKU && shizuku.authorized() ||
                     backend.value == Backend.ROOT && UserRootSession.authorizedEpoch() != null)) {

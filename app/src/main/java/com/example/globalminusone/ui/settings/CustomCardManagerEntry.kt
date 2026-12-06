@@ -357,9 +357,10 @@ private fun InstalledCardManageRow(
                 }
                 Switch(checked = rec.meta.enabled, onCheckedChange = { checked -> onToggle(rec.manifest.id, checked) })
             }
-            if (rec.meta.lastError.isNotBlank()) {
+            val displayError = com.example.globalminusone.data.diagnostics.AgentLogRedactor.redact(rec.meta.lastError, maxChars = 240)
+            if (displayError.isNotBlank()) {
                 Text(
-                    text = "最近异常：${rec.meta.lastError}",
+                    text = "最近异常：$displayError",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                     maxLines = 2,

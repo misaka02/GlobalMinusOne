@@ -185,6 +185,36 @@ private fun StatusDotChip(text: String, accentColor: Color, darkTheme: Boolean) 
 }
 
 @Composable
+private fun StoragePermissionChecklistItems(
+    context: android.content.Context,
+    isStorageGranted: Boolean,
+    fileCapability: FileAccessCapability
+) {
+    val safIntent = Intent(context, com.example.globalminusone.FileAccessActivity::class.java)
+        .setAction(com.example.globalminusone.FileAccessActivity.ACTION_ADD_DIRECTORY)
+        .putExtra(com.example.globalminusone.FileAccessActivity.EXTRA_RETURN_TO_SETTINGS, true)
+    val storageTitle = when (fileCapability) {
+        FileAccessCapability.ALL_FILES -> "全部文件读写"
+        FileAccessCapability.SAF_READ_WRITE -> "目录可读写(SAF)"
+        FileAccessCapability.SAF_READ_ONLY -> "目录只读(SAF)"
+        FileAccessCapability.NONE -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) "全部文件(未授)" else "授权目录(SAF)"
+    }
+    PermissionCircleItem(title = storageTitle, icon = IconFloppy, granted = isStorageGranted) {
+        val pkgUri = Uri.parse("package:${context.packageName}")
+        val primary = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, pkgUri)
+        } else safIntent
+        startActivitySafely(context, primary, fallbackIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri))
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && fileCapability != FileAccessCapability.ALL_FILES) {
+        val hasSaf = fileCapability == FileAccessCapability.SAF_READ_ONLY || fileCapability == FileAccessCapability.SAF_READ_WRITE
+        PermissionCircleItem(title = "仅授权目录(SAF)", icon = IconFloppy, granted = hasSaf) {
+            startActivitySafely(context, safIntent)
+        }
+    }
+}
+
+@Composable
 internal fun PermissionsChecklistContent(
     canDrawOverlays: Boolean,
     isAccessibilityEnabled: Boolean,
@@ -193,22 +223,17 @@ internal fun PermissionsChecklistContent(
     canWriteSettings: Boolean,
     isUsageAccessGranted: Boolean,
     isBatteryOptIgnored: Boolean,
-    onCollapse: () -> Unit
+    onCollapse: () -> Unit,
+    fileCapability: FileAccessCapability =
+        if (isStorageGranted) FileAccessCapability.ALL_FILES else FileAccessCapability.NONE
 ) {
     val context = LocalContext.current
     Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp),
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp)
-        ) {
+        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
             Text(
                 text = "必选核心权限",
                 fontSize = 12.sp,
@@ -252,23 +277,7 @@ internal fun PermissionsChecklistContent(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 8.dp, bottom = 6.dp)
             )
-            PermissionCircleItem(
-                title = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) "手机存储" else "已授权目录（SAF）",
-                icon = IconFloppy,
-                granted = isStorageGranted,
-                onClick = {
-                    val pkgUri = Uri.parse("package:${context.packageName}")
-                    val details = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri)
-                    val primary = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, pkgUri)
-                    } else {
-                        Intent(context, com.example.globalminusone.FileAccessActivity::class.java)
-                            .setAction(com.example.globalminusone.FileAccessActivity.ACTION_ADD_DIRECTORY)
-                            .putExtra(com.example.globalminusone.FileAccessActivity.EXTRA_RETURN_TO_SETTINGS, true)
-                    }
-                    startActivitySafely(context, primary, fallbackIntent = details)
-                }
-            )
+            StoragePermissionChecklistItems(context, isStorageGranted, fileCapability)
             PermissionCircleItem(
                 title = "修改系统设置",
                 icon = Icons.Settings,

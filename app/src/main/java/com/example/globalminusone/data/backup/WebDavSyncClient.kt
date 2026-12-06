@@ -29,7 +29,8 @@ internal sealed interface WebDavUploadOutcome {
 internal data class WebDavDownloadPreview(
     val backup: DecodedNativeBackup,
     val remoteValidator: String,
-    val isPrimarySnapshot: Boolean = true
+    val isPrimarySnapshot: Boolean = true,
+    val configGeneration: Long = 0L
 )
 
 internal data class RemoteProbe(
@@ -49,11 +50,8 @@ internal object WebDavSyncClient {
     ): Result<String> = withContext(ioDispatcher) {
         val baseUrl = WebDavEncryptedArchiveCodec.validateWebDavBaseUrl(config.serverUrl, verifyDnsOnConnect = true)
             .getOrElse { return@withContext Result.failure(it) }
-        WebDavEncryptedArchiveCodec.resolveWebDavRemoteFileUrl(
-            config.serverUrl,
-            config.remotePath,
-            verifyDnsOnConnect = true
-        ).getOrElse { return@withContext Result.failure(it) }
+        WebDavEncryptedArchiveCodec.resolveWebDavRemoteFileUrl(config.serverUrl, config.remotePath, true)
+            .getOrElse { return@withContext Result.failure(it) }
         runCatchingIo {
             val collectionUrl = ensureTrailingSlashUrl(baseUrl)
             val code = executeWithSameOriginRedirects(collectionUrl, "OPTIONS", config) { _, status, _ -> status }
@@ -67,20 +65,20 @@ internal object WebDavSyncClient {
         config: WebDavSyncConfig,
         forceOverwrite: Boolean = false,
         ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-        preCapturedSnapshot: Pair<NativeBackupPayload, ByteArray>? = null
+        preCapturedSnapshot: Pair<NativeBackupPayload, ByteArray>? = null,
+        expectedGeneration: Long? = null
     ): Result<WebDavUploadOutcome> = withContext(ioDispatcher) {
         val baseUrl = WebDavEncryptedArchiveCodec.validateWebDavBaseUrl(config.serverUrl, verifyDnsOnConnect = true)
             .getOrElse { return@withContext Result.failure(it) }
-        val targetUrl = WebDavEncryptedArchiveCodec.resolveWebDavRemoteFileUrl(
-            config.serverUrl,
-            config.remotePath,
-            verifyDnsOnConnect = true
-        ).getOrElse { return@withContext Result.failure(it) }
+        val targetUrl = WebDavEncryptedArchiveCodec.resolveWebDavRemoteFileUrl(config.serverUrl, config.remotePath, true)
+            .getOrElse { return@withContext Result.failure(it) }
         if (config.encryptionPassphrase.length < 6) {
             return@withContext Result.failure(IllegalArgumentException("请先设置至少 6 位端到端加密口令"))
         }
         runCatchingIo {
-            executeVerifiedUpload(context, repository, baseUrl, targetUrl, config, forceOverwrite, preCapturedSnapshot)
+            executeVerifiedUpload(
+                context, repository, baseUrl, targetUrl, config, forceOverwrite, preCapturedSnapshot, expectedGeneration
+            )
         }.onFailure { err ->
             com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.error(
                 com.example.globalminusone.data.diagnostics.RuntimeLogCategory.WEBDAV,
@@ -97,9 +95,10 @@ internal object WebDavSyncClient {
         targetUrl: URL,
         config: WebDavSyncConfig,
         forceOverwrite: Boolean,
-        preCapturedSnapshot: Pair<NativeBackupPayload, ByteArray>? = null
+        preCapturedSnapshot: Pair<NativeBackupPayload, ByteArray>? = null,
+        expectedGeneration: Long? = null
     ): WebDavUploadOutcome {
-        val startGen = WebDavSyncCredentialsStore.currentConfigGeneration
+        val startGen = expectedGeneration ?: WebDavSyncCredentialsStore.currentConfigGeneration
         val probe = if (!forceOverwrite) probeRemoteValidator(targetUrl, config) else RemoteProbe(false, "", "")
         if (!forceOverwrite) {
             detectWebDavPreUploadConflict(config.lastRemoteValidator, probe)?.let { return it }
@@ -110,42 +109,13 @@ internal object WebDavSyncClient {
             val exported = NativeBackupStore(context, repository).export(baos)
             exported to baos.toByteArray()
         }
+        if (WebDavSyncCredentialsStore.currentConfigGeneration != startGen) {
+            return WebDavUploadOutcome.Conflict("WebDAV 配置在同步期间已变更，已放弃使用旧配置上传")
+        }
         val encrypted = WebDavEncryptedArchiveCodec.encryptSnapshot(rawZipBytes, config.encryptionPassphrase)
-        val ifMatch = probe.etag.takeIf { probe.exists && !forceOverwrite }
-        val ifNoneMatch = !probe.exists && !forceOverwrite
-        var attempt = uploadBytesWithFinalUrl(effectiveTarget, encrypted, config, ifMatch, ifNoneMatch)
-        effectiveTarget = attempt.finalUrl
-        if (attempt.code == 404 || attempt.code == 409) {
-            val effectiveBase = resolveEffectiveBaseUrlForDirs(baseUrl, targetUrl, effectiveTarget)
-            ensureParentDirectories(effectiveBase, effectiveTarget, config)
-            attempt = uploadBytesWithFinalUrl(effectiveTarget, encrypted, config, ifMatch, ifNoneMatch)
-            effectiveTarget = attempt.finalUrl
-        }
-        if (attempt.code == 412) {
-            return WebDavUploadOutcome.Conflict("远端快照在上传期间已更新（HTTP 412）")
-        }
-        if (attempt.code !in 200..299) {
-            throw WebDavHttpException(attempt.code, formatHttpError("上传失败", attempt.code))
-        }
-        val resolvedValidator = resolvePostUploadValidator(attempt.validator, effectiveTarget, config, encrypted.size.toLong())
-            ?: return WebDavUploadOutcome.Conflict("远端快照在上传后校验大小不一致，可能已被其他设备修改")
-        val historySuffix = archiveRollingHistoryIfEnabled(context, baseUrl, config, encrypted)
-        val stamp = SimpleDateFormat("MM-dd HH:mm", Locale.ROOT).format(Date())
-        val cardSuffix = if (payload.customCardPackages.isNotEmpty()) " · ${payload.customCardPackages.size} 张自定义卡片" else ""
-        val summary = "$stamp 已上传（${payload.state.pages.size} 页$cardSuffix · ${encrypted.size / 1024} KB$historySuffix）"
-        WebDavSyncCredentialsStore.updateLastSyncMetadata(
-            context = context,
-            summary = summary,
-            remoteValidator = resolvedValidator,
-            clearConflict = true,
-            expectedGeneration = startGen
+        return putAndValidateSnapshot(
+            context, baseUrl, targetUrl, effectiveTarget, payload, encrypted, config, probe, forceOverwrite, startGen
         )
-        com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.info(
-            com.example.globalminusone.data.diagnostics.RuntimeLogCategory.WEBDAV,
-            "UPLOAD_OK",
-            summary
-        )
-        return WebDavUploadOutcome.Success(summary)
     }
 
     internal fun uploadAndRotateHistorySnapshots(
@@ -164,7 +134,7 @@ internal object WebDavSyncClient {
         var attempt = uploadBytesWithFinalUrl(historyUrl, encrypted, config)
         if (attempt.code == 404 || attempt.code == 409) {
             val effectiveBase = resolveEffectiveBaseUrlForDirs(baseUrl, historyUrl, attempt.finalUrl)
-            ensureParentDirectories(effectiveBase, attempt.finalUrl, config)
+            computeWebDavDirsAndMkcol(effectiveBase, attempt.finalUrl, config)
             attempt = uploadBytesWithFinalUrl(attempt.finalUrl, encrypted, config)
         }
         require(attempt.code in 200..299) { formatHttpError("上传历史快照失败", attempt.code) }
@@ -191,8 +161,10 @@ internal object WebDavSyncClient {
         repository: MinusOneRepository,
         config: WebDavSyncConfig,
         targetRemotePath: String = config.remotePath,
-        ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+        expectedGeneration: Long? = null
     ): Result<WebDavDownloadPreview> = withContext(ioDispatcher) {
+        val startGen = expectedGeneration ?: WebDavSyncCredentialsStore.currentConfigGeneration
         val effectivePath = targetRemotePath.trim().ifBlank { config.remotePath }
         val targetUrl = WebDavEncryptedArchiveCodec.resolveWebDavRemoteFileUrl(
             config.serverUrl,
@@ -207,7 +179,12 @@ internal object WebDavSyncClient {
             val (encrypted, validator) = downloadBoundedBytes(targetUrl, config)
             val plainZip = WebDavEncryptedArchiveCodec.decryptSnapshot(encrypted, config.encryptionPassphrase)
             val preview = NativeBackupStore(context, repository).preview(ByteArrayInputStream(plainZip))
-            WebDavDownloadPreview(preview, validator, isPrimarySnapshot = effectivePath == primaryPath)
+            WebDavDownloadPreview(
+                backup = preview,
+                remoteValidator = validator,
+                isPrimarySnapshot = effectivePath == primaryPath,
+                configGeneration = startGen
+            )
         }.onSuccess {
             com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.info(
                 com.example.globalminusone.data.diagnostics.RuntimeLogCategory.WEBDAV,
@@ -250,14 +227,14 @@ internal object WebDavSyncClient {
     }
 
     internal fun probeRemoteValidator(targetUrl: URL, config: WebDavSyncConfig): RemoteProbe =
-        executeWithSameOriginRedirects(targetUrl, "HEAD", config) { conn, code, finalUrl ->
+        executeWithSameOriginRedirects(
+            targetUrl, "HEAD", config,
+            configure = { setRequestProperty("Accept-Encoding", "identity") }
+        ) { conn, code, finalUrl ->
             when {
                 code in 200..299 -> RemoteProbe(
-                    exists = true,
-                    validator = extractValidator(conn),
-                    etag = extractEtag(conn),
-                    resolvedUrl = finalUrl,
-                    contentLength = conn.contentLengthLong.takeIf { it >= 0L }
+                    exists = true, validator = extractValidator(conn), etag = extractEtag(conn),
+                    resolvedUrl = finalUrl, contentLength = extractUncompressedPositiveLength(conn)
                 )
                 code == 404 || code == 410 -> RemoteProbe(false, "", "", resolvedUrl = finalUrl)
                 code == 405 || code == 501 -> probeRemoteByRangeGet(finalUrl, config)
@@ -267,18 +244,14 @@ internal object WebDavSyncClient {
 
     private fun probeRemoteByRangeGet(targetUrl: URL, config: WebDavSyncConfig): RemoteProbe =
         executeWithSameOriginRedirects(
-            targetUrl,
-            "GET",
-            config,
-            configure = { setRequestProperty("Range", "bytes=0-0") }
+            targetUrl, "GET", config,
+            configure = { setRequestProperty("Range", "bytes=0-0"); setRequestProperty("Accept-Encoding", "identity") }
         ) { conn, code, finalUrl ->
             when {
                 code == 200 || code == 206 -> {
                     val totalLen = conn.getHeaderField("Content-Range")
-                        ?.substringAfter('/', "")
-                        ?.trim()
-                        ?.toLongOrNull()
-                        ?: conn.contentLengthLong.takeIf { code == 200 && it >= 0L }
+                        ?.substringAfter('/', "")?.trim()?.toLongOrNull()?.takeIf { it > 0L }
+                        ?: if (code == 200) extractUncompressedPositiveLength(conn) else null
                     RemoteProbe(true, extractValidator(conn), extractEtag(conn), resolvedUrl = finalUrl, contentLength = totalLen)
                 }
                 code == 404 || code == 410 -> RemoteProbe(false, "", "", resolvedUrl = finalUrl)
@@ -292,14 +265,6 @@ internal object WebDavSyncClient {
         val etag = extractEtag(conn)
         val modified = conn.getHeaderField("Last-Modified")?.trim().orEmpty()
         return etag.ifBlank { modified }
-    }
-
-    private fun ensureParentDirectories(baseUrl: URL, targetUrl: URL, config: WebDavSyncConfig) {
-        val authHeader = buildBasicAuthHeader(config)
-        computeWebDavParentDirs(baseUrl, targetUrl).forEach { dirUrl ->
-            val code = WebDavMkcolSocketClient.mkcol(dirUrl, authHeader, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS)
-            check(isAcceptableMkcolStatus(code)) { formatHttpError("创建远端目录失败", code) }
-        }
     }
 
     internal fun uploadBytes(
@@ -337,7 +302,8 @@ private fun archiveRollingHistoryIfEnabled(
     context: Context,
     baseUrl: URL,
     config: WebDavSyncConfig,
-    encrypted: ByteArray
+    encrypted: ByteArray,
+    expectedGeneration: Long? = null
 ): String {
     val keepCount = sanitizeHistoryRetentionCount(config.historyRetentionCount)
     if (keepCount <= 0) return ""
@@ -353,7 +319,7 @@ private fun archiveRollingHistoryIfEnabled(
             verifyDnsOnConnect = true
         )
     }.getOrNull() ?: return " · 历史快照写入失败"
-    WebDavSyncCredentialsStore.updateHistorySnapshotPaths(context, archived.first)
+    WebDavSyncCredentialsStore.updateHistorySnapshotPaths(context, archived.first, expectedGeneration = expectedGeneration)
     return " · 保留历史 ${archived.first.size} 份"
 }
 
@@ -466,6 +432,9 @@ private fun classifyOptionsStatus(code: Int): String = when {
     else -> throw IllegalStateException("服务器响应异常（HTTP $code）")
 }
 
+private fun extractUncompressedPositiveLength(conn: HttpURLConnection): Long? =
+    parseUncompressedPositiveLength(conn.getHeaderField("Content-Encoding"), conn.contentLengthLong)
+
 private fun resolvePostUploadValidator(
     uploadValidator: String,
     targetUrl: URL,
@@ -474,26 +443,56 @@ private fun resolvePostUploadValidator(
 ): String? {
     if (isStrongWebDavEtag(uploadValidator)) return uploadValidator
     val probed = runCatching { WebDavSyncClient.probeRemoteValidator(targetUrl, config) }.getOrNull() ?: return uploadValidator
-    if (expectedBytes != null && probed.contentLength != null && probed.contentLength != expectedBytes) {
-        return null
-    }
+    if (hasLengthConflict(expectedBytes, probed.contentLength)) return null
     return probed.validator.takeIf { it.isNotBlank() } ?: uploadValidator
 }
 
-private fun formatHttpError(prefix: String, code: Int): String = when (code) {
-    401, 403 -> "$prefix：WebDAV 账号或密码认证失败（HTTP $code）"
-    404 -> "$prefix：远端目录或文件不存在（HTTP 404）"
-    else -> "$prefix（HTTP $code）"
+private fun putAndValidateSnapshot(
+    context: Context,
+    baseUrl: URL,
+    targetUrl: URL,
+    startTarget: URL,
+    payload: NativeBackupPayload,
+    encrypted: ByteArray,
+    config: WebDavSyncConfig,
+    probe: RemoteProbe,
+    forceOverwrite: Boolean,
+    startGen: Long
+): WebDavUploadOutcome {
+    var effectiveTarget = startTarget
+    val ifMatch = probe.etag.takeIf { probe.exists && !forceOverwrite }
+    val ifNoneMatch = !probe.exists && !forceOverwrite
+    var attempt = uploadBytesWithFinalUrl(effectiveTarget, encrypted, config, ifMatch, ifNoneMatch)
+    effectiveTarget = attempt.finalUrl
+    if (attempt.code == 404 || attempt.code == 409) {
+        computeWebDavDirsAndMkcol(resolveEffectiveBaseUrlForDirs(baseUrl, targetUrl, effectiveTarget), effectiveTarget, config)
+        attempt = uploadBytesWithFinalUrl(effectiveTarget, encrypted, config, ifMatch, ifNoneMatch)
+        effectiveTarget = attempt.finalUrl
+    }
+    if (attempt.code == 412) return WebDavUploadOutcome.Conflict("远端快照在上传期间已更新（HTTP 412）")
+    if (attempt.code !in 200..299) throw WebDavHttpException(attempt.code, formatHttpError("上传失败", attempt.code))
+    val validator = resolvePostUploadValidator(attempt.validator, effectiveTarget, config, encrypted.size.toLong())
+        ?: return WebDavUploadOutcome.Conflict("远端快照在上传后校验大小不一致，可能已被其他设备修改")
+    val hist = archiveRollingHistoryIfEnabled(context, baseUrl, config, encrypted, startGen)
+    val stamp = SimpleDateFormat("MM-dd HH:mm", Locale.ROOT).format(Date())
+    val cards = if (payload.customCardPackages.isNotEmpty()) " · ${payload.customCardPackages.size} 张自定义卡片" else ""
+    val summary = "$stamp 已上传（${payload.state.pages.size} 页$cards · ${encrypted.size / 1024} KB$hist）"
+    WebDavSyncCredentialsStore.updateLastSyncMetadata(context, summary, validator, clearConflict = true, expectedGeneration = startGen)
+    com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.info(
+        com.example.globalminusone.data.diagnostics.RuntimeLogCategory.WEBDAV, "UPLOAD_OK", summary
+    )
+    return WebDavUploadOutcome.Success(summary)
 }
 
+private fun computeWebDavDirsAndMkcol(baseUrl: URL, targetUrl: URL, config: WebDavSyncConfig) {
+    val authHeader = buildBasicAuthHeader(config)
+    WebDavSyncClient.computeWebDavParentDirs(baseUrl, targetUrl).forEach { dirUrl ->
+        val code = WebDavMkcolSocketClient.mkcol(dirUrl, authHeader, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS)
+        check(WebDavSyncClient.isAcceptableMkcolStatus(code)) { formatHttpError("创建远端目录失败", code) }
+    }
+}
 private inline fun <T> runCatchingIo(block: () -> T): Result<T> = try {
     Result.success(block())
-} catch (e: WebDavHttpException) {
-    Result.failure(e)
-} catch (e: IOException) {
+} catch (e: WebDavHttpException) { Result.failure(e) } catch (e: IOException) {
     Result.failure(IllegalStateException("网络读写失败：${e.localizedMessage ?: "连接超时或服务器不可达"}", e))
-} catch (e: IllegalArgumentException) {
-    Result.failure(e)
-} catch (e: IllegalStateException) {
-    Result.failure(e)
-}
+} catch (e: IllegalArgumentException) { Result.failure(e) } catch (e: IllegalStateException) { Result.failure(e) }

@@ -59,9 +59,12 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
         onPanelEditFinishedHook = { com.example.globalminusone.data.backup.WebDavAutoSyncCoordinator.reconcilePendingOnStartup(context) }
     }
 
+    private val _persistedDiskRevision = MutableStateFlow(0L)
+    val persistedDiskRevision: StateFlow<Long> = _persistedDiskRevision.asStateFlow()
     private val configurationStore = ConfigurationStore(
         prefs, stateFile = stateFile,
         onAsyncWriteCommitted = ::clearAsyncPersistenceError,
+        onDiskRevisionCommitted = { rev -> _persistedDiskRevision.value = rev },
         onAsyncWriteFailed = ::reportAsyncPersistenceFailure
     )
     private val _corruptStateRecoveredNotice = MutableStateFlow(false)
@@ -107,9 +110,11 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
         if (persistenceNeedsRetry) { persistenceNeedsRetry = false; _persistenceError.value = null; lastPersistenceFailure = null }
     }
 
-    /** The host must not permanently unbind widgets which an active edit can still restore. */
+    /** The host must not permanently unbind widgets which an active edit or uncommitted write still owns. */
     @Synchronized
     fun retainedWidgetIdsForHost(): Set<Int> = _state.value.savedWidgetIds() + panelEditBaseline?.widgetIds().orEmpty()
+    fun committedDiskWidgetIds(): Set<Int> = configurationStore.diskWidgetSnapshot.committedWidgetIds
+    fun currentPersistenceRevision(): Long = configurationStore.diskWidgetSnapshot.acceptedRevision
 
     /** Preserve the exact unreadable source before any code path replaces the active preference. */
     @Synchronized
@@ -178,8 +183,7 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
             val current = _state.value
             val updated = transform(current).withRemovedComponentWidgets(current)
             if (updated == current && !persistenceNeedsRetry) return@synchronized 0
-            // Only finishPanelEdit may resolve an active draft. Keep its baseline
-            // until the resolved configuration has been synchronously accepted.
+            // Only finishPanelEdit may resolve an active draft while baseline is live.
             if (current.editMode && !updated.editMode && panelEditBaseline != null && !resolvePanelEdit) return@synchronized -1
             val stored = (if (resolvePanelEdit) updated else panelEditBaseline?.restore(updated) ?: updated)
                 .copy(editMode = false, selectedComponentId = null)
@@ -191,20 +195,12 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
         if (committed > 0) onStatePersistedHook?.invoke()
         return committed >= 0
     }
-
-    fun setOverlayServiceRunning(running: Boolean) {
-        _isOverlayServiceRunning.value = running
-    }
-
+    fun setOverlayServiceRunning(running: Boolean) { _isOverlayServiceRunning.value = running }
     fun setPanelExpanded(expanded: Boolean) {
         _isPanelExpanded.value = expanded
         if (!expanded) _panelCloseGeneration.update { it + 1 }
     }
-
-    fun updateForegroundPackage(packageName: String) {
-        _currentForegroundPackage.value = packageName
-    }
-
+    fun updateForegroundPackage(packageName: String) { _currentForegroundPackage.value = packageName }
     fun updateOverlayLayerStatus(status: OverlayLayerStatus) {
         _overlayLayerStatus.value = status
         status.lastError?.takeIf { it.isNotBlank() }?.let { AppRuntimeLogStore.warn(RuntimeLogCategory.OVERLAY, "LAYER_FALLBACK", it) }
@@ -249,33 +245,33 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
     }
 
     @Synchronized
-    internal fun commitLinearReorder(session: LinearReorderSession, order: List<String>?): Boolean {
-        val current = _state.value
-        if (!current.editMode || current.advancedConfig.layoutLocked || panelEditBaseline !== session.baseline) return false
-        val index = current.pages.indexOfFirst { it.id == session.pageId && it.layoutType == PageLayoutType.LINEAR }
-        if (index < 0 || order == null) return false
-        val page = current.pages[index]
-        if (page.components.map { it.id } != session.componentIds || order.size != session.componentIds.size ||
-            order.toSet().size != order.size || order.toSet() != session.componentIds.toSet()) return false
-        val items = page.components.associateBy { it.id }
-        return updateState { state -> state.copy(pages = state.pages.toMutableList().apply {
-            this[index] = page.copy(components = order.map { items.getValue(it) })
-        }) }
-    }
+    internal fun commitLinearReorder(session: LinearReorderSession, order: List<String>?): Boolean =
+        commitLinearReorderDetailed(session, order).let {
+            it == LinearReorderOutcome.APPLIED || it == LinearReorderOutcome.NO_CHANGE
+        }
 
+    @Synchronized
+    internal fun commitLinearReorderDetailed(session: LinearReorderSession, order: List<String>?): LinearReorderOutcome {
+        val (outcome, index) = evaluateLinearReorder(_state.value, panelEditBaseline, session, order)
+        if (outcome != LinearReorderOutcome.APPLIED || order == null) return outcome
+        val ok = updateState { state ->
+            val page = state.pages[index]
+            val items = page.components.associateBy { it.id }
+            state.copy(pages = state.pages.toMutableList().apply {
+                this[index] = page.copy(components = order.map { items.getValue(it) })
+            })
+        }
+        return if (ok) LinearReorderOutcome.APPLIED else LinearReorderOutcome.WRITE_REJECTED
+    }
     fun finishPanelEdit(save: Boolean): Boolean {
         val ok = updateState(resolvePanelEdit = true) { cur ->
-            (if (!save) panelEditBaseline?.restore(cur) ?: cur else cur)
-                .copy(editMode = false, selectedComponentId = null)
+            (if (!save) panelEditBaseline?.restore(cur) ?: cur else cur).copy(editMode = false, selectedComponentId = null)
         }
         if (ok) onPanelEditFinishedHook?.invoke()
         return ok
     }
-
     fun selectComponent(componentId: String?) {
-        updateState { current ->
-            current.copy(selectedComponentId = componentId.takeUnless { current.advancedConfig.layoutLocked })
-        }
+        updateState { current -> current.copy(selectedComponentId = componentId.takeUnless { current.advancedConfig.layoutLocked }) }
     }
 
     /**
@@ -351,16 +347,18 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
 
     fun swapPageLeft(pageIndex: Int): Boolean = mutateBool { current ->
         if (current.advancedConfig.layoutLocked) null
-        else PageOperations.swapLeft(current.pages, pageIndex)?.let {
-            current.copy(pages = it.pages, currentPageIndex = it.activeIndex)
-        }
+        else PageOperations.swapLeft(current.pages, pageIndex)?.let { current.copy(pages = it.pages, currentPageIndex = it.activeIndex) }
     }
 
     fun swapPageRight(pageIndex: Int): Boolean = mutateBool { current ->
         if (current.advancedConfig.layoutLocked) null
-        else PageOperations.swapRight(current.pages, pageIndex)?.let {
-            current.copy(pages = it.pages, currentPageIndex = it.activeIndex)
-        }
+        else PageOperations.swapRight(current.pages, pageIndex)?.let { current.copy(pages = it.pages, currentPageIndex = it.activeIndex) }
+    }
+
+    fun movePage(fromIndex: Int, toIndex: Int): Boolean = mutateBool { current ->
+        if (current.advancedConfig.layoutLocked) null
+        else PageOperations.movePage(current.pages, fromIndex, toIndex)
+            ?.let { current.copy(pages = it.pages, currentPageIndex = it.activeIndex) }
     }
 
     fun updatePageConfig(pageIndex: Int, transform: (PageConfig) -> PageConfig): Boolean = mutateBool { current ->
@@ -1231,11 +1229,15 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
         return true
     }
 
+    fun checkCanRestoreNativeBackup() {
+        check(!_state.value.advancedConfig.layoutLocked) { "请先解锁布局，再恢复备份" }
+        check(!_state.value.editMode) { "请先保存或取消当前编辑，再恢复备份" }
+        configurationStore.checkWritableForRestore()
+    }
     /** Called on IO. Keep state publication after all disk writes; a failed commit is never success. */
     @Synchronized
     fun restoreNativeBackup(stateJson: String, commitCompanion: () -> Unit, rollbackCompanion: () -> Unit) {
-        check(!_state.value.advancedConfig.layoutLocked) { "请先解锁布局，再恢复备份" }
-        check(!_state.value.editMode) { "请先保存或取消当前编辑，再恢复备份" }
+        checkCanRestoreNativeBackup()
         val parsed = decodeValidatedState(stateJson)
         com.example.globalminusone.data.backup.NativeBackupCodec.validateState(parsed)
         ensureCorruptStateBackup()
@@ -1246,9 +1248,7 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
         } catch (failure: Exception) {
             reportPersistenceFailure()
             val problems = mutableListOf<String>()
-            runCatching {
-                check(configurationStore.restoreRaw(oldRaw))
-            }.onFailure { problems += "配置回滚失败" }
+            runCatching { check(configurationStore.restoreRaw(oldRaw)) }.onFailure { problems += "配置回滚失败" }
             runCatching(rollbackCompanion).onFailure { problems += "浏览器设置回滚失败" }
             if (problems.isNotEmpty()) throw IllegalStateException("${problems.joinToString()}；请使用恢复前备份", failure)
             throw failure
@@ -1276,20 +1276,15 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
         }
     }
 
-    fun importConfigCode(code: String): Boolean {
-        return importConfigCodeResult(code).isSuccess
-    }
+    fun importConfigCode(code: String): Boolean = importConfigCodeResult(code).isSuccess
 
     /** Import UI calls on IO; success acknowledges disk persistence instead of apply(). */
     @Synchronized
-    fun importConfigCodeResult(code: String): Result<Unit> {
-        return runCatching {
-            check(!_state.value.advancedConfig.layoutLocked) { "请先解锁布局，再导入配置" }
-            check(!_state.value.editMode) { "请先保存或取消当前编辑，再导入配置" }
-            val parsed = decodeValidatedState(code.trim())
-            com.example.globalminusone.data.backup.NativeBackupCodec.validateState(parsed)
-            check(commitImportedState(parsed)) { "配置写入失败，原配置已保留" }
-        }
+    fun importConfigCodeResult(code: String): Result<Unit> = runCatching {
+        checkCanRestoreNativeBackup()
+        val parsed = decodeValidatedState(code.trim())
+        com.example.globalminusone.data.backup.NativeBackupCodec.validateState(parsed)
+        check(commitImportedState(parsed)) { "配置写入失败，原配置已保留" }
     }
 
     // --- AppWidget 管理 ---
@@ -1413,31 +1408,22 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
 
     // --- 兼容旧版卡片操作 ---
 
-    fun toggleCardEnabled(cardId: String, enabled: Boolean) {
-        updateState { current ->
-            if (current.advancedConfig.layoutLocked) return@updateState current
-            current.copy(cards = current.cards.map { if (it.id == cardId) it.copy(enabled = enabled) else it })
-        }
+    fun toggleCardEnabled(cardId: String, enabled: Boolean) = updateState { current ->
+        if (current.advancedConfig.layoutLocked) current
+        else current.copy(cards = current.cards.map { if (it.id == cardId) it.copy(enabled = enabled) else it })
     }
-
-    fun toggleCardCollapsed(cardId: String) {
-        updateState { current ->
-            if (current.advancedConfig.layoutLocked) return@updateState current
-            current.copy(cards = current.cards.map { if (it.id == cardId) it.copy(collapsed = !it.collapsed) else it })
-        }
+    fun toggleCardCollapsed(cardId: String) = updateState { current ->
+        if (current.advancedConfig.layoutLocked) current
+        else current.copy(cards = current.cards.map { if (it.id == cardId) it.copy(collapsed = !it.collapsed) else it })
     }
-
     fun moveCard(cardId: String, moveUp: Boolean) { updateState { RepositoryStateOperations.moveLegacyCard(it, cardId, moveUp) } }
     fun removeCard(cardId: String) { updateState { RepositoryStateOperations.removeLegacyCard(it, cardId) } }
     fun updateCustomImageCard(uriString: String?, heightDp: Int = 200) {
         updateState { RepositoryStateOperations.updateLegacyCustomImageCard(it, uriString, heightDp) }
     }
-
     fun flushPendingPersistence(): Boolean = configurationStore.flushBlocking()
-
-    fun resetToDefaults() {
-        updateState { if (it.advancedConfig.layoutLocked) it else GlobalMinusOneState() }
-    }
+    fun flushPendingPersistenceAsync(): Long = configurationStore.flushAsync()
+    fun resetToDefaults() { updateState { if (it.advancedConfig.layoutLocked) it else GlobalMinusOneState() } }
 
     companion object {
         private const val PREFS_NAME = "global_minus_one_prefs"

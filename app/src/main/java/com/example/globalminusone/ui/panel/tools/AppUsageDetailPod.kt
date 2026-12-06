@@ -230,68 +230,81 @@ private fun UsageOverviewCard(
     }
 }
 
+@Suppress("LongParameterList")
 @Composable
 private fun AiUsageEntryCard(
-    apps: List<ResolvedAppUsage>,
-    insights: LocalUsageInsights,
-    counts: ActivityStatisticsStore.DailyCounts,
-    isToday: Boolean,
-    assistantConfig: ScreenAssistantConfig,
-    accent: Color,
-    textPrimary: Color,
-    textSecondary: Color
+    apps: List<ResolvedAppUsage>, insights: LocalUsageInsights, counts: ActivityStatisticsStore.DailyCounts,
+    isToday: Boolean, assistantConfig: ScreenAssistantConfig, accent: Color, textPrimary: Color, textSecondary: Color
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var loading by remember { mutableStateOf(false) }
     var includeAppNames by remember { mutableStateOf(false) }
+    var showPromptPreview by remember { mutableStateOf(false) }
     var aiResult by remember { mutableStateOf<String?>(null) }
     var aiError by remember { mutableStateOf<String?>(null) }
+    val destination = remember(assistantConfig) { describeUsageAiDestination(context.applicationContext, assistantConfig) }
     val prompt = remember(apps, insights, counts, isToday, includeAppNames) {
         buildExternalAiUsagePrompt(apps, insights, counts.unlocks, counts.notifications, isToday, includeAppNames)
     }
-
     Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = accent.copy(alpha = 0.07f),
-        border = BorderStroke(0.6.dp, accent.copy(alpha = 0.35f)),
-        modifier = Modifier.fillMaxWidth()
+        shape = RoundedCornerShape(10.dp), color = accent.copy(alpha = 0.07f),
+        border = BorderStroke(0.6.dp, accent.copy(alpha = 0.35f)), modifier = Modifier.fillMaxWidth()
     ) {
         Column(Modifier.padding(9.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("可选 AI 评估入口（默认不自动联网）", color = accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                 FilterChip(
-                    selected = includeAppNames,
-                    onClick = { includeAppNames = !includeAppNames },
+                    selected = includeAppNames, onClick = { includeAppNames = !includeAppNames },
                     label = { Text(if (includeAppNames) "已含应用名" else "已匿名", fontSize = 10.sp) }
                 )
             }
+            Text(formatUsagePrivacyHint(includeAppNames), color = textSecondary, fontSize = 10.sp)
             Text(
-                if (includeAppNames) "注意：已勾选附带前 10 应用名称、时长与启动次数；不含通知正文。"
-                else "默认已匿名化（仅含 应用 #1..#10 时长与频次，不含真实应用名与通知正文）。",
-                color = textSecondary, fontSize = 10.sp
+                formatUsageDestinationHint(destination),
+                color = textSecondary, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                TextButton(onClick = {
-                    copyTextWithToast(context, "UsagePrompt", prompt, "已复制使用统计摘要，可直接粘贴给外部 AI", sensitive = includeAppNames)
-                }) { Text("复制给外部 AI", fontSize = 11.sp) }
-                TextButton(
-                    enabled = !loading && apps.isNotEmpty(),
-                    onClick = {
-                        loading = true; aiError = null
-                        scope.launch {
-                            requestConfiguredLlmUsageEvaluation(context.applicationContext, assistantConfig, prompt)
-                                .onSuccess { aiResult = it }.onFailure { aiError = it.message ?: "请求大模型失败" }
-                            loading = false
-                        }
+            AiUsageEntryActions(
+                loading = loading, canSend = apps.isNotEmpty(), showPreview = showPromptPreview,
+                onTogglePreview = { showPromptPreview = !showPromptPreview },
+                onCopy = { copyTextWithToast(context, "UsagePrompt", prompt, "已复制使用统计摘要，可直接粘贴给外部 AI", sensitive = includeAppNames) },
+                onSend = {
+                    loading = true; aiError = null
+                    scope.launch {
+                        requestConfiguredLlmUsageEvaluation(context.applicationContext, assistantConfig, prompt)
+                            .onSuccess { aiResult = it }.onFailure { aiError = it.message ?: "请求大模型失败" }
+                        loading = false
                     }
-                ) { Text(if (loading) "分析中…" else "调用已配大模型", fontSize = 11.sp) }
-            }
+                }
+            )
+            if (showPromptPreview) Text(prompt, color = textSecondary, fontSize = 10.sp, lineHeight = 13.5.sp)
             aiError?.let { Text(it, color = Color(0xFFD93025), fontSize = 10.5.sp) }
             aiResult?.let { Text(it, color = textPrimary, fontSize = 11.sp, lineHeight = 15.sp) }
         }
     }
 }
+
+@Composable
+private fun AiUsageEntryActions(
+    loading: Boolean, canSend: Boolean, showPreview: Boolean,
+    onTogglePreview: () -> Unit, onCopy: () -> Unit, onSend: () -> Unit
+) {
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        TextButton(onClick = onTogglePreview) { Text(if (showPreview) "收起摘要" else "预览摘要", fontSize = 10.5.sp) }
+        TextButton(onClick = onCopy) { Text("复制摘要", fontSize = 10.5.sp) }
+        TextButton(enabled = !loading && canSend, onClick = onSend) {
+            Text(if (loading) "分析中…" else "发送评估", fontSize = 10.5.sp)
+        }
+    }
+}
+
+private fun formatUsagePrivacyHint(includeAppNames: Boolean): String =
+    if (includeAppNames) "注意：已勾选附带前 10 应用名称、时长与启动次数；不含通知正文。"
+    else "默认已匿名化（仅含 应用 #1..#10 时长与频次，不含真实应用名与通知正文）。"
+
+private fun formatUsageDestinationHint(dest: UsageAiDestinationPreview): String =
+    if (dest.isConfigured) "目标：${dest.providerName} · ${dest.model}（${dest.sourceLabel} · 计入「${dest.billingScopeLabel}」）"
+    else "目标：尚未配置接口（${dest.sourceLabel}）"
 
 @Composable
 private fun UsagePermissionMissingView(context: Context, textSecondary: Color, onRequestClose: () -> Unit) {
@@ -366,17 +379,9 @@ private fun UsageRankListBody(
 
 @Composable
 private fun UsageAppRankRow(
-    rank: Int,
-    entry: ResolvedAppUsage,
-    totalMs: Long,
-    isToday: Boolean,
-    expanded: Boolean,
-    accent: Color,
-    textPrimary: Color,
-    textSecondary: Color,
-    onToggle: () -> Unit,
-    onLaunch: () -> Unit,
-    onOpenInfo: () -> Unit
+    rank: Int, entry: ResolvedAppUsage, totalMs: Long, isToday: Boolean, expanded: Boolean,
+    accent: Color, textPrimary: Color, textSecondary: Color,
+    onToggle: () -> Unit, onLaunch: () -> Unit, onOpenInfo: () -> Unit
 ) {
     val pkg = entry.info.packageName
     var iconBmp by remember(pkg) { mutableStateOf(AppAndIntentLauncher.peekAppIconBitmap(pkg)) }
@@ -463,19 +468,12 @@ private fun HourlyUsageBars(hourlyMillis: List<Long>, accent: Color, textSeconda
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth().height(26.dp).padding(vertical = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            verticalAlignment = Alignment.Bottom
+            horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.Bottom
         ) {
             hourlyMillis.forEach { ms ->
                 val frac = (ms.toFloat() / peak.toFloat()).coerceIn(0.08f, 1f)
                 val barColor = if (ms > 0L) accent.copy(alpha = 0.85f) else textSecondary.copy(alpha = 0.16f)
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .fillMaxHeight(if (ms > 0L) frac else 0.06f)
-                        .clip(RoundedCornerShape(1.dp))
-                        .background(barColor)
-                )
+                Box(Modifier.weight(1f).fillMaxHeight(if (ms > 0L) frac else 0.06f).clip(RoundedCornerShape(1.dp)).background(barColor))
             }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -488,8 +486,7 @@ private fun HourlyUsageBars(hourlyMillis: List<Long>, accent: Color, textSeconda
 
 private fun formatDurationLabel(ms: Long): String {
     val totalMin = (ms / 60_000L).coerceAtLeast(0L)
-    val h = totalMin / 60L
-    val m = totalMin % 60L
+    val h = totalMin / 60L; val m = totalMin % 60L
     return when {
         h > 0L -> "${h}小时${m}分"
         totalMin > 0L -> "${m}分"

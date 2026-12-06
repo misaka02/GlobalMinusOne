@@ -23,6 +23,7 @@ import com.example.globalminusone.data.customcard.CustomCardFileOps
 import com.example.globalminusone.data.customcard.CustomCardManifest
 import com.example.globalminusone.data.customcard.CustomCardManifestValidator
 import com.example.globalminusone.data.customcard.CustomCardPackageStore
+import com.example.globalminusone.data.customcard.CustomCardStoreRegistry
 import com.example.globalminusone.data.diagnostics.AgentLogRedactor
 import com.example.globalminusone.data.storage.TransferStashStore
 import com.example.globalminusone.system.copyTextWithToast
@@ -41,6 +42,8 @@ import java.io.File
 import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -91,7 +94,8 @@ internal class WebCardMountConfig(
     val previewStorage: MutableMap<String, String>? = null,
     val onDiagnostic: (String) -> Unit = {},
     val onFirstFrameReady: () -> Unit = {},
-    val onPageLoaded: () -> Unit = {}
+    val onPageLoaded: () -> Unit = {},
+    val mountedRevision: Long = -1L
 )
 
 @Keep
@@ -102,6 +106,8 @@ internal class WebCardRuntimeBridge(
 ) {
     @Volatile
     private var disposed = false
+    private val bridgeJob = SupervisorJob(config.scope.coroutineContext[Job])
+    private val bridgeScope = CoroutineScope(config.scope.coroutineContext + bridgeJob)
     private val bridgeGuard = CustomCardBridgeGuard()
 
     fun recordUserInteraction() {
@@ -117,7 +123,7 @@ internal class WebCardRuntimeBridge(
                 sendBridgeResultAsync(requestId, Result.failure(IllegalStateException("拒绝跨源桥接调用")))
                 return@post
             }
-            config.scope.launch {
+            bridgeScope.launch {
                 val res = runGuardedDispatch(method, payloadJson)
                 res.onFailure { err ->
                     val safeMsg = AgentLogRedactor.redact("桥接[$method]: ${err.message ?: "调用失败"}", maxChars = 240)
@@ -131,17 +137,32 @@ internal class WebCardRuntimeBridge(
     }
 
     private suspend fun runGuardedDispatch(method: String, payloadJson: String): Result<JsonElement> {
+        if (disposed) return Result.failure(IllegalStateException("卡片会话已释放"))
+        val liveManifest = resolveLiveManifestForBridge().getOrElse { return Result.failure(it) }
         val guardResult = bridgeGuard.checkAndConsume(method)
         if (guardResult.isFailure) return Result.failure(guardResult.exceptionOrNull() ?: IllegalStateException("调用受限"))
         val exec: suspend () -> Result<JsonElement> = {
             CustomCardWebBridgeHandler.dispatch(
-                method = method, payloadJson = payloadJson, manifest = config.manifest, props = config.props,
+                method = method, payloadJson = payloadJson, manifest = liveManifest, props = config.props,
                 store = config.store, callbacks = buildHostCallbacks(), context = appContext,
                 previewStorage = config.previewStorage
             )
         }
         return if (method.trim() == "fetch") runCatchingCancellable { bridgeGuard.withFetchSlot { exec().getOrThrow() } }
         else exec()
+    }
+
+    private suspend fun resolveLiveManifestForBridge(): Result<CustomCardManifest> {
+        val store = config.store ?: return Result.success(config.manifest)
+        if (config.mountedRevision >= 0L &&
+            CustomCardStoreRegistry.currentCardRevision(config.cardId) != config.mountedRevision
+        ) {
+            return Result.failure(IllegalStateException("卡片版本或权限已变更，已中止过时桥接调用"))
+        }
+        val live = withContext(Dispatchers.IO) { store.loadCard(config.cardId) }
+            ?: return Result.failure(IllegalStateException("卡片已卸载"))
+        if (!live.record.meta.enabled) return Result.failure(IllegalStateException("卡片已停用"))
+        return Result.success(live.record.effectiveManifest())
     }
 
     @JavascriptInterface
@@ -152,78 +173,47 @@ internal class WebCardRuntimeBridge(
             if (disposed) return@post
             config.onDiagnostic(clean)
             config.store?.let { store ->
-                config.scope.launch(Dispatchers.IO) { store.recordError(config.cardId, clean) }
+                bridgeScope.launch(Dispatchers.IO) { store.recordError(config.cardId, clean) }
             }
         }
     }
 
     fun markDisposed() {
         disposed = true
+        bridgeJob.cancel()
     }
 
-    private fun buildHostCallbacks(): WebCardHostCallbacks = object : WebCardHostCallbacks {
-        override fun readActivePackage(): String = config.repository?.currentForegroundPackage?.value.orEmpty()
-        override fun readThemeJson(): JsonObject = config.themeProvider().toJsonObject()
-        override fun showToast(message: String) {
-            Toast.makeText(appContext, message, Toast.LENGTH_SHORT).show()
-        }
-        override fun copyText(text: String) {
-            copyTextWithToast(appContext, "custom_web_card", text, "已复制卡片内容")
-        }
-        override fun readClipboard(): String = readPrimaryClipTextSafely(appContext)
-        override fun writeStash(text: String): Boolean {
-            val added = TransferStashStore.addText(appContext, text)
-            val msg = if (added) "已存入临时中转站" else "中转站已满（30 条均已置顶）"
-            config.scope.launch(Dispatchers.Main) {
-                Toast.makeText(appContext, msg, Toast.LENGTH_SHORT).show()
+    private fun buildHostCallbacks(): WebCardHostCallbacks {
+        val shared = buildDeclarativeHostCallbacks(config.repository)
+        return object : WebCardHostCallbacks {
+            override fun readActivePackage(): String = config.repository?.currentForegroundPackage?.value.orEmpty()
+            override fun readThemeJson(): JsonObject = config.themeProvider().toJsonObject()
+            override fun showToast(message: String) = Toast.makeText(appContext, message, Toast.LENGTH_SHORT).show()
+            override fun copyText(text: String) {
+                copyTextWithToast(appContext, "custom_web_card", text, "已复制卡片内容")
             }
-            return added
-        }
-        override fun openUri(url: String): Boolean =
-            startActivitySafely(appContext, Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-        override fun requestExpandPod() = config.onExpandPod()
-        override fun readClipboardHistory(limit: Int): JsonArray = buildJsonArray {
-            config.repository?.state?.value?.clipboardHistory.orEmpty().take(limit.coerceIn(1, 50)).forEach { rec ->
-                add(buildJsonObject {
-                    put("id", rec.id); put("text", rec.text); put("pinned", rec.pinned); put("timestamp", rec.timestamp)
-                })
+            override fun readClipboard(): String = readPrimaryClipTextSafely(appContext)
+            override fun writeStash(text: String): Boolean {
+                val added = TransferStashStore.addText(appContext, text)
+                val msg = if (added) "已存入临时中转站" else "中转站已满（30 条均已置顶）"
+                bridgeScope.launch(Dispatchers.Main) { Toast.makeText(appContext, msg, Toast.LENGTH_SHORT).show() }
+                return added
             }
-        }
-        override fun readNoteText(): String = config.repository?.state?.value?.noteText.orEmpty()
-        override fun writeNoteText(text: String): Boolean =
-            config.repository?.let { it.updateNoteText(text); true } == true
-        override fun readTodos(): JsonArray = buildJsonArray {
-            config.repository?.state?.value?.todos.orEmpty().forEach { todo ->
-                add(buildJsonObject {
-                    put("id", todo.id); put("content", todo.content); put("done", todo.done); put("createdAt", todo.createdAt)
-                })
-            }
-        }
-        override fun addTodo(content: String): Boolean =
-            config.repository?.let { it.addTodo(content); true } == true
-        override fun toggleTodo(id: String): Boolean =
-            config.repository?.let { it.toggleTodo(id); true } == true
-        override fun deleteTodo(id: String): Boolean = config.repository?.let { repo ->
-            if (repo.state.value.todos.any { it.id == id }) {
-                repo.deleteTodo(id)
-                true
-            } else {
-                false
-            }
-        } == true
-        override fun openAiWindow(prompt: String): Boolean {
-            com.example.globalminusone.system.ai.ScreenCaptureAiBridge.openPanelAiWindow(
-                diagnostics = false,
-                prefillPrompt = prompt
-            )
-            return true
-        }
-        override fun openPanelPage(target: String): Boolean =
-            openCustomCardPanelPage(config.repository, target)
-        override fun performHaptic() {
-            config.scope.launch(Dispatchers.Main) {
-                runCatching {
-                    webView.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+            override fun openUri(url: String): Boolean =
+                startActivitySafely(appContext, Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            override fun requestExpandPod() = config.onExpandPod()
+            override fun readClipboardHistory(limit: Int): JsonArray = shared.readClipboardHistory(limit)
+            override fun readNoteText(): String = shared.readNoteText()
+            override fun writeNoteText(text: String): Boolean = shared.writeNoteText(text)
+            override fun readTodos(): JsonArray = shared.readTodos()
+            override fun addTodo(content: String): Boolean = shared.addTodo(content)
+            override fun toggleTodo(id: String): Boolean = shared.toggleTodo(id)
+            override fun deleteTodo(id: String): Boolean = shared.deleteTodo(id)
+            override fun openAiWindow(prompt: String): Boolean = shared.openAiWindow(prompt)
+            override fun openPanelPage(target: String): Boolean = shared.openPanelPage(target)
+            override fun performHaptic() {
+                bridgeScope.launch(Dispatchers.Main) {
+                    runCatching { webView.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP) }
                 }
             }
         }
@@ -231,7 +221,7 @@ internal class WebCardRuntimeBridge(
 
     private fun sendBridgeResultAsync(requestId: String, result: Result<JsonElement>) {
         val idNum = requestId.trim().toLongOrNull() ?: return
-        config.scope.launch(Dispatchers.Default) {
+        bridgeScope.launch(Dispatchers.Default) {
             val jsScript = result.fold(
                 onSuccess = { elem ->
                     val rawJson = Json.encodeToString(JsonElement.serializer(), elem)

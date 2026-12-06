@@ -8,6 +8,7 @@ import com.example.globalminusone.data.customcard.CustomCardInstallMeta
 import com.example.globalminusone.data.customcard.CustomCardManifestValidator
 import com.example.globalminusone.data.customcard.CustomCardPackageStore
 import com.example.globalminusone.data.customcard.CustomCardPermission
+import com.example.globalminusone.data.customcard.CustomCardStorageReadResult
 import com.example.globalminusone.data.customcard.CustomCardStoreRegistry
 import com.example.globalminusone.data.customcard.StagedCustomCardPackage
 import java.io.File
@@ -108,14 +109,16 @@ internal object CustomCardBackupCodec {
             store.exportCardZipBytes(cardId)
                 .onSuccess { zipBytes ->
                     val entryPath = "custom_cards/$cardId.gmocard.zip"
+                    val (storageMap, storageOk) = readCardStorageSnapshot(
+                        store, cardId, includeStorage, failOnCardError, warnings
+                    )
                     packages[cardId] = entryPath
                     archives[entryPath] = zipBytes
-                    val storage = if (includeStorage) store.readStorage(cardId) else emptyMap()
                     states[cardId] = CustomCardBackupState(
                         enabled = rec.meta.enabled,
                         revokedPermissions = rec.meta.revokedPermissions,
-                        storage = storage,
-                        storageIncluded = includeStorage
+                        storage = storageMap,
+                        storageIncluded = storageOk
                     )
                 }
                 .onFailure { err ->
@@ -126,6 +129,27 @@ internal object CustomCardBackupCodec {
                 }
         }
         return CustomCardBackupCapture(packages, states, archives)
+    }
+
+    private fun readCardStorageSnapshot(
+        store: CustomCardPackageStore,
+        cardId: String,
+        includeStorage: Boolean,
+        failOnCardError: Boolean,
+        warnings: MutableList<String>
+    ): Pair<Map<String, String>, Boolean> {
+        if (!includeStorage) return emptyMap<String, String>() to false
+        return when (val read = store.readStorageResult(cardId)) {
+            CustomCardStorageReadResult.Missing -> emptyMap<String, String>() to true
+            is CustomCardStorageReadResult.Available -> read.values to true
+            is CustomCardStorageReadResult.Corrupt -> {
+                if (failOnCardError) {
+                    error("恢复前自定义卡片 $cardId 私有存储损坏，已中止快照：${read.reason}")
+                }
+                warnings += "自定义卡片 $cardId 私有存储损坏（${read.reason}），已跳过该卡存储以免误覆为空。"
+                emptyMap<String, String>() to false
+            }
+        }
     }
 
     fun validatePayloadSection(payload: NativeBackupPayload) {

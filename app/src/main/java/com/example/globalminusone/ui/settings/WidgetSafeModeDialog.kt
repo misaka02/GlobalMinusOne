@@ -35,7 +35,6 @@ import com.example.globalminusone.data.LayoutMutationResult
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.PageConfig
 import com.example.globalminusone.data.operations.flattenComponents
-import com.example.globalminusone.service.WidgetHostManager
 import com.example.globalminusone.ui.collectStateSlice
 
 internal data class BoundWidgetEntry(
@@ -87,14 +86,8 @@ internal fun WidgetSafeModeDialog(
         ) { entry ->
             val removed = repository.tryRemoveComponent(entry.pageId, entry.component.id)
             if (removed == LayoutMutationResult.APPLIED) {
-                val widgetId = entry.component.widgetId
-                if (!repository.state.value.editMode &&
-                    widgetId > 0 &&
-                    widgetId !in repository.retainedWidgetIdsForHost()
-                ) {
-                    WidgetHostManager.getInstance(context).deleteWidgetId(widgetId)
-                }
-                Toast.makeText(context, "已移除小部件", Toast.LENGTH_SHORT).show()
+                repository.flushPendingPersistenceAsync()
+                Toast.makeText(context, "已移除小部件，正在确认保存", Toast.LENGTH_SHORT).show()
             } else {
                 Toast.makeText(context, "布局已锁定，请先解锁后移除", Toast.LENGTH_SHORT).show()
             }

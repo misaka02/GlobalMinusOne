@@ -81,6 +81,7 @@ class GlobalMinusOneApplication : Application(), PanelVisibilityRequestsOwner, S
         // creates nodes. Native scrolling, nested scroll and decay are unchanged.
         ComposeFoundationFlags.isNonSuspendingPointerInputInDraggableEnabled = false
         runCatching { com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.initDiskPersistence(this) }
+        runCatching { com.example.globalminusone.system.file.RootFileIo.initPersistence(this) }
         com.example.globalminusone.data.customcard.CustomCardStoreRegistry.onCardsMutatedHook = {
             com.example.globalminusone.data.backup.WebDavAutoSyncCoordinator.onExternalDataCommitted(this)
         }

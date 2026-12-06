@@ -449,14 +449,14 @@ internal class ScreenAssistantOverlay(
                 hud.rebuildTokenChips()
                 refreshAll()
             },
-            onSubImageAdjusted = { idx, nl, nt, nr, nb ->
-                if (isCurrent() && idx in extractedSubImages.indices && !bitmap.isRecycled) {
-                    val cl = nl.coerceIn(0, bitmap.width - 2)
-                    val ct = nt.coerceIn(0, bitmap.height - 2)
-                    val cr = nr.coerceIn(cl + 2, bitmap.width)
-                    val cb = nb.coerceIn(ct + 2, bitmap.height)
+            onSubImageAdjusted = { candId, nl, nt, nr, nb ->
+                if (isCurrent() && !bitmap.isRecycled) {
+                    val target = com.example.globalminusone.service.screenassistant.ScreenAssistantSubImageCropPolicy.resolve(
+                        extractedSubImages.map { it.candidate }, candId, nl, nt, nr, nb, bitmap.width, bitmap.height
+                    ) ?: return@ScreenAssistantCanvasView
+                    val cl = target.left; val ct = target.top; val cr = target.right; val cb = target.bottom
                     runCatching { Bitmap.createBitmap(bitmap, cl, ct, cr - cl, cb - ct) }.getOrNull()?.let { crop ->
-                        val prev = extractedSubImages[idx]
+                        val prev = extractedSubImages[target.index]
                         val updated = prev.copy(
                             candidate = prev.candidate.copy(
                                 leftPx = cl, topPx = ct, rightPx = cr, bottomPx = cb,
@@ -465,8 +465,8 @@ internal class ScreenAssistantOverlay(
                             bitmap = crop, rawEncodedBytes = null, rawExtension = "png",
                             rawMimeType = "image/png", isUnderlyingOriginal = false
                         )
-                        extractedSubImages = extractedSubImages.toMutableList().apply { set(idx, updated) }
-                        presentation.selectSubImage(idx)
+                        extractedSubImages = extractedSubImages.toMutableList().apply { set(target.index, updated) }
+                        presentation.selectSubImage(target.index)
                         presentation.adjustingSubImageCrop = true
                         refreshAll()
                         hud.showBanner("✓ 已按选框重新裁切 (${cr - cl}×${cb - ct})")

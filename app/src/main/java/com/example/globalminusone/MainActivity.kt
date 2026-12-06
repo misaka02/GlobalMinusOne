@@ -21,6 +21,7 @@ import com.example.globalminusone.data.IconClickBehavior
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.state.SettingsThemeSlice
 import com.example.globalminusone.service.OverlayService
+import com.example.globalminusone.service.overlay.shouldFinishSettingsOnReturn
 import com.example.globalminusone.theme.SettingsTheme
 import com.example.globalminusone.ui.collectStateSlice
 import com.example.globalminusone.ui.settings.GlobalMinusOneMainApp
@@ -96,7 +97,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
-        if (::repository.isInitialized) repository.flushPendingPersistence()
+        if (::repository.isInitialized) repository.flushPendingPersistenceAsync()
         super.onStop()
     }
 
@@ -141,7 +142,9 @@ class MainActivity : ComponentActivity() {
         val directOpenEnabled = !permissionRequest && !forceSettings &&
             state.advancedConfig.iconClickBehavior == IconClickBehavior.OPEN_NOS
         val canOpenOverlay = hasOverlayPermission && state.triggerConfig.serviceEnabled
-        if (directOpenEnabled && canOpenOverlay && OverlayService.start(this, OverlayService.ACTION_TOGGLE_PANEL)) {
+        if (directOpenEnabled && canOpenOverlay &&
+            OverlayService.dispatch(this, OverlayService.ACTION_TOGGLE_PANEL).accepted
+        ) {
             finish()
             return
         }
@@ -192,8 +195,16 @@ class MainActivity : ComponentActivity() {
                         onReturnToPanel = {
                             val canOpen = Settings.canDrawOverlays(this) &&
                                 repository.state.value.triggerConfig.serviceEnabled
-                            if (!canOpen || OverlayService.start(this, OverlayService.ACTION_OPEN_PANEL)) {
+                            val receipt = if (canOpen) {
+                                OverlayService.dispatch(this, OverlayService.ACTION_OPEN_PANEL)
+                            } else {
+                                null
+                            }
+                            if (shouldFinishSettingsOnReturn(canOpen, receipt)) {
                                 finish()
+                            } else {
+                                val msg = if (canOpen) "未能呼出负一屏面板，请重试" else "请先授予悬浮窗权限并开启服务"
+                                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                             }
                         }
                     )

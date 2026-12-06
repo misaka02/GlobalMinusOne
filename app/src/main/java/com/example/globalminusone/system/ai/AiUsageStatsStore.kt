@@ -3,6 +3,7 @@ package com.example.globalminusone.system.ai
 import android.content.Context
 import com.example.globalminusone.data.ai.AiCostResult
 import com.example.globalminusone.data.ai.AiModelUsageEntry
+import com.example.globalminusone.data.ai.AiPriceConfidence
 import com.example.globalminusone.data.ai.AiPricingCatalog
 import com.example.globalminusone.data.ai.AiProviderProfile
 import com.example.globalminusone.data.ai.AiTokenUsage
@@ -167,7 +168,10 @@ internal object AiUsageStatsStore {
         cachedTokens = b.cachedTokens.coerceAtLeast(0L),
         reasoningTokens = b.reasoningTokens.coerceAtLeast(0L),
         costCny = b.costCny.safeCost(),
-        costUsd = b.costUsd.safeCost()
+        costUsd = b.costUsd.safeCost(),
+        unknownPriceRequests = b.unknownPriceRequests.coerceAtLeast(0),
+        freeRequests = b.freeRequests.coerceAtLeast(0),
+        estimatedPriceRequests = b.estimatedPriceRequests.coerceAtLeast(0)
     )
 
     private fun sanitizeSnapshot(snap: AiUsageLedgerSnapshot): AiUsageLedgerSnapshot = snap.copy(
@@ -187,6 +191,9 @@ internal object AiUsageStatsStore {
         val safeTotal = cost.totalCost.safeCost()
         val addUsd = if (cost.currencySymbol == "$") safeTotal else 0.0
         val addCny = if (cost.currencySymbol == "$") 0.0 else safeTotal
+        val addUnknown = if (cost.priceConfidence == AiPriceConfidence.UNKNOWN) 1 else 0
+        val addFree = if (cost.priceConfidence == AiPriceConfidence.LOCAL_FREE) 1 else 0
+        val addEstimated = if (cost.priceConfidence == AiPriceConfidence.REFERENCE) 1 else 0
         return safeBase.copy(
             requestCount = safeBase.requestCount + 1,
             promptTokens = safeBase.promptTokens + usage.promptTokens.coerceAtLeast(0),
@@ -195,7 +202,10 @@ internal object AiUsageStatsStore {
             cachedTokens = safeBase.cachedTokens + usage.cachedTokens.coerceAtLeast(0),
             reasoningTokens = safeBase.reasoningTokens + usage.reasoningTokens.coerceAtLeast(0),
             costCny = (safeBase.costCny + addCny).safeCost(),
-            costUsd = (safeBase.costUsd + addUsd).safeCost()
+            costUsd = (safeBase.costUsd + addUsd).safeCost(),
+            unknownPriceRequests = safeBase.unknownPriceRequests + addUnknown,
+            freeRequests = safeBase.freeRequests + addFree,
+            estimatedPriceRequests = safeBase.estimatedPriceRequests + addEstimated
         )
     }
 }

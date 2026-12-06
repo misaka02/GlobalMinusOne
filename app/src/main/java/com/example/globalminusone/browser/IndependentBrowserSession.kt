@@ -35,10 +35,20 @@ internal class IndependentBrowserSession(
     context: Context? = null,
     sharedPrefsOverride: SharedPreferences? = null
 ) {
+    private val appContext: Context? = context?.applicationContext
     private val prefs: SharedPreferences? = sharedPrefsOverride
-        ?: context?.applicationContext?.getSharedPreferences(INDEPENDENT_BROWSER_PREFS_NAME, Context.MODE_PRIVATE)
+        ?: appContext?.getSharedPreferences(INDEPENDENT_BROWSER_PREFS_NAME, Context.MODE_PRIVATE)
     val tabs = mutableStateListOf(BrowserTab())
     var activeId by mutableStateOf(tabs.first().id)
+
+    private fun notifyBrowserPrefsChanged() {
+        appContext?.let {
+            com.example.globalminusone.data.backup.WebDavAutoSyncCoordinator.onExternalDataCommitted(
+                context = it,
+                replacePending = false
+            )
+        }
+    }
 
     private fun readPersistedFloat(key: String, fallback: Float): Float {
         val p = prefs ?: return fallback
@@ -80,6 +90,7 @@ internal class IndependentBrowserSession(
             ?.putFloat(KEY_WINDOW_X, x)
             ?.putFloat(KEY_WINDOW_Y, y)
             ?.apply()
+        notifyBrowserPrefsChanged()
     }
 
     private var _searchEngine by mutableStateOf(
@@ -92,6 +103,7 @@ internal class IndependentBrowserSession(
         set(value) {
             _searchEngine = value
             prefs?.edit()?.putString("search_engine", value.name)?.apply()
+            notifyBrowserPrefsChanged()
         }
 
     private var _nightMode by mutableStateOf(prefs?.getBoolean("night_mode", false) ?: false)
@@ -100,6 +112,7 @@ internal class IndependentBrowserSession(
         set(value) {
             _nightMode = value
             prefs?.edit()?.putBoolean("night_mode", value)?.apply()
+            notifyBrowserPrefsChanged()
         }
 
     @Volatile var adBlockVolatile: Boolean = prefs?.getBoolean("ad_block", true) ?: true
@@ -111,6 +124,7 @@ internal class IndependentBrowserSession(
             adBlockVolatile = value
             _adBlockEnabled = value
             prefs?.edit()?.putBoolean("ad_block", value)?.apply()
+            notifyBrowserPrefsChanged()
         }
 
     private var _bottomAddressBar by mutableStateOf(prefs?.getBoolean("bottom_bar", false) ?: false)
@@ -119,6 +133,7 @@ internal class IndependentBrowserSession(
         set(value) {
             _bottomAddressBar = value
             prefs?.edit()?.putBoolean("bottom_bar", value)?.apply()
+            notifyBrowserPrefsChanged()
         }
 
     @Volatile var noImageVolatile: Boolean = prefs?.getBoolean("no_image", false) ?: false
@@ -130,6 +145,7 @@ internal class IndependentBrowserSession(
             noImageVolatile = value
             _noImageMode = value
             prefs?.edit()?.putBoolean("no_image", value)?.apply()
+            notifyBrowserPrefsChanged()
         }
 
     var incognitoMode by mutableStateOf(false)
@@ -163,6 +179,7 @@ internal class IndependentBrowserSession(
         val clamped = value.coerceIn(13, 28)
         readerFontSp = clamped
         prefs?.edit()?.putInt("reader_font_sp", clamped)?.apply()
+        notifyBrowserPrefsChanged()
     }
 
     val active get() = tabs.firstOrNull { it.id == activeId } ?: tabs.first()
@@ -200,4 +217,98 @@ internal class IndependentBrowserSession(
         const val DEFAULT_WINDOW_X_FRACTION = 0.06f
         const val DEFAULT_WINDOW_Y_FRACTION = 0.10f
     }
+}
+
+internal enum class BrowserDataClearStatus {
+    COMPLETED,
+    COMPLETED_NO_COOKIES,
+    PARTIAL_NO_WEBVIEW,
+    FAILED
+}
+
+internal data class BrowserDataClearReceipt(
+    val status: BrowserDataClearStatus,
+    val cacheCleared: Boolean,
+    val formDataCleared: Boolean,
+    val cookiesRemoved: Boolean?,
+    val detailMessage: String
+)
+
+internal object BrowserDataCleaner {
+    @Suppress("LongParameterList")
+    fun clearBrowserWebData(
+        hasWebView: Boolean,
+        clearCacheAction: () -> Unit,
+        clearFormDataAction: () -> Unit,
+        removeCookiesAsync: ((Boolean) -> Unit) -> Unit,
+        flushCookies: () -> Unit,
+        onResult: (BrowserDataClearReceipt) -> Unit
+    ) {
+        var cacheOk = false
+        var formOk = false
+        var webViewError: String? = null
+        if (hasWebView) {
+            runCatching { clearCacheAction(); cacheOk = true }.onFailure { webViewError = it.message ?: "缓存清理异常" }
+            runCatching { clearFormDataAction(); formOk = true }
+                .onFailure { if (webViewError == null) webViewError = it.message ?: "表单清理异常" }
+        }
+        val started = runCatching {
+            removeCookiesAsync { removed ->
+                val flushErr = runCatching { flushCookies() }.exceptionOrNull()?.message
+                onResult(buildReceipt(hasWebView, cacheOk, formOk, removed, webViewError ?: flushErr))
+            }
+            true
+        }
+        if (started.isFailure) {
+            val errMsg = started.exceptionOrNull()?.message ?: "Cookie 接口异常"
+            onResult(
+                BrowserDataClearReceipt(
+                    status = BrowserDataClearStatus.FAILED,
+                    cacheCleared = cacheOk,
+                    formDataCleared = formOk,
+                    cookiesRemoved = null,
+                    detailMessage = "清理网页数据未完成：$errMsg"
+                )
+            )
+        }
+    }
+
+    private fun buildReceipt(
+        hasWebView: Boolean,
+        cacheOk: Boolean,
+        formOk: Boolean,
+        cookiesRemoved: Boolean,
+        error: String?
+    ): BrowserDataClearReceipt {
+        if (error != null) {
+            return BrowserDataClearReceipt(
+                BrowserDataClearStatus.FAILED, cacheOk, formOk, cookiesRemoved,
+                "清理网页数据部分失败：$error"
+            )
+        }
+        if (!hasWebView) {
+            val cookieHint = if (cookiesRemoved) "已清理 Cookie" else "当前无待清理的 Cookie"
+            return BrowserDataClearReceipt(
+                BrowserDataClearStatus.PARTIAL_NO_WEBVIEW, false, false, cookiesRemoved,
+                "$cookieHint（当前无活跃网页视图，缓存与表单数据未确认清理）"
+            )
+        }
+        return if (cookiesRemoved) {
+            BrowserDataClearReceipt(
+                BrowserDataClearStatus.COMPLETED, cacheOk, formOk, true,
+                "已清理网页缓存、表单数据与 Cookie"
+            )
+        } else {
+            BrowserDataClearReceipt(
+                BrowserDataClearStatus.COMPLETED_NO_COOKIES, cacheOk, formOk, false,
+                "已清理网页缓存与表单数据（当前无待清理的 Cookie）"
+            )
+        }
+    }
+}
+
+internal fun shouldRequireExternalOpenPrivacyConfirm(privateMode: Boolean, url: String): Boolean {
+    if (!privateMode) return false
+    val safe = resolveBrowserDestination(url) ?: return false
+    return safe != "about:blank" && (safe.startsWith("https://") || safe.startsWith("http://"))
 }

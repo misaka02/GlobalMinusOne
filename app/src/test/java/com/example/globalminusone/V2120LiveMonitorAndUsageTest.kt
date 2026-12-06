@@ -35,11 +35,24 @@ class V2120LiveMonitorAndUsageTest {
         assertEquals(1, s2.history.size)
         assertEquals(2_000L, s2.history.first().updatedAtMs)
 
-        // Switching to another app with unverified class clears stale class from previous package.
+        // Switching to a transient non-Activity window in another app without trusted root fallback
+        // stays in transientOverlay and MUST NOT clobber the verified foreground Activity (R5-19).
         val s3 = tracker.record("com.example.browser", "android.widget.FrameLayout", false, 3_000L)
-        assertEquals("com.example.browser", s3.current.packageName)
-        assertEquals("", s3.current.className)
-        assertEquals(2, s3.history.size)
+        assertEquals("com.example.chat", s3.current.packageName)
+        assertEquals("com.example.chat.MainActivity", s3.current.className)
+        assertEquals("com.example.browser", s3.transientOverlay?.packageName)
+        assertFalse(s3.foregroundAdopted)
+        assertEquals(1, s3.history.size)
+
+        // When rootInActiveWindow confirms the new package and class is not a known dialog/popup,
+        // the tracker adopts it with a blank class name instead of retaining stale class info.
+        val s4 = tracker.record(
+            "com.example.browser", "com.example.browser.MainActivity", false, 3_500L, trustRootFallback = true
+        )
+        assertEquals("com.example.browser", s4.current.packageName)
+        assertEquals("", s4.current.className)
+        assertTrue(s4.foregroundAdopted)
+        assertEquals(2, s4.history.size)
 
         // Fill past capacity (8) and verify ordering & cap.
         for (i in 1..10) {

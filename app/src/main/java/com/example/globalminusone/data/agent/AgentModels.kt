@@ -96,7 +96,8 @@ internal data class AgentChatUiMessage(
     val usage: AiTokenUsage? = null,
     val costAmount: Double = 0.0,
     val currencySymbol: String = "¥",
-    val costEstimated: Boolean = false
+    val costEstimated: Boolean = false,
+    val costUnknown: Boolean = false
 )
 
 internal data class AgentBubbleActions(
@@ -129,6 +130,7 @@ internal data class PersistedAgentMessage(
     val costAmount: Double = 0.0,
     val currencySymbol: String = "¥",
     val costEstimated: Boolean = false,
+    val costUnknown: Boolean = false,
     val actionsConfirmed: Boolean = false
 )
 

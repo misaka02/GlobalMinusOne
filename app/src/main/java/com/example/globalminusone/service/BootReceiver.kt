@@ -12,10 +12,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
+// ACTION_USER_UNLOCKED is dynamic-only per Android broadcast contract and is never delivered statically.
 private val BOOT_RESTORE_ACTIONS = setOf(
     Intent.ACTION_BOOT_COMPLETED,
-    Intent.ACTION_MY_PACKAGE_REPLACED,
-    Intent.ACTION_USER_UNLOCKED
+    Intent.ACTION_MY_PACKAGE_REPLACED
 )
 
 /**

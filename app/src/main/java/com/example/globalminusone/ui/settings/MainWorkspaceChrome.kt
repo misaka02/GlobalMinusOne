@@ -218,6 +218,32 @@ internal fun rememberOverviewPermissions(): OverviewPermissionStatus {
     return snapshot
 }
 
+internal data class PersistedTreeGrantInfo(
+    val uriString: String,
+    val isTreeUri: Boolean,
+    val isReadPermission: Boolean,
+    val isWritePermission: Boolean
+)
+
+internal fun resolveFileAccessCapability(
+    sdkInt: Int,
+    isExternalStorageManager: Boolean,
+    savedSafRootUris: Set<String>,
+    persistedGrants: List<PersistedTreeGrantInfo>
+): FileAccessCapability {
+    if (sdkInt >= Build.VERSION_CODES.R && isExternalStorageManager) {
+        return FileAccessCapability.ALL_FILES
+    }
+    if (savedSafRootUris.isEmpty()) return FileAccessCapability.NONE
+    val matched = persistedGrants.filter { it.isTreeUri && it.isReadPermission && it.uriString in savedSafRootUris }
+    if (matched.isEmpty()) return FileAccessCapability.NONE
+    return if (matched.any { it.isWritePermission }) {
+        FileAccessCapability.SAF_READ_WRITE
+    } else {
+        FileAccessCapability.SAF_READ_ONLY
+    }
+}
+
 private fun readPermissionsSnapshot(context: Context): OverviewPermissionStatus {
     val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
     val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager
@@ -229,20 +255,34 @@ private fun readPermissionsSnapshot(context: Context): OverviewPermissionStatus 
             appOps.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), context.packageName)
         }
     } else AppOpsManager.MODE_ERRORED
-    val storageOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-        Environment.isExternalStorageManager()
-    } else {
-        context.contentResolver.persistedUriPermissions.any {
-            it.isReadPermission && DocumentsContract.isTreeUri(it.uri)
+    val savedRoots = runCatching {
+        com.example.globalminusone.data.MinusOneRepository.getInstance(context)
+            .state.value.fileBrowserConfig.roots.map { it.uri }.toSet()
+    }.getOrDefault(emptySet())
+    val persistedGrants = runCatching {
+        context.contentResolver.persistedUriPermissions.map { perm ->
+            PersistedTreeGrantInfo(
+                uriString = perm.uri.toString(),
+                isTreeUri = DocumentsContract.isTreeUri(perm.uri),
+                isReadPermission = perm.isReadPermission,
+                isWritePermission = perm.isWritePermission
+            )
         }
-    }
+    }.getOrDefault(emptyList())
+    val fileCap = resolveFileAccessCapability(
+        sdkInt = Build.VERSION.SDK_INT,
+        isExternalStorageManager = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager(),
+        savedSafRootUris = savedRoots,
+        persistedGrants = persistedGrants
+    )
     return OverviewPermissionStatus(
         canDrawOverlays = Settings.canDrawOverlays(context),
         isAccessibilityEnabled = GlobalAccessibilityService.instance != null,
         isAccessibilityEnabledInSettings = GlobalAccessibilityService.isEnabledInSystemSettings(context),
-        isStorageGranted = storageOk,
+        isStorageGranted = fileCap != FileAccessCapability.NONE,
         canWriteSettings = Settings.System.canWrite(context),
         isUsageAccessGranted = usageMode == AppOpsManager.MODE_ALLOWED,
-        isBatteryOptIgnored = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+        isBatteryOptIgnored = pm?.isIgnoringBatteryOptimizations(context.packageName) == true,
+        fileCapability = fileCap
     )
 }

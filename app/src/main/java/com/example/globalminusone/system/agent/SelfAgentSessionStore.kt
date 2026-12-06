@@ -55,6 +55,7 @@ internal object SelfAgentSessionStore {
                     costAmount = msg.costAmount,
                     currencySymbol = msg.currencySymbol,
                     costEstimated = msg.costEstimated,
+                    costUnknown = msg.costUnknown,
                     actionsConfirmed = msg.actionsConfirmed
                 )
             }
@@ -79,6 +80,7 @@ internal object SelfAgentSessionStore {
                 costAmount = pm.costAmount,
                 currencySymbol = pm.currencySymbol,
                 costEstimated = pm.costEstimated,
+                costUnknown = pm.costUnknown,
                 actionsConfirmed = pm.actionsConfirmed
             )
         }

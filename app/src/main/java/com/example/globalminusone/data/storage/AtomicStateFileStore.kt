@@ -21,6 +21,7 @@ internal class AtomicStateFileStore(
     private val debounceMs: Long = DEFAULT_DEBOUNCE_MS,
     private val executor: ScheduledExecutorService = createDefaultExecutor(),
     private val onWriteCommitted: () -> Unit = {},
+    private val onRevisionCommitted: (Long) -> Unit = {},
     private val onWriteFailed: (IOException) -> Unit = {}
 ) {
     private val stateLock = Any()
@@ -33,10 +34,14 @@ internal class AtomicStateFileStore(
     private var hasCachedRaw = false
     private var pendingRaw: String? = null
     private var pendingRevision = 0L
+    private var committedRevision = 0L
     private var scheduledTask: ScheduledFuture<*>? = null
 
     val diskWriteCount: Long
         get() = diskWriteCounter.get()
+
+    val committedDiskRevision: Long
+        get() = synchronized(stateLock) { committedRevision }
 
     fun readRaw(): String? {
         synchronized(stateLock) {
@@ -70,7 +75,11 @@ internal class AtomicStateFileStore(
     }
 
     fun scheduleWrite(raw: String) {
-        synchronized(stateLock) {
+        scheduleWriteWithRevision(raw)
+    }
+
+    fun scheduleWriteWithRevision(raw: String): Long {
+        return synchronized(stateLock) {
             cachedRaw = raw
             hasCachedRaw = true
             pendingRaw = raw
@@ -81,6 +90,19 @@ internal class AtomicStateFileStore(
                 debounceMs.coerceAtLeast(0L),
                 TimeUnit.MILLISECONDS
             )
+            rev
+        }
+    }
+
+    /** Accelerates any pending debounced write on the background I/O executor without blocking callers. */
+    fun flushAsync(): Long {
+        return synchronized(stateLock) {
+            val rev = pendingRevision
+            if (pendingRaw != null) {
+                scheduledTask?.cancel(false)
+                scheduledTask = executor.schedule({ flushRevision(rev) }, 0L, TimeUnit.MILLISECONDS)
+            }
+            rev
         }
     }
 
@@ -100,7 +122,9 @@ internal class AtomicStateFileStore(
                 }
                 synchronized(stateLock) {
                     if (pendingRevision == snap.second) pendingRaw = null
+                    if (snap.second > committedRevision) committedRevision = snap.second
                 }
+                onRevisionCommitted(snap.second)
                 onWriteCommitted()
             }
             true
@@ -109,6 +133,7 @@ internal class AtomicStateFileStore(
 
     fun writeSync(raw: String, notifyCommitted: Boolean = true): Boolean = synchronized(ioLock) {
         val revBefore = synchronized(stateLock) { pendingRevision }
+        var publishedRev = 0L
         try {
             writeAtomically(raw)
         } catch (io: IOException) {
@@ -120,12 +145,16 @@ internal class AtomicStateFileStore(
                 scheduledTask?.cancel(false)
                 scheduledTask = null
                 pendingRaw = null
-                pendingRevision++
+                publishedRev = ++pendingRevision
+                if (publishedRev > committedRevision) committedRevision = publishedRev
                 cachedRaw = raw
                 hasCachedRaw = true
             }
         }
-        if (notifyCommitted) onWriteCommitted()
+        if (notifyCommitted) {
+            if (publishedRev > 0L) onRevisionCommitted(publishedRev)
+            onWriteCommitted()
+        }
         true
     }
 
@@ -164,7 +193,9 @@ internal class AtomicStateFileStore(
             if (writeFailure == null) {
                 synchronized(stateLock) {
                     if (pendingRevision == expectedRevision) pendingRaw = null
+                    if (expectedRevision > committedRevision) committedRevision = expectedRevision
                 }
+                onRevisionCommitted(expectedRevision)
                 onWriteCommitted()
             } else {
                 onWriteFailed(writeFailure)

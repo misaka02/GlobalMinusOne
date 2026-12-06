@@ -23,6 +23,14 @@ internal enum class ToolsSegment(val label: String) {
 }
 
 @Immutable
+internal enum class FileAccessCapability(val label: String) {
+    NONE("未授权"),
+    SAF_READ_ONLY("目录只读"),
+    SAF_READ_WRITE("目录可读写"),
+    ALL_FILES("全部文件")
+}
+
+@Immutable
 internal data class OverviewPermissionStatus(
     val canDrawOverlays: Boolean,
     val isAccessibilityEnabled: Boolean,
@@ -30,13 +38,18 @@ internal data class OverviewPermissionStatus(
     val isStorageGranted: Boolean,
     val canWriteSettings: Boolean,
     val isUsageAccessGranted: Boolean,
-    val isBatteryOptIgnored: Boolean
+    val isBatteryOptIgnored: Boolean,
+    val fileCapability: FileAccessCapability =
+        if (isStorageGranted) FileAccessCapability.ALL_FILES else FileAccessCapability.NONE
 ) {
+    val coreReadyCount: Int
+        get() = listOf(canDrawOverlays, isAccessibilityEnabled).count { it }
+
+    val optionalReadyCount: Int
+        get() = listOf(isStorageGranted, canWriteSettings, isUsageAccessGranted, isBatteryOptIgnored).count { it }
+
     val readyCount: Int
-        get() = listOf(
-            canDrawOverlays, isAccessibilityEnabled, isStorageGranted,
-            canWriteSettings, isUsageAccessGranted, isBatteryOptIgnored
-        ).count { it }
+        get() = coreReadyCount + optionalReadyCount
 }
 
 internal data class MainWorkspaceDestination(

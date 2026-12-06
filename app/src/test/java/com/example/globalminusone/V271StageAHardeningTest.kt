@@ -1,6 +1,7 @@
 package com.example.globalminusone
 
 import android.accessibilityservice.AccessibilityServiceInfo
+import android.view.accessibility.AccessibilityEvent
 import com.example.globalminusone.data.AdvancedConfig
 import com.example.globalminusone.data.NotificationPreferencesConfig
 import com.example.globalminusone.screenassistant.NativeOcrStageCommand
@@ -64,13 +65,18 @@ class V271StageAHardeningTest {
         assertTrue(allowedPkgReq.inspectScreenTree)
 
         val idleSpec = AccessibilityServiceCapabilityPolicy.resolve(AdvancedConfig(), inspectingScreenNow = false)
+        assertEquals(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED, idleSpec.eventTypes)
         assertTrue((idleSpec.flags and AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS) != 0)
-        assertEquals(0, idleSpec.flags and AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS)
-        assertEquals(0, idleSpec.flags and AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS)
+        assertTrue((idleSpec.flags and AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS) != 0)
+        assertTrue((idleSpec.flags and AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS) != 0)
 
         val activeSpec = AccessibilityServiceCapabilityPolicy.resolve(AdvancedConfig(), inspectingScreenNow = true)
-        assertTrue((activeSpec.flags and AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS) != 0)
-        assertTrue((activeSpec.flags and AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS) != 0)
+        assertEquals(idleSpec.flags, activeSpec.flags)
+        val otpSpec = AccessibilityServiceCapabilityPolicy.resolve(
+            AdvancedConfig(autoCopyVerificationCode = true),
+            inspectingScreenNow = false
+        )
+        assertTrue((otpSpec.eventTypes and AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) != 0)
     }
 
     @Test

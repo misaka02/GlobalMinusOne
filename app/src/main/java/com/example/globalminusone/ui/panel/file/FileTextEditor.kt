@@ -8,6 +8,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
@@ -21,6 +22,7 @@ import com.example.globalminusone.system.file.BrowserEntry
 import com.example.globalminusone.system.file.BrowserLocation
 import com.example.globalminusone.system.file.EditableFileText
 import com.example.globalminusone.system.file.FileManagerIo
+import com.example.globalminusone.system.file.OrphanSafRecovery
 import com.example.globalminusone.system.file.RootFileIo
 import com.example.globalminusone.system.privilege.RootFileSnapshot
 import com.example.globalminusone.system.privilege.RootWritePolicy
@@ -42,6 +44,7 @@ internal fun FileTextEditor(
     installBack: ((() -> Unit)?) -> Unit = {},
     installWindowClose: (FileWindowCloseRequest?) -> Unit = {}
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var original by remember(entry?.location?.key) { mutableStateOf<EditableFileText?>(null) }
     var text by remember(entry?.location?.key) { mutableStateOf("") }
@@ -57,9 +60,16 @@ internal fun FileTextEditor(
     var unlockReview by remember { mutableStateOf(false) }
     var rootUnlocked by remember { mutableStateOf(false) }
     var reviewedRootChange by remember { mutableStateOf(false) }
-    var rootReceipt by remember(entry?.location?.key) { mutableStateOf(RootFileIo.recoveryRecords.value.lastOrNull { it.target == entry?.location?.path }) }
+    val allRootReceipts by RootFileIo.recoveryRecords.collectAsState()
+    val rootReceipt = remember(allRootReceipts, entry?.location?.path) {
+        allRootReceipts.lastOrNull { it.target == entry?.location?.path }
+    }
     var rollbackSnapshot by remember { mutableStateOf<RootFileSnapshot?>(null) }
     var safRecovery by remember(entry?.location?.key) { mutableStateOf<SafTextRecovery?>(null) }
+    var orphanRecoveries by remember(entry?.location?.key) {
+        mutableStateOf<List<OrphanSafRecovery>>(emptyList())
+    }
+    var showOrphanDialog by remember(entry?.location?.key) { mutableStateOf(false) }
     var safReview by remember(entry?.location?.key) { mutableStateOf<SafTextRestoreReview?>(null) }
     var safRestored by remember(entry?.location?.key) { mutableStateOf(false) }
     var backupMenu by remember(entry?.location?.key) { mutableStateOf(false) }
@@ -102,8 +112,10 @@ internal fun FileTextEditor(
         onDispose { installWindowClose(null); pendingWindowCloseCancelled?.invoke() }
     }
     LaunchedEffect(entry?.location?.key) {
+        RootFileIo.initPersistence(context)
         busy = entry != null
         error = null
+        if (!rootTarget) orphanRecoveries = runCatching { manager.listOrphanTextRecoveries() }.getOrDefault(emptyList())
         if (entry != null) try {
             safRecovery = manager.pendingTextRecovery(entry)
             val loaded = manager.readText(entry)
@@ -175,7 +187,6 @@ internal fun FileTextEditor(
                                     RootFileIo.rollback(requireNotNull(rootReceipt), current.hash)
                                     val reloaded = manager.readText(requireNotNull(entry))
                                     original = reloaded; text = reloaded.text
-                                    rootReceipt = RootFileIo.recoveryRecords.value.lastOrNull { it.target == entry.location.path }
                                     rootUnlocked = false; error = null
                                 } catch (e: CancellationException) { throw e }
                                 catch (e: Exception) { error = e.message ?: "回滚失败；请保留备份" }
@@ -222,15 +233,16 @@ internal fun FileTextEditor(
                                     }
                                     if (rootTarget) {
                                         original = EditableFileText(text, textFingerprint(editableTextBytes(text)))
-                                        rootReceipt = RootFileIo.recoveryRecords.value.lastOrNull { it.target == entry?.location?.path }
                                         rootUnlocked = false
                                     }
                                     onSaved()
                                 } catch (e: CancellationException) { throw e }
                                 catch (e: Exception) {
-                                    if (rootTarget) rootReceipt = RootFileIo.recoveryRecords.value.lastOrNull { it.target == entry?.location?.path }
                                     error = e.message ?: "保存失败"
-                                    if (!rootTarget && entry != null) try { safRecovery = manager.pendingTextRecovery(entry) }
+                                    if (!rootTarget && entry != null) try {
+                                        safRecovery = manager.pendingTextRecovery(entry)
+                                        orphanRecoveries = manager.listOrphanTextRecoveries()
+                                    }
                                     catch (cancel: CancellationException) { throw cancel }
                                     catch (lookup: Exception) { error += "；备份记录读取失败：${lookup.message}" }
                                 }
@@ -257,6 +269,9 @@ internal fun FileTextEditor(
                     TextButton(onClick = { backupMenu = true }, enabled = !busy,
                         modifier = Modifier.heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text("备份 ▾") }
                 }
+            }
+            if (!rootTarget && orphanRecoveries.isNotEmpty()) {
+                OrphanSafRecoveryBanner(orphanRecoveries.size, !busy) { showOrphanDialog = true }
             }
             if (rootTarget && !writable && original != null && !busy) TextButton(onClick = {
                 busy = true; error = null
@@ -285,6 +300,10 @@ internal fun FileTextEditor(
                             finally { busy = false }
                         }
                     }, enabled = !busy) { Text("核对并回滚") }
+                    TextButton(
+                        onClick = { RootFileIo.dismissRecoveryRecord(receipt) },
+                        enabled = !busy
+                    ) { Text("清除记录") }
                 }
             }
             OutlinedTextField(text, { text = it }, modifier = Modifier.weight(1f).fillMaxWidth()
@@ -320,5 +339,78 @@ internal fun FileTextEditor(
                 onDismiss = { backupMenu = false }
             )
         }
+        if (showOrphanDialog && orphanRecoveries.isNotEmpty()) {
+            OrphanSafRecoveryDialog(
+                orphans = orphanRecoveries,
+                busy = busy,
+                onDismiss = { showOrphanDialog = false },
+                onShare = { orphan ->
+                    keyboard?.hide(); focus.clearFocus()
+                    scope.launch {
+                        runCatching { manager.shareOrphanTextRecovery(orphan) }
+                            .onFailure { err -> if (err !is CancellationException) error = err.message ?: "无法分享" }
+                    }
+                },
+                onDismissOrphan = { orphan ->
+                    scope.launch {
+                        manager.dismissOrphanTextRecovery(orphan)
+                        orphanRecoveries = manager.listOrphanTextRecoveries()
+                        if (orphanRecoveries.isEmpty()) showOrphanDialog = false
+                    }
+                }
+            )
+        }
     }
+}
+
+@Composable
+private fun OrphanSafRecoveryBanner(count: Int, enabled: Boolean, onManage: () -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            "有 $count 份未关联原文备份（元数据缺失/损坏）",
+            Modifier.weight(1f),
+            style = MaterialTheme.typography.labelSmall,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        TextButton(
+            onClick = onManage,
+            enabled = enabled,
+            modifier = Modifier.heightIn(min = 48.dp),
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+        ) { Text("管理 ▾") }
+    }
+}
+
+@Composable
+private fun OrphanSafRecoveryDialog(
+    orphans: List<OrphanSafRecovery>,
+    busy: Boolean,
+    onDismiss: () -> Unit,
+    onShare: (OrphanSafRecovery) -> Unit,
+    onDismissOrphan: (OrphanSafRecovery) -> Unit
+) {
+    PanelAlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("未关联原文备份 (${orphans.size})") },
+        text = {
+            Column(
+                modifier = Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("不会自动覆盖原文件；可导出分享取回，或确认后清理配额。", style = MaterialTheme.typography.bodySmall)
+                orphans.forEach { orphan ->
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("${orphan.fileName} (${orphan.sizeBytes} B)", style = MaterialTheme.typography.labelMedium)
+                        Text(orphan.reason, style = MaterialTheme.typography.bodySmall)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(onClick = { onShare(orphan) }, enabled = !busy) { Text("分享取回") }
+                            TextButton(onClick = { onDismissOrphan(orphan) }, enabled = !busy) { Text("清理记录") }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } }
+    )
 }

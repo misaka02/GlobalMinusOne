@@ -36,6 +36,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,6 +49,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.customcard.CustomCardInstallRecord
 import com.example.globalminusone.data.customcard.CustomCardPackageStore
@@ -80,19 +83,13 @@ internal fun RuntimeDiagnosticsPanel(
     compact: Boolean = false
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val entries by AppRuntimeLogStore.entries.collectAsState()
     val lastCrash by AppRuntimeLogStore.lastCrash.collectAsState()
     var filterLevel by remember { mutableStateOf<RuntimeLogLevel?>(null) }
     var filterCategory by remember { mutableStateOf<RuntimeLogCategory?>(null) }
     var cardRefreshNonce by remember { mutableIntStateOf(0) }
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    DisposableEffect(lifecycle) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) cardRefreshNonce++
-        }
-        lifecycle.addObserver(observer)
-        onDispose { lifecycle.removeObserver(observer) }
-    }
+    BindDiagnosticsResumeRefresh { cardRefreshNonce++ }
     val healthSnapshot = remember(repository, entries.size, cardRefreshNonce) {
         SelfAgentReadTools.collectHealth(context, repository)
     }
@@ -114,29 +111,51 @@ internal fun RuntimeDiagnosticsPanel(
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         DiagnosticsHealthCard(
-            healthText = healthText,
-            onRefresh = { cardRefreshNonce++ },
+            healthText = healthText, onRefresh = { cardRefreshNonce++ },
             onCopyReport = {
-                val report = AppRuntimeLogStore.formatSanitizedReport(healthText)
-                copyTextWithToast(context, "Diagnostics", report, "已复制脱敏诊断报告")
+                copyTextWithToast(context, "Diagnostics", AppRuntimeLogStore.formatSanitizedReport(healthText), "已复制脱敏诊断报告")
             },
             onAskAi = { onAskAiToAnalyze("请根据当前运行健康度与最近警告/错误日志帮我分析原因并给出修复建议。") }
         )
-        DiagnosticsSelfHealSection(
-            health = healthSnapshot,
-            brokenCards = brokenCards,
-            onCardChange = { cardRefreshNonce++ }
-        )
+        DiagnosticsSelfHealSection(health = healthSnapshot, brokenCards = brokenCards, onCardChange = { cardRefreshNonce++ })
         com.example.globalminusone.ui.settings.AccessibilityKeepAliveCard(compact = true)
-        lastCrash?.let { CrashBannerCard(it) { AppRuntimeLogStore.clearLastCrash() } }
+        lastCrash?.let { CrashBannerCard(it) { launchClearLastCrash(context, scope) } }
         DiagnosticsFilterStrip(
-            filterLevel = filterLevel,
-            filterCategory = filterCategory,
-            onSelectLevel = { filterLevel = it },
-            onSelectCategory = { filterCategory = it },
-            onClearAll = { AppRuntimeLogStore.clearLogs(); Toast.makeText(context, "已清空运行日志缓存", Toast.LENGTH_SHORT).show() }
+            filterLevel = filterLevel, filterCategory = filterCategory,
+            onSelectLevel = { filterLevel = it }, onSelectCategory = { filterCategory = it },
+            onClearAll = { launchClearDiagnosticsLogs(context, scope) }
         )
         DiagnosticsLogList(filtered = filtered, modifier = Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun BindDiagnosticsResumeRefresh(onResume: () -> Unit) {
+    val latestOnResume by rememberUpdatedState(onResume)
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) latestOnResume()
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+}
+
+private fun launchClearLastCrash(context: Context, scope: kotlinx.coroutines.CoroutineScope) {
+    scope.launch {
+        val receipt = AppRuntimeLogStore.clearLastCrashAndVerifyDisk()
+        val msg = if (receipt.diskConfirmed) "已清除上次崩溃快照" else "崩溃快照未从磁盘移除：${receipt.diskError}"
+        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+    }
+}
+
+private fun launchClearDiagnosticsLogs(context: Context, scope: kotlinx.coroutines.CoroutineScope) {
+    scope.launch {
+        val receipt = AppRuntimeLogStore.clearLogsAndVerifyDisk()
+        val msg = if (receipt.diskConfirmed) "已清空内存与磁盘错误日志"
+        else "已清空内存缓存，但磁盘错误日志未确认删除：${receipt.diskError}"
+        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
     }
 }
 

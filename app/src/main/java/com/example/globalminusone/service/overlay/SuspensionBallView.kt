@@ -72,6 +72,23 @@ internal class SuspensionBallView(context: Context, private val host: Suspension
 
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
 
+    init {
+        configureSuspensionBallAccessibility(this, { host.mouseActive == true }, host::exitMouse)
+    }
+
+    override fun performClick(): Boolean {
+        val superHandled = super.performClick()
+        if (host.mouseActive == true) {
+            host.exitMouse()
+            return true
+        }
+        val act = host.suspensionBallConfig.singleTapAction
+        if (act == GestureAction.NONE) return superHandled
+        if (host.suspensionBallConfig.vibrate) host.performTickHaptic(host.suspensionBallConfig.useSystemVibrate)
+        executeBallGesture(act)
+        return true
+    }
+
     private fun setBallDragging(dragging: Boolean) {
         if (isDragging == dragging) return
         isDragging = dragging
@@ -102,6 +119,7 @@ internal class SuspensionBallView(context: Context, private val host: Suspension
                 isImmediateSingleTapBallMode(sb) ||
                 act == GestureAction.NONE
             if (blocked) return false
+            super@SuspensionBallView.performClick()
             if (sb.vibrate) host.performTickHaptic(sb.useSystemVibrate)
             executeBallGesture(act)
             return true
@@ -135,15 +153,9 @@ internal class SuspensionBallView(context: Context, private val host: Suspension
         }
     })
 
-    private fun cancelSnapAnimation() {
-        snapFrameCallback?.let { Choreographer.getInstance().removeFrameCallback(it) }
-        snapFrameCallback = null
-    }
+    private fun cancelSnapAnimation() { snapFrameCallback?.let(Choreographer.getInstance()::removeFrameCallback); snapFrameCallback = null }
 
-    private fun recycleVelocityTracker() {
-        velocityTracker?.recycle()
-        velocityTracker = null
-    }
+    private fun recycleVelocityTracker() { velocityTracker?.recycle(); velocityTracker = null }
 
     private fun addRawMovement(event: MotionEvent) {
         val tracker = velocityTracker ?: return
@@ -275,10 +287,7 @@ internal class SuspensionBallView(context: Context, private val host: Suspension
         invalidate()
     }
 
-    private fun cancelMouseEntry() {
-        edgeDwell?.let { removeCallbacks(it) }
-        edgeDwell = null
-    }
+    private fun cancelMouseEntry() { edgeDwell?.let { removeCallbacks(it) }; edgeDwell = null }
 
     private fun scheduleMouseEntry(lp: WindowManager.LayoutParams, screenWidth: Int, screenHeight: Int) {
         val config = host.suspensionBallConfig
@@ -459,6 +468,7 @@ internal class SuspensionBallView(context: Context, private val host: Suspension
                         TriggerGesturePolicy.isTap(hasMoved, dist, touchSlop.toFloat())
                     ) {
                         immediateSingleTapConsumed = true
+                        super.performClick()
                         if (sbConfig.vibrate) host.performTickHaptic(sbConfig.useSystemVibrate)
                         executeBallGesture(sbConfig.singleTapAction)
                     }

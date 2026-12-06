@@ -146,7 +146,19 @@ data class CustomCardInstallMeta(
     val enabled: Boolean = true,
     val installedAtMs: Long = 0L,
     val lastError: String = "",
-    val revokedPermissions: List<String> = emptyList()
+    val revokedPermissions: List<String> = emptyList(),
+    val publisherSignature: String = "",
+    val installedVersion: String = "",
+    val grantedPermissionsSnapshot: List<String> = emptyList()
+)
+
+@Immutable
+data class CustomCardImportInspection(
+    val existingRecord: CustomCardInstallRecord?,
+    val isPublisherChanged: Boolean,
+    val incomingPublisherSignature: String,
+    val newlyRequestedPermissions: List<String>,
+    val willIsolatePreviousStorage: Boolean
 )
 
 @Immutable

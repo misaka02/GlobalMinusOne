@@ -1,5 +1,51 @@
 package com.example.globalminusone.service.overlay
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.provider.Settings
+import android.widget.Toast
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import com.example.globalminusone.MainActivity
+import com.example.globalminusone.R
+
+/** Explicit result returned when launching or toggling the overlay service from an external entry point. */
+internal enum class OverlayStartReceipt {
+    ALREADY_SHOWN,
+    REQUEST_ACCEPTED,
+    MISSING_PERMISSION,
+    SERVICE_DISABLED,
+    REQUEST_REJECTED;
+
+    val accepted: Boolean
+        get() = this == ALREADY_SHOWN || this == REQUEST_ACCEPTED
+}
+
+internal data class OverlayTileSnapshot(
+    val active: Boolean,
+    val subtitle: String
+)
+
+internal fun resolveOverlayTileSnapshot(
+    overlayGranted: Boolean,
+    serviceEnabled: Boolean,
+    isServiceRunning: Boolean,
+    isPanelExpanded: Boolean
+): OverlayTileSnapshot = when {
+    !overlayGranted -> OverlayTileSnapshot(active = false, subtitle = "缺少悬浮窗权限")
+    !serviceEnabled -> OverlayTileSnapshot(active = false, subtitle = "服务已关闭")
+    isServiceRunning && isPanelExpanded -> OverlayTileSnapshot(active = true, subtitle = "面板已展开")
+    isServiceRunning -> OverlayTileSnapshot(active = true, subtitle = "运行中 · 点击呼出")
+    else -> OverlayTileSnapshot(active = false, subtitle = "未就绪 · 点击启动")
+}
+
+internal fun shouldFinishSettingsOnReturn(canOpen: Boolean, receipt: OverlayStartReceipt?): Boolean =
+    canOpen && receipt?.accepted == true
+
 /** A delivered foreground start must be acknowledged even when it only requests a stop. */
 internal fun handleOverlayStart(
     startId: Int,
@@ -23,4 +69,71 @@ internal fun handleOverlayStart(
     // A newer queued request must not be stopped by an older stop/failure.
     stopById(startId)
     return false
+}
+
+internal fun createOverlayForegroundChannel(context: Context, channelId: String) {
+    val channel = NotificationChannel(channelId, "全局负一屏常驻服务", NotificationManager.IMPORTANCE_LOW).apply {
+        description = "维持全局负一屏边缘手势与桌面小部件运行"
+        setShowBadge(false)
+    }
+    context.getSystemService(NotificationManager::class.java)?.createNotificationChannel(channel)
+}
+
+internal fun buildOverlayForegroundNotification(
+    context: Context,
+    serviceClass: Class<*>,
+    channelId: String,
+    toggleAction: String
+): Notification {
+    val mainIntent = Intent(context, MainActivity::class.java).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        putExtra("force_settings", true)
+    }
+    val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+    val mainPi = PendingIntent.getActivity(context, 0, mainIntent, flags)
+    val togglePi = PendingIntent.getService(context, 1, Intent(context, serviceClass).setAction(toggleAction), flags)
+    return NotificationCompat.Builder(context, channelId)
+        .setContentTitle("全局负一屏运行中")
+        .setContentText("从屏幕边缘向内轻扫即可呼出负一屏")
+        .setSmallIcon(R.mipmap.ic_launcher)
+        .setContentIntent(mainPi)
+        .addAction(0, "立即呼出负一屏", togglePi)
+        .setOngoing(true)
+        .setPriority(NotificationCompat.PRIORITY_LOW)
+        .build()
+}
+
+@Suppress("LongParameterList")
+internal fun dispatchOverlayForegroundCommand(
+    context: Context,
+    serviceClass: Class<*>,
+    action: String,
+    serviceEnabled: Boolean,
+    isServiceRunning: Boolean,
+    isPanelExpanded: Boolean,
+    silentOnReject: Boolean,
+    isCaptureAction: Boolean,
+    openPanelAction: String,
+    onRejected: (RuntimeException, Boolean) -> Unit
+): OverlayStartReceipt {
+    if (!Settings.canDrawOverlays(context)) {
+        if (isCaptureAction) Toast.makeText(context, "请先启用全局负一屏服务并授权悬浮窗", Toast.LENGTH_SHORT).show()
+        return OverlayStartReceipt.MISSING_PERMISSION
+    }
+    if (!serviceEnabled) {
+        if (isCaptureAction) Toast.makeText(context, "请先启用全局负一屏服务并授权悬浮窗", Toast.LENGTH_SHORT).show()
+        return OverlayStartReceipt.SERVICE_DISABLED
+    }
+    if (action == openPanelAction && isServiceRunning && isPanelExpanded) return OverlayStartReceipt.ALREADY_SHOWN
+    val intent = Intent(context, serviceClass).setAction(action)
+    return try {
+        ContextCompat.startForegroundService(context, intent)
+        OverlayStartReceipt.REQUEST_ACCEPTED
+    } catch (failure: SecurityException) {
+        onRejected(failure, silentOnReject)
+        OverlayStartReceipt.REQUEST_REJECTED
+    } catch (failure: IllegalStateException) {
+        onRejected(failure, silentOnReject)
+        OverlayStartReceipt.REQUEST_REJECTED
+    }
 }

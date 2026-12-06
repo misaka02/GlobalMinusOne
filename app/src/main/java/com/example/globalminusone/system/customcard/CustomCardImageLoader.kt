@@ -31,15 +31,18 @@ internal object CustomCardImageLoader {
     const val MAX_LOCAL_IMAGE_BYTES = 1024 * 1024L
     const val MAX_REMOTE_IMAGE_BYTES = 1_536 * 1024
     const val MAX_DECODE_SIDE_PX = 1024
+    const val MAX_DECODED_PIXELS_BUDGET = 1_048_576L // 1024 * 1024 (~4 MiB ARGB_8888)
     const val MAX_RAW_IMAGE_SIDE_PX = 8192
     const val MAX_RAW_IMAGE_PIXELS = 36_000_000L
     private const val MAX_REMOTE_CACHE_KB = 12 * 1024
     private const val MAX_CONCURRENT_PER_CARD = 2
+    private const val MAX_GLOBAL_CONCURRENT_DECODES = 3
     private const val MAX_REQUESTS_PER_MINUTE = 12
     private const val RATE_WINDOW_MS = 60_000L
     private const val HTTP_OK_START = 200
     private const val HTTP_OK_END = 299
 
+    private val globalDecodePermits = Semaphore(MAX_GLOBAL_CONCURRENT_DECODES)
     private val inFlightPermits = ConcurrentHashMap<String, Semaphore>()
     private val inFlightByKey = ConcurrentHashMap<String, CompletableDeferred<Bitmap?>>()
     private val rateLock = Any()
@@ -77,15 +80,16 @@ internal object CustomCardImageLoader {
         width: Int,
         height: Int,
         maxSidePx: Int = MAX_DECODE_SIDE_PX,
-        maxPixels: Long = MAX_RAW_IMAGE_PIXELS
+        maxPixels: Long = MAX_RAW_IMAGE_PIXELS,
+        maxDecodedPixels: Long = MAX_DECODED_PIXELS_BUDGET
     ): Int? {
         if (width <= 0 || height <= 0) return null
         if (maxOf(width, height) > MAX_RAW_IMAGE_SIDE_PX) return null
         if (width.toLong() * height.toLong() > maxPixels) return null
         var sample = 1
-        val halfW = width / 2
-        val halfH = height / 2
-        while (maxOf(halfW / sample, halfH / sample) >= maxSidePx) {
+        while (maxOf(width / sample, height / sample) > maxSidePx ||
+            (width / sample).toLong() * (height / sample).toLong() > maxDecodedPixels
+        ) {
             sample *= 2
         }
         return sample
@@ -114,19 +118,19 @@ internal object CustomCardImageLoader {
         }
     }
 
-    private fun decodeDataImageUri(rawSrc: String): Bitmap? = runCatching {
+    private suspend fun decodeDataImageUri(rawSrc: String): Bitmap? = runCatchingCancellable {
         val b64 = rawSrc.substringAfter("base64,", "")
-        if (b64.isEmpty() || b64.length > MAX_INLINE_IMAGE_BYTES * 2) return@runCatching null
+        if (b64.isEmpty() || b64.length > MAX_INLINE_IMAGE_BYTES * 2) return@runCatchingCancellable null
         val bytes = Base64.decode(b64, Base64.DEFAULT)
-        if (bytes.size > MAX_INLINE_IMAGE_BYTES) return@runCatching null
-        decodeSampledImageBytes(bytes)
+        if (bytes.size > MAX_INLINE_IMAGE_BYTES) return@runCatchingCancellable null
+        globalDecodePermits.withPermit { decodeSampledImageBytes(bytes) }
     }.getOrNull()
 
-    private fun loadLocalPackageImage(rawSrc: String, cardDir: File?): Bitmap? = runCatching {
-        val dir = cardDir ?: return@runCatching null
-        val resolved = CustomCardFileOps.resolveContainedFile(dir, rawSrc) ?: return@runCatching null
-        if (!resolved.isFile || resolved.length() > MAX_LOCAL_IMAGE_BYTES) return@runCatching null
-        decodeSampledImageFile(resolved)
+    private suspend fun loadLocalPackageImage(rawSrc: String, cardDir: File?): Bitmap? = runCatchingCancellable {
+        val dir = cardDir ?: return@runCatchingCancellable null
+        val resolved = CustomCardFileOps.resolveContainedFile(dir, rawSrc) ?: return@runCatchingCancellable null
+        if (!resolved.isFile || resolved.length() > MAX_LOCAL_IMAGE_BYTES) return@runCatchingCancellable null
+        globalDecodePermits.withPermit { decodeSampledImageFile(resolved) }
     }.getOrNull()
 
     private suspend fun loadRemoteHttpsImage(rawUrl: String, manifest: CustomCardManifest?): Bitmap? =
@@ -140,7 +144,7 @@ internal object CustomCardImageLoader {
             fetchDeduplicated(cacheKey, safeManifest.id) {
                 if (!tryAcquireCardImageQuota(safeManifest.id)) return@fetchDeduplicated null
                 val bytes = fetchRemoteImageBytes(validated, safeManifest) ?: return@fetchDeduplicated null
-                val bmp = decodeSampledImageBytes(bytes) ?: return@fetchDeduplicated null
+                val bmp = globalDecodePermits.withPermit { decodeSampledImageBytes(bytes) } ?: return@fetchDeduplicated null
                 if (bmp.allocationByteCount <= MAX_REMOTE_CACHE_KB * 512) {
                     remoteCache.put(cacheKey, bmp)
                 }

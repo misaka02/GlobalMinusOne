@@ -26,6 +26,7 @@ import com.example.globalminusone.ui.panel.LocalPanelActions
 import com.example.globalminusone.ui.panel.LocalPanelPalette
 import com.example.globalminusone.ui.panel.PanelActions
 import com.example.globalminusone.ui.panel.PanelPalette
+import com.example.globalminusone.ui.panel.browserDestination
 import com.example.globalminusone.ui.panel.cards.CardColorPalette
 import com.example.globalminusone.ui.panel.cards.rememberDirectClipboardTextAccess
 import com.example.globalminusone.ui.panel.keyboard.FloatingPodKind
@@ -35,6 +36,21 @@ import com.example.globalminusone.ui.panel.keyboard.LocalKeyboardCandidateOverla
 import com.example.globalminusone.ui.panel.keyboard.LocalPanelActiveSide
 import com.example.globalminusone.ui.panel.tools.LiveSystemMonitorPod
 import com.example.globalminusone.ui.panel.tools.TransferStashCardContent
+import java.util.concurrent.atomic.AtomicLong
+
+internal enum class PodDispatchStatus {
+    SHOWN,
+    QUEUED,
+    REJECTED
+}
+
+internal data class PodDispatchResult(
+    val status: PodDispatchStatus,
+    val sessionToken: Long = 0L,
+    val reason: String = ""
+)
+
+private val podRouterTokenGenerator = AtomicLong(0L)
 
 @Composable
 internal fun rememberAgentPanelPodLauncher(
@@ -54,6 +70,7 @@ internal fun rememberAgentPanelPodLauncher(
     val latestPalette by rememberUpdatedState(palette)
     return remember(context, overlayHost, repository, activeSide, ownerToken) {
         { target ->
+            val token = podRouterTokenGenerator.incrementAndGet()
             dispatchAgentPanelPodTarget(
                 context = context,
                 repository = repository,
@@ -63,6 +80,7 @@ internal fun rememberAgentPanelPodLauncher(
                 activeSide = activeSide,
                 ownerToken = ownerToken,
                 target = target,
+                sessionToken = token,
                 onBeforeOpenPod = latestBeforeOpen,
                 onClosePanel = latestClosePanel
             )
@@ -80,47 +98,98 @@ internal fun dispatchAgentPanelPodTarget(
     activeSide: TriggerSide,
     ownerToken: Any,
     target: String,
+    sessionToken: Long = 0L,
     onBeforeOpenPod: () -> Unit,
     onClosePanel: () -> Unit
-): Boolean {
+): Boolean = dispatchAgentPanelPodDetailed(
+    context = context,
+    repository = repository,
+    overlayHost = overlayHost,
+    panelActions = panelActions,
+    palette = palette,
+    activeSide = activeSide,
+    ownerToken = ownerToken,
+    target = target,
+    sessionToken = sessionToken,
+    onBeforeOpenPod = onBeforeOpenPod,
+    onClosePanel = onClosePanel
+).status != PodDispatchStatus.REJECTED
+
+@Suppress("LongParameterList")
+internal fun dispatchAgentPanelPodDetailed(
+    context: Context,
+    repository: MinusOneRepository,
+    overlayHost: KeyboardCandidateOverlayHost?,
+    panelActions: PanelActions,
+    palette: PanelPalette,
+    activeSide: TriggerSide,
+    ownerToken: Any,
+    target: String,
+    sessionToken: Long = 0L,
+    isSessionActive: () -> Boolean = { true },
+    onResult: (PodDispatchResult) -> Unit = {},
+    isMainThread: () -> Boolean = { Looper.myLooper() == Looper.getMainLooper() },
+    postToMain: (() -> Unit) -> Unit = ::postOnMainThread,
+    onBeforeOpenPod: () -> Unit,
+    onClosePanel: () -> Unit
+): PodDispatchResult {
     val clean = target.trim()
-    val openBrowser = panelActions.openBrowser
-    return when {
-        clean == POD_TARGET_BROWSER && openBrowser != null -> {
-            postOnMainThread { onBeforeOpenPod(); openBrowser() }
-            true
+    val opener = resolvePodOpener(
+        clean, context, repository, overlayHost, panelActions, palette, activeSide, ownerToken, onClosePanel
+    ) ?: return PodDispatchResult(PodDispatchStatus.REJECTED, sessionToken, "invalid_or_unavailable")
+        .also(onResult)
+
+    fun runSwitch(): PodDispatchResult {
+        if (!isSessionActive()) {
+            return PodDispatchResult(PodDispatchStatus.REJECTED, sessionToken, "session_inactive").also(onResult)
         }
-        clean.startsWith(POD_TARGET_BROWSER_PREFIX) && openBrowser != null -> {
-            val url = clean.removePrefix(POD_TARGET_BROWSER_PREFIX).trim()
-            postOnMainThread {
-                onBeforeOpenPod()
-                if (url.isBlank()) openBrowser() else panelActions.openBrowserUrl(url)
-            }
-            true
+        val opened = opener()
+        return if (opened) {
+            onBeforeOpenPod()
+            PodDispatchResult(PodDispatchStatus.SHOWN, sessionToken).also(onResult)
+        } else {
+            PodDispatchResult(PodDispatchStatus.REJECTED, sessionToken, "open_failed").also(onResult)
         }
-        clean == POD_TARGET_FILE_BROWSER && panelActions.openFileBrowser != null -> {
-            val openFileBrowser = panelActions.openFileBrowser
-            postOnMainThread { onBeforeOpenPod(); openFileBrowser() }
-            true
-        }
-        (clean == POD_TARGET_STASH || clean == POD_TARGET_MONITOR) && overlayHost != null -> {
-            postOnMainThread {
-                onBeforeOpenPod()
-                publishQuickPanelPod(
-                    context = context,
-                    repository = repository,
-                    host = overlayHost,
-                    palette = palette,
-                    activeSide = activeSide,
-                    ownerToken = ownerToken,
-                    isMonitor = clean == POD_TARGET_MONITOR,
-                    onClosePanel = onClosePanel
-                )
-            }
-            true
-        }
-        else -> false
     }
+
+    return if (isMainThread()) {
+        runSwitch()
+    } else {
+        postToMain { runSwitch() }
+        PodDispatchResult(PodDispatchStatus.QUEUED, sessionToken)
+    }
+}
+
+@Suppress("LongParameterList", "ReturnCount")
+private fun resolvePodOpener(
+    clean: String,
+    context: Context,
+    repository: MinusOneRepository,
+    overlayHost: KeyboardCandidateOverlayHost?,
+    panelActions: PanelActions,
+    palette: PanelPalette,
+    activeSide: TriggerSide,
+    ownerToken: Any,
+    onClosePanel: () -> Unit
+): (() -> Boolean)? {
+    val openBrowser = panelActions.openBrowser
+    if (clean == POD_TARGET_BROWSER && openBrowser != null) return openBrowser
+    if (clean.startsWith(POD_TARGET_BROWSER_PREFIX) && openBrowser != null) {
+        val url = clean.removePrefix(POD_TARGET_BROWSER_PREFIX).trim()
+        if (url.isNotBlank() && browserDestination(url) == null) return null
+        return { if (url.isBlank()) openBrowser() else panelActions.openBrowserUrl(url) }
+    }
+    if (clean == POD_TARGET_FILE_BROWSER) return panelActions.openFileBrowser
+    if ((clean == POD_TARGET_STASH || clean == POD_TARGET_MONITOR) && overlayHost != null) {
+        return {
+            publishQuickPanelPod(
+                context, repository, overlayHost, palette, activeSide,
+                ownerToken, isMonitor = clean == POD_TARGET_MONITOR, onClosePanel
+            )
+            true
+        }
+    }
+    return null
 }
 
 private data class QuickPodSpec(

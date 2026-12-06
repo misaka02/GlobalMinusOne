@@ -555,17 +555,22 @@ internal fun MinusOneOverlayContainer(
                 previewFileShortcut = null
                 showFileBrowser = false
                 showBrowser = true
+                true
             },
             openBrowserUrl = { url ->
                 val target = browserDestination(url)
                 if (target != null && browserSession.openTab(target)) {
                     showFileBrowser = false
                     showBrowser = true
-                } else Toast.makeText(
-                    context,
-                    if (target == null) "网址无效" else "标签已满，请先关闭一个标签",
-                    Toast.LENGTH_SHORT
-                ).show()
+                    true
+                } else {
+                    Toast.makeText(
+                        context,
+                        if (target == null) "网址无效" else "标签已满，请先关闭一个标签",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    false
+                }
             },
             closePanelForExternalApp = closePanelForExternalApp,
             openEmbeddedApplication = { target ->
@@ -581,7 +586,7 @@ internal fun MinusOneOverlayContainer(
                     showAddComponent = true
                 }
             },
-            openFileBrowser = { previewFileShortcut = null; showBrowser = false; showFileBrowser = true },
+            openFileBrowser = { previewFileShortcut = null; showBrowser = false; showFileBrowser = true; true },
             openFileShortcut = { item -> previewFileShortcut = item; showBrowser = false; showFileBrowser = true },
             openSubPanel = { targetSubId, anchorBounds -> latestOpenSubPanel(targetSubId, anchorBounds) },
             selectImage = { item ->

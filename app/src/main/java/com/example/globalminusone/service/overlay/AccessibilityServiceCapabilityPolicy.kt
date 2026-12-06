@@ -54,17 +54,14 @@ internal object AccessibilityServiceCapabilityPolicy {
         if (req.listenNotifications) {
             eventTypes = eventTypes or AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED
         }
-        val heavyInspectionFlags =
+        val staticInspectionFlags =
             AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
                 AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
-        // Keep FLAG_REPORT_VIEW_IDS in the baseline so Breeno quick-settings lookup keeps working while idle.
-        val baselineFlags = AccessibilityServiceInfo.DEFAULT or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
-        val clearedFlags = baseFlags and heavyInspectionFlags.inv()
-        val flags = if (req.inspectScreenTree) {
-            clearedFlags or baselineFlags or heavyInspectionFlags
-        } else {
-            clearedFlags or baselineFlags
-        }
+        // Keep static window-tree & view-ID flags constant so ColorOS never sees dynamic serviceInfo rewrites.
+        val baselineFlags = AccessibilityServiceInfo.DEFAULT or
+            AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
+            staticInspectionFlags
+        val flags = baseFlags or baselineFlags
         return AccessibilityCapabilitySpec(eventTypes = eventTypes, flags = flags)
     }
 

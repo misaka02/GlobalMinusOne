@@ -6,7 +6,7 @@ import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sqrt
 
-/** Represents a character range [startIndex, endIndex) selected directly inside a [ScreenTextBlock]. */
+/** Represents a character range `startIndex until endIndex` selected directly inside a [ScreenTextBlock]. */
 data class TextSelectionSpan(
     val blockId: String,
     val startIndex: Int,
@@ -72,7 +72,7 @@ internal object ScreenTextSelectionPolicy {
         return weights
     }
 
-    /** Maps a horizontal coordinate inside [leftPx, rightPx] to a character boundary [0, text.length], using exact char boxes when available. */
+    /** Maps a horizontal coordinate inside `leftPx..rightPx` to a character boundary `0..text.length`, using exact char boxes when available. */
     fun pointToCharIndex(
         text: String,
         x: Float,
@@ -122,7 +122,7 @@ internal object ScreenTextSelectionPolicy {
         return bestIdx
     }
 
-    /** Computes tight [topPx, bottomPx] from the overlapping charSpans of a selected substring. */
+    /** Computes tight `(topPx, bottomPx)` from the overlapping charSpans of a selected substring. */
     fun spanToTightVerticalBounds(
         block: ScreenTextBlock,
         startIndex: Int,
@@ -142,7 +142,7 @@ internal object ScreenTextSelectionPolicy {
         return if (maxBot > minTop) minTop to maxBot else baseTop to baseBot
     }
 
-    /** Computes [startX, endX] in the same coordinate space as [leftPx, rightPx] for a selected substring span. */
+    /** Computes `(startX, endX)` in the same coordinate space as `leftPx..rightPx` for a selected substring span. */
     fun spanToHorizontalBounds(
         text: String,
         startIndex: Int,
@@ -327,7 +327,7 @@ internal object ScreenTextSelectionPolicy {
         return if (relativeLuminance(bgArgb) >= 0.38f) 0xFF1A1D24.toInt() else 0xFFF8FAFC.toInt()
     }
 
-    /** Computes [left, top] position for an on-canvas floating toolbar strictly inside safe viewport bounds. */
+    /** Computes `(left, top)` position for an on-canvas floating toolbar strictly inside safe viewport bounds. */
     fun computeFloatingBarPosition(
         anchorLeft: Float,
         anchorTop: Float,
@@ -541,7 +541,7 @@ internal object ScreenTextSelectionPolicy {
 
     /**
      * Maps a full-screen screenshot onto [viewW] x [viewH] without distortion.
-     * Exact size match maps 1:1 to [0, 0, viewW, viewH]; slight mismatches fit preserving aspect ratio.
+     * Exact size match maps 1:1 to `(0, 0, viewW, viewH)`; slight mismatches fit preserving aspect ratio.
      */
     fun computeFullDisplayRect(
         viewW: Float,
@@ -567,7 +567,7 @@ internal object ScreenTextSelectionPolicy {
     /**
      * Bounds the horizontal drawing slot for an in-place translated block so translations never
      * fly sideways across adjacent columns or cover images:
-     * - Multi-line clustered paragraphs (`sourceLineCount > 1`) stay strictly inside `[brLeft..brRight]`.
+     * - Multi-line clustered paragraphs (`sourceLineCount > 1`) stay strictly inside `brLeft..brRight`.
      * - Single-line labels expand at most `min(lineH * 1.8f, brWidth * 0.28f)` and stop >= 8px
      *   before neighboring text blocks on the same vertical band.
      */

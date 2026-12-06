@@ -26,6 +26,10 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
     private val library = this.context.getSharedPreferences("independent_browser", Context.MODE_PRIVATE)
     private val settings = this.context.getSharedPreferences(INDEPENDENT_BROWSER_PREFS_NAME, Context.MODE_PRIVATE)
 
+    companion object {
+        private val restoreLock = Any()
+    }
+
     fun capture(): DecodedNativeBackup = captureScoped(
         BackupExportMode.FULL,
         includeCustomCards = true,
@@ -52,7 +56,7 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
             }
             Triple(emptyMap(), emptyMap(), 0L)
         } else {
-            collectImageAssets(state, warnings)
+            collectImageAssets(state, warnings, failOnImageError = failOnCardError)
         }
         val customCardCapture = CustomCardBackupCodec.captureForBackup(
             filesDir = context.filesDir,
@@ -91,7 +95,8 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
 
     private fun collectImageAssets(
         state: GlobalMinusOneState,
-        warnings: MutableList<String>
+        warnings: MutableList<String>,
+        failOnImageError: Boolean = false
     ): Triple<Map<String, ByteArray>, Map<String, String>, Long> {
         val assets = linkedMapOf<String, ByteArray>()
         val refs = linkedMapOf<String, String>()
@@ -120,7 +125,12 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
                     assets[path] = bytes
                 }
                 refs[ref] = path
-            }.onFailure { warnings += "图片 ${index + 1} 未打包：${it.message.orEmpty().take(180)}" }
+            }.onFailure { err ->
+                if (failOnImageError && isLocalAssetReference(ref)) {
+                    throw IllegalStateException("恢复前图片 ${index + 1} 校验或读取失败：${err.message}", err)
+                }
+                warnings += "图片 ${index + 1} 未打包：${err.message.orEmpty().take(180)}"
+            }
         }
         return Triple(assets, refs, total)
     }
@@ -173,9 +183,8 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
         )
     }
 
-    fun restoreSelective(backup: DecodedNativeBackup, selection: BackupImportSelection): File {
-        check(!repository.state.value.advancedConfig.layoutLocked) { "请先解锁布局，再恢复备份" }
-        check(!repository.state.value.editMode) { "请先保存或取消当前编辑，再恢复备份" }
+    fun restoreSelective(backup: DecodedNativeBackup, selection: BackupImportSelection): File = synchronized(restoreLock) {
+        repository.checkCanRestoreNativeBackup()
         verifyRestoreArchiveAssets(backup)
         val safeSelection = selection.sanitizeForPayload(backup.payload)
         val filterIds = safeSelection.customCardIdsFilter
@@ -189,6 +198,7 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
         val assetDir = File(context.filesDir, "native-backup-assets/${UUID.randomUUID()}")
         check(assetDir.mkdirs()) { "不能创建图片恢复目录" }
         var enteredTransaction = false
+        var journalEntry: RestoreTransactionJournal.Entry? = null
         try {
             val replacements = writeRestoredImageAssets(backup, assetDir)
             val state = buildSafeMergedBackupState(backup, safeSelection, replacements)
@@ -205,6 +215,7 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
                 emptyList()
             }
             val restoreBrowser = safeSelection.importBrowserData && backup.payload.includesBrowserData()
+            journalEntry = RestoreTransactionJournal.begin(context.filesDir, recovery.name, assetDir.name)
             enteredTransaction = true
             commitRestoreTransaction(
                 state = state,
@@ -216,6 +227,7 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
                 stagedCustomCards = stagedCustomCards,
                 priorCustomCards = priorCustomCards
             )
+            RestoreTransactionJournal.completeAndClear(context.filesDir, journalEntry.txId)
             runCatching {
                 BackupRecoveryCleanup.pruneOldRecoveryArtifacts(
                     filesDir = context.filesDir,
@@ -223,11 +235,35 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
                     protectedAssetDirs = setOf(assetDir.name)
                 )
             }
-            return recovery
+            return@synchronized recovery
         } catch (failure: Exception) {
-            if (!enteredTransaction) assetDir.deleteRecursively()
-            throw IllegalStateException("恢复失败：${failure.message}。恢复前备份保留在 ${recovery.name}", failure)
+            handleRestoreFailure(assetDir, enteredTransaction, journalEntry, recovery.name, failure)
         }
+    }
+
+    private fun handleRestoreFailure(
+        assetDir: File,
+        enteredTransaction: Boolean,
+        journalEntry: RestoreTransactionJournal.Entry?,
+        recoveryName: String,
+        failure: Exception
+    ): Nothing {
+        if (!enteredTransaction) {
+            assetDir.deleteRecursively()
+        } else if (journalEntry != null) {
+            val rollbackFailed = failure.message?.contains("回滚失败") == true
+            if (rollbackFailed) {
+                runCatching {
+                    RestoreTransactionJournal.markRollbackFailed(
+                        context.filesDir, journalEntry, failure.message.orEmpty()
+                    )
+                }
+            } else {
+                runCatching { RestoreTransactionJournal.completeAndClear(context.filesDir, journalEntry.txId) }
+                runCatching { assetDir.deleteRecursively() }
+            }
+        }
+        throw IllegalStateException("恢复失败：${failure.message}。恢复前备份保留在 $recoveryName", failure)
     }
 
     private fun verifyRestoreArchiveAssets(backup: DecodedNativeBackup) {
@@ -335,6 +371,11 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
             check(prefs.edit().putString("installation_id", it).commit()) { "不能保存备份安装标识" }
         }
     }
+}
+
+private fun isLocalAssetReference(ref: String): Boolean {
+    val scheme = runCatching { Uri.parse(ref).scheme }.getOrNull()
+    return scheme == "file" || scheme == null
 }
 
 private fun writeRestoredImageAssets(backup: DecodedNativeBackup, assetDir: File): Map<String, String> =

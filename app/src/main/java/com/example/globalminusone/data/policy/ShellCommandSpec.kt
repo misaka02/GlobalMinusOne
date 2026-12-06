@@ -11,7 +11,13 @@ import com.example.globalminusone.data.ComponentItem
 enum class ShellExecutionMode(val label: String, val badge: String) {
     NORMAL("普通 UID (sh)", "SH"),
     SHIZUKU("Shizuku (ADB)", "Shizuku"),
-    ROOT("Root (su)", "ROOT")
+    ROOT("Root (su)", "ROOT");
+
+    fun outputLimitDescription(): String = when (this) {
+        NORMAL -> "普通模式：实时流式硬限 64 KB（超限立即中止），展示前 16 KB"
+        SHIZUKU -> "Shizuku 模式：经 ADB 子服务返回单次上限，不与普通模式共限"
+        ROOT -> "Root 模式：经串行 Root 会话返回受控单次输出上限"
+    }
 }
 
 /**

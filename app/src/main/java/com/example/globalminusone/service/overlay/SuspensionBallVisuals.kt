@@ -5,7 +5,12 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
+import android.os.Bundle
 import android.view.View
+import androidx.core.view.AccessibilityDelegateCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.DecelerateInterpolator
 import com.example.globalminusone.data.policy.BallSwipeDirection
@@ -368,4 +373,39 @@ internal class BallFeedbackAnimator(private val hostView: View) {
         )
         renderer.draw(canvas, width, height, density, state)
     }
+}
+
+internal const val ACTION_ID_BALL_EXIT_MOUSE = 0x5F01
+
+internal fun configureSuspensionBallAccessibility(
+    view: View,
+    isMouseActive: () -> Boolean,
+    onExitMouse: () -> Unit
+) {
+    view.isClickable = true
+    view.isFocusable = true
+    view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+    view.contentDescription = "悬浮球"
+    ViewCompat.setAccessibilityDelegate(view, object : AccessibilityDelegateCompat() {
+        override fun onInitializeAccessibilityNodeInfo(hostView: View, info: AccessibilityNodeInfoCompat) {
+            super.onInitializeAccessibilityNodeInfo(hostView, info)
+            info.isClickable = true
+            val mouse = isMouseActive()
+            info.addAction(
+                AccessibilityActionCompat(
+                    AccessibilityNodeInfoCompat.ACTION_CLICK,
+                    if (mouse) "退出鼠标模式" else "触发悬浮球动作"
+                )
+            )
+            if (mouse) info.addAction(AccessibilityActionCompat(ACTION_ID_BALL_EXIT_MOUSE, "退出鼠标模式"))
+        }
+
+        override fun performAccessibilityAction(hostView: View, action: Int, args: Bundle?): Boolean {
+            if (action == ACTION_ID_BALL_EXIT_MOUSE && isMouseActive()) {
+                onExitMouse()
+                return true
+            }
+            return super.performAccessibilityAction(hostView, action, args)
+        }
+    })
 }

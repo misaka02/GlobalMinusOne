@@ -70,33 +70,33 @@ internal fun CustomCardPanelSlot(
     val overlayHost = LocalKeyboardCandidateOverlayHost.current
     val store = remember(context) { CustomCardPackageStore.forAppFilesDir(context.filesDir) }
     val cardRevisions by CustomCardStoreRegistry.cardRevisions.collectAsState()
+    val storageRevisions by CustomCardStoreRegistry.storageRevisions.collectAsState()
     val cardRevision = cardRevisions[item.customCardId] ?: 0L
+    val storageRevision = storageRevisions[item.customCardId] ?: 0L
     val panelExpanded by repository.isPanelExpanded.collectAsState()
     val loadedState = rememberAsyncLoadedCustomCard(item.customCardId, cardRevision, store)
     val loaded = loadedState.first
     val slotState = remember(item.id, item.customCardId, cardRevision) { CustomCardSlotState(loadedState.second) }
-    LaunchedEffect(loadedState.second) {
-        if (slotState.viewState.storageValues.isEmpty() && loadedState.second.isNotEmpty()) {
-            slotState.viewState = slotState.viewState.copy(storageValues = loadedState.second)
-        }
-    }
+    BindCustomCardStorageSyncEffect(item.customCardId, cardRevision, storageRevision, loadedState.second, loaded, store, slotState)
     var refreshTrigger by remember { mutableIntStateOf(0) }
     var pendingConfirm by remember { mutableStateOf<Triple<List<DeclarativeAction>, String, DeclarativeEvalContext>?>(null) }
     val isWebReady = loaded?.record?.manifest?.runtime == CustomCardRuntime.WEBVIEW && loaded.record.meta.enabled
     val panelActive = panelExpanded && LocalPageViewportActive.current
 
-    fun launchChain(actions: List<DeclarativeAction>, evalCtx: DeclarativeEvalContext) {
+    suspend fun runChainSuspend(actions: List<DeclarativeAction>, evalCtx: DeclarativeEvalContext) {
         val card = loaded ?: return
-        actionScope.launch {
-            handleDeclarativeCardActionChain(
-                context = context, store = store, repository = repository, card = card,
-                actions = actions, evalCtx = evalCtx, cardId = item.customCardId,
-                cardRevision = cardRevision, slotState = slotState,
-                onRequestRefresh = { refreshTrigger++ },
-                onRequestExpandPod = { overlayHost?.requestAutoOpenPod(item.id) },
-                onRequestHaptic = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
-            )
-        }
+        handleDeclarativeCardActionChain(
+            context = context, store = store, repository = repository, card = card,
+            actions = actions, evalCtx = evalCtx, cardId = item.customCardId,
+            cardRevision = cardRevision, slotState = slotState,
+            onRequestRefresh = { refreshTrigger++ },
+            onRequestExpandPod = { overlayHost?.requestAutoOpenPod(item.id) },
+            onRequestHaptic = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+        )
+    }
+
+    fun launchChain(actions: List<DeclarativeAction>, evalCtx: DeclarativeEvalContext) {
+        actionScope.launch { runChainSuspend(actions, evalCtx) }
     }
 
     BindCustomCardDataEffect(
@@ -106,7 +106,7 @@ internal fun CustomCardPanelSlot(
     )
     BindDeclarativeLifecycleEffect(
         panelActive = panelActive, isEditMode = isEditMode, loaded = loaded,
-        propsJson = item.customCardPropsJson, slotState = slotState, onLaunchChain = ::launchChain
+        propsJson = item.customCardPropsJson, slotState = slotState, onRunChain = ::runChainSuspend
     )
 
     CustomCardPopOutFrame(
@@ -136,6 +136,30 @@ internal fun CustomCardPanelSlot(
     }
 }
 
+@Suppress("LongParameterList")
+@Composable
+private fun BindCustomCardStorageSyncEffect(
+    cardId: String,
+    cardRevision: Long,
+    storageRevision: Long,
+    loadedStorage: Map<String, String>,
+    loaded: LoadedCustomCard?,
+    store: CustomCardPackageStore,
+    slotState: CustomCardSlotState
+) {
+    LaunchedEffect(loadedStorage) {
+        if (slotState.viewState.storageValues.isEmpty() && loadedStorage.isNotEmpty()) {
+            slotState.viewState = slotState.viewState.copy(storageValues = loadedStorage)
+        }
+    }
+    LaunchedEffect(cardId, cardRevision, storageRevision, loaded) {
+        if (storageRevision <= 0L || cardId.isBlank() || loaded == null) return@LaunchedEffect
+        val hasStorage = CustomCardPermission.STORAGE in loaded.record.effectivePermissions()
+        val latest = if (hasStorage) withContext(Dispatchers.IO) { store.readStorage(cardId) } else emptyMap()
+        slotState.viewState = slotState.viewState.copy(storageValues = latest)
+    }
+}
+
 @Composable
 private fun rememberAsyncLoadedCustomCard(
     cardId: String,
@@ -155,14 +179,17 @@ private fun rememberAsyncLoadedCustomCard(
         } else if (cachedEntry != null) {
             value = cachedEntry
         } else {
+            value = null to emptyMap()
             val fresh = withContext(Dispatchers.IO) {
                 val card = store.loadCard(cardId)
                 val hasStorage = card?.record?.effectivePermissions()
                     ?.contains(CustomCardPermission.STORAGE) == true
                 card to (if (hasStorage) store.readStorage(cardId) else emptyMap())
             }
-            CustomCardPanelMemoryCache.put(cardId, cardRevision, fresh.first, fresh.second)
-            value = fresh
+            if (CustomCardStoreRegistry.currentCardRevision(cardId) == cardRevision) {
+                CustomCardPanelMemoryCache.put(cardId, cardRevision, fresh.first, fresh.second)
+                value = fresh
+            }
         }
     }
     return state
@@ -284,29 +311,23 @@ private fun BindDeclarativeLifecycleEffect(
     loaded: LoadedCustomCard?,
     propsJson: String,
     slotState: CustomCardSlotState,
-    onLaunchChain: (List<DeclarativeAction>, DeclarativeEvalContext) -> Unit
+    onRunChain: suspend (List<DeclarativeAction>, DeclarativeEvalContext) -> Unit
 ) {
-    val latestLaunch by rememberUpdatedState(onLaunchChain)
+    val latestRun by rememberUpdatedState(onRunChain)
     val enabledSpec = activeDeclarativeSpecOrNull(loaded, isEditMode)
-    LaunchedEffect(loaded, isEditMode, slotState, slotState.initialDataReady) {
-        if (enabledSpec == null || loaded == null || !slotState.initialDataReady || slotState.mountedExecuted) {
+    LaunchedEffect(panelActive, loaded, isEditMode, slotState, slotState.initialDataReady) {
+        if (enabledSpec == null || loaded == null) {
+            if (!panelActive) slotState.lastPanelActive = false
             return@LaunchedEffect
         }
-        slotState.mountedExecuted = true
-        if (enabledSpec.onMount.isNotEmpty()) {
-            latestLaunch(enabledSpec.onMount, buildSlotEvalContext(loaded, propsJson, slotState.viewState))
-        }
-    }
-    LaunchedEffect(panelActive, loaded, isEditMode, slotState, slotState.localBindingsReady) {
-        if (!panelActive) {
-            slotState.lastPanelActive = false
-            return@LaunchedEffect
-        }
-        if (enabledSpec == null || loaded == null || !slotState.localBindingsReady) return@LaunchedEffect
-        val wasActive = slotState.lastPanelActive
-        slotState.lastPanelActive = true
-        if (!wasActive && enabledSpec.onPanelOpen.isNotEmpty()) {
-            latestLaunch(enabledSpec.onPanelOpen, buildSlotEvalContext(loaded, propsJson, slotState.viewState))
+        DeclarativeLifecycleCoordinator.runOrderedLifecycleStep(
+            panelActive = panelActive,
+            initialDataReady = slotState.initialDataReady,
+            onMountActions = enabledSpec.onMount,
+            onPanelOpenActions = enabledSpec.onPanelOpen,
+            slotState = slotState
+        ) { actions ->
+            latestRun(actions, buildSlotEvalContext(loaded, propsJson, slotState.viewState))
         }
     }
 }

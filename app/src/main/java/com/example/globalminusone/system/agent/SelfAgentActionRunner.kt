@@ -41,14 +41,17 @@ internal data class AgentBatchCommitResult(
 
 private const val MAX_UNDO_STASH_BYTES = 16L * 1024L * 1024L
 private const val MAX_UNDO_SINGLE_FILE_BYTES = 8L * 1024L * 1024L
-private const val AGENT_UNDO_STASH_DIR = "agent_undo_stash"
 
 /** Executes user-confirmed Tier 1 / Tier 2 actions and manages 1-tap Undo state snapshots. */
 internal object SelfAgentActionRunner {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
-    fun clearUndoStashCache(context: Context) {
-        runCatching { File(context.applicationContext.cacheDir, AGENT_UNDO_STASH_DIR).deleteRecursively() }
+    fun clearUndoStashCache(context: Context, operationId: String? = null) {
+        if (!operationId.isNullOrBlank()) {
+            SelfAgentUndoAndApprovalSupport.clearUndoStashForOperation(context, operationId)
+        } else {
+            runCatching { SelfAgentUndoAndApprovalSupport.undoStashRootDir(context).deleteRecursively() }
+        }
     }
 
     suspend fun executeConfirmedBatch(
@@ -57,6 +60,7 @@ internal object SelfAgentActionRunner {
         actions: List<PendingAgentAction>,
         onOpenPanelPod: (String) -> Boolean
     ): AgentBatchCommitResult {
+        val operationId = UUID.randomUUID().toString()
         val preState = repository.state.value
         val wasLocked = preState.advancedConfig.layoutLocked
         val preKeepAlive = com.example.globalminusone.system.accessibility.AccessibilityKeepAliveStore.isEnabled(context)
@@ -64,7 +68,7 @@ internal object SelfAgentActionRunner {
         val parsedArgs = actions.map { action ->
             runCatching { json.parseToJsonElement(action.argumentsJson).jsonObject }.getOrNull() ?: JsonObject(emptyMap())
         }
-        val stashCapture = captureStashSnapshotIfNeeded(context, actions, parsedArgs)
+        val stashCapture = captureStashSnapshotIfNeeded(context, operationId, actions, parsedArgs)
         val existingIdsBefore = runCatching {
             CustomCardPackageStore.forAppFilesDir(context.filesDir).listInstalled().map { it.manifest.id }.toSet()
         }.getOrDefault(emptySet())
@@ -92,10 +96,11 @@ internal object SelfAgentActionRunner {
                 deletedCards = preCardBackups,
                 preAccessibilityKeepAlive = preKeepAlive.takeIf {
                     actions.any { it.toolName == AgentToolRegistry.TOOL_UPDATE_SETTINGS }
-                }
+                },
+                operationId = operationId
             )
         } else {
-            if (stashCapture.backupFilePaths.isNotEmpty()) clearUndoStashCache(context)
+            if (stashCapture.backupFilePaths.isNotEmpty()) clearUndoStashCache(context, operationId)
             null
         }
         AppRuntimeLogStore.info(RuntimeLogCategory.AI_AGENT, "BATCH_APPLIED", "已确认执行 ${exec.okCount}/${actions.size} 项操作")
@@ -113,31 +118,18 @@ internal object SelfAgentActionRunner {
         if (hadLock) repository.setLayoutLocked(false)
         val res = repository.importConfigCodeResult(snapshot.preMutationConfigJson)
         if (snapshot.hadPreviousLayoutLock && res.isSuccess) repository.setLayoutLocked(true)
-        if (res.isSuccess) {
-            restoreBackedUpStashFiles(snapshot.preTransferStashFilePaths)
-            clearUndoStashCache(context)
-            snapshot.preTransferStashJson?.let { raw ->
-                runCatching { TransferStashStore.restoreEncodedSnapshot(context, raw) }
-            }
-            if (snapshot.deletedCards.isNotEmpty()) {
-                restoreDeletedCardBackups(context, snapshot.deletedCards)
-            }
-            snapshot.preAccessibilityKeepAlive?.let { prev ->
-                com.example.globalminusone.system.accessibility.AccessibilityKeepAliveStore.setEnabled(context, prev)
-            }
-            if (snapshot.installedCardIdsToRemove.isNotEmpty()) {
-                val store = CustomCardPackageStore.forAppFilesDir(context.filesDir)
-                snapshot.installedCardIdsToRemove.forEach { cardId ->
-                    runCatching { store.deleteCard(cardId) }
-                }
-            }
+        if (!res.isSuccess) {
+            return Result.failure(res.exceptionOrNull() ?: IllegalStateException("撤销恢复失败"))
         }
-        return if (res.isSuccess) {
+        val secondary = SelfAgentUndoAndApprovalSupport.restoreSecondaryUndoState(context, snapshot)
+        val skipNote = if (snapshot.stashBinarySkippedCount > 0) "（另有 ${snapshot.stashBinarySkippedCount} 个超大附件未在缓存内）" else ""
+        return if (secondary.isComplete) {
             AppRuntimeLogStore.info(RuntimeLogCategory.AI_AGENT, "UNDO_OK", "已撤销：${snapshot.description}")
-            val skipNote = if (snapshot.stashBinarySkippedCount > 0) "（另有 ${snapshot.stashBinarySkippedCount} 个超大附件未在缓存内）" else ""
             Result.success("已恢复到执行前的面板与设置快照$skipNote")
         } else {
-            Result.failure(res.exceptionOrNull() ?: IllegalStateException("撤销恢复失败"))
+            val detail = secondary.failedItems.joinToString("、")
+            AppRuntimeLogStore.warn(RuntimeLogCategory.AI_AGENT, "UNDO_PARTIAL", "部分恢复失败：$detail")
+            Result.success("已部分恢复面板与设置快照，但以下对象未恢复：$detail$skipNote")
         }
     }
 
@@ -320,7 +312,7 @@ internal object SelfAgentActionRunner {
 
     private fun applyDeleteAction(context: Context, repo: MinusOneRepository, args: JsonObject): String = when (str(args, "target")) {
         "page" -> {
-            val idx = args["pageIndex"]?.jsonPrimitive?.intOrNull ?: error("缺少 pageIndex")
+            val idx = SelfAgentUndoAndApprovalSupport.resolveBoundPageIndex(repo, args)
             check(repo.deletePage(idx)) { "删除页面失败（可能锁定或仅剩最后一页）" }
             "已删除第 ${idx + 1} 页"
         }
@@ -387,6 +379,7 @@ private data class StashBackupProgress(
 
 private fun captureStashSnapshotIfNeeded(
     context: Context,
+    operationId: String,
     actions: List<PendingAgentAction>,
     parsedArgs: List<JsonObject>
 ): StashUndoCapture {
@@ -398,7 +391,7 @@ private fun captureStashSnapshotIfNeeded(
     return runCatching {
         TransferStashStore.ensureLoaded(context)
         val cacheRoot = TransferStashStore.stashCacheDir(context).canonicalFile
-        val undoDir = File(context.applicationContext.cacheDir, AGENT_UNDO_STASH_DIR).apply {
+        val undoDir = SelfAgentUndoAndApprovalSupport.undoStashDirForOperation(context, operationId).apply {
             deleteRecursively()
             mkdirs()
         }
@@ -433,18 +426,6 @@ private fun tryBackupStashBinary(localCachePath: String, state: StashBackupProgr
     return true
 }
 
-private fun restoreBackedUpStashFiles(backupPaths: Map<String, String>) {
-    backupPaths.forEach { (origPath, backupPath) ->
-        runCatching {
-            val backupFile = File(backupPath)
-            if (!backupFile.isFile) return@runCatching
-            val target = File(origPath).apply { parentFile?.mkdirs() }
-            backupFile.inputStream().use { input -> target.outputStream().use { out -> input.copyTo(out) } }
-            backupFile.delete()
-        }
-    }
-}
-
 private fun captureCardBackupsIfNeeded(
     context: Context,
     actions: List<PendingAgentAction>,
@@ -475,21 +456,6 @@ private fun captureCardBackupsIfNeeded(
             enabled = meta?.enabled ?: true,
             revokedPermissions = meta?.revokedPermissions ?: emptyList()
         )
-    }
-}
-
-private fun restoreDeletedCardBackups(context: Context, backups: List<AgentDeletedCardBackup>) {
-    val store = CustomCardPackageStore.forAppFilesDir(context.filesDir)
-    backups.forEach { backup ->
-        runCatching {
-            store.inspectPackage(backup.zipBytes, "${backup.cardId}.zip").onSuccess { staged ->
-                store.commitImport(staged)
-                if (backup.storage.isNotEmpty()) store.writeStorage(backup.cardId, backup.storage)
-                store.updateInstallMeta(backup.cardId) { meta ->
-                    meta.copy(enabled = backup.enabled, revokedPermissions = backup.revokedPermissions)
-                }
-            }
-        }
     }
 }
 

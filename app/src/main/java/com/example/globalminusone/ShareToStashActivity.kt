@@ -1,14 +1,17 @@
 package com.example.globalminusone
 
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Process
 import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
+import com.example.globalminusone.data.storage.StashSharePolicy
 import com.example.globalminusone.data.storage.TransferStashStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -26,7 +29,9 @@ internal data class SharedFileMeta(val displayName: String, val sizeBytes: Long?
 internal data class StashIngestOutcome(
     val savedCount: Int,
     val skippedOversizeCount: Int = 0,
-    val rejectedFullCount: Int = 0
+    val rejectedFullCount: Int = 0,
+    val failedCount: Int = 0,
+    val truncatedCount: Int = 0
 )
 
 internal fun isWithinStashCopyLimit(
@@ -43,15 +48,23 @@ internal fun sanitizeStashFileName(displayName: String): String {
         .ifBlank { "shared_file" }
 }
 
-internal fun formatStashIngestToast(outcome: StashIngestOutcome): String = when {
-    outcome.savedCount > 0 && outcome.rejectedFullCount > 0 ->
-        "已暂存 ${outcome.savedCount} 项到负一屏中转站，另有 ${outcome.rejectedFullCount} 项因 30 条均已置顶未写入"
-    outcome.savedCount > 0 && outcome.skippedOversizeCount > 0 ->
-        "已暂存 ${outcome.savedCount} 项到负一屏中转站，另有 ${outcome.skippedOversizeCount} 个文件超过 32 MB 限制已跳过"
-    outcome.savedCount > 0 -> "已暂存 ${outcome.savedCount} 项到负一屏中转站"
-    outcome.rejectedFullCount > 0 -> "中转站已满（30 条均已置顶），无法继续暂存"
-    outcome.skippedOversizeCount > 0 -> "分享文件超过 32 MB 暂存限制，未能加入中转站"
-    else -> "未检测到可持久访问的分享内容"
+internal fun formatStashIngestToast(outcome: StashIngestOutcome): String {
+    val base = when {
+        outcome.savedCount > 0 && outcome.rejectedFullCount > 0 ->
+            "已暂存 ${outcome.savedCount} 项到负一屏中转站，另有 ${outcome.rejectedFullCount} 项因 30 条均已置顶未写入"
+        outcome.savedCount > 0 && outcome.skippedOversizeCount > 0 ->
+            "已暂存 ${outcome.savedCount} 项到负一屏中转站，另有 ${outcome.skippedOversizeCount} 个文件超过 32 MB 限制已跳过"
+        outcome.savedCount > 0 -> "已暂存 ${outcome.savedCount} 项到负一屏中转站"
+        outcome.rejectedFullCount > 0 -> "中转站已满（30 条均已置顶），无法继续暂存"
+        outcome.skippedOversizeCount > 0 -> "分享文件超过 32 MB 暂存限制，未能加入中转站"
+        outcome.failedCount > 0 -> "共有 ${outcome.failedCount} 项分享内容读取或授权失败，未能加入中转站"
+        else -> "未检测到可持久访问的分享内容"
+    }
+    val extras = buildList {
+        if (outcome.savedCount > 0 && outcome.failedCount > 0) add("另有 ${outcome.failedCount} 项读取或授权失败")
+        if (outcome.truncatedCount > 0) add("超出单次上限的 ${outcome.truncatedCount} 项已忽略")
+    }
+    return if (extras.isEmpty()) base else "$base（${extras.joinToString("，")}）"
 }
 
 /** Receives system share intents and stashes durable copies/URIs into [TransferStashStore]. */
@@ -85,11 +98,14 @@ class ShareToStashActivity : ComponentActivity() {
         var saved = 0
         var skippedOversize = 0
         var rejectedFull = 0
+        var failed = 0
         shareIntent.getStringExtra(Intent.EXTRA_TEXT)?.trim()?.takeIf { it.isNotEmpty() }?.let { txt ->
             if (TransferStashStore.addText(this, txt)) saved++ else rejectedFull++
         }
         val mime = shareIntent.type.orEmpty()
-        extractUris(shareIntent).take(MAX_STASH_SHARED_URIS).forEach { uri ->
+        val allUris = extractUris(shareIntent)
+        val truncatedCount = (allUris.size - MAX_STASH_SHARED_URIS).coerceAtLeast(0)
+        allUris.take(MAX_STASH_SHARED_URIS).forEach { uri ->
             val status = try {
                 persistOrCopySharedUri(shareIntent, uri, mime)
             } catch (cancelled: CancellationException) {
@@ -101,13 +117,15 @@ class ShareToStashActivity : ComponentActivity() {
                 UriIngestStatus.SAVED -> saved++
                 UriIngestStatus.SKIPPED_OVERSIZE -> skippedOversize++
                 UriIngestStatus.REJECTED_FULL -> rejectedFull++
-                UriIngestStatus.FAILED -> Unit
+                UriIngestStatus.FAILED -> failed++
             }
         }
         return StashIngestOutcome(
             savedCount = saved,
             skippedOversizeCount = skippedOversize,
-            rejectedFullCount = rejectedFull
+            rejectedFullCount = rejectedFull,
+            failedCount = failed,
+            truncatedCount = truncatedCount
         )
     }
 
@@ -121,7 +139,25 @@ class ShareToStashActivity : ComponentActivity() {
         data object IoError : CacheCopyResult
     }
 
+    private fun hasReadableShareGrant(shareIntent: Intent, uri: Uri): Boolean {
+        val intentGranted = (shareIntent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0
+        val binderGranted = runCatching {
+            checkUriPermission(
+                uri, Process.myPid(), Process.myUid(), Intent.FLAG_GRANT_READ_URI_PERMISSION
+            ) == PackageManager.PERMISSION_GRANTED
+        }.getOrDefault(false)
+        val persistedGranted = runCatching {
+            contentResolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission }
+        }.getOrDefault(false)
+        return StashSharePolicy.isAcceptableShareUri(
+            uri.scheme,
+            uri.authority,
+            intentGranted || binderGranted || persistedGranted
+        )
+    }
+
     private fun persistOrCopySharedUri(shareIntent: Intent, uri: Uri, mime: String): UriIngestStatus {
+        if (!hasReadableShareGrant(shareIntent, uri)) return UriIngestStatus.FAILED
         val meta = querySharedFileMeta(uri)
         if (!isWithinStashCopyLimit(meta.sizeBytes)) {
             val status = tryPersistReadableUri(shareIntent, uri, meta.displayName, mime)
@@ -173,17 +209,19 @@ class ShareToStashActivity : ComponentActivity() {
         val dir = TransferStashStore.stashCacheDir(this)
         val safeName = sanitizeStashFileName(displayName)
         val outFile = File(dir, "${UUID.randomUUID().toString().take(8)}_$safeName")
+        var keepTemp = false
         val boundResult = try {
             contentResolver.openInputStream(uri)?.use { input ->
                 outFile.outputStream().use { output -> copyBounded(input, output) }
-            }
+            }.also { res -> if (res == CopyBoundResult.OK) keepTemp = true }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             null
+        } finally {
+            if (!keepTemp) runCatching { if (outFile.exists()) outFile.delete() }
         }
         if (boundResult != CopyBoundResult.OK) {
-            runCatching { if (outFile.exists()) outFile.delete() }
             return if (boundResult == CopyBoundResult.OVERSIZE) CacheCopyResult.Oversize else CacheCopyResult.IoError
         }
         return CacheCopyResult.Success(outFile)

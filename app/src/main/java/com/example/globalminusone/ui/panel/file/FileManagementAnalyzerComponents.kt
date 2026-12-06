@@ -210,6 +210,24 @@ internal fun FileManagementAnalyzerConfirmDialogs(
     val duplicateGroups by analyzer.duplicateGroups
     val results by analyzer.results
     val analyzerSelected by analyzer.selected
+    var staleDuplicateCandidates by remember {
+        mutableStateOf<List<FileManagementBatchDeleteHelper.StaleDuplicateCandidate>>(emptyList())
+    }
+
+    FileManagementBatchDeleteHelper.StaleDuplicateConfirmDialog(
+        candidates = staleDuplicateCandidates,
+        busy = busy,
+        onDismiss = { staleDuplicateCandidates = emptyList() },
+        onConfirmManualDelete = {
+            val targets = staleDuplicateCandidates
+            staleDuplicateCandidates = emptyList()
+            onRunTask(true) {
+                with(FileManagementBatchDeleteHelper) {
+                    executeForceDelete(targets, analyzer, manager, onSetNotice)
+                }
+            }
+        }
+    )
 
     if (state.batchDeleteConfirm) {
         val batchTargets = remember(analyzerSelected, statistics, duplicateGroups, results) {
@@ -253,39 +271,18 @@ internal fun FileManagementAnalyzerConfirmDialogs(
                     onClick = {
                         state.batchDeleteConfirm = false
                         val work = batchTargets.toList()
+                        val selectedSnapshot = analyzerSelected.toSet()
                         onRunTask(true) {
-                            val deleted = ArrayList<BrowserEntry>()
-                            val failures = ArrayList<String>()
-                            for (item in work) {
-                                try {
-                                    currentTaskProgress("删除 ${item.name}")
-                                    currentTaskIO { manager.deleteKeepingAnalyzerCache(item) }
-                                    deleted.add(item)
-                                } catch (e: CancellationException) {
-                                    checkCurrent()
-                                    if (deleted.isNotEmpty()) {
-                                        val delKeys = deleted.map { it.location.key }.toSet()
-                                        analyzer.statistics.value = analyzer.statistics.value?.withoutDeleted(deleted)
-                                        analyzer.duplicateGroups.value = analyzer.duplicateGroups.value?.withoutDeletedKeys(delKeys)
-                                        analyzer.results.value = analyzer.results.value?.let { r -> r.copy(entries = r.entries.filterNot { it.location.key in delKeys }) }
-                                        analyzer.selected.value = analyzer.selected.value - delKeys
-                                    }
-                                    throw e
-                                } catch (e: Exception) {
-                                    failures += "${item.name}：${e.message}"
-                                }
+                            with(FileManagementBatchDeleteHelper) {
+                                executeBatchDelete(
+                                    work = work,
+                                    selectedSnapshot = selectedSnapshot,
+                                    analyzer = analyzer,
+                                    manager = manager,
+                                    onStaleDuplicates = { staleDuplicateCandidates = it },
+                                    onSetNotice = onSetNotice
+                                )
                             }
-                            val delKeys = deleted.map { it.location.key }.toSet()
-                            analyzer.statistics.value = analyzer.statistics.value?.withoutDeleted(deleted)
-                            analyzer.duplicateGroups.value = analyzer.duplicateGroups.value?.withoutDeletedKeys(delKeys)
-                            analyzer.results.value = analyzer.results.value?.let { r -> r.copy(entries = r.entries.filterNot { it.location.key in delKeys }) }
-                            analyzer.selected.value = analyzer.selected.value - delKeys
-                            if (analyzer.selected.value.isEmpty()) analyzer.selecting.value = false
-                            val freed = deleted.sumOf { it.size ?: 0L }
-                            onSetNotice(
-                                "已删除 ${deleted.size}/${work.size} 项（释放 ${fileBytes(freed)}）" +
-                                    if (failures.isEmpty()) "" else "\n" + failures.take(3).joinToString("\n")
-                            )
                         }
                     },
                     enabled = !busy && batchTargets.isNotEmpty()

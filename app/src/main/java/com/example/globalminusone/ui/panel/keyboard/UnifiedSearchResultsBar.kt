@@ -107,7 +107,7 @@ internal fun rememberUnifiedSearchState(): Pair<List<IndexedSearchApp<UnifiedSea
 internal fun dispatchUnifiedSearchResult(
     context: Context,
     item: UnifiedSearchSourceItem,
-    openBrowserUrl: (String) -> Unit,
+    openBrowserUrl: (String) -> Boolean,
     openFileShortcut: (ComponentItem) -> Unit,
     onClosePanel: () -> Unit = {},
     podContext: SpotlightPodLaunchContext? = null

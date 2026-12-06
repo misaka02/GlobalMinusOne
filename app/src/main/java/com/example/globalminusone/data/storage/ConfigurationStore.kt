@@ -5,6 +5,7 @@ import java.io.File
 import java.util.UUID
 import com.example.globalminusone.data.CorruptStateBackup
 import com.example.globalminusone.data.GlobalMinusOneState
+import com.example.globalminusone.data.operations.savedWidgetIds
 
 internal data class LoadedConfiguration(
     val state: GlobalMinusOneState,
@@ -16,14 +17,26 @@ internal data class LoadedConfiguration(
  * or legacy SharedPreferences when [stateFile] is null in unit tests). The repository still owns
  * transaction serialization and state publication.
  */
+internal data class DiskWidgetRevisionSnapshot(
+    val acceptedRevision: Long,
+    val committedRevision: Long,
+    val committedWidgetIds: Set<Int>
+)
+
 internal class ConfigurationStore(
     private val prefs: SharedPreferences,
     private val sectionEncoder: ConfigurationSectionEncoder = ConfigurationSectionEncoder(),
     stateFile: File? = null,
     debounceMs: Long = AtomicStateFileStore.DEFAULT_DEBOUNCE_MS,
     private val onAsyncWriteCommitted: () -> Unit = {},
+    private val onDiskRevisionCommitted: (Long) -> Unit = {},
     private val onAsyncWriteFailed: (Throwable) -> Unit = {}
 ) {
+    private val revisionLock = Any()
+    private var latestAcceptedRevision = 0L
+    private var lastCommittedRevision = 0L
+    private var lastCommittedWidgetIds: Set<Int> = emptySet()
+    private val pendingRevisionWidgetIds = LinkedHashMap<Long, Set<Int>>()
     private var pendingCorruptRawBackup: String? = null
     private var verifiedCorruptBackup: CorruptStateBackup? = null
     @Volatile
@@ -39,6 +52,20 @@ internal class ConfigurationStore(
                 markFileMigrated()
                 onAsyncWriteCommitted()
             },
+            onRevisionCommitted = { revision ->
+                val emit = synchronized(revisionLock) {
+                    if (revision > lastCommittedRevision) {
+                        lastCommittedRevision = revision
+                        pendingRevisionWidgetIds[revision]?.let { lastCommittedWidgetIds = it }
+                        val iter = pendingRevisionWidgetIds.entries.iterator()
+                        while (iter.hasNext()) {
+                            if (iter.next().key <= revision) iter.remove()
+                        }
+                        true
+                    } else false
+                }
+                if (emit) onDiskRevisionCommitted(revision)
+            },
             onWriteFailed = onAsyncWriteFailed
         )
     }
@@ -52,11 +79,16 @@ internal class ConfigurationStore(
 
     fun loadInitialState(): LoadedConfiguration {
         sectionEncoder.clear()
-        return if (atomicStore != null) {
+        val loaded = if (atomicStore != null) {
             loadFromFileBackedStore(atomicStore)
         } else {
             decodeOrRecover(prefs.getString(KEY_STATE_JSON, null))
         }
+        synchronized(revisionLock) {
+            lastCommittedWidgetIds = loaded.state.savedWidgetIds()
+            pendingRevisionWidgetIds.clear()
+        }
+        return loaded
     }
 
     private fun loadFromFileBackedStore(store: AtomicStateFileStore): LoadedConfiguration {
@@ -141,14 +173,32 @@ internal class ConfigurationStore(
         val prepared = sectionEncoder.prepare(state)
         if (atomicStore != null) {
             ensureCorruptStateBackup()
-            atomicStore.scheduleWrite(prepared.encoded)
+            val rev = atomicStore.scheduleWriteWithRevision(prepared.encoded)
+            synchronized(revisionLock) {
+                latestAcceptedRevision = maxOf(latestAcceptedRevision, rev)
+                pendingRevisionWidgetIds[rev] = state.savedWidgetIds()
+            }
         } else {
             configurationWrites.accept(
                 serialize = { prepared.encoded },
                 protectOriginal = { ensureCorruptStateBackup() }
             ).getOrThrow()
+            val committedRev = synchronized(revisionLock) {
+                val rev = ++latestAcceptedRevision
+                lastCommittedRevision = rev
+                lastCommittedWidgetIds = state.savedWidgetIds()
+                pendingRevisionWidgetIds.clear()
+                rev
+            }
+            onDiskRevisionCommitted(committedRev)
         }
         sectionEncoder.accept(prepared)
+    }
+
+    fun checkWritableForRestore() {
+        futureSchemaReadOnlyVersion?.let { ver ->
+            error("当前配置由更高版本（v$ver）生成，已只读保护原文件，无法恢复备份")
+        }
     }
 
     // Preserve edit-before-encode evaluation order and let the owning transaction classify failures.
@@ -159,6 +209,16 @@ internal class ConfigurationStore(
         val ok = atomicStore?.writeSync(encoded) ?: prefs.edit().putString(KEY_STATE_JSON, encoded).commit()
         if (ok) {
             pendingCorruptRawBackup = null
+            val syncRev = synchronized(revisionLock) {
+                val rev = atomicStore?.committedDiskRevision?.takeIf { it > lastCommittedRevision }
+                    ?: (latestAcceptedRevision + 1L)
+                latestAcceptedRevision = maxOf(latestAcceptedRevision, rev)
+                lastCommittedRevision = rev
+                lastCommittedWidgetIds = state.savedWidgetIds()
+                pendingRevisionWidgetIds.clear()
+                rev
+            }
+            onDiskRevisionCommitted(syncRev)
         }
         return ok
     }
@@ -185,6 +245,13 @@ internal class ConfigurationStore(
     }
 
     fun flushBlocking(): Boolean = atomicStore?.flushBlocking() ?: true
+
+    fun flushAsync(): Long = atomicStore?.flushAsync() ?: synchronized(revisionLock) { latestAcceptedRevision }
+
+    val diskWidgetSnapshot: DiskWidgetRevisionSnapshot
+        get() = synchronized(revisionLock) {
+            DiskWidgetRevisionSnapshot(latestAcceptedRevision, lastCommittedRevision, lastCommittedWidgetIds)
+        }
 
     internal fun diskWriteCount(): Long = atomicStore?.diskWriteCount ?: 0L
 

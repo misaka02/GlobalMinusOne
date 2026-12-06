@@ -19,15 +19,17 @@ internal object OverlayVisibilityPolicy {
         isLandscape: Boolean,
         panelVisible: Boolean,
         now: Long = System.currentTimeMillis(),
-        signals: ScenarioRuntimeSignals? = null
+        signals: ScenarioRuntimeSignals? = null,
+        isTempPaused: Boolean? = null
     ): Boolean = state.triggerConfig.run {
         val effectiveSignals = signals ?: ScenarioRuntimeSignals(
             foregroundPackage = foregroundPackage,
             isLandscape = isLandscape
         )
+        val paused = isTempPaused ?: isTempDisabled(now)
         serviceEnabled && !isBlacklisted(state, foregroundPackage) &&
             !resolveScenarioTriggerProtection(state, foregroundPackage, effectiveSignals).hideTrigger &&
-            !(isLandscape && hideInLandscape) && !panelVisible && !isTempDisabled(now)
+            !(isLandscape && hideInLandscape) && !panelVisible && !paused
     }
 
     /**

@@ -93,12 +93,46 @@ internal fun buildSlotEvalContext(
 
 internal fun openCustomCardPanelPage(repository: MinusOneRepository?, target: String): Boolean {
     val repo = repository ?: return false
+    val cleanTarget = target.trim()
+    if (cleanTarget.isEmpty()) return false
     val pages = repo.state.value.pages
-    val idx = target.toIntOrNull()?.let { raw -> if (raw in 1..pages.size) raw - 1 else raw }
-        ?: pages.indexOfFirst { it.id == target || it.name == target }
+    val idMatch = pages.indexOfFirst { it.id == cleanTarget }
+    val idx = when {
+        idMatch >= 0 -> idMatch
+        else -> cleanTarget.toIntOrNull()?.let { raw -> if (raw in 1..pages.size) raw - 1 else raw }
+            ?: run {
+                val nameMatches = pages.indices.filter { pages[it].name == cleanTarget }
+                if (nameMatches.size == 1) nameMatches.first() else -1
+            }
+    }
     if (idx !in pages.indices) return false
     repo.setCurrentPageIndex(idx)
-    return true
+    return repo.state.value.currentPageIndex == idx
+}
+
+internal object DeclarativeLifecycleCoordinator {
+    suspend fun runOrderedLifecycleStep(
+        panelActive: Boolean,
+        initialDataReady: Boolean,
+        onMountActions: List<DeclarativeAction>,
+        onPanelOpenActions: List<DeclarativeAction>,
+        slotState: CustomCardSlotState,
+        runActions: suspend (List<DeclarativeAction>) -> Unit
+    ) {
+        if (!panelActive) {
+            slotState.lastPanelActive = false
+            return
+        }
+        if (!initialDataReady) return
+        if (!slotState.mountedExecuted) {
+            slotState.mountedExecuted = true
+            if (onMountActions.isNotEmpty()) runActions(onMountActions)
+        }
+        if (!slotState.lastPanelActive) {
+            slotState.lastPanelActive = true
+            if (onPanelOpenActions.isNotEmpty()) runActions(onPanelOpenActions)
+        }
+    }
 }
 
 internal object CustomCardPanelMemoryCache {
@@ -118,8 +152,11 @@ internal object CustomCardPanelMemoryCache {
 internal fun buildDeclarativeHostCallbacks(repository: MinusOneRepository?): DeclarativeHostCallbacks =
     object : DeclarativeHostCallbacks {
         override fun readNoteText(): String = repository?.state?.value?.noteText.orEmpty()
-        override fun writeNoteText(text: String): Boolean =
-            repository?.let { it.updateNoteText(text); true } == true
+        override fun writeNoteText(text: String): Boolean {
+            val repo = repository ?: return false
+            repo.updateNoteText(text)
+            return repo.state.value.noteText == text && repo.persistenceError.value == null
+        }
         override fun readTodos(): JsonArray = buildJsonArray {
             repository?.state?.value?.todos.orEmpty().forEach { todo ->
                 add(buildJsonObject {
@@ -130,18 +167,26 @@ internal fun buildDeclarativeHostCallbacks(repository: MinusOneRepository?): Dec
                 })
             }
         }
-        override fun addTodo(content: String): Boolean = repository?.let { it.addTodo(content); true } == true
+        override fun addTodo(content: String): Boolean {
+            val repo = repository ?: return false
+            val clean = content.trim()
+            if (clean.isEmpty()) return false
+            val beforeCount = repo.state.value.todos.size
+            repo.addTodo(clean)
+            return repo.state.value.todos.size > beforeCount && repo.persistenceError.value == null
+        }
         override fun toggleTodo(id: String): Boolean {
             val repo = repository ?: return false
-            if (repo.state.value.todos.none { it.id == id }) return false
+            val prev = repo.state.value.todos.firstOrNull { it.id == id } ?: return false
             repo.toggleTodo(id)
-            return true
+            val after = repo.state.value.todos.firstOrNull { it.id == id } ?: return false
+            return after.done != prev.done && repo.persistenceError.value == null
         }
         override fun deleteTodo(id: String): Boolean {
             val repo = repository ?: return false
             if (repo.state.value.todos.none { it.id == id }) return false
             repo.deleteTodo(id)
-            return true
+            return repo.state.value.todos.none { it.id == id } && repo.persistenceError.value == null
         }
         override fun openPanelPage(target: String): Boolean = openCustomCardPanelPage(repository, target)
         override fun openAiWindow(prompt: String): Boolean {
@@ -178,21 +223,20 @@ internal suspend fun handleDeclarativeCardActionChain(
 ) {
     if (actions.isEmpty()) return
     slotState.actionMutex.withLock {
-        val liveCard = if (cardId.isBlank()) card else withContext(ioDispatcher) { store.loadCard(cardId) }
-        if (liveCard == null || !liveCard.record.meta.enabled) {
-            Toast.makeText(context, "卡片已停用或已卸载", Toast.LENGTH_SHORT).show()
+        val liveCard = resolveLiveCardForRevision(store, card, cardId, cardRevision, ioDispatcher).getOrElse { err ->
+            Toast.makeText(context, err.message ?: "卡片已停用或已卸载", Toast.LENGTH_SHORT).show()
             return@withLock
         }
         val hasStoragePerm = CustomCardPermission.STORAGE in liveCard.record.effectivePermissions()
         val latestCtx = evalCtx.copy(storage = if (hasStoragePerm) slotState.viewState.storageValues else emptyMap())
         CustomCardHostGateway.executeActionChain(
-            context = context,
-            store = store,
-            manifest = liveCard.record.effectiveManifest(),
-            actions = actions,
-            evalCtx = latestCtx,
-            hostCallbacks = buildDeclarativeHostCallbacks(repository),
-            ioDispatcher = ioDispatcher
+            context = context, store = store, manifest = liveCard.record.effectiveManifest(),
+            actions = actions, evalCtx = latestCtx, hostCallbacks = buildDeclarativeHostCallbacks(repository),
+            ioDispatcher = ioDispatcher,
+            manifestGuard = {
+                resolveLiveCardForRevision(store, card, cardId, cardRevision, ioDispatcher).getOrThrow()
+                    .record.effectiveManifest()
+            }
         )
             .onSuccess { out ->
                 applyDeclarativeActionOutcome(
@@ -207,6 +251,24 @@ internal suspend fun handleDeclarativeCardActionChain(
                 Toast.makeText(context, it.message ?: "动作执行失败", Toast.LENGTH_SHORT).show()
             }
     }
+}
+
+private suspend fun resolveLiveCardForRevision(
+    store: CustomCardPackageStore,
+    fallbackCard: LoadedCustomCard,
+    cardId: String,
+    expectedRevision: Long,
+    ioDispatcher: CoroutineDispatcher
+): Result<LoadedCustomCard> = runCatching {
+    val live = if (cardId.isBlank()) {
+        fallbackCard
+    } else {
+        val liveRev = com.example.globalminusone.data.customcard.CustomCardStoreRegistry.currentCardRevision(cardId)
+        check(liveRev == expectedRevision) { "卡片版本或权限已变更，已取消过时动作" }
+        withContext(ioDispatcher) { store.loadCard(cardId) } ?: error("卡片已停用或已卸载")
+    }
+    check(live.record.meta.enabled) { "卡片已停用或已卸载" }
+    live
 }
 
 @Suppress("LongParameterList")

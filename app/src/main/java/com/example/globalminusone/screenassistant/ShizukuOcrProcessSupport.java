@@ -1,6 +1,9 @@
 package com.example.globalminusone.screenassistant;
 
 import java.io.BufferedReader;
+import java.io.BufferedWriter;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -49,12 +52,108 @@ final class ShizukuOcrProcessSupport {
         }
     }
 
-    static ExecutorService newReadExecutor() {
+    static ExecutorService newIoExecutor(final String threadName) {
         return Executors.newSingleThreadExecutor(r -> {
-            Thread t = new Thread(r, "gmo-ocr-read");
+            Thread t = new Thread(r, threadName);
             t.setDaemon(true);
             return t;
         });
+    }
+
+    static ExecutorService newReadExecutor() {
+        return newIoExecutor("gmo-ocr-read");
+    }
+
+    static long remainingMillis(long deadlineNanos, String phase) {
+        long rem = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
+        if (rem <= 0L) {
+            throw new IllegalStateException("Native OCR " + phase + " timed out");
+        }
+        return rem;
+    }
+
+    static long copyBoundedWithTimeout(
+            ExecutorService ioExec,
+            final InputStream in,
+            final File dest,
+            final long maxBytes,
+            final long deadlineNanos
+    ) throws Exception {
+        long timeoutMs = remainingMillis(deadlineNanos, "frame copy");
+        Future<Long> future = ioExec.submit(() -> {
+            byte[] buf = new byte[65536];
+            long total = 0L;
+            try (InputStream src = in; FileOutputStream out = new FileOutputStream(dest)) {
+                int n;
+                while ((n = src.read(buf)) >= 0) {
+                    if (Thread.currentThread().isInterrupted()) {
+                        throw new IOException("Interrupted during frame copy");
+                    }
+                    if (n == 0) continue;
+                    total += n;
+                    if (total > maxBytes) {
+                        throw new IllegalStateException("Frame exceeds limit");
+                    }
+                    out.write(buf, 0, n);
+                }
+            }
+            return total;
+        });
+        try {
+            return future.get(timeoutMs, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException timeout) {
+            future.cancel(true);
+            try { in.close(); } catch (IOException ignored) {}
+            if (dest.exists()) dest.delete();
+            throw new IllegalStateException("Native OCR frame copy timed out after " + timeoutMs + "ms", timeout);
+        } catch (ExecutionException exec) {
+            if (dest.exists()) dest.delete();
+            Throwable cause = exec.getCause();
+            if (cause instanceof Exception) throw (Exception) cause;
+            throw new IllegalStateException("Native OCR frame copy failed", cause);
+        }
+    }
+
+    static void writeLineWithTimeout(
+            ExecutorService ioExec,
+            final BufferedWriter writer,
+            final String line,
+            final long deadlineNanos
+    ) throws Exception {
+        long timeoutMs = remainingMillis(deadlineNanos, "command write");
+        Future<Void> future = ioExec.submit(() -> {
+            writer.write(line);
+            writer.write('\n');
+            writer.flush();
+            return null;
+        });
+        try {
+            future.get(timeoutMs, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException timeout) {
+            future.cancel(true);
+            throw new IllegalStateException("Native OCR command write timed out after " + timeoutMs + "ms", timeout);
+        } catch (ExecutionException exec) {
+            Throwable cause = exec.getCause();
+            if (cause instanceof Exception) throw (Exception) cause;
+            throw new IllegalStateException("Native OCR command write failed", cause);
+        }
+    }
+
+    static String readLineBeforeDeadline(
+            ExecutorService executor,
+            final BufferedReader reader,
+            final long deadlineNanos,
+            final String phase
+    ) throws Exception {
+        long timeoutMs = remainingMillis(deadlineNanos, phase);
+        try {
+            return readLineWithTimeout(executor, reader, timeoutMs);
+        } catch (IllegalStateException err) {
+            if (err.getCause() instanceof TimeoutException) {
+                throw new IllegalStateException("Native OCR " + phase + " timed out after " + timeoutMs + "ms", err.getCause());
+            }
+            throw err;
+        }
     }
 
     private static final int MAX_REPLY_CHARS = 2 * 1024 * 1024;

@@ -38,7 +38,7 @@ internal class ScreenAssistantGestureController(
     private val onHideFloatingBar: () -> Unit,
     private val onCanvasTouchActiveChanged: (Boolean) -> Unit,
     private val onStateUpdated: () -> Unit,
-    private val onSubImageAdjusted: (Int, Int, Int, Int, Int) -> Unit,
+    private val onSubImageAdjusted: (String, Int, Int, Int, Int) -> Unit,
     private val onSnapSubImageAtRegion: (List<Pair<Int, Int>>) -> Unit,
     private val onInvalidate: () -> Unit
 ) {
@@ -72,6 +72,7 @@ internal class ScreenAssistantGestureController(
 
     private var draggingSubHandle = 0 // 0=none, 1..8
     private var draggingSubIndex = -1
+    private var draggingSubCandidateId: String? = null
     private var subStartL = 0
     private var subStartT = 0
     private var subStartR = 0
@@ -205,7 +206,7 @@ internal class ScreenAssistantGestureController(
         scaleGestureDetector.onTouchEvent(event)
         val action = event.actionMasked
         if (event.pointerCount >= 2 && action != MotionEvent.ACTION_CANCEL) {
-            draggingSelect = false; draggingHandle = 0; draggingSubHandle = 0; draggingSubIndex = -1
+            draggingSelect = false; draggingHandle = 0; draggingSubHandle = 0; draggingSubIndex = -1; draggingSubCandidateId = null
             draggingSnapStroke = false; snapStrokePoints.clear(); snapViewPoints.clear()
             draggingPan = true
             var sx = 0f; var sy = 0f
@@ -257,7 +258,7 @@ internal class ScreenAssistantGestureController(
         prevFocusX = event.x; prevFocusY = event.y; prevPanX = presentation.panX; prevPanY = presentation.panY
         draggingSelect = false; draggingPan = false; draggingUnderlyingScroll = false
         draggingSnapStroke = false; snapStrokePoints.clear(); snapViewPoints.clear()
-        draggingHandle = 0; draggingSubHandle = 0; draggingSubIndex = -1
+        draggingHandle = 0; draggingSubHandle = 0; draggingSubIndex = -1; draggingSubCandidateId = null
         anchorBlockIdx = -1; anchorCharIdx = 0; downBlockIdx = -1; downCharIdx = 0
 
         if (!presentation.canvasMoveMode && presentation.focusState == FocusState.IMAGE_SELECTED && presentation.adjustingSubImageCrop) {
@@ -275,7 +276,7 @@ internal class ScreenAssistantGestureController(
                     if (d <= bestD) { bestD = d; bestH = id }
                 }
                 if (bestH != 0) {
-                    draggingSubHandle = bestH; draggingSubIndex = activeIdx
+                    draggingSubHandle = bestH; draggingSubIndex = activeIdx; draggingSubCandidateId = c.id
                     subStartL = c.leftPx; subStartT = c.topPx; subStartR = c.rightPx; subStartB = c.bottomPx
                     subPreviewL = c.leftPx; subPreviewT = c.topPx; subPreviewR = c.rightPx; subPreviewB = c.bottomPx
                     subStartBx = bx; subStartBy = by
@@ -429,13 +430,10 @@ internal class ScreenAssistantGestureController(
             return true
         }
         if (draggingSubHandle != 0) {
-            val idx = draggingSubIndex; val l = subPreviewL; val t = subPreviewT; val r = subPreviewR; val b = subPreviewB
-            draggingSubHandle = 0; draggingSubIndex = -1
-            if (action == MotionEvent.ACTION_UP && idx >= 0 && r - l >= 48 && b - t >= 48) {
-                onSubImageAdjusted(idx, l, t, r, b)
-            } else {
-                onInvalidate(); onStateUpdated()
-            }
+            val candId = draggingSubCandidateId; val l = subPreviewL; val t = subPreviewT; val r = subPreviewR; val b = subPreviewB
+            draggingSubHandle = 0; draggingSubIndex = -1; draggingSubCandidateId = null
+            if (action == MotionEvent.ACTION_UP && !candId.isNullOrBlank() && r - l >= 48 && b - t >= 48) onSubImageAdjusted(candId, l, t, r, b)
+            else { onInvalidate(); onStateUpdated() }
             return true
         }
         if (draggingPan) { draggingPan = false; onStateUpdated(); return true }

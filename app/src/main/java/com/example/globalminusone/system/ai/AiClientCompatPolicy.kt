@@ -39,16 +39,22 @@ internal object AiClientCompatPolicy {
         "vision"
     )
 
-    private val STREAM_OPT_MATCH_KEYWORDS = listOf(
+    private val STREAM_OPT_FIELD_KEYWORDS = listOf(
         "stream_options",
-        "include_usage",
+        "include_usage"
+    )
+
+    private val STREAM_OPT_SCHEMA_KEYWORDS = listOf(
         "unrecognized",
         "extra_forbidden",
         "unknown field",
         "unknown parameter",
         "unknown property",
         "additional properties",
-        "not permitted"
+        "not permitted",
+        "not supported",
+        "unsupported",
+        "invalid"
     )
 
     private val cacheLock = Any()
@@ -71,7 +77,9 @@ internal object AiClientCompatPolicy {
         if (!msg.startsWith("HTTP 400") && !msg.startsWith("HTTP 422")) return false
         val lower = msg.lowercase(Locale.ROOT)
         if (STREAM_OPT_EXCLUDE_KEYWORDS.any { lower.contains(it) }) return false
-        return STREAM_OPT_MATCH_KEYWORDS.any { lower.contains(it) }
+        val mentionsStreamOpt = STREAM_OPT_FIELD_KEYWORDS.any { lower.contains(it) }
+        if (!mentionsStreamOpt) return false
+        return STREAM_OPT_SCHEMA_KEYWORDS.any { lower.contains(it) } || lower.contains("stream_options")
     }
 
     fun normalizeEndpointKey(baseUrl: String): String {
@@ -94,7 +102,7 @@ internal object AiClientCompatPolicy {
     private fun streamOptionsCacheKey(baseUrl: String, model: String): String {
         val ep = normalizeEndpointKey(baseUrl)
         if (ep.isEmpty()) return ""
-        val cleanModel = model.trim().lowercase(Locale.ROOT)
+        val cleanModel = model.trim()
         return if (cleanModel.isEmpty()) ep else "$ep|$cleanModel"
     }
 
@@ -119,5 +127,29 @@ internal object AiClientCompatPolicy {
 
     fun resetForTests() {
         synchronized(cacheLock) { unsupportedStreamOptKeys.clear() }
+    }
+
+    /**
+     * Reads one line from a streaming SSE reader while enforcing both per-line and total
+     * character budgets during allocation so an unbounded line cannot exhaust memory before
+     * returning.
+     */
+    fun readBoundedSseLine(
+        reader: java.io.Reader,
+        remainingTotalChars: Int,
+        maxLineChars: Int = 512 * 1024
+    ): String? {
+        val limit = minOf(remainingTotalChars, maxLineChars)
+        val sb = StringBuilder()
+        var sawAny = false
+        while (true) {
+            val ch = reader.read()
+            if (ch < 0) return if (sawAny) sb.toString() else null
+            sawAny = true
+            if (ch == '\n'.code) return sb.toString()
+            if (ch == '\r'.code) continue
+            require(sb.length < limit) { "流式响应超出安全上限" }
+            sb.append(ch.toChar())
+        }
     }
 }

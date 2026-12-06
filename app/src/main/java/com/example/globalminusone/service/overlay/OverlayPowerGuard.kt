@@ -19,15 +19,23 @@ import kotlinx.coroutines.launch
 internal class OverlayPowerGuard(
     private val context: Context,
     private val scope: CoroutineScope,
-    private val widgetHostManager: WidgetHostManager,
+    private val widgetHostManager: WidgetHostManager?,
     private val hasWidgets: () -> Boolean,
-    private val onScreenInteractiveChanged: (Boolean) -> Unit
+    private val onScreenInteractiveChanged: (Boolean) -> Unit,
+    private val readScreenInteractive: () -> Boolean = {
+        (context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager)?.isInteractive != false
+    },
+    private val onPauseWidgets: () -> Unit = { widgetHostManager?.pauseListening() },
+    private val onStartWidgets: () -> Unit = { widgetHostManager?.startListening() }
 ) {
     private var panelExpanded = false
     private var screenInteractive = true
     private var receiverRegistered = false
     private var idlePauseJob: Job? = null
     private var resumeWidgetsJob: Job? = null
+
+    val isScreenInteractive: Boolean
+        get() = screenInteractive
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
@@ -38,7 +46,7 @@ internal class OverlayPowerGuard(
                     idlePauseJob = null
                     resumeWidgetsJob?.cancel()
                     resumeWidgetsJob = null
-                    widgetHostManager.pauseListening()
+                    onPauseWidgets()
                     onScreenInteractiveChanged(false)
                 }
                 Intent.ACTION_SCREEN_ON -> {
@@ -53,15 +61,29 @@ internal class OverlayPowerGuard(
     }
 
     fun register() {
-        if (receiverRegistered) return
-        val filter = IntentFilter().apply {
-            addAction(Intent.ACTION_SCREEN_OFF)
-            addAction(Intent.ACTION_SCREEN_ON)
+        screenInteractive = runCatching { readScreenInteractive() }.getOrDefault(true)
+        if (!receiverRegistered) {
+            receiverRegistered = runCatching {
+                val filter = IntentFilter().apply {
+                    addAction(Intent.ACTION_SCREEN_OFF)
+                    addAction(Intent.ACTION_SCREEN_ON)
+                }
+                ContextCompat.registerReceiver(context, screenReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+                true
+            }.getOrDefault(false)
+            // Re-read after registration to close any screen-off race across listener setup.
+            screenInteractive = runCatching { readScreenInteractive() }.getOrDefault(screenInteractive)
         }
-        receiverRegistered = runCatching {
-            ContextCompat.registerReceiver(context, screenReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
-            true
-        }.getOrDefault(false)
+        onScreenInteractiveChanged(screenInteractive)
+        if (!screenInteractive) {
+            idlePauseJob?.cancel()
+            idlePauseJob = null
+            resumeWidgetsJob?.cancel()
+            resumeWidgetsJob = null
+            onPauseWidgets()
+        } else if (panelExpanded && hasWidgets()) {
+            scheduleWidgetResume()
+        }
     }
 
     fun onPanelExpandedChanged(expanded: Boolean) {
@@ -77,7 +99,7 @@ internal class OverlayPowerGuard(
             resumeWidgetsJob = null
             idlePauseJob = scope.launch {
                 delay(IDLE_WIDGET_PAUSE_DELAY_MS)
-                if (!panelExpanded) widgetHostManager.pauseListening()
+                if (!panelExpanded) onPauseWidgets()
             }
         }
     }
@@ -88,7 +110,7 @@ internal class OverlayPowerGuard(
             idlePauseJob = null
             resumeWidgetsJob?.cancel()
             resumeWidgetsJob = null
-            widgetHostManager.pauseListening()
+            onPauseWidgets()
         } else if (panelExpanded && screenInteractive) {
             scheduleWidgetResume()
         }
@@ -99,7 +121,7 @@ internal class OverlayPowerGuard(
         resumeWidgetsJob = scope.launch {
             delay(RESUME_WIDGET_DELAY_MS)
             if (panelExpanded && screenInteractive && hasWidgets()) {
-                widgetHostManager.startListening()
+                onStartWidgets()
             }
         }
     }

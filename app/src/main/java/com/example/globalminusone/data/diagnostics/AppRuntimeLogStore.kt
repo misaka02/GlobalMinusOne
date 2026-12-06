@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -54,6 +55,12 @@ data class CrashSnapshot(
     val threadName: String,
     val summary: String,
     val redactedTrace: String
+)
+
+data class DiagnosticClearReceipt(
+    val memoryCleared: Boolean,
+    val diskConfirmed: Boolean,
+    val diskError: String = ""
 )
 
 /**
@@ -163,15 +170,55 @@ internal object AppRuntimeLogStore {
             _entries.value = emptyList()
         }
         diagnosticsDir?.let { dir ->
-            ioScope.launch { synchronized(diskLock) { runCatching { File(dir, FILE_ERROR_LOG).delete() } } }
+            ioScope.launch { deleteDiagnosticFileLocked(diskLock, File(dir, FILE_ERROR_LOG)) }
+        }
+    }
+
+    suspend fun clearLogsAndVerifyDisk(): DiagnosticClearReceipt {
+        synchronized(ringLock) {
+            clearEpoch.incrementAndGet()
+            ring.clear()
+            _entries.value = emptyList()
+        }
+        val dir = diagnosticsDir ?: return DiagnosticClearReceipt(memoryCleared = true, diskConfirmed = true)
+        return withContext(ioDispatcher) {
+            val err = deleteDiagnosticFileLocked(diskLock, File(dir, FILE_ERROR_LOG))
+            DiagnosticClearReceipt(memoryCleared = true, diskConfirmed = err == null, diskError = err.orEmpty())
         }
     }
 
     fun clearLastCrash() {
-        _lastCrash.value = null
-        diagnosticsDir?.let { dir ->
-            ioScope.launch { runCatching { File(dir, FILE_LAST_CRASH).delete() } }
+        val dir = diagnosticsDir
+        if (dir == null) {
+            _lastCrash.value = null
+            return
         }
+        ioScope.launch {
+            if (deleteDiagnosticFileLocked(diskLock, File(dir, FILE_LAST_CRASH)) == null) {
+                _lastCrash.value = null
+            }
+        }
+    }
+
+    suspend fun clearLastCrashAndVerifyDisk(): DiagnosticClearReceipt {
+        val dir = diagnosticsDir
+        if (dir == null) {
+            _lastCrash.value = null
+            return DiagnosticClearReceipt(memoryCleared = true, diskConfirmed = true)
+        }
+        return withContext(ioDispatcher) {
+            val err = deleteDiagnosticFileLocked(diskLock, File(dir, FILE_LAST_CRASH))
+            if (err == null) _lastCrash.value = null
+            DiagnosticClearReceipt(
+                memoryCleared = err == null,
+                diskConfirmed = err == null,
+                diskError = err.orEmpty()
+            )
+        }
+    }
+
+    internal fun initDiskDirForTest(dir: File?) {
+        diagnosticsDir = dir
     }
 
     fun formatSanitizedReport(healthSummary: String, limit: Int = 60): String {
@@ -241,4 +288,10 @@ internal object AppRuntimeLogStore {
             }
         }
     }
+}
+
+private fun deleteDiagnosticFileLocked(diskLock: Any, target: File): String? = synchronized(diskLock) {
+    if (!target.exists()) return@synchronized null
+    val deleted = runCatching { target.delete() }.getOrElse { return@synchronized (it.message ?: "删除异常") }
+    if (deleted && !target.exists()) null else "无法删除磁盘文件 ${target.name}"
 }

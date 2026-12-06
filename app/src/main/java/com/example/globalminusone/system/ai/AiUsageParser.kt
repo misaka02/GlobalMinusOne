@@ -77,8 +77,14 @@ internal object AiUsageParser {
         var promptTokens = if (!tools.isNullOrEmpty()) estimateTokensForText(tools.toString()) else 0
         messages.forEach { msg ->
             promptTokens += estimateTokensForText(msg.text)
-            if (countReasoningInPrompt && !msg.reasoningContent.isNullOrBlank()) {
-                promptTokens += estimateTokensForText(msg.reasoningContent)
+            val sentReasoning = when {
+                msg.role != "assistant" || msg.reasoningContent.isNullOrBlank() -> null
+                model.isNotBlank() -> AiClientCompatPolicy.sanitizeReasoningContentForRequest(model, msg.reasoningContent)
+                countReasoningInPrompt -> msg.reasoningContent.take(4_000)
+                else -> null
+            }
+            if (!sentReasoning.isNullOrBlank()) {
+                promptTokens += estimateTokensForText(sentReasoning)
             }
             if (!msg.imageBase64Jpeg.isNullOrBlank()) promptTokens += IMAGE_PROMPT_TOKENS_ESTIMATE
             msg.toolCalls.forEach { tc ->
@@ -126,16 +132,20 @@ internal object AiUsageParser {
         usage: AiTokenUsage,
         costAmount: Double,
         currencySymbol: String,
-        costEstimated: Boolean
+        costEstimated: Boolean,
+        costUnknown: Boolean = false
     ): String {
         val up = AiPricingCatalog.formatTokenCount(usage.promptTokens.toLong())
         val down = AiPricingCatalog.formatTokenCount(usage.completionTokens.toLong())
         val tot = AiPricingCatalog.formatTokenCount(usage.totalTokens.toLong())
         val base = "$up↑ $down↓ · $tot tok"
-        val costPart = if (costAmount > 0.0 || !costEstimated) {
-            " · ${AiPricingCatalog.formatCost(costAmount, currencySymbol)}"
-        } else ""
-        val suffix = if (usage.estimated || (costEstimated && costAmount > 0.0)) " (估算)" else ""
+        val costPart = when {
+            costUnknown -> " · 费用未知"
+            costAmount > 0.0 -> " · ${AiPricingCatalog.formatCost(costAmount, currencySymbol)}"
+            !costEstimated -> " · 本地免费"
+            else -> ""
+        }
+        val suffix = if (usage.estimated || (costEstimated && !costUnknown && costAmount > 0.0)) " (估算)" else ""
         return "$base$costPart$suffix"
     }
 

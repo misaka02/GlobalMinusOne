@@ -53,7 +53,7 @@ data class NativeBackupPayload(
 )
 
 @Serializable
-private data class BackupManifest(val format: String = "GlobalMinusOne", val version: Int = 1,
+internal data class BackupManifest(val format: String = "GlobalMinusOne", val version: Int = 1,
     val hashes: Map<String, String>)
 
 data class DecodedNativeBackup(
@@ -251,6 +251,7 @@ object NativeBackupCodec {
             "旧配置不能携带备份资源"
         }
         require(payload.assets.keys.all { it in collectImageReferences(payload.state) }) { "资源不是配置引用的图片" }
+        BackupPayloadConsistencyValidator.validate(payload)
         CustomCardBackupCodec.validatePayloadSection(payload)
     }
 

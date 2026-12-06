@@ -213,20 +213,21 @@ internal class ShizukuUserServiceClient(
         }
 
         override fun onServiceDisconnected(name: ComponentName) {
-            failGeneration(gen, expectedConn = this, recordCooldown = false)
+            failGeneration(gen, expectedConn = this, recordCooldown = false, unbindRemote = false)
         }
 
         override fun onNullBinding(name: ComponentName) =
-            failGeneration(gen, expectedConn = this, recordCooldown = true)
+            failGeneration(gen, expectedConn = this, recordCooldown = true, unbindRemote = true)
 
         override fun onBindingDied(name: ComponentName) =
-            failGeneration(gen, expectedConn = this, recordCooldown = false)
+            failGeneration(gen, expectedConn = this, recordCooldown = false, unbindRemote = false)
     }
 
     private fun failGeneration(
         gen: Long,
         expectedConn: ServiceConnection? = null,
-        recordCooldown: Boolean
+        recordCooldown: Boolean,
+        unbindRemote: Boolean = true
     ) {
         val oldConn: ServiceConnection?
         val oldPkg: String?
@@ -248,7 +249,7 @@ internal class ShizukuUserServiceClient(
         }
         timeoutJob?.cancel()
         pending?.complete(null)
-        if (oldConn != null && !oldPkg.isNullOrBlank()) {
+        if (unbindRemote && oldConn != null && !oldPkg.isNullOrBlank()) {
             unbindAction(oldPkg, oldConn)
         }
     }

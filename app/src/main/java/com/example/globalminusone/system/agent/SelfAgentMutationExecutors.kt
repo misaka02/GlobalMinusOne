@@ -127,8 +127,13 @@ internal object SelfAgentMutationExecutors {
             check(!repo.state.value.advancedConfig.layoutLocked) { "当前已开启布局锁定，无法修改面板或卡片" }
         }
         val state = repo.state.value
-        val pageIdx = (args["pageIndex"]?.jsonPrimitive?.intOrNull ?: state.currentPageIndex)
-            .coerceIn(0, (state.pages.size - 1).coerceAtLeast(0))
+        val hasBoundPage = str(args, ARG_RESOLVED_PAGE_ID).isNotBlank()
+        val pageIdx = if (hasBoundPage && op in setOf("add_card", "update_page")) {
+            SelfAgentUndoAndApprovalSupport.resolveBoundPageIndex(repo, args, fallbackIndex = state.currentPageIndex)
+        } else {
+            (args["pageIndex"]?.jsonPrimitive?.intOrNull ?: state.currentPageIndex)
+                .coerceIn(0, (state.pages.size - 1).coerceAtLeast(0))
+        }
         val handler = LAYOUT_HANDLERS[op] ?: error("无效布局操作：$op")
         return handler(repo, pageIdx, args, context)
     }
@@ -202,9 +207,14 @@ private fun applyCardFieldEdits(cur: ComponentItem, args: JsonObject): Component
 
 private fun execDeleteCard(repo: MinusOneRepository, args: JsonObject): String {
     val cardId = str(args, "cardId").ifBlank { error("缺少 cardId") }
-    val requestedIdx = args["pageIndex"]?.jsonPrimitive?.intOrNull
     val pages = repo.state.value.pages
     val actualIdx = pages.indexOfFirst { it.components.findComponent(cardId) != null }
+    val boundId = str(args, ARG_RESOLVED_PAGE_ID)
+    val requestedIdx = if (boundId.isNotBlank()) {
+        SelfAgentUndoAndApprovalSupport.resolveBoundPageIndex(repo, args)
+    } else {
+        args["pageIndex"]?.jsonPrimitive?.intOrNull
+    }
     val pageIdx = if (requestedIdx != null) {
         check(requestedIdx in pages.indices) { "页码越界：pageIndex=$requestedIdx" }
         check(actualIdx == requestedIdx) {

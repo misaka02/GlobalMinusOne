@@ -305,7 +305,7 @@ internal fun BrowserClearDataDialog(
             Text("确认清理", color = MaterialTheme.colorScheme.error)
         }
     }) {
-        Text("将清除独立浏览器的网页缓存、表单数据及全部网站登录状态（Cookie），无法撤销。", modifier = Modifier.padding(16.dp))
+        Text("将清除独立浏览器的网页缓存、表单数据及全部网站登录状态（Cookie），无法撤销。\n保留项：书签、浏览历史、标签列表与浏览器设置不会被删除。", modifier = Modifier.padding(16.dp))
     }
 }
 

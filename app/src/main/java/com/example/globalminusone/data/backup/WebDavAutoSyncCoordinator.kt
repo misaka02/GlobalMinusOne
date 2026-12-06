@@ -42,6 +42,7 @@ internal object WebDavAutoSyncCoordinator {
     private var syncInFlight = false
     private var requestedSeq = 0L
     private var followUpDebounceMs: Long? = null
+    private var followUpGeneration = 0L
 
     @Volatile
     private var lastSyncedDigest: String = ""
@@ -100,6 +101,7 @@ internal object WebDavAutoSyncCoordinator {
             if (resetBackoff) consecutiveFailures = 0
             if (syncInFlight) {
                 followUpDebounceMs = followUpDebounceMs?.let { minOf(it, debounceMs) } ?: debounceMs
+                followUpGeneration = WebDavSyncCredentialsStore.currentConfigGeneration
                 return
             }
             if (!replacePending && pendingJob?.isActive == true) return
@@ -124,14 +126,17 @@ internal object WebDavAutoSyncCoordinator {
             Pair<NativeBackupPayload, ByteArray>
         ) -> Result<WebDavUploadOutcome> = { ctx, repo, cfg, snap ->
             WebDavSyncClient.uploadEncryptedSnapshot(
-                ctx, repo, cfg, forceOverwrite = false, preCapturedSnapshot = snap
+                ctx, repo, cfg, forceOverwrite = false, preCapturedSnapshot = snap,
+                expectedGeneration = WebDavSyncCredentialsStore.currentConfigGeneration
             )
         },
         retryScheduler: ((Context, Long) -> Unit)? = null,
         ioDispatcher: CoroutineDispatcher = Dispatchers.IO
     ): String = uploadMutex.withLock {
         val app = context.applicationContext
-        val startGen = WebDavSyncCredentialsStore.currentConfigGeneration
+        val versioned = WebDavSyncCredentialsStore.loadVersioned(app)
+        val startGen = versioned.generation
+        val cfg = versioned.config
         val batchSeq = synchronized(lock) {
             syncInFlight = true
             followUpDebounceMs = null
@@ -139,7 +144,6 @@ internal object WebDavAutoSyncCoordinator {
         }
         var outcome = ""
         try {
-            val cfg = WebDavSyncCredentialsStore.load(app)
             val repo = if (isEligibleConfig(cfg) && isUnmeteredWifiCheck(app)) MinusOneRepository.getInstance(app) else null
             outcome = when {
                 !isEligibleConfig(cfg) -> {
@@ -161,14 +165,14 @@ internal object WebDavAutoSyncCoordinator {
             }
             return@withLock outcome
         } finally {
-            val nextMs = synchronized(lock) {
+            val (nextMs, nextGen) = synchronized(lock) {
                 syncInFlight = false
-                followUpDebounceMs.also { followUpDebounceMs = null }
+                (followUpDebounceMs to followUpGeneration).also { followUpDebounceMs = null }
             }
-            if (nextMs != null &&
-                outcome !in setOf("", "STALE_CONFIG", "SKIP_DISABLED") &&
-                WebDavSyncCredentialsStore.currentConfigGeneration == startGen
-            ) {
+            val genMatches = nextGen == WebDavSyncCredentialsStore.currentConfigGeneration
+            val allowFollowUp = nextMs != null && genMatches &&
+                (outcome !in setOf("", "SKIP_DISABLED") || nextGen != startGen)
+            if (allowFollowUp && nextMs != null) {
                 scheduleSync(app, nextMs, ioDispatcher, resetBackoff = false, replacePending = true)
             }
         }
@@ -209,6 +213,7 @@ internal object WebDavAutoSyncCoordinator {
                 return "SKIP_UNCHANGED"
             }
             val zipBytes = ByteArrayOutputStream().also { NativeBackupCodec.write(it, captured) }.toByteArray()
+            if (WebDavSyncCredentialsStore.currentConfigGeneration != startGen) return "STALE_CONFIG"
             digest to uploader(app, repo, cfg, captured.payload to zipBytes)
         } catch (c: CancellationException) {
             throw c

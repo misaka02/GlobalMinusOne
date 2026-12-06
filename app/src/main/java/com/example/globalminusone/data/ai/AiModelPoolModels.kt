@@ -11,7 +11,8 @@ import java.util.Locale
 enum class AiUsageSlot(val label: String) {
     AGENT("AI 管家"),
     TRANSLATE("识屏翻译"),
-    VISION_OCR("视觉识图 OCR")
+    VISION_OCR("视觉识图 OCR"),
+    USAGE_EVAL("使用统计评估")
 }
 
 @Serializable
@@ -130,7 +131,7 @@ internal object AiModelPoolPolicy {
 
     fun resolveActiveTarget(config: AiModelPoolConfig, slot: AiUsageSlot): ResolvedAiTarget? {
         val (prefProfileId, prefModel) = when (slot) {
-            AiUsageSlot.AGENT -> config.activeAgentProfileId to config.activeAgentModel
+            AiUsageSlot.AGENT, AiUsageSlot.USAGE_EVAL -> config.activeAgentProfileId to config.activeAgentModel
             AiUsageSlot.TRANSLATE -> config.activeTranslateProfileId to config.activeTranslateModel
             AiUsageSlot.VISION_OCR -> config.activeVisionProfileId to config.activeVisionModel
         }
@@ -163,7 +164,7 @@ internal object AiModelPoolPolicy {
             }
         }
         return when (slot) {
-            AiUsageSlot.AGENT ->
+            AiUsageSlot.AGENT, AiUsageSlot.USAGE_EVAL ->
                 config.copy(profiles = updatedProfiles, activeAgentProfileId = profileId, activeAgentModel = cleanModel)
             AiUsageSlot.TRANSLATE ->
                 config.copy(profiles = updatedProfiles, activeTranslateProfileId = profileId, activeTranslateModel = cleanModel)

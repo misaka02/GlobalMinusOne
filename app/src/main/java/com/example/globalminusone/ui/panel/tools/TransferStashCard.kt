@@ -83,15 +83,17 @@ internal fun TransferStashCardContent(clipboardAccess: ClipboardTextAccess) {
     val burnAfterRead by TransferStashStore.burnAfterRead.collectAsState()
     val autoExpireDays by TransferStashStore.autoExpireDays.collectAsState()
 
-    LaunchedEffect(context) { withContext(Dispatchers.IO) { TransferStashStore.ensureLoaded(context) } }
-
+    LaunchedEffect(context, autoExpireDays) {
+        withContext(Dispatchers.IO) { TransferStashStore.ensureLoaded(context) }
+        while (autoExpireDays > 0) {
+            kotlinx.coroutines.delay(60L * 60_000L)
+            withContext(Dispatchers.IO) { TransferStashStore.pruneExpiredIfNeeded(context) }
+        }
+    }
     Column(modifier = Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         StashHeaderActions(
-            burnAfterRead = burnAfterRead,
-            autoExpireDays = autoExpireDays,
-            hasItems = items.isNotEmpty(),
-            accent = palette.accent,
-            textPrimary = palette.textPrimary,
+            burnAfterRead = burnAfterRead, autoExpireDays = autoExpireDays,
+            hasItems = items.isNotEmpty(), accent = palette.accent, textPrimary = palette.textPrimary,
             onGrabClipboard = { grabClipboardIntoStash(context, clipboardAccess) },
             onToggleBurn = { TransferStashStore.setBurnAfterRead(context, !burnAfterRead) },
             onCycleExpire = { TransferStashStore.setAutoExpireDays(context, nextExpireDays(autoExpireDays)) },
@@ -101,26 +103,20 @@ internal fun TransferStashCardContent(clipboardAccess: ClipboardTextAccess) {
             Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Text(
                     text = "可通过系统分享、剪贴板/识屏「暂存」收录内容；点按复制或长按拖拽跨应用",
-                    color = palette.textSecondary,
-                    fontSize = 11.sp,
-                    textAlign = TextAlign.Center
+                    color = palette.textSecondary, fontSize = 11.sp, textAlign = TextAlign.Center
                 )
             }
         } else {
             LazyColumn(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
+                modifier = Modifier.weight(1f).fillMaxWidth()
                     .ownPanelScrollGestures(enabled = true, axis = PanelGestureAxis.Vertical),
                 flingBehavior = rememberPanelFlingBehavior(),
                 verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 items(items, key = { it.id }) { entry ->
                     TransferStashRow(
-                        entry = entry,
-                        accent = palette.accent,
-                        textPrimary = palette.textPrimary,
-                        textSecondary = palette.textSecondary,
+                        entry = entry, accent = palette.accent,
+                        textPrimary = palette.textPrimary, textSecondary = palette.textSecondary,
                         onUse = { dispatchStashEntry(context, entry, clipboardAccess) },
                         onLongPressDrag = { startStashCrossAppDrag(hostView, context, entry, collapsePanel) },
                         onPin = { TransferStashStore.togglePin(context, entry.id) },
@@ -312,21 +308,12 @@ private fun StashHeaderActions(
 @Composable
 private fun StashChip(label: String, bg: Color, fg: Color, onClick: () -> Unit) {
     Box(
-        modifier = Modifier
-            .heightIn(min = 40.dp)
-            .widthIn(min = 40.dp)
-            .clickable(onClick = onClick),
+        modifier = Modifier.heightIn(min = 40.dp).widthIn(min = 40.dp).clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Text(
-            text = label,
-            color = fg,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier
-                .clip(RoundedCornerShape(6.dp))
-                .background(bg)
-                .padding(horizontal = 7.dp, vertical = 3.dp)
+            text = label, color = fg, fontSize = 10.sp, fontWeight = FontWeight.Medium,
+            modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(bg).padding(horizontal = 7.dp, vertical = 3.dp)
         )
     }
 }

@@ -146,15 +146,50 @@ internal fun buildExternalAiUsagePrompt(
     }.trim()
 }
 
+internal data class UsageAiDestinationPreview(
+    val providerName: String,
+    val model: String,
+    val hostLabel: String,
+    val sourceLabel: String,
+    val billingScopeLabel: String = AiUsageSlot.USAGE_EVAL.label,
+    val isConfigured: Boolean
+)
+
 private data class ResolvedUsageAiTarget(
     val baseUrl: String,
     val model: String,
     val apiKey: String,
-    val profile: AiProviderProfile?
+    val profile: AiProviderProfile?,
+    val sourceLabel: String
 )
 
+internal fun describeUsageAiDestination(
+    context: Context,
+    config: ScreenAssistantConfig
+): UsageAiDestinationPreview {
+    val resolved = resolveUsageAiTarget(context, config).getOrNull()
+        ?: return UsageAiDestinationPreview(
+            providerName = "未配置接口",
+            model = "",
+            hostLabel = "",
+            sourceLabel = "需先配置模型池或识屏 LLM",
+            isConfigured = false
+        )
+    val host = runCatching { java.net.URI(resolved.baseUrl).host.orEmpty() }.getOrDefault("")
+        .ifBlank { resolved.baseUrl.take(36) }
+    val provider = resolved.profile?.name?.ifBlank { host } ?: host
+    return UsageAiDestinationPreview(
+        providerName = provider,
+        model = resolved.model,
+        hostLabel = host,
+        sourceLabel = resolved.sourceLabel,
+        billingScopeLabel = AiUsageSlot.USAGE_EVAL.label,
+        isConfigured = true
+    )
+}
+
 private fun resolveUsageAiTarget(context: Context, config: ScreenAssistantConfig): Result<ResolvedUsageAiTarget> {
-    val pooled = AiModelPoolStore.resolveCredentialedTarget(context, AiUsageSlot.AGENT, config)
+    val pooled = AiModelPoolStore.resolveCredentialedTarget(context, AiUsageSlot.USAGE_EVAL, config)
     if (pooled != null) {
         val (target, poolKey) = pooled
         val poolBase = target.profile.baseUrl.trim()
@@ -162,7 +197,9 @@ private fun resolveUsageAiTarget(context: Context, config: ScreenAssistantConfig
         val hasPoolAuth = poolKey.isNotBlank() || AiModelPoolPolicy.isLocalHostUrl(poolBase) || isBilibili
         if (poolBase.isNotBlank() && hasPoolAuth) {
             val effectiveKey = if (isBilibili && poolKey.isBlank()) "index" else poolKey
-            return Result.success(ResolvedUsageAiTarget(poolBase, target.model, effectiveKey, target.profile))
+            return Result.success(
+                ResolvedUsageAiTarget(poolBase, target.model, effectiveKey, target.profile, "AI 模型池")
+            )
         }
     }
     val legacyBase = config.llmBaseUrl.trim().trimEnd('/').ifBlank { "https://api.openai.com/v1" }
@@ -177,7 +214,7 @@ private fun resolveUsageAiTarget(context: Context, config: ScreenAssistantConfig
     val legacyModel = config.llmModel.ifBlank {
         if (isLegacyBilibili) ScreenAssistantPolicy.BILIBILI_INDEX_MODEL else "gpt-4o-mini"
     }
-    return Result.success(ResolvedUsageAiTarget(legacyBase, legacyModel, legacyKey, profile = null))
+    return Result.success(ResolvedUsageAiTarget(legacyBase, legacyModel, legacyKey, profile = null, sourceLabel = "识屏旧配置"))
 }
 
 internal suspend fun requestConfiguredLlmUsageEvaluation(
@@ -200,7 +237,7 @@ internal suspend fun requestConfiguredLlmUsageEvaluation(
     )
     SharedAiLlmClient.chatCompletion(request, ioDispatcher = ioDispatcher).mapCatching { resp ->
         val usage = resp.usage ?: AiUsageParser.estimateUsageForRequest(request.messages, resp.reasoning, resp.text, model = target.model)
-        AiUsageStatsStore.recordUsage(context, AiUsageSlot.AGENT, target.profile, target.model, usage)
+        AiUsageStatsStore.recordUsage(context, AiUsageSlot.USAGE_EVAL, target.profile, target.model, usage)
         ScreenAssistantPolicy.stripThinkingTags(resp.text).trim().ifBlank { error("大模型未返回有效评估文本") }
     }.recoverCatching { err ->
         if (err is kotlinx.coroutines.CancellationException) throw err

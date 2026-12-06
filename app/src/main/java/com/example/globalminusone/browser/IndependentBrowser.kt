@@ -108,6 +108,7 @@ internal fun IndependentBrowser(
     var readerArticle by remember { mutableStateOf<ReaderArticle?>(null) }
     var readerLoading by remember { mutableStateOf(false) }
     var readerTheme by remember { mutableStateOf(if (session.nightMode) ReaderPaperTheme.NIGHT else ReaderPaperTheme.SEPIA) }
+    var pendingExternalOpenUrl by remember { mutableStateOf<String?>(null) }
 
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -186,12 +187,8 @@ internal fun IndependentBrowser(
             address = ""
             showFeedback("已进入独立无痕窗口")
         }
-        tabsOpen = false
-        libraryPane = null
-        confirmDataClear = false
-        confirmHistoryClear = false
-        error = null
-        progress = 100
+        tabsOpen = false; libraryPane = null; confirmDataClear = false; confirmHistoryClear = false; pendingExternalOpenUrl = null
+        error = null; progress = 100
     }
 
     fun extractReaderContent(view: WebView?) {
@@ -282,14 +279,7 @@ internal fun IndependentBrowser(
         address = target.takeUnless { it == "about:blank" }.orEmpty()
     }
 
-    fun openInExternalBrowser(url: String) {
-        val safeUrl = resolveBrowserDestination(url)?.takeIf {
-            it != "about:blank" && (it.startsWith("https://") || it.startsWith("http://"))
-        }
-        if (safeUrl == null) {
-            error = "仅支持在外部浏览器打开有效的 http/https 网页"
-            return
-        }
+    fun launchExternalBrowserIntent(safeUrl: String) {
         runCatching {
             val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(safeUrl)).apply {
                 addCategory(android.content.Intent.CATEGORY_BROWSABLE)
@@ -299,13 +289,20 @@ internal fun IndependentBrowser(
         }.onSuccess {
             leaveEditor()
             Toast.makeText(context, "已交给外部浏览器打开", Toast.LENGTH_SHORT).show()
-            // Reveal the launched task while keeping this browser session/tab intact.
             closePanelForExternal?.invoke()
         }.onFailure {
             val message = "无法启动外部浏览器：${it.message ?: "未找到可用浏览器"}"
-            error = message
-            showFeedback(message)
+            error = message; showFeedback(message)
         }
+    }
+
+    fun openInExternalBrowser(url: String) {
+        val safeUrl = resolveBrowserDestination(url)?.takeIf {
+            it != "about:blank" && (it.startsWith("https://") || it.startsWith("http://"))
+        } ?: run { error = "仅支持在外部浏览器打开有效的 http/https 网页"; return }
+        if (shouldRequireExternalOpenPrivacyConfirm(privateMode, safeUrl)) {
+            pendingExternalOpenUrl = safeUrl
+        } else launchExternalBrowserIntent(safeUrl)
     }
 
     LaunchedEffect(tab.url, editingAddress) {
@@ -323,7 +320,7 @@ internal fun IndependentBrowser(
     LaunchedEffect(visible) {
         if (!visible) {
             menuOpen = false; zoomOpen = false; tabsOpen = false; libraryPane = null
-            confirmHistoryClear = false; confirmDataClear = false
+            confirmHistoryClear = false; confirmDataClear = false; pendingExternalOpenUrl = null
             leaveEditor()
         }
     }
@@ -1006,7 +1003,7 @@ internal fun IndependentBrowser(
                         BrowserTool("复制链接", AppIcons.ContentCopy, enabled = tab.url != "about:blank") {
                             copyTextWithToast(context, tab.title, tab.url, "已复制当前网址")
                         },
-                        BrowserTool("外部打开", AppIcons.OpenInNew, enabled = tab.url != "about:blank") {
+                        BrowserTool(if (privateMode) "外部打开(普通)" else "外部打开", AppIcons.OpenInNew, enabled = tab.url != "about:blank") {
                             openInExternalBrowser(tab.url)
                         },
                         BrowserTool("清理数据…", AppIcons.Delete, enabled = !privateMode, destructive = true, group = BrowserToolGroup.PRIVACY) {
@@ -1031,32 +1028,18 @@ internal fun IndependentBrowser(
 
                 if (zoomOpen) {
                     BrowserZoomSheet(
-                        pagePercent = pagePercent,
-                        textZoom = tab.textZoom,
-                        forcePageZoom = tab.forcePageZoom,
+                        pagePercent = pagePercent, textZoom = tab.textZoom, forcePageZoom = tab.forcePageZoom,
                         onDismiss = { zoomOpen = false },
-                        onTextZoomChange = { nextZoom ->
-                            tab.textZoom = nextZoom
-                            native?.settings?.textZoom = nextZoom
-                        },
+                        onTextZoomChange = { nextZoom -> tab.textZoom = nextZoom; native?.settings?.textZoom = nextZoom },
                         onPageZoomRequest = { req -> zoom(req) },
-                        onForcePageZoomChange = { checked ->
-                            tab.forcePageZoom = checked
-                            zoom()
-                        }
+                        onForcePageZoomChange = { checked -> tab.forcePageZoom = checked; zoom() }
                     )
                 }
-
-                if (tabsOpen) {
-                    BrowserTabsSheet(session = session, onDismiss = { tabsOpen = false })
-                }
-
+                if (tabsOpen) BrowserTabsSheet(session = session, onDismiss = { tabsOpen = false })
                 libraryPane?.let { pane ->
                     BrowserLibrarySheet(
-                        pane = pane,
-                        entries = if (pane == "书签") library.bookmarks else library.history,
-                        onDismiss = { libraryPane = null },
-                        onRequestHistoryClear = { confirmHistoryClear = true },
+                        pane = pane, entries = if (pane == "书签") library.bookmarks else library.history,
+                        onDismiss = { libraryPane = null }, onRequestHistoryClear = { confirmHistoryClear = true },
                         onOpenUrl = { url -> libraryPane = null; navigate(url) },
                         onRemoveBookmark = { url -> library.removeBookmark(url) }
                     )
@@ -1075,14 +1058,24 @@ internal fun IndependentBrowser(
                         onDismiss = { confirmDataClear = false },
                         onConfirmClear = {
                             confirmDataClear = false
-                            runCatching {
-                                native?.clearCache(true)
-                                native?.clearFormData()
-                                CookieManager.getInstance().removeAllCookies(null)
-                                CookieManager.getInstance().flush()
-                            }
-                            Toast.makeText(context, "已清理网页缓存与 Cookie", Toast.LENGTH_SHORT).show()
+                            val viewSnapshot = native
+                            BrowserDataCleaner.clearBrowserWebData(
+                                hasWebView = viewSnapshot != null,
+                                clearCacheAction = { viewSnapshot?.clearCache(true) },
+                                clearFormDataAction = { viewSnapshot?.clearFormData() },
+                                removeCookiesAsync = { cb -> CookieManager.getInstance().removeAllCookies { cb(it) } },
+                                flushCookies = { CookieManager.getInstance().flush() },
+                                onResult = { receipt -> Toast.makeText(context, receipt.detailMessage, Toast.LENGTH_SHORT).show() }
+                            )
                         }
+                    )
+                }
+
+                pendingExternalOpenUrl?.let { targetUrl ->
+                    BrowserPrivateExternalOpenDialog(
+                        url = targetUrl,
+                        onDismiss = { pendingExternalOpenUrl = null },
+                        onConfirmOpen = { pendingExternalOpenUrl = null; launchExternalBrowserIntent(targetUrl) }
                     )
                 }
 

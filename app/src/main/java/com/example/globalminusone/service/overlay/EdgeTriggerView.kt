@@ -89,20 +89,16 @@ internal class EdgeTriggerView(
     private var hasMoved = false
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
 
-    private var gestureMode = GestureMode.IDLE
-    private var pendingSwipeAction = GestureAction.NONE
-    private var followDirection = TriggerSwipeDirection.RIGHT
-    private var dragStartProjectedPx = 0f
-    private var dragStartDx = 0f
-    private var velocityTracker: VelocityTracker? = null
+    private var gestureMode = GestureMode.IDLE; private var pendingSwipeAction = GestureAction.NONE
+    private var followDirection = TriggerSwipeDirection.RIGHT; private var dragStartProjectedPx = 0f
+    private var dragStartDx = 0f; private var velocityTracker: VelocityTracker? = null
+    private val secondSlideGuard = SecondSlideGuard()
+    private var isSecondSlideHighlighted = false; private var secondSlideResetRunnable: Runnable? = null
 
-    // 二次滑动防误触状态
-    private var lastFirstTouchTimeMs = 0L
-    private var firstTouchForegroundPkg = ""
-    private var firstTouchX = 0f
-    private var firstTouchY = 0f
-    private var isSecondSlideHighlighted = false
-    private var secondSlideResetRunnable: Runnable? = null
+    private fun clearSecondSlideHighlight() {
+        secondSlideResetRunnable?.let { removeCallbacks(it) }; secondSlideResetRunnable = null
+        if (isSecondSlideHighlighted) { isSecondSlideHighlighted = false; invalidate() }
+    }
 
     private val gestureDetector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
@@ -176,8 +172,8 @@ internal class EdgeTriggerView(
     }
 
     override fun onDetachedFromWindow() {
-        secondSlideResetRunnable?.let { removeCallbacks(it) }
-        secondSlideResetRunnable = null
+        secondSlideGuard.cancel()
+        clearSecondSlideHighlight()
         recycleVelocityTracker()
         super.onDetachedFromWindow()
     }
@@ -217,16 +213,14 @@ internal class EdgeTriggerView(
         super.onLayout(changed, left, top, right, bottom)
         if (visibility == View.VISIBLE) updateGestureExclusion(true)
     }
-
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val config = host.triggerConfig
         val effectiveAlpha = resolveEdgeTriggerAlpha(config.touchVisible, config.touchAlpha, isTouched, isSecondSlideHighlighted)
         if (effectiveAlpha <= 0.001f) return
-        paint.color = config.touchColorHex.toInt()
-        paint.alpha = (effectiveAlpha * 255).roundToInt().coerceIn(0, 255)
-        val w = width.toFloat(); val h = height.toFloat()
-        canvas.drawRoundRect(0f, 0f, w, h, minOf(w, h) / 2f, minOf(w, h) / 2f, paint)
+        paint.color = config.touchColorHex.toInt(); paint.alpha = (effectiveAlpha * 255).roundToInt().coerceIn(0, 255)
+        val w = width.toFloat(); val h = height.toFloat(); val r = minOf(w, h) / 2f
+        canvas.drawRoundRect(0f, 0f, w, h, r, r, paint)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -238,41 +232,22 @@ internal class EdgeTriggerView(
             MotionEvent.ACTION_DOWN -> {
                 val now = android.os.SystemClock.elapsedRealtime()
 
-                // 二次滑动防误触判定 (BUG-017: 支持自定义二次滑出时间窗口)
+                // 二次滑动防误触判定：首段须先完成有效向内滑动才布防，取消即清状态
                 if (config.triggerWay == TriggerWay.SECOND_SLIDE || host.forceSecondSlide) {
                     val timeoutMs = config.secondSlideTimeoutMs.coerceIn(400, 3000).toLong()
-                    val curPkg = host.foregroundPackage
-                    if (lastFirstTouchTimeMs == 0L || curPkg != firstTouchForegroundPkg ||
-                        now - lastFirstTouchTimeMs !in 0..timeoutMs ||
-                        hypot(event.rawX - firstTouchX, event.rawY - firstTouchY) > 48f * density) {
-                        // 第一次触摸：仅临时高亮 timeoutMs，不执行手势
-                        lastFirstTouchTimeMs = now
-                        firstTouchForegroundPkg = curPkg
-                        firstTouchX = event.rawX
-                        firstTouchY = event.rawY
-                        isSecondSlideHighlighted = true
-                        invalidate()
-                        if (config.vibrate) {
-                            host.performTickHaptic(config.useSystemVibrate)
-                        }
-                        secondSlideResetRunnable?.let { removeCallbacks(it) }
-                        val resetRunnable = Runnable {
-                            isSecondSlideHighlighted = false
-                            invalidate()
-                        }
-                        secondSlideResetRunnable = resetRunnable
-                        postDelayed(resetRunnable, timeoutMs)
-
+                    val consumed = secondSlideGuard.tryConsumeArmed(
+                        event.rawX, event.rawY, host.foregroundPackage, now, timeoutMs, 48f * density
+                    )
+                    clearSecondSlideHighlight()
+                    if (!consumed) {
+                        secondSlideGuard.beginPriming(event.rawX, event.rawY)
                         recycleVelocityTracker()
                         gestureMode = GestureMode.SECOND_SLIDE_PRIMING
                         return true
-                    } else {
-                        // timeoutMs 内的第二次触摸：正常执行
-                        lastFirstTouchTimeMs = 0L
-                        isSecondSlideHighlighted = false
-                        secondSlideResetRunnable?.let { removeCallbacks(it) }
-                        invalidate()
                     }
+                } else {
+                    secondSlideGuard.cancel()
+                    clearSecondSlideHighlight()
                 }
 
                 obtainVelocityTracker(event)
@@ -293,6 +268,13 @@ internal class EdgeTriggerView(
 
             MotionEvent.ACTION_MOVE -> {
                 if (gestureMode == GestureMode.SECOND_SLIDE_PRIMING) {
+                    if (secondSlideGuard.updatePriming(
+                            event.rawX, event.rawY, position, config.minimumSwipeDistanceDp, density
+                        )
+                    ) {
+                        isSecondSlideHighlighted = true; invalidate()
+                        if (config.vibrate) host.performTickHaptic(config.useSystemVibrate)
+                    }
                     return true
                 }
                 velocityTracker?.addMovement(event)
@@ -402,9 +384,19 @@ internal class EdgeTriggerView(
                 invalidate()
 
                 if (gestureMode == GestureMode.SECOND_SLIDE_PRIMING) {
-                    recycleVelocityTracker()
-                    gestureMode = GestureMode.IDLE
-                    return true
+                    val timeoutMs = config.secondSlideTimeoutMs.coerceIn(400, 3000).toLong()
+                    val result = secondSlideGuard.finishPriming(
+                        event.rawX, event.rawY, host.foregroundPackage, position,
+                        config.minimumSwipeDistanceDp, density, android.os.SystemClock.elapsedRealtime()
+                    )
+                    clearSecondSlideHighlight()
+                    if (result == SecondSlideStrokeResult.ARMED) {
+                        isSecondSlideHighlighted = true; invalidate()
+                        val resetRunnable = Runnable { secondSlideGuard.clearArmed(); isSecondSlideHighlighted = false; invalidate() }
+                        secondSlideResetRunnable = resetRunnable
+                        postDelayed(resetRunnable, timeoutMs)
+                    }
+                    recycleVelocityTracker(); gestureMode = GestureMode.IDLE; return true
                 }
 
                 velocityTracker?.addMovement(event)
@@ -478,6 +470,10 @@ internal class EdgeTriggerView(
 
             MotionEvent.ACTION_CANCEL -> {
                 isTouched = false
+                if (gestureMode == GestureMode.SECOND_SLIDE_PRIMING) {
+                    secondSlideGuard.cancel()
+                    clearSecondSlideHighlight()
+                }
                 recycleVelocityTracker()
                 invalidate()
                 if (gestureMode == GestureMode.FOLLOW_PANEL_DRAG) {

@@ -27,6 +27,8 @@ import com.example.globalminusone.data.policy.ShellCommandSpec
 import com.example.globalminusone.data.policy.ShellExecutionMode
 import com.example.globalminusone.system.privilege.AppShellExecutor
 import com.example.globalminusone.system.privilege.AppShellResult
+import com.example.globalminusone.system.privilege.ShellExecutionStatus
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import com.example.globalminusone.ui.panel.LocalPanelPalette
@@ -70,23 +72,27 @@ internal fun ShellCommandCard(item: ComponentItem, enabled: Boolean) {
                         timeoutSec = spec.timeoutSec
                     )
                 }.getOrElse { err ->
+                    if (err is CancellationException) throw err
                     AppShellResult(
                         exitCode = null,
                         output = "执行失败或已取消：${err.message.orEmpty()}",
                         timedOut = false,
-                        modeUsed = spec.mode
+                        modeUsed = spec.mode,
+                        status = ShellExecutionStatus.ERROR
                     )
                 }
                 lastResult = res
-                lastStatus = when {
-                    res.timedOut -> "已超时或达到输出上限 (${res.elapsedMs}ms)"
-                    res.exitCode == 0 -> "执行成功 · 退出码 0 (${res.elapsedMs}ms)"
-                    res.exitCode != null -> "退出码 ${res.exitCode} (${res.elapsedMs}ms)"
-                    else -> "未能完成执行"
+                lastStatus = when (res.status) {
+                    ShellExecutionStatus.COMPLETED -> "执行成功 · 退出码 0 (${res.elapsedMs}ms)"
+                    ShellExecutionStatus.NON_ZERO_EXIT -> "退出码 ${res.exitCode} (${res.elapsedMs}ms)"
+                    ShellExecutionStatus.TIMED_OUT -> "执行超时 (${res.elapsedMs}ms)"
+                    ShellExecutionStatus.OUTPUT_LIMIT_EXCEEDED -> "输出超限已中止 (${res.elapsedMs}ms)"
+                    ShellExecutionStatus.CANCELLED -> "已取消执行"
+                    ShellExecutionStatus.ERROR -> "未能完成执行"
                 }
                 lastOutput = res.output.ifBlank { "（无标准输出）" }
                 if (!openDialog) {
-                    if (res.exitCode == 0 && !res.timedOut) {
+                    if (res.status == ShellExecutionStatus.COMPLETED) {
                         val firstLine = res.output.lineSequence().firstOrNull { it.isNotBlank() }?.take(60)
                         Toast.makeText(
                             context,
@@ -341,6 +347,11 @@ internal fun ShellCommandCard(item: ComponentItem, enabled: Boolean) {
                             color = LocalPanelPalette.current.textSecondary
                         )
                     }
+                    Text(
+                        text = spec.mode.outputLimitDescription(),
+                        fontSize = 10.sp,
+                        color = LocalPanelPalette.current.textSecondary
+                    )
                 }
             },
             text = {

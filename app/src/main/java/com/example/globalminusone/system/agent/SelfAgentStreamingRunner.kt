@@ -12,6 +12,7 @@ import com.example.globalminusone.data.agent.AgentToolCall
 import com.example.globalminusone.data.agent.AgentToolExecutionTrace
 import com.example.globalminusone.data.agent.AgentToolRegistry
 import com.example.globalminusone.data.agent.PendingAgentAction
+import com.example.globalminusone.data.ai.AiPriceConfidence
 import com.example.globalminusone.data.ai.AiPricingCatalog
 import com.example.globalminusone.data.ai.AiProviderProfile
 import com.example.globalminusone.data.ai.AiTokenUsage
@@ -52,7 +53,8 @@ internal data class AgentStreamConfig(
     val customCardFilesDir: File? = null,
     val readToolExecutor: ((String, JsonObject, AgentPrivacySettings, CapturedScreenAttachment?) -> String)? = null,
     val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    val privacyProvider: () -> AgentPrivacySettings = { privacy }
+    val privacyProvider: () -> AgentPrivacySettings = { privacy },
+    val historyCutoffMessageId: Long = 0L
 )
 
 private data class AgentToolLoopState(
@@ -117,7 +119,9 @@ internal suspend fun runStreamingAgentLoop(
         cfg.attachment != null,
         includeCustomCard
     )
-    val llmHistory = buildHistoryMessages(historySnapshot, prompt, cfg.attachment, cfg.profile.supportsVision, assistantId)
+    val llmHistory = buildHistoryMessages(
+        historySnapshot, prompt, cfg.attachment, cfg.profile.supportsVision, assistantId, cfg.historyCutoffMessageId
+    )
     val traces = mutableListOf<AgentToolExecutionTrace>()
     val stagedActions = mutableListOf<PendingAgentAction>()
     val loopState = AgentToolLoopState(cfg.attachment, traces, stagedActions)
@@ -206,7 +210,8 @@ private suspend fun invokeStreamingStep(
                 usage = accumulated,
                 costAmount = recordedCost?.totalCost ?: 0.0,
                 currencySymbol = recordedCost?.currencySymbol ?: cfg.profile.currencySymbol.ifBlank { "¥" },
-                costEstimated = recordedCost?.isEstimatedPrice ?: false
+                costEstimated = recordedCost?.isEstimatedPrice ?: false,
+                costUnknown = recordedCost?.priceConfidence == AiPriceConfidence.UNKNOWN
             )
         }
         null
@@ -256,7 +261,8 @@ private suspend fun finishLoopSuccess(
             usage = totalUsage,
             costAmount = cost?.totalCost ?: 0.0,
             currencySymbol = cost?.currencySymbol ?: cfg.profile.currencySymbol.ifBlank { "¥" },
-            costEstimated = cost?.isEstimatedPrice ?: false
+            costEstimated = cost?.isEstimatedPrice ?: false,
+            costUnknown = cost?.priceConfidence == AiPriceConfidence.UNKNOWN
         )
     }
 }
@@ -305,16 +311,18 @@ internal fun buildUserAttachSummary(attachment: CapturedScreenAttachment?): Agen
         AgentAttachedCaptureSummary(it.sourceLabel, it.width, it.height, it.imageBase64Jpeg.isNotBlank(), it.ocrText.take(120))
     }
 
+@Suppress("LongParameterList")
 private fun buildHistoryMessages(
     allMessages: List<AgentChatUiMessage>,
     systemPrompt: String,
     latestAttachment: CapturedScreenAttachment?,
     supportsVision: Boolean,
-    excludeMessageId: Long
+    excludeMessageId: Long,
+    historyCutoffMessageId: Long = 0L
 ): MutableList<AiChatMessage> {
     val list = mutableListOf(AiChatMessage("system", systemPrompt))
     val recent = allMessages
-        .filter { it.id != excludeMessageId && it.role != AgentMessageRole.SYSTEM_NOTICE }
+        .filter { it.id != excludeMessageId && it.id > historyCutoffMessageId && it.role != AgentMessageRole.SYSTEM_NOTICE }
         .takeLast(STREAM_MAX_HISTORY_TURNS * 2)
     val fullFromIdx = (recent.size - SelfAgentContextOptimizer.RECENT_FULL_MESSAGES).coerceAtLeast(0)
     recent.forEachIndexed { idx, m ->

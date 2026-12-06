@@ -142,8 +142,12 @@ internal object DeclarativeHostActionExecutor {
         },
         "storage_list_add" to { _, store, cardId, perms, action, ctx, _ -> executeStorageListAdd(store, cardId, perms, action, ctx) },
         "storage_push" to { _, store, cardId, perms, action, ctx, _ -> executeStorageListAdd(store, cardId, perms, action, ctx) },
-        "storage_list_remove" to { _, store, cardId, perms, action, ctx, _ -> executeStorageListRemove(store, cardId, perms, action, ctx) },
-        "storage_remove_at" to { _, store, cardId, perms, action, ctx, _ -> executeStorageListRemove(store, cardId, perms, action, ctx) },
+        "storage_list_remove" to { _, store, cardId, perms, action, ctx, _ ->
+            executeStorageListRemove(store, cardId, perms, action, ctx, strictIndexOnly = false)
+        },
+        "storage_remove_at" to { _, store, cardId, perms, action, ctx, _ ->
+            executeStorageListRemove(store, cardId, perms, action, ctx, strictIndexOnly = true)
+        },
         "storage_list_update" to { _, store, cardId, perms, action, ctx, _ -> executeStorageListUpdate(store, cardId, perms, action, ctx) },
         "notes_set" to { _, _, _, perms, action, ctx, cb ->
             require(CustomCardPermission.NOTES_WRITE in perms) { "缺少 notes.write 权限" }
@@ -215,19 +219,49 @@ internal object DeclarativeHostActionExecutor {
         cardId: String,
         perms: Set<CustomCardPermission>,
         action: DeclarativeAction,
-        safeCtx: DeclarativeEvalContext
+        safeCtx: DeclarativeEvalContext,
+        strictIndexOnly: Boolean
     ): CustomCardActionOutcome {
         require(CustomCardPermission.STORAGE in perms) { "缺少 storage 权限" }
         val key = action.key.trim().ifEmpty { error("storage_list_remove 操作缺少 key") }
         val target = DeclarativeTemplateEvaluator.renderText(action.value, safeCtx).trim()
+        val mode = if (strictIndexOnly) "index" else action.targetMode.trim().lowercase(Locale.ROOT)
+        var removed = false
         val updated = store.mutateStorage(cardId) { current ->
             val existing = parseJsonList(current[key]).toMutableList()
-            val matchPos = existing.indexOfFirst { (it as? JsonPrimitive)?.content == target || it.toString() == target }
-            if (matchPos >= 0) existing.removeAt(matchPos)
-            else target.toIntOrNull()?.takeIf { it in existing.indices }?.let { existing.removeAt(it) }
-            current[key] = json.encodeToString(JsonArray.serializer(), JsonArray(existing))
+            val removeIdx = resolveListRemoveIndex(existing, target, mode, safeCtx.index)
+            if (removeIdx >= 0) {
+                existing.removeAt(removeIdx)
+                removed = true
+                current[key] = json.encodeToString(JsonArray.serializer(), JsonArray(existing))
+            }
         }.getOrThrow()
-        return CustomCardActionOutcome(updatedStorage = updated)
+        val msg = if (removed) "" else "列表中未找到目标条目：$target"
+        return CustomCardActionOutcome(message = msg, updatedStorage = updated)
+    }
+
+    private fun resolveListRemoveIndex(
+        existing: List<JsonElement>,
+        target: String,
+        mode: String,
+        fallbackCtxIndex: Int
+    ): Int = when (mode) {
+        "index" -> {
+            val idx = target.toIntOrNull() ?: fallbackCtxIndex
+            require(idx in existing.indices) { "storage_remove_at 下标无效或越界：$target" }
+            idx
+        }
+        "value" -> {
+            require(target.isNotEmpty()) { "storage_list_remove 按值删除缺少目标值" }
+            val pos = existing.indexOfFirst { (it as? JsonPrimitive)?.content == target || it.toString() == target }
+            require(pos >= 0) { "列表中未找到目标条目：$target" }
+            pos
+        }
+        else -> {
+            val matchPos = existing.indexOfFirst { (it as? JsonPrimitive)?.content == target || it.toString() == target }
+            if (matchPos >= 0) matchPos
+            else target.toIntOrNull()?.takeIf { it in existing.indices } ?: -1
+        }
     }
 
     private fun executeStorageListUpdate(
