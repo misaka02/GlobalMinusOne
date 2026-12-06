@@ -46,6 +46,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicReference
 
 class V2200AiAgentAndDiagnosticsTest {
@@ -131,7 +132,10 @@ class V2200AiAgentAndDiagnosticsTest {
     fun sharedLlmClientLoopbackFetchesModelsAndHandlesMultimodalAndToolCalls() = runBlocking {
         val lastPostBody = AtomicReference("")
         val lastAuthHeader = AtomicReference("")
-        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val serverExecutor = Executors.newFixedThreadPool(4)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 16).apply {
+            executor = serverExecutor
+        }
         server.createContext("/v1/models") { ex ->
             ex.requestBody.use { it.readBytes() }
             lastAuthHeader.set(ex.requestHeaders.getFirst("Authorization").orEmpty())
@@ -193,6 +197,7 @@ class V2200AiAgentAndDiagnosticsTest {
             assertTrue(lastPostBody.get().contains("data:image/jpeg;base64,AAAA"))
         } finally {
             server.stop(0)
+            serverExecutor.shutdownNow()
         }
     }
 

@@ -1,6 +1,8 @@
 package com.example.globalminusone.system.file
 
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.file.AtomicMoveNotSupportedException
@@ -45,13 +47,15 @@ internal object FileManagerConditionalOps {
     }
 
     fun writeLocalTextConditionally(file: File, expectedFingerprint: String, bytes: ByteArray) {
+        check(file.isFile) { "原文件不存在或已失效，已中止覆盖" }
+        check(file.length() <= MAX_EDIT_TEXT_BYTES) { "文件在保存期间已超过编辑上限，已中止覆盖" }
         val temporary = File.createTempFile(".gmo-text-", ".tmp", file.parentFile)
         try {
             FileOutputStream(temporary).use {
                 it.write(bytes)
                 it.fd.sync()
             }
-            val currentBytes = file.readBytes()
+            val currentBytes = readBoundedBytes(file, MAX_EDIT_TEXT_BYTES)
             check(textFingerprint(currentBytes) == expectedFingerprint) {
                 "文件在保存期间已被外部修改，已中止覆盖"
             }
@@ -59,6 +63,22 @@ internal object FileManagerConditionalOps {
         } finally {
             temporary.delete()
         }
+    }
+
+    private fun readBoundedBytes(file: File, maxBytes: Int): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        FileInputStream(file).use { src ->
+            while (true) {
+                val n = src.read(buf)
+                if (n < 0) break
+                if (out.size() + n > maxBytes) {
+                    error("文件在保存期间已超过编辑上限，已中止覆盖")
+                }
+                out.write(buf, 0, n)
+            }
+        }
+        return out.toByteArray()
     }
 
     private fun commitTempReplacement(temporary: File, file: File) {

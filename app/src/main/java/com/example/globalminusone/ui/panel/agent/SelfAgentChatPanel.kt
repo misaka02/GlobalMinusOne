@@ -78,6 +78,12 @@ internal fun SelfAgentChatPanel(
     val setOverlay: (AgentActiveOverlay) -> Unit = { internalOverlay = it; onOverlayChange(it) }
     val draft = rememberSessionDraftState(activeSessionId)
 
+    LaunchedEffect(sessions, activeSessionId, sessionsReady) {
+        if (sessionsReady) {
+            draft.pruneDeletedSessions(sessions.mapTo(HashSet()) { it.id } + activeSessionId)
+        }
+    }
+
     BindAgentDraftEffects(context, sessionsReady, deliveredCapture, panelAiWindow.requestToken, draft, setDiag)
     AgentInternalBackEffect(
         activeOverlay != AgentActiveOverlay.NONE, moreMenuOpen,
@@ -161,6 +167,14 @@ internal class SessionDraftState(private val activeSessionIdProvider: () -> Stri
     fun clearSubmitted(submittedId: String) {
         textBySession.remove(submittedId); attachBySession.remove(submittedId)
         if (activeSessionIdProvider() == submittedId) clearCurrent()
+    }
+
+    fun pruneDeletedSessions(validSessionIds: Set<String>) {
+        textBySession.keys.toList().filter { it !in validSessionIds }.forEach { textBySession.remove(it) }
+        attachBySession.keys.toList().filter { it !in validSessionIds }.forEach { attachBySession.remove(it) }
+        if (lastSessionId !in validSessionIds && activeSessionIdProvider() != lastSessionId) {
+            clearCurrent()
+        }
     }
 
     fun clearCurrent() { text = ""; attachment = null }

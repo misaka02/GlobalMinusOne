@@ -185,6 +185,9 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
 
     fun restoreSelective(backup: DecodedNativeBackup, selection: BackupImportSelection): File = synchronized(restoreLock) {
         repository.checkCanRestoreNativeBackup()
+        RestoreTransactionJournal.listUnresolved(context.filesDir).firstOrNull()?.let { head ->
+            error("存在未决恢复事务（${head.phase} · ${head.recoveryFileName}），请先导出或确认清除后再恢复")
+        }
         verifyRestoreArchiveAssets(backup)
         val safeSelection = selection.sanitizeForPayload(backup.payload)
         val filterIds = safeSelection.customCardIdsFilter
@@ -206,33 +209,21 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
             val canRestoreCards = safeSelection.importCustomCards && !backup.payload.configurationOnly
             val stagedCustomCards = if (canRestoreCards && backup.customCardArchives.isNotEmpty()) {
                 CustomCardBackupCodec.stageForRestore(context.filesDir, backup, safeSelection.customCardIdsFilter)
-            } else {
-                emptyList()
-            }
+            } else emptyList()
             val priorCustomCards = if (stagedCustomCards.isNotEmpty()) {
                 CustomCardBackupCodec.snapshotPriorCards(context.filesDir, stagedCustomCards.map { it.cardId })
-            } else {
-                emptyList()
-            }
+            } else emptyList()
             val restoreBrowser = safeSelection.importBrowserData && backup.payload.includesBrowserData()
             journalEntry = RestoreTransactionJournal.begin(context.filesDir, recovery.name, assetDir.name)
             enteredTransaction = true
             commitRestoreTransaction(
-                state = state,
-                backup = backup,
-                selection = safeSelection,
-                restoreBrowser = restoreBrowser,
-                oldLibrary = oldLibrary,
-                oldSettings = oldSettings,
-                stagedCustomCards = stagedCustomCards,
-                priorCustomCards = priorCustomCards
+                state, backup, safeSelection, restoreBrowser,
+                oldLibrary, oldSettings, stagedCustomCards, priorCustomCards
             )
             RestoreTransactionJournal.completeAndClear(context.filesDir, journalEntry.txId)
             runCatching {
                 BackupRecoveryCleanup.pruneOldRecoveryArtifacts(
-                    filesDir = context.filesDir,
-                    currentState = repository.state.value,
-                    protectedAssetDirs = setOf(assetDir.name)
+                    context.filesDir, repository.state.value, protectedAssetDirs = setOf(assetDir.name)
                 )
             }
             return@synchronized recovery

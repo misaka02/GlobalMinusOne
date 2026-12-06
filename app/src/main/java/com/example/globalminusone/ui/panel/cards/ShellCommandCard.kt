@@ -29,10 +29,14 @@ import com.example.globalminusone.system.privilege.AppShellExecutor
 import com.example.globalminusone.system.privilege.AppShellResult
 import com.example.globalminusone.system.privilege.ShellExecutionStatus
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import com.example.globalminusone.ui.panel.LocalPanelPalette
 import com.example.globalminusone.ui.panel.PanelAlertDialog
+
+internal fun clearPendingJobIfCurrent(currentPending: Job?, finishedJob: Job?): Job? =
+    if (currentPending === finishedJob) null else currentPending
 
 @Composable
 internal fun ShellCommandCard(item: ComponentItem, enabled: Boolean) {
@@ -62,7 +66,8 @@ internal fun ShellCommandCard(item: ComponentItem, enabled: Boolean) {
         if (openDialog) showOutputDialog = true
         lastStatus = "正在以 ${spec.mode.label} 执行…"
         lastOutput = ""
-        pending = scope.launch {
+        val launched = scope.launch(start = CoroutineStart.LAZY) {
+            val currentJob = coroutineContext[Job]
             try {
                 val res = runCatching {
                     AppShellExecutor.execute(
@@ -104,9 +109,11 @@ internal fun ShellCommandCard(item: ComponentItem, enabled: Boolean) {
                     }
                 }
             } finally {
-                pending = null
+                pending = clearPendingJobIfCurrent(pending, currentJob)
             }
         }
+        pending = launched
+        launched.start()
     }
 
     fun triggerAction() {

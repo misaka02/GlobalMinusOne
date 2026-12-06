@@ -126,6 +126,14 @@
             android:theme="@style/Theme.GlobalMinusOne" />
 
         <activity
+            android:name=".service.MinusOneTileService$CollapseActivity"
+            android:exported="false"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <activity
             android:name=".FileAccessActivity"
             android:exported="false"
             android:taskAffinity=""

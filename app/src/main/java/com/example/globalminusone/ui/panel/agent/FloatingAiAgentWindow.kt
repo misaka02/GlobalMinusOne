@@ -146,7 +146,7 @@ private fun FloatingAiWindowBody(
     val onOpenPanelPod = rememberAgentPanelPodLauncher(
         repository = repository,
         onClosePanel = onClosePanel,
-        onBeforeOpenPod = onDismissAiWindow
+        onAfterOpenSuccess = onDismissAiWindow
     )
     MaterialTheme(colorScheme = scheme) {
         SelfAgentChatPanel(

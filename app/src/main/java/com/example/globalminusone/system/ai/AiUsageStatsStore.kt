@@ -2,8 +2,8 @@ package com.example.globalminusone.system.ai
 
 import android.content.Context
 import com.example.globalminusone.data.ai.AiCostResult
+import com.example.globalminusone.data.ai.AiCostSource
 import com.example.globalminusone.data.ai.AiModelUsageEntry
-import com.example.globalminusone.data.ai.AiPriceConfidence
 import com.example.globalminusone.data.ai.AiPricingCatalog
 import com.example.globalminusone.data.ai.AiProviderProfile
 import com.example.globalminusone.data.ai.AiTokenUsage
@@ -171,7 +171,9 @@ internal object AiUsageStatsStore {
         costUsd = b.costUsd.safeCost(),
         unknownPriceRequests = b.unknownPriceRequests.coerceAtLeast(0),
         freeRequests = b.freeRequests.coerceAtLeast(0),
-        estimatedPriceRequests = b.estimatedPriceRequests.coerceAtLeast(0)
+        estimatedPriceRequests = b.estimatedPriceRequests.coerceAtLeast(0),
+        zeroCustomRequests = b.zeroCustomRequests.coerceAtLeast(0),
+        unclassifiedRequests = b.unclassifiedRequests.coerceAtLeast(0)
     )
 
     private fun sanitizeSnapshot(snap: AiUsageLedgerSnapshot): AiUsageLedgerSnapshot = snap.copy(
@@ -191,9 +193,12 @@ internal object AiUsageStatsStore {
         val safeTotal = cost.totalCost.safeCost()
         val addUsd = if (cost.currencySymbol == "$") safeTotal else 0.0
         val addCny = if (cost.currencySymbol == "$") 0.0 else safeTotal
-        val addUnknown = if (cost.priceConfidence == AiPriceConfidence.UNKNOWN) 1 else 0
-        val addFree = if (cost.priceConfidence == AiPriceConfidence.LOCAL_FREE) 1 else 0
-        val addEstimated = if (cost.priceConfidence == AiPriceConfidence.REFERENCE) 1 else 0
+        val addUnknown = if (cost.costSource == AiCostSource.UNKNOWN) 1 else 0
+        val addFree = if (cost.costSource == AiCostSource.LOCAL_FREE) 1 else 0
+        val addEstimated = if (cost.costSource == AiCostSource.CATALOG) 1 else 0
+        val addZeroCustom = if (safeTotal == 0.0 &&
+            (cost.costSource == AiCostSource.CUSTOM || cost.costSource == AiCostSource.CATALOG)
+        ) 1 else 0
         return safeBase.copy(
             requestCount = safeBase.requestCount + 1,
             promptTokens = safeBase.promptTokens + usage.promptTokens.coerceAtLeast(0),
@@ -205,7 +210,8 @@ internal object AiUsageStatsStore {
             costUsd = (safeBase.costUsd + addUsd).safeCost(),
             unknownPriceRequests = safeBase.unknownPriceRequests + addUnknown,
             freeRequests = safeBase.freeRequests + addFree,
-            estimatedPriceRequests = safeBase.estimatedPriceRequests + addEstimated
+            estimatedPriceRequests = safeBase.estimatedPriceRequests + addEstimated,
+            zeroCustomRequests = safeBase.zeroCustomRequests + addZeroCustom
         )
     }
 }

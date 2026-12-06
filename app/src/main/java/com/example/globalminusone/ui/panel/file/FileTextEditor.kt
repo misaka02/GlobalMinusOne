@@ -17,7 +17,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.globalminusone.system.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.example.globalminusone.system.file.BrowserEntry
 import com.example.globalminusone.system.file.BrowserLocation
 import com.example.globalminusone.system.file.EditableFileText
@@ -112,7 +114,7 @@ internal fun FileTextEditor(
         onDispose { installWindowClose(null); pendingWindowCloseCancelled?.invoke() }
     }
     LaunchedEffect(entry?.location?.key) {
-        RootFileIo.initPersistence(context)
+        withContext(Dispatchers.IO) { RootFileIo.initPersistence(context) }
         busy = entry != null
         error = null
         if (!rootTarget) orphanRecoveries = runCatching { manager.listOrphanTextRecoveries() }.getOrDefault(emptyList())
@@ -301,7 +303,7 @@ internal fun FileTextEditor(
                         }
                     }, enabled = !busy) { Text("核对并回滚") }
                     TextButton(
-                        onClick = { RootFileIo.dismissRecoveryRecord(receipt) },
+                        onClick = { scope.launch(Dispatchers.IO) { RootFileIo.dismissRecoveryRecord(receipt) } },
                         enabled = !busy
                     ) { Text("清除记录") }
                 }

@@ -220,34 +220,35 @@ class V2310Wave5CrossLayerAndPerfTest {
             // 1) Production-entry WebDAV upload against real loopback HttpServer with 503 -> 201 retry + 412 conflict.
             val putAttempts = AtomicInteger(0)
             var currentEtag = "\"etag-v1\""
-            val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-            server.createContext("/dav/") { exchange ->
-                val method = exchange.requestMethod.uppercase()
-                val reqBody = exchange.requestBody.readBytes()
-                when (method) {
-                    "MKCOL" -> exchange.sendResponseHeaders(201, -1)
-                    "HEAD" -> {
-                        exchange.responseHeaders.add("ETag", currentEtag)
-                        exchange.sendResponseHeaders(200, -1)
-                    }
-                    "PUT" -> {
-                        val n = putAttempts.incrementAndGet()
-                        val ifMatch = exchange.requestHeaders.getFirst("If-Match")
-                        when {
-                            n == 1 -> exchange.sendResponseHeaders(503, -1) // transient fault -> must retry!
-                            ifMatch != null && ifMatch != currentEtag -> exchange.sendResponseHeaders(412, -1)
-                            else -> {
-                                currentEtag = "\"etag-v2\""
-                                exchange.responseHeaders.add("ETag", currentEtag)
-                                exchange.sendResponseHeaders(201, -1)
+            val handle = startLoopbackHttpServer { server ->
+                server.createContext("/dav/") { exchange ->
+                    val method = exchange.requestMethod.uppercase()
+                    val reqBody = exchange.requestBody.readBytes()
+                    when (method) {
+                        "MKCOL" -> exchange.sendResponseHeaders(201, -1)
+                        "HEAD" -> {
+                            exchange.responseHeaders.add("ETag", currentEtag)
+                            exchange.sendResponseHeaders(200, -1)
+                        }
+                        "PUT" -> {
+                            val n = putAttempts.incrementAndGet()
+                            val ifMatch = exchange.requestHeaders.getFirst("If-Match")
+                            when {
+                                n == 1 -> exchange.sendResponseHeaders(503, -1) // transient fault -> must retry!
+                                ifMatch != null && ifMatch != currentEtag -> exchange.sendResponseHeaders(412, -1)
+                                else -> {
+                                    currentEtag = "\"etag-v2\""
+                                    exchange.responseHeaders.add("ETag", currentEtag)
+                                    exchange.sendResponseHeaders(201, -1)
+                                }
                             }
                         }
+                        else -> exchange.sendResponseHeaders(200, reqBody.size.toLong())
                     }
-                    else -> exchange.sendResponseHeaders(200, reqBody.size.toLong())
+                    exchange.close()
                 }
-                exchange.close()
             }
-            server.start()
+            val server = handle.server
             try {
                 val baseUrl = "http://127.0.0.1:${server.address.port}/dav"
                 val cfg = WebDavSyncConfig(
@@ -271,7 +272,7 @@ class V2310Wave5CrossLayerAndPerfTest {
                 val conflictOutcome = WebDavSyncClient.uploadEncryptedSnapshot(ctx, repo, conflictCfg).getOrThrow()
                 assertTrue("Expected Conflict on stale ETag 412, got $conflictOutcome", conflictOutcome is WebDavUploadOutcome.Conflict)
             } finally {
-                server.stop(0)
+                handle.stop()
             }
 
             // 2) Production-entry SelfAgentActionRunner executeConfirmedBatch + concurrent post-edit hash guard on undo.

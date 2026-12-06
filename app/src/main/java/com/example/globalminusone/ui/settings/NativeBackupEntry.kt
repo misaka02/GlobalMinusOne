@@ -13,6 +13,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
@@ -26,6 +27,7 @@ import com.example.globalminusone.data.backup.BackupExportMode
 import com.example.globalminusone.data.backup.DecodedNativeBackup
 import com.example.globalminusone.data.backup.NativeBackupCodec
 import com.example.globalminusone.data.backup.NativeBackupStore
+import com.example.globalminusone.data.backup.RestoreTransactionJournal
 import com.example.globalminusone.data.customcard.CustomCardPackageStore
 import com.example.globalminusone.data.customcard.CustomCardStoreRegistry
 import com.example.globalminusone.data.panels.PanelsBackupImporter
@@ -61,13 +63,20 @@ fun NativeBackupEntry(
     var exportIncludeCustomCardStorage by remember { mutableStateOf(false) }
     val customCardStore = remember(context) { CustomCardPackageStore.forAppFilesDir(context.filesDir) }
     val customCardRevision by CustomCardStoreRegistry.revision.collectAsState()
-    val installedCustomCardCount = remember(customCardRevision) { customCardStore.listInstalled().size }
+    val installedCustomCardCount by produceState(0, customCardRevision) {
+        value = withContext(Dispatchers.IO) { customCardStore.listInstalled().size }
+    }
     var detectedPanelsArchive by remember { mutableStateOf<PanelsImportArchive?>(null) }
     var recovery by remember { mutableStateOf<File?>(null) }
+    var pendingSaveArchive by remember { mutableStateOf<File?>(null) }
+    var unresolvedTxs by remember { mutableStateOf<List<RestoreTransactionJournal.Entry>>(emptyList()) }
     var lastAutoLaunchToken by rememberSaveable { mutableLongStateOf(0L) }
     var preferPageAppendMode by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(store) {
-        recovery = withContext(Dispatchers.IO) { store.latestRecoveryFile() }
+        withContext(Dispatchers.IO) {
+            recovery = store.latestRecoveryFile()
+            unresolvedTxs = RestoreTransactionJournal.listUnresolved(context.filesDir)
+        }
     }
     fun work(action: suspend () -> Unit) {
         if (busy) return
@@ -78,9 +87,11 @@ fun NativeBackupEntry(
         }
     }
     val saveRecovery = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        val source = pendingSaveArchive ?: recovery
+        pendingSaveArchive = null
         if (uri != null) work {
             message = runCatching { withContext(Dispatchers.IO) {
-                val file = requireNotNull(recovery) { "没有恢复前备份" }
+                val file = requireNotNull(source) { "没有恢复前备份" }
                 requireNotNull(context.contentResolver.openOutputStream(uri, "wt")) { "不能写入所选文件" }.use { output -> file.inputStream().use { it.copyTo(output) } }
                 "恢复前备份已保存。"
             } }.getOrElse { if (it is CancellationException) throw it; "保存失败：${it.message}" }
@@ -157,7 +168,37 @@ fun NativeBackupEntry(
         }
         if (!restoreAllowed) Text("恢复前请先结束面板编辑并解锁布局。", style = MaterialTheme.typography.bodySmall)
         if (busy) Text("正在处理备份…", style = MaterialTheme.typography.bodySmall)
-        if (recovery != null) TextButton(onClick = { saveRecovery.launch("GlobalMinusOne-before-restore.zip") }, enabled = !busy) { Text("另存恢复前备份") }
+        if (unresolvedTxs.isNotEmpty()) {
+            UnresolvedRestoreJournalBanner(
+                unresolved = unresolvedTxs,
+                busy = busy,
+                onExportArchive = { tx ->
+                    val target = RestoreTransactionJournal.recoveryFileForName(context.filesDir, tx.recoveryFileName)
+                    if (target == null) {
+                        message = "未找到恢复前备份文件：${tx.recoveryFileName}"
+                    } else {
+                        pendingSaveArchive = target
+                        saveRecovery.launch(tx.recoveryFileName)
+                    }
+                },
+                onDismissTx = { tx ->
+                    work {
+                        withContext(Dispatchers.IO) {
+                            RestoreTransactionJournal.dismissUnresolved(context.filesDir, tx.txId)
+                            unresolvedTxs = RestoreTransactionJournal.listUnresolved(context.filesDir)
+                            recovery = store.latestRecoveryFile()
+                        }
+                        message = "已清除该未决恢复记录；恢复前备份仍保留在恢复目录中。"
+                    }
+                }
+            )
+        }
+        if (recovery != null) {
+            TextButton(
+                onClick = { pendingSaveArchive = recovery; saveRecovery.launch("GlobalMinusOne-before-restore.zip") },
+                enabled = !busy
+            ) { Text("另存恢复前备份") }
+        }
     }
     if (showExportDialog) {
         val exportState by repository.collectStateSlice {
@@ -204,12 +245,16 @@ fun NativeBackupEntry(
                     runCatching { withContext(Dispatchers.IO) { store.restoreSelective(backup, selection) } }
                         .onSuccess {
                             recovery = it
+                            unresolvedTxs = withContext(Dispatchers.IO) { RestoreTransactionJournal.listUnresolved(context.filesDir) }
                             pending = null
                             message = "导入已完成。恢复前备份已保留，可点击“另存恢复前备份”保存。若包含小部件或 SAF 目录卡片，请检查对应系统授权。"
                         }
                         .onFailure {
                             if (it is CancellationException) throw it
-                            recovery = withContext(Dispatchers.IO) { store.latestRecoveryFile() }
+                            withContext(Dispatchers.IO) {
+                                recovery = store.latestRecoveryFile()
+                                unresolvedTxs = RestoreTransactionJournal.listUnresolved(context.filesDir)
+                            }
                             message = it.message ?: "恢复失败"
                         }
                 }
@@ -235,6 +280,31 @@ fun NativeBackupEntry(
             confirmButton = { TextButton(onClick = { message = null }) { Text("知道了") } }
         ) {
             Text(text, Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()))
+        }
+    }
+}
+
+@Composable
+private fun UnresolvedRestoreJournalBanner(
+    unresolved: List<RestoreTransactionJournal.Entry>,
+    busy: Boolean,
+    onExportArchive: (RestoreTransactionJournal.Entry) -> Unit,
+    onDismissTx: (RestoreTransactionJournal.Entry) -> Unit
+) {
+    val head = unresolved.first()
+    Surface(
+        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f),
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("发现 ${unresolved.size} 笔未决恢复事务（已暂停新恢复）", style = MaterialTheme.typography.labelLarge)
+            val detailPart = head.detail.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+            Text("阶段：${head.phase} · 归档：${head.recoveryFileName}$detailPart", style = MaterialTheme.typography.bodySmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(enabled = !busy, onClick = { onExportArchive(head) }) { Text("导出该次备份") }
+                TextButton(enabled = !busy, onClick = { onDismissTx(head) }) { Text("确认已核查并清除") }
+            }
         }
     }
 }

@@ -19,6 +19,7 @@ internal object SelfAgentSessionStore {
     private const val PREFS_NAME = "gmo_ai_agent_sessions_v1"
     private const val KEY_SESSIONS = "sessions_json"
     private const val KEY_ACTIVE_ID = "active_session_id"
+    private const val KEY_PRIVACY_REVOCATION_AT_MS = "privacy_revocation_at_ms"
     const val MAX_SESSIONS = 20
     const val MAX_MESSAGES_PER_SESSION = 40
     private const val MAX_REASONING_CHARS = 8_000
@@ -56,7 +57,9 @@ internal object SelfAgentSessionStore {
                     currencySymbol = msg.currencySymbol,
                     costEstimated = msg.costEstimated,
                     costUnknown = msg.costUnknown,
-                    actionsConfirmed = msg.actionsConfirmed
+                    actionsConfirmed = msg.actionsConfirmed,
+                    costSource = msg.costSource,
+                    createdAtMs = msg.createdAtMs
                 )
             }
 
@@ -81,7 +84,9 @@ internal object SelfAgentSessionStore {
                 currencySymbol = pm.currencySymbol,
                 costEstimated = pm.costEstimated,
                 costUnknown = pm.costUnknown,
-                actionsConfirmed = pm.actionsConfirmed
+                actionsConfirmed = pm.actionsConfirmed,
+                costSource = pm.costSource,
+                createdAtMs = pm.createdAtMs
             )
         }
 
@@ -104,12 +109,16 @@ internal object SelfAgentSessionStore {
         return activeId to sessions
     }
 
+    @Suppress("LongParameterList")
     fun saveSession(
         context: Context,
         sessionId: String,
         messages: List<AgentChatUiMessage>,
         nowMs: Long = System.currentTimeMillis(),
-        updateActiveId: Boolean = true
+        updateActiveId: Boolean = true,
+        privacyCutoffMessageId: Long? = null,
+        lastOutboundProviderKey: String? = null,
+        providerIsolationCutoffMessageId: Long? = null
     ): List<PersistedAgentSession> {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val existing = decodeSessions(prefs.getString(KEY_SESSIONS, null)).toMutableList()
@@ -118,8 +127,24 @@ internal object SelfAgentSessionStore {
             if (updateActiveId) prefs.edit().putString(KEY_ACTIVE_ID, sessionId).apply()
             return existing
         }
+        val prev = existing.firstOrNull { it.id == sessionId }
         val title = deriveTitle(messages)
-        val updated = PersistedAgentSession(sessionId, title, nowMs, persistedMsgs)
+        val mergedPrivacyCutoff = maxOf(prev?.privacyCutoffMessageId ?: 0L, privacyCutoffMessageId ?: 0L)
+        val mergedIsolationCutoff = maxOf(
+            prev?.providerIsolationCutoffMessageId ?: 0L,
+            providerIsolationCutoffMessageId ?: 0L
+        )
+        val mergedProviderKey = lastOutboundProviderKey?.takeIf { it.isNotBlank() }
+            ?: prev?.lastOutboundProviderKey.orEmpty()
+        val updated = PersistedAgentSession(
+            id = sessionId,
+            title = title,
+            updatedAtMs = nowMs,
+            messages = persistedMsgs,
+            privacyCutoffMessageId = mergedPrivacyCutoff,
+            lastOutboundProviderKey = mergedProviderKey,
+            providerIsolationCutoffMessageId = mergedIsolationCutoff
+        )
         existing.removeAll { it.id == sessionId }
         existing.add(0, updated)
         val trimmed = existing.sortedByDescending { it.updatedAtMs }.take(MAX_SESSIONS)
@@ -128,6 +153,36 @@ internal object SelfAgentSessionStore {
             .apply { if (updateActiveId) putString(KEY_ACTIVE_ID, sessionId) }
             .apply()
         return trimmed
+    }
+
+    fun readPrivacyRevocationAtMs(context: Context): Long {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getLong(KEY_PRIVACY_REVOCATION_AT_MS, 0L).coerceAtLeast(0L)
+    }
+
+    fun recordPrivacyRevocation(
+        context: Context,
+        activeSessionId: String = "",
+        activeLastMessageId: Long = 0L,
+        nowMs: Long = System.currentTimeMillis()
+    ): Long {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val nextAtMs = maxOf(prefs.getLong(KEY_PRIVACY_REVOCATION_AT_MS, 0L), nowMs.coerceAtLeast(1L))
+        val existing = decodeSessions(prefs.getString(KEY_SESSIONS, null))
+        val updated = existing.map { session ->
+            val maxMsgId = session.messages.maxOfOrNull { it.id } ?: 0L
+            val targetFloor = if (session.id == activeSessionId) activeLastMessageId else 0L
+            val nextCutoff = maxOf(session.privacyCutoffMessageId, maxMsgId, targetFloor)
+            if (nextCutoff == session.privacyCutoffMessageId) session
+            else session.copy(privacyCutoffMessageId = nextCutoff)
+        }
+        prefs.edit()
+            .putLong(KEY_PRIVACY_REVOCATION_AT_MS, nextAtMs)
+            .apply {
+                if (existing.isNotEmpty()) putString(KEY_SESSIONS, encodeSessions(updated))
+            }
+            .apply()
+        return nextAtMs
     }
 
     fun setActiveSessionId(context: Context, sessionId: String) {

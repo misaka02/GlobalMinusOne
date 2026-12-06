@@ -149,6 +149,7 @@ class GlobalMinusOneApplication : Application(), PanelVisibilityRequestsOwner, S
         UserIconCache.trimMemory(clearAll = severe)
         AppAndIntentLauncher.trimMemoryCaches(severe = severe)
         trimTransferStashThumbCache(clearAll = severe)
+        com.example.globalminusone.ui.panel.keyboard.KeyboardSharedAppIndexCache.clear()
         if (severe) {
             PanelBackupPageImportBridge.clear()
             CustomCardPanelImportBridge.clear()

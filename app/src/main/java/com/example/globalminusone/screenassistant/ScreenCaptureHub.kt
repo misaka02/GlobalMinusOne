@@ -87,7 +87,7 @@ internal suspend fun <T> awaitScreenCaptureResult(
  * - Direct Shizuku UserService bridge for native ARM64 OCR daemon IPC.
  */
 internal object ScreenCaptureHub {
-    const val USER_SERVICE_VERSION = 11
+    const val USER_SERVICE_VERSION = 12
 
     private const val SHIZUKU_WORK_DIR = "/data/local/tmp/gmo-ocr-v1"
     private val PACKAGE_REGEX = Regex("^[a-zA-Z0-9_]+(\\.[a-zA-Z0-9_]+)+$")

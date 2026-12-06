@@ -28,6 +28,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -85,7 +86,9 @@ internal fun AddComponentCustomCardSubPage(
     val palette = LocalPanelPalette.current
     val store = remember(context) { CustomCardPackageStore.forAppFilesDir(context.filesDir) }
     val storeRevision by CustomCardStoreRegistry.revision.collectAsState()
-    val cards = remember(storeRevision) { store.listInstalled().filter { it.meta.enabled } }
+    val cards by produceState<List<CustomCardInstallRecord>>(emptyList(), storeRevision) {
+        value = withContext(Dispatchers.IO) { store.listInstalled().filter { it.meta.enabled } }
+    }
     var showGuide by remember { mutableStateOf(false) }
     var pasteMode by remember { mutableStateOf(false) }
     var importedResult by remember { mutableStateOf<PanelCustomCardImportResult?>(null) }
@@ -370,7 +373,9 @@ internal fun CustomCardPropertyEditorSection(
     val context = LocalContext.current
     val store = remember(context) { CustomCardPackageStore.forAppFilesDir(context.filesDir) }
     val storeRevision by CustomCardStoreRegistry.revision.collectAsState()
-    val installed = remember(storeRevision) { store.listInstalled() }
+    val installed by produceState<List<CustomCardInstallRecord>>(emptyList(), storeRevision) {
+        value = withContext(Dispatchers.IO) { store.listInstalled() }
+    }
     val activeManifest = installed.firstOrNull { it.manifest.id == draft.customCardId }?.manifest
     val currentProps = remember(activeManifest, draft.customCardPropsJson) {
         activeManifest?.let { DeclarativeTemplateEvaluator.mergeProps(it, draft.customCardPropsJson) }.orEmpty()

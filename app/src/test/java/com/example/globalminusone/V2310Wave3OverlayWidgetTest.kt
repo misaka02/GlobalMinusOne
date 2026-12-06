@@ -304,7 +304,7 @@ class V2310Wave3OverlayWidgetTest {
     @Test
     fun `c2_1 widget lifecycle defers unbind until disk revision commits and protects authorizing ids`() {
         val deleted = ArrayList<Int>()
-        val reconciler = WidgetLifecycleReconciler { deleted += it }
+        val reconciler = WidgetLifecycleReconciler { deleted += it; true }
 
         // Remove widget 101 in memory for pending revision 4: MUST NOT unbind yet!
         reconciler.onMemoryRetainedChanged(setOf(101, 102), setOf(102), requiredDiskRevision = 4L)
@@ -405,7 +405,7 @@ class V2310Wave3OverlayWidgetTest {
             sessionToken = 7L,
             isMainThread = { true },
             onResult = { results += it },
-            onBeforeOpenPod = { closedOldPod++ },
+            onAfterOpenSuccess = { closedOldPod++ },
             onClosePanel = {}
         )
         assertEquals(PodDispatchStatus.REJECTED, rejected.status)
@@ -423,7 +423,7 @@ class V2310Wave3OverlayWidgetTest {
             target = "${POD_TARGET_BROWSER_PREFIX}javascript:alert(1)",
             sessionToken = 8L,
             isMainThread = { false },
-            onBeforeOpenPod = { closedOldPod++ },
+            onAfterOpenSuccess = { closedOldPod++ },
             onClosePanel = {}
         )
         assertEquals(PodDispatchStatus.REJECTED, badUrl.status)
@@ -444,7 +444,7 @@ class V2310Wave3OverlayWidgetTest {
             isMainThread = { false },
             postToMain = { block -> scheduled = Runnable { block() } },
             onResult = { results += it },
-            onBeforeOpenPod = { closedOldPod++ },
+            onAfterOpenSuccess = { closedOldPod++ },
             onClosePanel = {}
         )
         assertEquals(PodDispatchStatus.QUEUED, queued.status)
@@ -483,13 +483,13 @@ class V2310Wave3OverlayWidgetTest {
         assertFalse(guard.isArmed)
         assertFalse(guard.tryConsumeArmed(100f, 505f, "com.game", nowMs = 2_300L, timeoutMs = 1_200L, maxDriftPx = 96f))
 
-        // Re-arm and verify second touch within timeout & proximity succeeds once.
+        // Re-arm and verify second touch near start edge within timeout & proximity succeeds once.
         guard.beginPriming(10f, 500f)
         assertEquals(
             SecondSlideStrokeResult.ARMED,
-            guard.finishPriming(100f, 500f, "com.game", TriggerPosition.LEFT, 36, 2f, 3_000L)
+            guard.finishPriming(190f, 500f, "com.game", TriggerPosition.LEFT, 36, 2f, 3_000L)
         )
-        assertTrue(guard.tryConsumeArmed(105f, 505f, "com.game", nowMs = 3_500L, timeoutMs = 1_200L, maxDriftPx = 96f))
+        assertTrue(guard.tryConsumeArmed(18f, 505f, "com.game", nowMs = 3_500L, timeoutMs = 1_200L, maxDriftPx = 96f))
         assertFalse(guard.isArmed)
     }
 

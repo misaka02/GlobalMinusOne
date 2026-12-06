@@ -18,7 +18,9 @@ import java.util.concurrent.atomic.AtomicLong
 internal data class PendingSessionPersist(
     val sessionId: String,
     val messages: List<AgentChatUiMessage>,
-    val ticket: Long
+    val ticket: Long,
+    val lastOutboundProviderKey: String? = null,
+    val providerIsolationCutoffMessageId: Long? = null
 )
 
 /**
@@ -77,15 +79,21 @@ internal object SelfAgentSessionPersistQueue {
         }
     }
 
+    @Suppress("LongParameterList")
     suspend fun persistOrdered(
         context: Context,
         sessionId: String,
         messages: List<AgentChatUiMessage>,
         ticket: Long,
         sessionsFlow: MutableStateFlow<List<AgentSessionSummary>>,
-        ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+        lastOutboundProviderKey: String? = null,
+        providerIsolationCutoffMessageId: Long? = null
     ) = withContext(ioDispatcher) {
-        persistLocked(context.applicationContext, sessionId, messages, ticket, sessionsFlow)
+        persistLocked(
+            context.applicationContext, sessionId, messages, ticket, sessionsFlow,
+            lastOutboundProviderKey, providerIsolationCutoffMessageId
+        )
     }
 
     fun enqueueOrdered(
@@ -162,12 +170,15 @@ internal object SelfAgentSessionPersistQueue {
         return if (extra.isEmpty()) base else base + extra
     }
 
+    @Suppress("LongParameterList")
     private suspend fun persistLocked(
         context: Context,
         sessionId: String,
         messages: List<AgentChatUiMessage>,
         ticket: Long,
-        sessionsFlow: MutableStateFlow<List<AgentSessionSummary>>
+        sessionsFlow: MutableStateFlow<List<AgentSessionSummary>>,
+        lastOutboundProviderKey: String? = null,
+        providerIsolationCutoffMessageId: Long? = null
     ) {
         persistMutex.withLock {
             val snapshotState = synchronized(seqLock) {
@@ -180,7 +191,14 @@ internal object SelfAgentSessionPersistQueue {
             if (!shouldWrite) return@withLock
             runCatching {
                 val finalMsgs = resolveMessagesToPersist(context, sessionId, messages, preservedIds, rolledBackIds)
-                val saved = SelfAgentSessionStore.saveSession(context, sessionId, finalMsgs, updateActiveId = false)
+                val saved = SelfAgentSessionStore.saveSession(
+                    context = context,
+                    sessionId = sessionId,
+                    messages = finalMsgs,
+                    updateActiveId = false,
+                    lastOutboundProviderKey = lastOutboundProviderKey,
+                    providerIsolationCutoffMessageId = providerIsolationCutoffMessageId
+                )
                 prunePersistedIds(sessionId, finalMsgs, rolledBackIds)
                 sessionsFlow.value = SelfAgentSessionStore.toSummaries(saved)
             }

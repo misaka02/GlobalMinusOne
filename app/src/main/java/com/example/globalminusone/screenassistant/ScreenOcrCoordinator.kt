@@ -16,6 +16,7 @@ import com.example.globalminusone.system.ai.AiUsageStatsStore
 import com.example.globalminusone.system.ai.ScreenCaptureAiBridge
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -30,6 +31,11 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.resume
 import kotlin.math.max
 import kotlin.math.min
 
@@ -50,6 +56,9 @@ internal object ScreenOcrCoordinator {
     private val json = Json {
         ignoreUnknownKeys = true
         isLenient = true
+    }
+    private val httpExecutor = Executors.newCachedThreadPool { r ->
+        Thread(r, "gmo-ocr-http").apply { isDaemon = true }
     }
 
     fun buildSkipNativeBlocks(snapshot: AccessibilityScreenSnapshot): List<ScreenTextBlock> =
@@ -278,7 +287,7 @@ internal object ScreenOcrCoordinator {
                 })
             })
         }
-        postJsonWithAuth(endpoint, apiKey, payload.toString(), timeoutMs = 28_000).fold(
+        postJsonWithAuthCancellable(endpoint, apiKey, payload.toString(), timeoutMs = 28_000).fold(
             onSuccess = { body ->
                 val content = extractOpenAiContent(body)
                 val usage = AiUsageParser.parseOrEstimateFromRawJson(body, prompt, content, imageCount = 1)
@@ -306,7 +315,7 @@ internal object ScreenOcrCoordinator {
             put("base64", b64)
             put("format", "json")
         }
-        postJsonWithAuth(endpoint, key, payload.toString(), timeoutMs = 18_000).fold(
+        postJsonWithAuthCancellable(endpoint, key, payload.toString(), timeoutMs = 18_000).fold(
             onSuccess = { body ->
                 val blocks = ScreenAssistantPolicy.parseCustomHttpOcrJson(body, bitmap.width, bitmap.height)
                 OcrRecognitionResult(blocks, "自定义 HTTP OCR", if (blocks.isEmpty()) "接口未返回可识别文本框" else "")
@@ -334,11 +343,49 @@ internal object ScreenOcrCoordinator {
         }
     }
 
-    fun postJsonWithAuth(endpoint: String, bearerKey: String, jsonBody: String, timeoutMs: Int): Result<String> {
+    suspend fun postJsonWithAuthCancellable(
+        endpoint: String,
+        bearerKey: String,
+        jsonBody: String,
+        timeoutMs: Int,
+        connectionOpener: ((URL) -> HttpURLConnection)? = null
+    ): Result<String> = suspendCancellableCoroutine { cont ->
+        val activeConn = AtomicReference<HttpURLConnection?>(null)
+        val cancelled = AtomicBoolean(false)
+        cont.invokeOnCancellation {
+            cancelled.set(true)
+            activeConn.getAndSet(null)?.let { conn -> runCatching { conn.disconnect() } }
+        }
+        try {
+            httpExecutor.execute {
+                if (cancelled.get() || !cont.isActive) return@execute
+                val result = executeHttpJsonPost(
+                    endpoint, bearerKey, jsonBody, timeoutMs, activeConn, cancelled, connectionOpener
+                )
+                if (cont.isActive && !cancelled.get()) cont.resume(result)
+            }
+        } catch (expectedRejected: java.util.concurrent.RejectedExecutionException) {
+            if (cont.isActive && !cancelled.get()) cont.resume(Result.failure(expectedRejected))
+        }
+    }
+
+    fun postJsonWithAuth(endpoint: String, bearerKey: String, jsonBody: String, timeoutMs: Int): Result<String> =
+        executeHttpJsonPost(endpoint, bearerKey, jsonBody, timeoutMs, null, null, null)
+
+    @Suppress("LongParameterList")
+    private fun executeHttpJsonPost(
+        endpoint: String,
+        bearerKey: String,
+        jsonBody: String,
+        timeoutMs: Int,
+        activeConn: AtomicReference<HttpURLConnection?>?,
+        cancelled: AtomicBoolean?,
+        connectionOpener: ((URL) -> HttpURLConnection)?
+    ): Result<String> {
         var conn: HttpURLConnection? = null
         return try {
             val parsedUrl = validateApiEndpointForConnect(endpoint).getOrThrow()
-            conn = (parsedUrl.openConnection() as HttpURLConnection).apply {
+            conn = (connectionOpener?.invoke(parsedUrl) ?: parsedUrl.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 instanceFollowRedirects = false
                 doOutput = true
@@ -346,6 +393,11 @@ internal object ScreenOcrCoordinator {
                 readTimeout = timeoutMs
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                 if (bearerKey.isNotBlank()) setRequestProperty("Authorization", "Bearer $bearerKey")
+            }
+            activeConn?.set(conn)
+            if (cancelled?.get() == true) {
+                conn.disconnect()
+                return Result.failure(CancellationException("HTTP request cancelled"))
             }
             conn.outputStream.use { it.write(jsonBody.toByteArray(Charsets.UTF_8)) }
             val code = conn.responseCode
@@ -364,9 +416,12 @@ internal object ScreenOcrCoordinator {
             }.orEmpty()
             if (code !in 200..299) Result.failure(IllegalStateException("HTTP $code: ${text.take(240)}"))
             else Result.success(text)
+        } catch (c: CancellationException) {
+            throw c
         } catch (t: Throwable) {
             Result.failure(t)
         } finally {
+            activeConn?.compareAndSet(conn, null)
             conn?.disconnect()
         }
     }

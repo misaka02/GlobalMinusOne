@@ -100,7 +100,7 @@ public final class ShizukuPrivilegedService extends Binder {
     }
 
     public void destroy() {
-        stopOcrDaemon();
+        stopOcrDaemon(true);
         System.exit(0);
     }
 
@@ -149,7 +149,7 @@ public final class ShizukuPrivilegedService extends Binder {
                     handleOcrRpc(data, reply);
                     return true;
                 case OP_OCR_SHUTDOWN:
-                    stopOcrDaemon();
+                    stopOcrDaemon(true);
                     reply.writeNoException();
                     return true;
                 default:
@@ -481,11 +481,11 @@ public final class ShizukuPrivilegedService extends Binder {
                 ShizukuOcrProcessSupport.writeLineWithTimeout(ioExec, writer, jsonLine, deadlineNanos);
                 responseLine = ShizukuOcrProcessSupport.readLineBeforeDeadline(readExec, reader, deadlineNanos, "execution");
             } catch (Exception ioErr) {
-                stopOcrDaemon();
+                stopOcrDaemon(false);
                 throw ioErr;
             }
             if (responseLine == null) {
-                stopOcrDaemon();
+                stopOcrDaemon(false);
                 throw new IllegalStateException("gmo-ocr-native daemon exited unexpectedly");
             }
             reply.writeNoException();
@@ -503,7 +503,7 @@ public final class ShizukuPrivilegedService extends Binder {
         if (ocrDaemon != null && isProcessAlive(ocrDaemon) && ocrWriter != null && ocrReader != null && ocrReadExecutor != null) {
             return;
         }
-        stopOcrDaemon();
+        stopOcrDaemon(false);
         File exec = new File(WORK_ROOT, "gmo-ocr-native");
         File ort = new File(WORK_ROOT, "libonnxruntime.so");
         if (!exec.isFile() || !ort.isFile()) throw new IllegalStateException("Native OCR binaries missing in " + WORK_ROOT);
@@ -529,34 +529,25 @@ public final class ShizukuPrivilegedService extends Binder {
         }
         if (pong == null || (!pong.contains("\"pong\"") && !pong.contains("\"ok\":true") && !pong.contains("\"ok\": true"))) {
             String err = ShizukuOcrProcessSupport.snapshotStderr(ocrStderrRing);
-            stopOcrDaemon();
+            stopOcrDaemon(false);
             throw new IllegalStateException("Native OCR handshake failed" + (err.isEmpty() ? "" : ": " + err));
         }
     }
 
-    private void stopOcrDaemon() {
+    private void stopOcrDaemon(boolean graceful) {
+        final java.lang.Process proc;
+        final BufferedWriter writer;
+        final ExecutorService exec;
         synchronized (ocrLock) {
-            try {
-                if (ocrWriter != null) {
-                    ocrWriter.write("{\"id\":\"bye\",\"cmd\":\"quit\"}\n");
-                    ocrWriter.flush();
-                }
-            } catch (Exception ignored) {
-            }
-            try {
-                if (ocrDaemon != null && isProcessAlive(ocrDaemon)) {
-                    ocrDaemon.waitFor(250L, TimeUnit.MILLISECONDS);
-                }
-                if (ocrDaemon != null) ocrDaemon.destroyForcibly();
-            } catch (Exception ignored) {
-            }
-            ExecutorService exec = ocrReadExecutor;
-            if (exec != null) exec.shutdownNow();
+            proc = ocrDaemon;
+            writer = ocrWriter;
+            exec = ocrReadExecutor;
             ocrReadExecutor = null;
             ocrDaemon = null;
             ocrWriter = null;
             ocrReader = null;
         }
+        ShizukuOcrProcessSupport.shutdownDaemon(proc, writer, exec, graceful);
     }
 
     private static File resolveSafeOcrTarget(String subDir, String name) {

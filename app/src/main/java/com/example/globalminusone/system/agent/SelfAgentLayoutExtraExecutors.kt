@@ -130,12 +130,16 @@ internal object SelfAgentLayoutExtraExecutors {
         repo: MinusOneRepository,
         args: JsonObject = JsonObject(emptyMap())
     ): String {
-        val liveGen = WebDavSyncCredentialsStore.currentConfigGeneration
-        val cfg = WebDavSyncCredentialsStore.load(context)
+        val versioned = WebDavSyncCredentialsStore.loadVersioned(context)
+        val liveGen = versioned.generation
+        val cfg = versioned.config
         WebDavUploadApprovalGuard.verifyApprovedTarget(cfg, args, liveGen)
         check(cfg.serverUrl.isNotBlank()) { "WebDAV 尚未配置服务器地址，请先在配置与备份页完成设置" }
         check(cfg.encryptionPassphrase.length >= 6) { "请先在 WebDAV 设置至少 6 位端到端加密口令" }
-        return when (val outcome = WebDavSyncClient.uploadEncryptedSnapshot(context, repo, cfg).getOrThrow()) {
+        val outcome = WebDavSyncClient.uploadEncryptedSnapshot(
+            context, repo, cfg, expectedGeneration = liveGen
+        ).getOrThrow()
+        return when (outcome) {
             is WebDavUploadOutcome.Success -> "已加密上传至 WebDAV：${outcome.summary}"
             is WebDavUploadOutcome.Conflict ->
                 error("远端 WebDAV 快照已被其他设备更新（存在冲突），请前往设置 > 配置与备份确认后再上传")

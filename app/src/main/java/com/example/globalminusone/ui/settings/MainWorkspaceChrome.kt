@@ -275,6 +275,12 @@ private fun readPermissionsSnapshot(context: Context): OverviewPermissionStatus 
         savedSafRootUris = savedRoots,
         persistedGrants = persistedGrants
     )
+    val safCap = resolveFileAccessCapability(
+        sdkInt = Build.VERSION_CODES.Q,
+        isExternalStorageManager = false,
+        savedSafRootUris = savedRoots,
+        persistedGrants = persistedGrants
+    )
     return OverviewPermissionStatus(
         canDrawOverlays = Settings.canDrawOverlays(context),
         isAccessibilityEnabled = GlobalAccessibilityService.instance != null,
@@ -283,6 +289,7 @@ private fun readPermissionsSnapshot(context: Context): OverviewPermissionStatus 
         canWriteSettings = Settings.System.canWrite(context),
         isUsageAccessGranted = usageMode == AppOpsManager.MODE_ALLOWED,
         isBatteryOptIgnored = pm?.isIgnoringBatteryOptimizations(context.packageName) == true,
-        fileCapability = fileCap
+        fileCapability = fileCap,
+        safCapability = safCap
     )
 }

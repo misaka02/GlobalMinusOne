@@ -113,28 +113,26 @@ internal object WebDavAutoSyncCoordinator {
         }
     }
 
+    @Suppress("LongParameterList")
     internal suspend fun runAutoSyncIfEligible(
         context: Context,
         isUnmeteredWifiCheck: (Context) -> Boolean = ::isOnUnmeteredWifi,
         snapshotCapture: (Context, MinusOneRepository) -> DecodedNativeBackup = { ctx, repo ->
             NativeBackupStore(ctx, repo).capture()
         },
-        uploader: suspend (
+        uploader: (suspend (
             Context,
             MinusOneRepository,
             WebDavSyncConfig,
             Pair<NativeBackupPayload, ByteArray>
-        ) -> Result<WebDavUploadOutcome> = { ctx, repo, cfg, snap ->
-            WebDavSyncClient.uploadEncryptedSnapshot(
-                ctx, repo, cfg, forceOverwrite = false, preCapturedSnapshot = snap,
-                expectedGeneration = WebDavSyncCredentialsStore.currentConfigGeneration
-            )
-        },
+        ) -> Result<WebDavUploadOutcome>)? = null,
         retryScheduler: ((Context, Long) -> Unit)? = null,
-        ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+        configLoader: (Context) -> VersionedWebDavConfig = WebDavSyncCredentialsStore::loadVersioned,
+        repositoryProvider: (Context) -> MinusOneRepository = MinusOneRepository::getInstance
     ): String = uploadMutex.withLock {
         val app = context.applicationContext
-        val versioned = WebDavSyncCredentialsStore.loadVersioned(app)
+        val versioned = configLoader(app)
         val startGen = versioned.generation
         val cfg = versioned.config
         val batchSeq = synchronized(lock) {
@@ -144,7 +142,7 @@ internal object WebDavAutoSyncCoordinator {
         }
         var outcome = ""
         try {
-            val repo = if (isEligibleConfig(cfg) && isUnmeteredWifiCheck(app)) MinusOneRepository.getInstance(app) else null
+            val repo = if (isEligibleConfig(cfg) && isUnmeteredWifiCheck(app)) repositoryProvider(app) else null
             outcome = when {
                 !isEligibleConfig(cfg) -> {
                     unregisterWifiRetryCallback(app)
@@ -186,12 +184,12 @@ internal object WebDavAutoSyncCoordinator {
         startGen: Long,
         batchSeq: Long,
         snapshotCapture: (Context, MinusOneRepository) -> DecodedNativeBackup,
-        uploader: suspend (
+        uploader: (suspend (
             Context,
             MinusOneRepository,
             WebDavSyncConfig,
             Pair<NativeBackupPayload, ByteArray>
-        ) -> Result<WebDavUploadOutcome>,
+        ) -> Result<WebDavUploadOutcome>)?,
         retryScheduler: ((Context, Long) -> Unit)?,
         ioDispatcher: CoroutineDispatcher
     ): String {
@@ -214,7 +212,15 @@ internal object WebDavAutoSyncCoordinator {
             }
             val zipBytes = ByteArrayOutputStream().also { NativeBackupCodec.write(it, captured) }.toByteArray()
             if (WebDavSyncCredentialsStore.currentConfigGeneration != startGen) return "STALE_CONFIG"
-            digest to uploader(app, repo, cfg, captured.payload to zipBytes)
+            val outcome = if (uploader != null) {
+                uploader(app, repo, cfg, captured.payload to zipBytes)
+            } else {
+                WebDavSyncClient.uploadEncryptedSnapshot(
+                    app, repo, cfg, forceOverwrite = false,
+                    preCapturedSnapshot = captured.payload to zipBytes, expectedGeneration = startGen
+                )
+            }
+            digest to outcome
         } catch (c: CancellationException) {
             throw c
         } catch (e: IllegalArgumentException) {

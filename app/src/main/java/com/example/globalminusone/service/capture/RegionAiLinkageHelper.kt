@@ -22,6 +22,7 @@ import com.example.globalminusone.system.ai.AiCaptureMode
 import com.example.globalminusone.system.ai.AiCaptureReturnTarget
 import com.example.globalminusone.system.ai.PendingAiCaptureRequest
 import com.example.globalminusone.system.ai.ScreenCaptureAiBridge
+import com.example.globalminusone.system.customcard.runCatchingCancellable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -170,7 +171,7 @@ internal object RegionAiLinkageHelper {
     }
 
     private suspend fun resolveProjectedSnapshot(snapshot: ScreenAssistantFrameSnapshot, cropRect: Rect): AccessibilityScreenSnapshot {
-        val resolved = runCatching { snapshot.enriched?.await() }.getOrNull() ?: snapshot.initial
+        val resolved = runCatchingCancellable { snapshot.enriched?.await() }.getOrNull() ?: snapshot.initial
         return ScreenCaptureHub.projectSnapshotToCrop(resolved, cropRect)
     }
 

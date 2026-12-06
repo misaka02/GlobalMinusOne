@@ -307,6 +307,7 @@ private fun OverviewPermissionsHealthCard(
                 isUsageAccessGranted = permissions.isUsageAccessGranted,
                 isBatteryOptIgnored = permissions.isBatteryOptIgnored,
                 fileCapability = permissions.fileCapability,
+                safCapability = permissions.safCapability,
                 onCollapse = onCollapse
             )
         }

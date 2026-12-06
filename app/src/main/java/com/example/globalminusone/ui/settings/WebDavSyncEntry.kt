@@ -131,7 +131,7 @@ internal fun WebDavSyncEntry(repository: MinusOneRepository) {
             config = resolveSavedWebDavConfig(config, updated)
             showConfigDialog = false; dialogConfigSnapshot = null; message = "WebDAV 凭据已加密保存至本机密钥库"
         },
-        onSaveError = { message = "WebDAV 凭据加密存储失败，请检查系统密钥库状态" },
+        onSaveError = { message = "WebDAV 配置写入失败，请检查存储空间或系统密钥库状态" },
         onDismissPending = { if (!busy) pendingPreview = null },
         onConfirmRestore = { _, selection ->
             val preview = pendingPreview ?: return@WebDavSyncDialogs

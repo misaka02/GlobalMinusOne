@@ -35,20 +35,58 @@ import com.example.globalminusone.data.policy.CountdownTimerController
 import com.example.globalminusone.data.policy.GlobalCountdownTimer
 import com.example.globalminusone.ui.panel.cards.LocalCardColors
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 
 private val COUNTDOWN_PRESETS_MIN = listOf(1, 3, 5, 15, 25)
 
+internal fun resolveCountdownTickDelayMs(running: Boolean, expanded: Boolean, remainingMs: Long): Long? = when {
+    !running -> null
+    expanded -> 400L
+    remainingMs > 0L -> remainingMs.coerceAtLeast(50L)
+    else -> 0L
+}
+
 @Composable
-internal fun CountdownTimerCardContent() {
+private fun CountdownTickEffects(
+    controller: CountdownTimerController,
+    running: Boolean,
+    endElapsedMs: Long,
+    isExpanded: Boolean
+) {
+    LaunchedEffect(isExpanded) { if (isExpanded) controller.refresh() }
+    LaunchedEffect(running, endElapsedMs, isExpanded) {
+        if (!running) return@LaunchedEffect
+        if (isExpanded) {
+            while (true) {
+                controller.refresh()
+                val nextDelay = resolveCountdownTickDelayMs(
+                    running = controller.state.value.running,
+                    expanded = true,
+                    remainingMs = controller.state.value.remainingMs
+                ) ?: break
+                delay(nextDelay)
+            }
+        } else {
+            val waitMs = resolveCountdownTickDelayMs(
+                running = true,
+                expanded = false,
+                remainingMs = controller.state.value.remainingMs
+            ) ?: return@LaunchedEffect
+            if (waitMs > 0L) delay(waitMs)
+            controller.refresh()
+        }
+    }
+}
+
+@Composable
+internal fun CountdownTimerCardContent(expandedState: (() -> StateFlow<Boolean>)? = null) {
     val context = LocalContext.current
     val palette = LocalCardColors.current
     val controller = GlobalCountdownTimer.controller
     val timerState by controller.state.collectAsState()
+    val isExpanded = if (expandedState != null) expandedState().collectAsState().value else true
 
-    LaunchedEffect(Unit) { controller.refresh() }
-    LaunchedEffect(timerState.running, timerState.endElapsedMs) {
-        while (timerState.running) { controller.refresh(); delay(400L) }
-    }
+    CountdownTickEffects(controller, timerState.running, timerState.endElapsedMs, isExpanded)
     LaunchedEffect(timerState.finished) {
         if (timerState.finished) { Toast.makeText(context, "倒计时结束", Toast.LENGTH_SHORT).show(); controller.clearFinishedFlag() }
     }

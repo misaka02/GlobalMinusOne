@@ -40,6 +40,7 @@ internal class SecondSlideGuard {
         val valid = armedAtMs > 0L &&
             foregroundPkg == armedForegroundPkg &&
             elapsed in 0L..timeoutMs &&
+            x.isFinite() && y.isFinite() &&
             kotlin.math.hypot(x - armedX, y - armedY) <= maxDriftPx
         clearArmed()
         return valid
@@ -77,16 +78,18 @@ internal class SecondSlideGuard {
     ): SecondSlideStrokeResult {
         val qualified = priming && (primingQualified ||
             isQualifiedInwardSwipe(position, x - primingStartX, y - primingStartY, minDistanceDp, density))
+        val anchorX = primingStartX
+        val anchorY = primingStartY
         priming = false
         primingQualified = false
-        if (!qualified) {
+        if (!qualified || !anchorX.isFinite() || !anchorY.isFinite()) {
             clearArmed()
             return SecondSlideStrokeResult.DISCARDED
         }
         armedAtMs = nowMs
         armedForegroundPkg = foregroundPkg
-        armedX = x
-        armedY = y
+        armedX = anchorX
+        armedY = anchorY
         return SecondSlideStrokeResult.ARMED
     }
 

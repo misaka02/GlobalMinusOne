@@ -105,6 +105,7 @@ class WidgetPickerActivity : ComponentActivity() {
 
         widgetHostManager = WidgetHostManager.getInstance(this)
         repository = MinusOneRepository.getInstance(this)
+        WidgetAuthorizationGuard.restoreFromStore(this)
 
         if (savedInstanceState != null) {
             isReconfigureMode = savedInstanceState.getBoolean("reconfigure_mode", false)
@@ -124,6 +125,8 @@ class WidgetPickerActivity : ComponentActivity() {
             if (pendingProviderInfo == null && restoredId != null) {
                 pendingProviderInfo = widgetHostManager.appWidgetManager.getAppWidgetInfo(restoredId)
             }
+            restoredId?.let { WidgetAuthorizationGuard.markAuthorizing(this, it) }
+            systemPickerAllocatedId?.let { WidgetAuthorizationGuard.markAuthorizing(this, it) }
         }
 
         val reconfigureId = intent.getIntExtra(EXTRA_RECONFIGURE_WIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
@@ -179,7 +182,7 @@ class WidgetPickerActivity : ComponentActivity() {
         WidgetBindingPolicy.idsToReleaseOnCancel(
             pendingIds, savedIds, isReconfigureMode
         ).forEach(widgetHostManager::deleteWidgetId)
-        pendingIds.forEach(WidgetAuthorizationGuard::unmarkAuthorizing)
+        pendingIds.forEach { WidgetAuthorizationGuard.unmarkAuthorizing(this, it) }
         pendingAppWidgetId = null
         pendingProviderInfo = null
         systemPickerAllocatedId = null
@@ -228,7 +231,7 @@ class WidgetPickerActivity : ComponentActivity() {
         val id = pendingAppWidgetId
         val provider = pendingProviderInfo
         if (isReconfigureMode) {
-            id?.let(WidgetAuthorizationGuard::unmarkAuthorizing)
+            id?.let { WidgetAuthorizationGuard.unmarkAuthorizing(this, it) }
             pendingAppWidgetId = null
             pendingProviderInfo = null
             systemPickerAllocatedId = null
@@ -277,7 +280,7 @@ class WidgetPickerActivity : ComponentActivity() {
         if (pendingAppWidgetId != null || systemPickerAllocatedId != null) return
         val appWidgetManager = widgetHostManager.appWidgetManager
         val appWidgetId = widgetHostManager.allocateWidgetId()
-        WidgetAuthorizationGuard.markAuthorizing(appWidgetId)
+        WidgetAuthorizationGuard.markAuthorizing(this, appWidgetId)
 
         pendingAppWidgetId = appWidgetId
         pendingProviderInfo = providerInfo
@@ -382,7 +385,7 @@ class WidgetPickerActivity : ComponentActivity() {
             finishAndRemoveTask(); return
         }
         repository.flushPendingPersistenceAsync()
-        WidgetAuthorizationGuard.unmarkAuthorizing(appWidgetId)
+        WidgetAuthorizationGuard.unmarkAuthorizing(this, appWidgetId)
         Toast.makeText(this, "已添加小部件", Toast.LENGTH_SHORT).show()
         pendingAppWidgetId = null; pendingProviderInfo = null; finishAndRemoveTask()
     }
@@ -390,7 +393,7 @@ class WidgetPickerActivity : ComponentActivity() {
     private fun launchSystemWidgetPicker() {
         if (pendingAppWidgetId != null || systemPickerAllocatedId != null) return
         val allocatedId = widgetHostManager.allocateWidgetId()
-        WidgetAuthorizationGuard.markAuthorizing(allocatedId)
+        WidgetAuthorizationGuard.markAuthorizing(this, allocatedId)
         systemPickerAllocatedId = allocatedId
         val pickIntent = Intent(AppWidgetManager.ACTION_APPWIDGET_PICK).apply {
             putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, allocatedId)
@@ -399,7 +402,7 @@ class WidgetPickerActivity : ComponentActivity() {
             systemPickerLauncher.launch(pickIntent)
         } catch (e: Exception) {
             widgetHostManager.deleteWidgetId(allocatedId)
-            WidgetAuthorizationGuard.unmarkAuthorizing(allocatedId)
+            WidgetAuthorizationGuard.unmarkAuthorizing(this, allocatedId)
             systemPickerAllocatedId = null
             Toast.makeText(this, "系统不支持原生小部件选择器，请在列表直接选择", Toast.LENGTH_SHORT).show()
         }

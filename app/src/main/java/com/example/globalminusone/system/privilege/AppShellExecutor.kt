@@ -299,7 +299,7 @@ internal object AppShellExecutor {
             serviceClassName = ShizukuShellService::class.java.name,
             tag = "shell-card",
             processSuffix = "shellcard",
-            version = 1,
+            version = 2,
             connectTimeoutMs = 10_000L
         )
         client.withOneShotBinder(appContext) { remote ->
@@ -312,31 +312,46 @@ internal object AppShellExecutor {
                     modeUsed = ShellExecutionMode.SHIZUKU
                 )
             }
-            withContext(Dispatchers.IO) {
-                val data = Parcel.obtain()
-                val reply = Parcel.obtain()
-                try {
-                    data.writeInterfaceToken("com.example.globalminusone.ShellCard.v1")
-                    data.writeString(command)
-                    data.writeInt(timeoutSec)
-                    val ok = remote.transact(IBinder.FIRST_CALL_TRANSACTION, data, reply, 0)
-                    check(ok) { "Shizuku shell card transact failed" }
-                    reply.readException()
-                    val timedOut = reply.readInt() == 1
-                    val exit = reply.readInt()
-                    val text = reply.readString().orEmpty()
-                    AppShellResult(
-                        exitCode = if (timedOut) null else exit,
-                        output = text,
-                        timedOut = timedOut,
-                        elapsedMs = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0L),
-                        modeUsed = ShellExecutionMode.SHIZUKU
-                    )
-                } finally {
-                    data.recycle()
-                    reply.recycle()
-                }
-            }
+            withContext(Dispatchers.IO) { transactShizukuShell(remote, command, timeoutSec, startedAt) }
         }
+    }
+}
+
+private fun transactShizukuShell(
+    remote: IBinder,
+    command: String,
+    timeoutSec: Int,
+    startedAt: Long
+): AppShellResult {
+    val data = Parcel.obtain()
+    val reply = Parcel.obtain()
+    return try {
+        data.writeInterfaceToken("com.example.globalminusone.ShellCard.v1")
+        data.writeString(command)
+        data.writeInt(timeoutSec)
+        val ok = remote.transact(IBinder.FIRST_CALL_TRANSACTION, data, reply, 0)
+        check(ok) { "Shizuku shell card transact failed" }
+        reply.readException()
+        val timedOut = reply.readInt() == 1
+        val exit = reply.readInt()
+        val text = reply.readString().orEmpty()
+        val truncated = if (reply.dataAvail() > 0) reply.readInt() == 1 else text.endsWith("\n（输出已截断）")
+        val effectiveTimedOut = timedOut && !truncated
+        val resolvedExit = if (effectiveTimedOut || truncated) null else exit
+        AppShellResult(
+            exitCode = resolvedExit,
+            output = text,
+            timedOut = effectiveTimedOut,
+            elapsedMs = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0L),
+            modeUsed = ShellExecutionMode.SHIZUKU,
+            status = if (truncated) {
+                ShellExecutionStatus.OUTPUT_LIMIT_EXCEEDED
+            } else {
+                inferShellStatus(resolvedExit, effectiveTimedOut)
+            }
+        )
+    } finally {
+        data.recycle()
+        reply.recycle()
     }
 }

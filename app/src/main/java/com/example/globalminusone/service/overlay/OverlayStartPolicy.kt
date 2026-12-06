@@ -43,6 +43,22 @@ internal fun resolveOverlayTileSnapshot(
     else -> OverlayTileSnapshot(active = false, subtitle = "未就绪 · 点击启动")
 }
 
+internal enum class TileCollapseStrategy {
+    ACCESSIBILITY_GLOBAL_ACTION,
+    TRAMPOLINE_ACTIVITY
+}
+
+internal fun resolveTileCollapseStrategy(
+    sdkInt: Int,
+    accessibilityDismissAvailable: Boolean
+): TileCollapseStrategy = if (
+    sdkInt >= android.os.Build.VERSION_CODES.S && accessibilityDismissAvailable
+) {
+    TileCollapseStrategy.ACCESSIBILITY_GLOBAL_ACTION
+} else {
+    TileCollapseStrategy.TRAMPOLINE_ACTIVITY
+}
+
 internal fun shouldFinishSettingsOnReturn(canOpen: Boolean, receipt: OverlayStartReceipt?): Boolean =
     canOpen && receipt?.accepted == true
 

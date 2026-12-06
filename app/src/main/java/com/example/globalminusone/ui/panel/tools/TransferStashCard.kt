@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.storage.TransferStashItem
 import com.example.globalminusone.data.storage.TransferStashKind
 import com.example.globalminusone.data.storage.TransferStashStore
+import com.example.globalminusone.data.storage.clearTransferStashPersistError
 import com.example.globalminusone.system.ClipboardCopyStatus
 import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.panel.LocalPanelActions
@@ -82,6 +83,14 @@ internal fun TransferStashCardContent(clipboardAccess: ClipboardTextAccess) {
     val items by TransferStashStore.items.collectAsState()
     val burnAfterRead by TransferStashStore.burnAfterRead.collectAsState()
     val autoExpireDays by TransferStashStore.autoExpireDays.collectAsState()
+    val persistError by TransferStashStore.lastPersistError.collectAsState()
+
+    LaunchedEffect(persistError) {
+        persistError?.let {
+            Toast.makeText(context, it, Toast.LENGTH_SHORT).show()
+            clearTransferStashPersistError()
+        }
+    }
 
     LaunchedEffect(context, autoExpireDays) {
         withContext(Dispatchers.IO) { TransferStashStore.ensureLoaded(context) }

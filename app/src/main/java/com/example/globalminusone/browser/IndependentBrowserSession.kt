@@ -150,6 +150,18 @@ internal class IndependentBrowserSession(
 
     var incognitoMode by mutableStateOf(false)
     var readerFontSp by mutableIntStateOf(prefs?.getInt("reader_font_sp", 17)?.coerceIn(13, 28) ?: 17)
+    private var _privateGracePeriodSec by mutableIntStateOf(
+        (prefs?.getInt(KEY_PRIVATE_GRACE_SEC, DEFAULT_PRIVATE_GRACE_SEC) ?: DEFAULT_PRIVATE_GRACE_SEC)
+            .coerceIn(0, 300)
+    )
+    var privateGracePeriodSec: Int
+        get() = _privateGracePeriodSec
+        set(value) {
+            val clamped = value.coerceIn(0, 300)
+            _privateGracePeriodSec = clamped
+            prefs?.edit()?.putInt(KEY_PRIVATE_GRACE_SEC, clamped)?.apply()
+            notifyBrowserPrefsChanged()
+        }
 
     var preferencesGeneration by mutableLongStateOf(0L)
         private set
@@ -166,6 +178,8 @@ internal class IndependentBrowserSession(
         noImageVolatile = prefs?.getBoolean("no_image", false) ?: false
         _noImageMode = noImageVolatile
         readerFontSp = prefs?.getInt("reader_font_sp", 17)?.coerceIn(13, 28) ?: 17
+        _privateGracePeriodSec = (prefs?.getInt(KEY_PRIVATE_GRACE_SEC, DEFAULT_PRIVATE_GRACE_SEC)
+            ?: DEFAULT_PRIVATE_GRACE_SEC).coerceIn(0, 300)
         windowWidthFraction = readPersistedFloat(KEY_WINDOW_WIDTH, DEFAULT_WINDOW_WIDTH_FRACTION).coerceIn(0.20f, 1f)
         windowHeightFraction = readPersistedFloat(KEY_WINDOW_HEIGHT, DEFAULT_WINDOW_HEIGHT_FRACTION).coerceIn(0.20f, 1f)
         windowXFraction = readPersistedFloat(KEY_WINDOW_X, DEFAULT_WINDOW_X_FRACTION)
@@ -212,6 +226,8 @@ internal class IndependentBrowserSession(
         const val KEY_WINDOW_HEIGHT = "window_height_fraction"
         const val KEY_WINDOW_X = "window_x_fraction"
         const val KEY_WINDOW_Y = "window_y_fraction"
+        const val KEY_PRIVATE_GRACE_SEC = "private_grace_period_sec"
+        const val DEFAULT_PRIVATE_GRACE_SEC = 60
         const val DEFAULT_WINDOW_WIDTH_FRACTION = 0.88f
         const val DEFAULT_WINDOW_HEIGHT_FRACTION = 0.72f
         const val DEFAULT_WINDOW_X_FRACTION = 0.06f
@@ -248,13 +264,20 @@ internal object BrowserDataCleaner {
         var formOk = false
         var webViewError: String? = null
         if (hasWebView) {
-            runCatching { clearCacheAction(); cacheOk = true }.onFailure { webViewError = it.message ?: "缓存清理异常" }
-            runCatching { clearFormDataAction(); formOk = true }
-                .onFailure { if (webViewError == null) webViewError = it.message ?: "表单清理异常" }
+            runCatching { clearCacheAction(); cacheOk = true }.onFailure { err ->
+                webViewError = err.message?.takeIf { it.isNotBlank() } ?: "缓存清理异常"
+            }
+            runCatching { clearFormDataAction(); formOk = true }.onFailure { err ->
+                if (webViewError == null) {
+                    webViewError = err.message?.takeIf { it.isNotBlank() } ?: "表单清理异常"
+                }
+            }
         }
         val started = runCatching {
             removeCookiesAsync { removed ->
-                val flushErr = runCatching { flushCookies() }.exceptionOrNull()?.message
+                val flushErr = runCatching { flushCookies() }.exceptionOrNull()?.let { err ->
+                    err.message?.takeIf { it.isNotBlank() } ?: "Cookie 持久化失败"
+                }
                 onResult(buildReceipt(hasWebView, cacheOk, formOk, removed, webViewError ?: flushErr))
             }
             true

@@ -1,8 +1,10 @@
 package com.example.globalminusone.service
 
+import android.app.Activity
 import android.app.PendingIntent
 import android.content.Intent
 import android.os.Build
+import android.os.Bundle
 import android.provider.Settings
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
@@ -11,7 +13,19 @@ import com.example.globalminusone.MainActivity
 import com.example.globalminusone.R
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.service.overlay.OverlayStartReceipt
+import com.example.globalminusone.service.overlay.OverlayTileSnapshot
+import com.example.globalminusone.service.overlay.TileCollapseStrategy
 import com.example.globalminusone.service.overlay.resolveOverlayTileSnapshot
+import com.example.globalminusone.service.overlay.resolveTileCollapseStrategy
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 /**
  * 下拉通知栏/控制中心快捷磁贴服务。
@@ -19,16 +33,59 @@ import com.example.globalminusone.service.overlay.resolveOverlayTileSnapshot
  */
 class MinusOneTileService : TileService() {
 
+    private var listeningScope: CoroutineScope? = null
+    private var lastSnapshot: OverlayTileSnapshot? = null
+
     override fun onStartListening() {
         super.onStartListening()
-        val tile = qsTile ?: return
+        listeningScope?.cancel()
+        lastSnapshot = null
         val repo = MinusOneRepository.getInstance(this)
-        val snapshot = resolveOverlayTileSnapshot(
-            overlayGranted = Settings.canDrawOverlays(this),
-            serviceEnabled = repo.state.value.triggerConfig.serviceEnabled,
-            isServiceRunning = repo.isOverlayServiceRunning.value,
-            isPanelExpanded = repo.isPanelExpanded.value
-        )
+        applyTileSnapshot(currentSnapshot(repo))
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        listeningScope = scope
+        scope.launch {
+            combine(
+                repo.state.map { it.triggerConfig.serviceEnabled }.distinctUntilChanged(),
+                repo.isOverlayServiceRunning,
+                repo.isPanelExpanded
+            ) { enabled, running, expanded ->
+                resolveOverlayTileSnapshot(
+                    overlayGranted = Settings.canDrawOverlays(this@MinusOneTileService),
+                    serviceEnabled = enabled,
+                    isServiceRunning = running,
+                    isPanelExpanded = expanded
+                )
+            }.distinctUntilChanged().collectLatest { snapshot ->
+                applyTileSnapshot(snapshot)
+            }
+        }
+    }
+
+    override fun onStopListening() {
+        listeningScope?.cancel()
+        listeningScope = null
+        lastSnapshot = null
+        super.onStopListening()
+    }
+
+    override fun onDestroy() {
+        listeningScope?.cancel()
+        listeningScope = null
+        super.onDestroy()
+    }
+
+    private fun currentSnapshot(repo: MinusOneRepository): OverlayTileSnapshot = resolveOverlayTileSnapshot(
+        overlayGranted = Settings.canDrawOverlays(this),
+        serviceEnabled = repo.state.value.triggerConfig.serviceEnabled,
+        isServiceRunning = repo.isOverlayServiceRunning.value,
+        isPanelExpanded = repo.isPanelExpanded.value
+    )
+
+    private fun applyTileSnapshot(snapshot: OverlayTileSnapshot) {
+        if (snapshot == lastSnapshot) return
+        val tile = qsTile ?: return
+        lastSnapshot = snapshot
         tile.state = if (snapshot.active) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
         tile.label = getString(R.string.tile_label)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -40,26 +97,46 @@ class MinusOneTileService : TileService() {
     override fun onClick() {
         super.onClick()
         val receipt = OverlayService.dispatch(this, OverlayService.ACTION_TOGGLE_PANEL)
-        if (!receipt.accepted) {
-            val hint = when (receipt) {
-                OverlayStartReceipt.MISSING_PERMISSION -> "请先授予悬浮窗权限"
-                OverlayStartReceipt.SERVICE_DISABLED -> "请先开启全局负一屏服务"
-                OverlayStartReceipt.REQUEST_REJECTED -> "系统未允许启动悬浮服务，请回到设置重试"
-                else -> "无法呼出全局负一屏"
-            }
-            Toast.makeText(this, hint, Toast.LENGTH_SHORT).show()
-            openMainSettingsAndCollapse()
+        if (receipt.accepted) {
+            collapseNotificationShade()
+            return
         }
+        val hint = when (receipt) {
+            OverlayStartReceipt.MISSING_PERMISSION -> "请先授予悬浮窗权限"
+            OverlayStartReceipt.SERVICE_DISABLED -> "请先开启全局负一屏服务"
+            OverlayStartReceipt.REQUEST_REJECTED -> "系统未允许启动悬浮服务，请回到设置重试"
+            else -> "无法呼出全局负一屏"
+        }
+        Toast.makeText(this, hint, Toast.LENGTH_SHORT).show()
+        openMainSettingsAndCollapse()
+    }
+
+    private fun collapseNotificationShade() {
+        val accessibility = GlobalAccessibilityService.instance
+        val strategy = resolveTileCollapseStrategy(Build.VERSION.SDK_INT, accessibility != null)
+        if (strategy == TileCollapseStrategy.ACCESSIBILITY_GLOBAL_ACTION &&
+            accessibility?.dismissNotificationShade() == true
+        ) {
+            return
+        }
+        val trampoline = Intent(this, CollapseActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+        }
+        launchActivityAndCollapse(trampoline, requestCode = 1)
     }
 
     private fun openMainSettingsAndCollapse() {
         val intent = Intent(this, MainActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         }
+        launchActivityAndCollapse(intent, requestCode = 0)
+    }
+
+    private fun launchActivityAndCollapse(intent: Intent, requestCode: Int) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             val pendingIntent = PendingIntent.getActivity(
                 this,
-                0,
+                requestCode,
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
@@ -76,5 +153,20 @@ class MinusOneTileService : TileService() {
     private fun startActivityAndCollapseBefore34(intent: Intent) {
         check(Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
         startActivityAndCollapse(intent)
+    }
+
+    /** Zero-UI translucent trampoline solely used to collapse Quick Settings when accessibility is offline. */
+    class CollapseActivity : Activity() {
+        override fun onCreate(savedInstanceState: Bundle?) {
+            super.onCreate(savedInstanceState)
+            finish()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                overrideActivityTransition(OVERRIDE_TRANSITION_OPEN, 0, 0)
+                overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0)
+            } else {
+                @Suppress("DEPRECATION")
+                overridePendingTransition(0, 0)
+            }
+        }
     }
 }

@@ -17,6 +17,7 @@ internal data class TriggerPauseStatus(
 internal class TriggerPauseClock {
     private var anchoredWallDeadlineMs: Long = 0L
     private var monotonicDeadlineMs: Long = 0L
+    private var exhaustedWallDeadlineMs: Long = 0L
 
     @Synchronized
     fun recordSessionPause(
@@ -27,12 +28,14 @@ internal class TriggerPauseClock {
         if (durationMs <= 0L) {
             anchoredWallDeadlineMs = 0L
             monotonicDeadlineMs = 0L
+            exhaustedWallDeadlineMs = 0L
             return 0L
         }
         val clampedDuration = durationMs.coerceAtMost(MAX_PAUSE_DURATION_MS)
         val wallDeadline = wallNowMs + clampedDuration
         anchoredWallDeadlineMs = wallDeadline
         monotonicDeadlineMs = monotonicNowMs + clampedDuration
+        exhaustedWallDeadlineMs = 0L
         return wallDeadline
     }
 
@@ -40,6 +43,7 @@ internal class TriggerPauseClock {
     fun clearSessionPause() {
         anchoredWallDeadlineMs = 0L
         monotonicDeadlineMs = 0L
+        exhaustedWallDeadlineMs = 0L
     }
 
     @Synchronized
@@ -51,6 +55,10 @@ internal class TriggerPauseClock {
         if (wallDeadlineMs <= 0L) {
             anchoredWallDeadlineMs = 0L
             monotonicDeadlineMs = 0L
+            exhaustedWallDeadlineMs = 0L
+            return TriggerPauseStatus(paused = false, remainingMs = 0L)
+        }
+        if (wallDeadlineMs == exhaustedWallDeadlineMs) {
             return TriggerPauseStatus(paused = false, remainingMs = 0L)
         }
         if (wallDeadlineMs == anchoredWallDeadlineMs && monotonicDeadlineMs > 0L) {
@@ -58,6 +66,7 @@ internal class TriggerPauseClock {
             if (remaining <= 0L) {
                 anchoredWallDeadlineMs = 0L
                 monotonicDeadlineMs = 0L
+                exhaustedWallDeadlineMs = wallDeadlineMs
             }
             return TriggerPauseStatus(paused = remaining > 0L, remainingMs = remaining)
         }
@@ -65,6 +74,7 @@ internal class TriggerPauseClock {
         if (wallRemaining <= 0L) {
             anchoredWallDeadlineMs = 0L
             monotonicDeadlineMs = 0L
+            exhaustedWallDeadlineMs = wallDeadlineMs
             return TriggerPauseStatus(paused = false, remainingMs = 0L)
         }
         anchoredWallDeadlineMs = wallDeadlineMs

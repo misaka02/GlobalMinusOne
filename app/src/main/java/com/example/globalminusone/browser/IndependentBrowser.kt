@@ -35,6 +35,7 @@ import java.io.ByteArrayInputStream
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private val DetachingWebViewClient = object : WebViewClient() {
@@ -74,15 +75,21 @@ internal fun IndependentBrowser(
     var pendingRestoreScrollY by remember { mutableIntStateOf(0) }
 
     var address by remember { mutableStateOf(tab.url.takeUnless { it == "about:blank" }.orEmpty()) }
+    val jsDialogs = remember { BrowserJsDialogController() }
+    val customViewState = remember { BrowserCustomViewState() }
+    val currentlyVisible by rememberUpdatedState(visible)
     DisposableEffect(privateMode) {
         val modeSnapshot = privateMode
         onDispose { if (modeSnapshot) privateProfile.finishIfUnbound() }
     }
-    LaunchedEffect(visible) {
-        if (!visible && privateMode) {
-            privateMode = false
-            privateTab = BrowserTab()
-            address = ""
+    LaunchedEffect(visible, privateMode, session.privateGracePeriodSec) {
+        when (resolvePrivateHideAction(visible, privateMode, session.privateGracePeriodSec)) {
+            PrivateHideAction.CLEAR_IMMEDIATELY -> { privateMode = false; privateTab = BrowserTab(); address = "" }
+            PrivateHideAction.START_GRACE_TIMER -> {
+                delay(session.privateGracePeriodSec * 1000L)
+                if (!currentlyVisible && privateMode) { privateMode = false; privateTab = BrowserTab(); address = "" }
+            }
+            PrivateHideAction.KEEP_ACTIVE -> Unit
         }
     }
 
@@ -113,7 +120,6 @@ internal fun IndependentBrowser(
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val hostInput by rememberUpdatedState(onHostInputAllowed)
-    val currentlyVisible by rememberUpdatedState(visible)
 
     fun syncNightMode(view: WebView?, frame: FrameLayout?, nightCtx: NightModeWebViewContext?, syncDom: Boolean) {
         BrowserWebViewDarkController.syncWebViewNightMode(
@@ -324,10 +330,15 @@ internal fun IndependentBrowser(
             leaveEditor()
         }
     }
-    DisposableEffect(Unit) { hostInput(true); onDispose { hostInput(true) } }
+    DisposableEffect(Unit) {
+        hostInput(true)
+        onDispose { jsDialogs.dismissAll(); customViewState.hide(); BrowserFileChooserBridge.cancelPending(); hostInput(true) }
+    }
 
     val back by rememberUpdatedState<() -> Boolean>({
         when {
+            customViewState.customView != null -> { customViewState.hide(); true }
+            jsDialogs.activeDialog != null -> { jsDialogs.cancel(); true }
             confirmDataClear -> { confirmDataClear = false; true }
             confirmHistoryClear -> { confirmHistoryClear = false; true }
             menuOpen -> { menuOpen = false; true }
@@ -646,31 +657,14 @@ internal fun IndependentBrowser(
                                                         return true
                                                     }
                                                 }
-                                                view.webChromeClient = object : WebChromeClient() {
-                                                    override fun onProgressChanged(web: WebView, value: Int) {
-                                                        if (tab.callbacks.accepts(token)) {
-                                                            if (value == 100 || value == 0 || abs(value - progress) >= 6) {
-                                                                progress = value
-                                                            }
-                                                            navigationState(web)
-                                                            if (session.nightMode && tab.javascriptEnabled && tab.url != "about:blank") {
-                                                                val stage = when {
-                                                                    value >= 70 -> 2
-                                                                    value >= 25 -> 1
-                                                                    else -> 0
-                                                                }
-                                                                if (stage > nightStageSynced.get() && nightStageSynced.compareAndSet(nightStageSynced.get(), stage)) {
-                                                                    syncNightMode(web, hostFrame, nightCtx, syncDom = true)
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-
-                                                    override fun onReceivedTitle(web: WebView, title: String?) {
-                                                        if (tab.callbacks.accepts(token)) {
-                                                            tab.title = if (tab.url == "about:blank") "新标签页" else title?.takeIf { it.isNotBlank() } ?: "网页"
-                                                        }
-                                                    }
+                                                view.webChromeClient = createBrowserWebChromeClient(
+                                                    context, tab, token, session, nightCtx, hostFrame,
+                                                    jsDialogs, customViewState, { progress },
+                                                    { progress = it }, ::navigationState
+                                                ) { w, f, nCtx, v ->
+                                                    syncNightStageIfNeeded(
+                                                        w, f, nCtx, v, nightStageSynced, ::syncNightMode
+                                                    )
                                                 }
                                                 addView(view, FrameLayout.LayoutParams(-1, -1))
                                                 native = view
@@ -739,6 +733,8 @@ internal fun IndependentBrowser(
                                                     runCatching { view.setLayerType(View.LAYER_TYPE_NONE, null) }
                                                     runCatching { view.setOnTouchListener(null); view.setFindListener(null); view.setDownloadListener(null) }
                                                     runCatching { view.webChromeClient = null; view.webViewClient = DetachingWebViewClient }
+                                                    jsDialogs.dismissAll()
+                                                    customViewState.hide()
                                                     runCatching { view.stopLoading(); view.onPause() }
                                                 } finally {
                                                     runCatching { frame.removeView(view) }
@@ -926,6 +922,13 @@ internal fun IndependentBrowser(
                             active = privateMode,
                             group = BrowserToolGroup.PRIVACY
                         ) { togglePrivateMode() },
+                        BrowserTool(
+                            if (session.privateGracePeriodSec > 0) "无痕保留${session.privateGracePeriodSec}s" else "无痕收起即清",
+                            AppIcons.Shield, active = session.privateGracePeriodSec == 0, group = BrowserToolGroup.PRIVACY
+                        ) {
+                            session.privateGracePeriodSec =
+                                if (session.privateGracePeriodSec > 0) 0 else IndependentBrowserSession.DEFAULT_PRIVATE_GRACE_SEC
+                        },
                         BrowserTool("新标签", AppIcons.Add, enabled = !privateMode, group = BrowserToolGroup.LIBRARY) {
                             if (!session.openTab()) tabsOpen = true
                         },
@@ -1079,6 +1082,7 @@ internal fun IndependentBrowser(
                     )
                 }
 
+                BrowserFullscreenVideoOverlay(customViewState); BrowserJsDialogOverlay(jsDialogs)
                 SnackbarHost(feedback, Modifier.align(Alignment.BottomCenter).imePadding().padding(12.dp))
             }
         }

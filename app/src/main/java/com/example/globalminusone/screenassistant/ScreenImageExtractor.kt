@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Rect
+import com.example.globalminusone.system.customcard.runCatchingCancellable
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
@@ -213,7 +214,7 @@ internal object ScreenImageExtractor {
                     }
                 }
 
-                val enriched = snapshotDeferred?.let { withTimeoutOrNull(750L) { runCatching { it.await() }.getOrNull() } }
+                val enriched = snapshotDeferred?.let { withTimeoutOrNull(750L) { runCatchingCancellable { it.await() }.getOrNull() } }
                 val activeSnapshot = if (enriched != null) {
                     ScreenCaptureHub.projectSnapshotToCrop(enriched, snapshotCrop)
                 } else {

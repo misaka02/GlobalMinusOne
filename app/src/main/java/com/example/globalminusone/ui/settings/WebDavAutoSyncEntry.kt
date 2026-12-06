@@ -1,5 +1,8 @@
 package com.example.globalminusone.ui.settings
 
+import android.os.Handler
+import android.os.Looper
+import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -9,6 +12,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -24,6 +30,10 @@ internal fun WebDavAutoSyncEntryRow(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val appContext = context.applicationContext
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val latestConfig by rememberUpdatedState(config)
+    val latestOnConfigChange by rememberUpdatedState(onConfigChange)
     val ready = config.serverUrl.isNotBlank() && config.encryptionPassphrase.length >= 6
     Row(
         modifier = modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
@@ -42,8 +52,17 @@ internal fun WebDavAutoSyncEntryRow(
             checked = config.autoSyncWifiEnabled,
             enabled = enabled && ready,
             onCheckedChange = { checked ->
-                WebDavSyncCredentialsStore.setAutoSyncWifiEnabled(context, checked)
                 onConfigChange(config.copy(autoSyncWifiEnabled = checked))
+                WebDavSyncCredentialsStore.setAutoSyncWifiEnabled(context, checked) { persisted ->
+                    if (!persisted) {
+                        mainHandler.post {
+                            if (latestConfig.autoSyncWifiEnabled == checked) {
+                                latestOnConfigChange(latestConfig.copy(autoSyncWifiEnabled = !checked))
+                            }
+                            Toast.makeText(appContext, "自动同步开关保存失败", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
             }
         )
     }

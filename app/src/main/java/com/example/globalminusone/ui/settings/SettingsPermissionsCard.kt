@@ -187,29 +187,22 @@ private fun StatusDotChip(text: String, accentColor: Color, darkTheme: Boolean) 
 @Composable
 private fun StoragePermissionChecklistItems(
     context: android.content.Context,
-    isStorageGranted: Boolean,
-    fileCapability: FileAccessCapability
+    fileCapability: FileAccessCapability,
+    safCapability: FileAccessCapability
 ) {
     val safIntent = Intent(context, com.example.globalminusone.FileAccessActivity::class.java)
         .setAction(com.example.globalminusone.FileAccessActivity.ACTION_ADD_DIRECTORY)
         .putExtra(com.example.globalminusone.FileAccessActivity.EXTRA_RETURN_TO_SETTINGS, true)
-    val storageTitle = when (fileCapability) {
-        FileAccessCapability.ALL_FILES -> "全部文件读写"
-        FileAccessCapability.SAF_READ_WRITE -> "目录可读写(SAF)"
-        FileAccessCapability.SAF_READ_ONLY -> "目录只读(SAF)"
-        FileAccessCapability.NONE -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) "全部文件(未授)" else "授权目录(SAF)"
-    }
-    PermissionCircleItem(title = storageTitle, icon = IconFloppy, granted = isStorageGranted) {
-        val pkgUri = Uri.parse("package:${context.packageName}")
-        val primary = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, pkgUri)
-        } else safIntent
-        startActivitySafely(context, primary, fallbackIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri))
-    }
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && fileCapability != FileAccessCapability.ALL_FILES) {
-        val hasSaf = fileCapability == FileAccessCapability.SAF_READ_ONLY || fileCapability == FileAccessCapability.SAF_READ_WRITE
-        PermissionCircleItem(title = "仅授权目录(SAF)", icon = IconFloppy, granted = hasSaf) {
-            startActivitySafely(context, safIntent)
+    val pkgUri = Uri.parse("package:${context.packageName}")
+    resolveStoragePermissionRows(Build.VERSION.SDK_INT, fileCapability, safCapability).forEach { row ->
+        PermissionCircleItem(title = row.title, icon = IconFloppy, granted = row.granted) {
+            when (row.route) {
+                StoragePermissionRoute.SAF_DIRECTORY_PICKER -> startActivitySafely(context, safIntent)
+                StoragePermissionRoute.MANAGE_ALL_FILES -> {
+                    val primary = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, pkgUri)
+                    startActivitySafely(context, primary, fallbackIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri))
+                }
+            }
         }
     }
 }
@@ -225,7 +218,10 @@ internal fun PermissionsChecklistContent(
     isBatteryOptIgnored: Boolean,
     onCollapse: () -> Unit,
     fileCapability: FileAccessCapability =
-        if (isStorageGranted) FileAccessCapability.ALL_FILES else FileAccessCapability.NONE
+        if (isStorageGranted) FileAccessCapability.ALL_FILES else FileAccessCapability.NONE,
+    safCapability: FileAccessCapability = fileCapability.takeIf {
+        it == FileAccessCapability.SAF_READ_ONLY || it == FileAccessCapability.SAF_READ_WRITE
+    } ?: FileAccessCapability.NONE
 ) {
     val context = LocalContext.current
     Surface(
@@ -277,7 +273,7 @@ internal fun PermissionsChecklistContent(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 8.dp, bottom = 6.dp)
             )
-            StoragePermissionChecklistItems(context, isStorageGranted, fileCapability)
+            StoragePermissionChecklistItems(context, fileCapability, safCapability)
             PermissionCircleItem(
                 title = "修改系统设置",
                 icon = Icons.Settings,

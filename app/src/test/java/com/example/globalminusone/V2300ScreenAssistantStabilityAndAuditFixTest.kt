@@ -302,10 +302,12 @@ class V2300ScreenAssistantStabilityAndAuditFixTest {
         assertFalse("Must not invoke uiautomator dump", shizukuJava.contains("uiautomator dump"))
         assertFalse("Must not call streamFallbackXml", shizukuJava.contains("streamFallbackXml"))
         assertFalse("Must not call no-arg connect()", shizukuJava.contains("UiAutomation.class.getDeclaredMethod(\"connect\")"))
-        val stopIdx = shizukuJava.indexOf("private void stopOcrDaemon()")
+        val supportJava = File(projectSrc, "screenassistant/ShizukuOcrProcessSupport.java").readText()
+        val stopIdx = shizukuJava.indexOf("private void stopOcrDaemon(boolean graceful)")
         val lockIdx = shizukuJava.indexOf("synchronized (ocrLock)", stopIdx)
-        val killIdx = shizukuJava.indexOf("destroyForcibly", stopIdx)
-        assertTrue(stopIdx > 0 && lockIdx > stopIdx && killIdx > lockIdx)
+        val shutdownIdx = shizukuJava.indexOf("shutdownDaemon(", stopIdx)
+        assertTrue(stopIdx > 0 && lockIdx > stopIdx && shutdownIdx > lockIdx)
+        assertTrue(supportJava.contains("destroyForcibly()"))
 
         try {
             UserRootSession.resetForTests(
@@ -457,14 +459,15 @@ class V2300ScreenAssistantStabilityAndAuditFixTest {
 
     @Test
     fun `R4-17 webdav client preserves WebDavHttpException through runCatchingIo`() = runBlocking {
-        val server = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0)
-        server.createContext("/") { ex ->
-            ex.requestBody.use { it.readBytes() }
-            ex.responseHeaders.add("Connection", "close")
-            ex.sendResponseHeaders(403, -1)
-            ex.close()
+        val handle = startLoopbackHttpServer(useLoopbackInetAddress = true) { server ->
+            server.createContext("/") { ex ->
+                ex.requestBody.use { it.readBytes() }
+                ex.responseHeaders.add("Connection", "close")
+                ex.sendResponseHeaders(403, -1)
+                ex.close()
+            }
         }
-        server.start()
+        val server = handle.server
         try {
             val ctx = FakeAppContext()
             val repo = MinusOneRepository(ctx.getSharedPreferences("repo", Context.MODE_PRIVATE))
@@ -486,7 +489,7 @@ class V2300ScreenAssistantStabilityAndAuditFixTest {
             assertEquals(403, (err as WebDavHttpException).statusCode)
             assertFalse(WebDavAutoSyncCoordinator.isRetryableAutoSyncFailure(err))
         } finally {
-            server.stop(0)
+            handle.stop()
         }
     }
 

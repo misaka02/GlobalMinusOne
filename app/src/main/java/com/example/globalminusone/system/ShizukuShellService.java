@@ -65,72 +65,12 @@ public final class ShizukuShellService extends Binder {
                 ? new ProcessBuilder("/system/bin/timeout", "-k", "1s", timeoutSec + "s", "/system/bin/sh", "-c", command)
                 : new ProcessBuilder("/system/bin/sh", "-c", command);
             process = pb.redirectErrorStream(true).start();
-
-            ByteArrayOutputStream output = new ByteArrayOutputStream();
-            final boolean[] truncated = new boolean[] { false };
-            final AtomicBoolean closingStdout = new AtomicBoolean(false);
-            final IOException[] readError = new IOException[] { null };
-            final InputStream stdout = process.getInputStream();
-            Thread reader = new Thread(() -> {
-                try (InputStream in = stdout) {
-                    byte[] buffer = new byte[4096];
-                    int count;
-                    while ((count = in.read(buffer)) != -1) {
-                        synchronized (output) {
-                            int remaining = MAX_OUTPUT_BYTES - output.size();
-                            if (remaining <= 0) {
-                                truncated[0] = true;
-                                break;
-                            }
-                            int toWrite = Math.min(count, remaining);
-                            output.write(buffer, 0, toWrite);
-                            if (toWrite < count) {
-                                truncated[0] = true;
-                                break;
-                            }
-                        }
-                    }
-                } catch (IOException error) {
-                    if (!closingStdout.get()) {
-                        readError[0] = error;
-                    }
-                }
-            }, "gmo-shizuku-shell-read");
-            reader.setDaemon(true);
-            reader.start();
-
-            boolean finished = process.waitFor(timeoutSec + 2L, TimeUnit.SECONDS);
-            boolean timedOut = !finished;
-            if (timedOut) {
-                process.destroyForcibly();
-            }
-            reader.join(500L);
-            if (reader.isAlive()) {
-                truncated[0] = true;
-                closingStdout.set(true);
-                reader.interrupt();
-                try {
-                    stdout.close();
-                } catch (Exception ignored) {
-                }
-                reader.join(200L);
-            }
-            if (!timedOut && !truncated[0] && readError[0] != null) {
-                throw readError[0];
-            }
-            int exitCode = timedOut ? -1 : process.exitValue();
-            if (exitCode == 124 || exitCode == 137) {
-                timedOut = true;
-            }
-            final String capturedText;
-            synchronized (output) {
-                capturedText = output.toString("UTF-8");
-            }
-            String text = capturedText + (truncated[0] ? "\n（输出已截断）" : "");
+            ProcessRunResult result = executeProcess(process, timeoutSec, MAX_OUTPUT_BYTES);
             reply.writeNoException();
-            reply.writeInt(timedOut ? 1 : 0);
-            reply.writeInt(exitCode);
-            reply.writeString(text);
+            reply.writeInt(result.timedOut ? 1 : 0);
+            reply.writeInt(result.exitCode);
+            reply.writeString(result.text);
+            reply.writeInt(result.truncated ? 1 : 0);
         } catch (Exception error) {
             reply.writeException(new IllegalStateException("Shizuku shell card failed: " + error.getMessage(), error));
         } finally {
@@ -140,5 +80,107 @@ public final class ShizukuShellService extends Binder {
             Binder.restoreCallingIdentity(identity);
         }
         return true;
+    }
+
+    public static final class ProcessRunResult {
+        public final boolean timedOut;
+        public final boolean truncated;
+        public final int exitCode;
+        public final String text;
+
+        ProcessRunResult(boolean timedOut, boolean truncated, int exitCode, String text) {
+            this.timedOut = timedOut;
+            this.truncated = truncated;
+            this.exitCode = exitCode;
+            this.text = text;
+        }
+    }
+
+    public static ProcessRunResult executeProcess(
+        final java.lang.Process process,
+        int timeoutSec,
+        int maxOutputBytes
+    ) throws IOException, InterruptedException {
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        final AtomicBoolean truncated = new AtomicBoolean(false);
+        final AtomicBoolean closingStdout = new AtomicBoolean(false);
+        final IOException[] readError = new IOException[] { null };
+        final InputStream stdout = process.getInputStream();
+        Thread reader = new Thread(() -> {
+            try (InputStream in = stdout) {
+                byte[] buffer = new byte[4096];
+                int count;
+                while ((count = in.read(buffer)) != -1) {
+                    boolean hitCap = false;
+                    synchronized (output) {
+                        int remaining = maxOutputBytes - output.size();
+                        if (remaining <= 0) {
+                            truncated.set(true);
+                            hitCap = true;
+                        } else {
+                            int toWrite = Math.min(count, remaining);
+                            output.write(buffer, 0, toWrite);
+                            if (toWrite < count) {
+                                truncated.set(true);
+                                hitCap = true;
+                            }
+                        }
+                    }
+                    if (hitCap) {
+                        closingStdout.set(true);
+                        process.destroyForcibly();
+                        break;
+                    }
+                }
+            } catch (IOException error) {
+                if (!closingStdout.get()) {
+                    readError[0] = error;
+                }
+            }
+        }, "gmo-shizuku-shell-read");
+        reader.setDaemon(true);
+        reader.start();
+
+        boolean finished = process.waitFor(timeoutSec + 2L, TimeUnit.SECONDS);
+        boolean wasTruncated = truncated.get();
+        boolean timedOut = !finished && !wasTruncated;
+        if (timedOut || wasTruncated) {
+            process.destroyForcibly();
+        }
+        reader.join(500L);
+        if (reader.isAlive()) {
+            truncated.set(true);
+            closingStdout.set(true);
+            reader.interrupt();
+            try {
+                stdout.close();
+            } catch (Exception ignored) {
+            }
+            reader.join(200L);
+        }
+        wasTruncated = truncated.get();
+        timedOut = !finished && !wasTruncated;
+        if (!timedOut && !wasTruncated && readError[0] != null) {
+            throw readError[0];
+        }
+        int exitCode;
+        if (timedOut) {
+            exitCode = -1;
+        } else {
+            try {
+                exitCode = process.exitValue();
+            } catch (IllegalThreadStateException notExitedYet) {
+                exitCode = -1;
+            }
+        }
+        if (!wasTruncated && (exitCode == 124 || exitCode == 137)) {
+            timedOut = true;
+        }
+        final String capturedText;
+        synchronized (output) {
+            capturedText = output.toString("UTF-8");
+        }
+        String text = capturedText + (wasTruncated ? "\n（输出已截断）" : "");
+        return new ProcessRunResult(timedOut, wasTruncated, exitCode, text);
     }
 }

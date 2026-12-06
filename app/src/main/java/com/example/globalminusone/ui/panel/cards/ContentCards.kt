@@ -31,17 +31,20 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
@@ -67,7 +70,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.map
 import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import com.example.globalminusone.ui.panel.editor.ClipboardClearConfirmationContent
 import com.example.globalminusone.ui.panel.gesture.PanelGestureAxis
 import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
@@ -81,6 +86,13 @@ fun HitokotoCardComponent(
     HitokotoCardContent(state.appearanceConfig.customMotto, { repository.isPanelExpanded }) { next ->
         repository.updateAppearanceConfig { it.copy(customMotto = next) }
     }
+}
+
+internal fun formatClockForTimeZone(epochMillis: Long, timeZone: TimeZone): Pair<String, String> {
+    val instant = Date(epochMillis)
+    val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault()).apply { this.timeZone = timeZone }
+    val dateFormat = SimpleDateFormat("M月d日 EEEE", Locale.CHINESE).apply { this.timeZone = timeZone }
+    return timeFormat.format(instant) to dateFormat.format(instant)
 }
 
 @Composable
@@ -98,65 +110,34 @@ internal fun HitokotoCardContent(customMotto: String, expandedState: () -> State
         }
     }
 
-    val timeFormat = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
-    val dateFormat = remember { SimpleDateFormat("M月d日 EEEE", Locale.CHINESE) }
-    val timeStr = remember(calendar) { timeFormat.format(calendar.time) }
-    val dateStr = remember(calendar) { dateFormat.format(calendar.time) }
+    val timeZoneId = calendar.timeZone.id
+    val (timeStr, dateStr) = remember(calendar.timeInMillis, timeZoneId) {
+        formatClockForTimeZone(calendar.timeInMillis, calendar.timeZone)
+    }
 
     Row(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+        modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Column {
-            Text(
-                text = timeStr,
-                color = cardColors.textPrimary,
-                fontSize = 28.sp,
-                fontWeight = FontWeight.Light,
-                fontFamily = FontFamily.SansSerif,
-                lineHeight = 30.sp
-            )
-            Text(
-                text = dateStr,
-                color = cardColors.textSecondary,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium
-            )
+            Text(timeStr, color = cardColors.textPrimary, fontSize = 28.sp, fontWeight = FontWeight.Light,
+                fontFamily = FontFamily.SansSerif, lineHeight = 30.sp)
+            Text(dateStr, color = cardColors.textSecondary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
         }
-
         Spacer(modifier = Modifier.width(10.dp))
-
         Row(
-            modifier = Modifier
-                .weight(1f)
-                .clip(RoundedCornerShape(8.dp))
-                .clickable {
-                    val pool = DefaultPresets.builtInMottos
-                    val currentMotto = customMotto
-                    val next = pool.filter { it != currentMotto }.randomOrNull() ?: pool.random()
-                    onMotto(next)
-                }
-                .padding(4.dp),
+            modifier = Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).clickable {
+                val pool = DefaultPresets.builtInMottos
+                val next = pool.filter { it != customMotto }.randomOrNull() ?: pool.random()
+                onMotto(next)
+            }.padding(4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(
-                imageVector = Icons.Rounded.FormatQuote,
-                contentDescription = null,
-                tint = cardColors.accent,
-                modifier = Modifier.size(16.dp)
-            )
+            Icon(Icons.Rounded.FormatQuote, null, tint = cardColors.accent, modifier = Modifier.size(16.dp))
             Spacer(modifier = Modifier.width(4.dp))
-            Text(
-                text = customMotto,
-                color = cardColors.textSecondary,
-                fontSize = 11.sp,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                lineHeight = 15.sp
-            )
+            Text(customMotto, color = cardColors.textSecondary, fontSize = 11.sp,
+                maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 15.sp)
         }
     }
 }
@@ -171,15 +152,45 @@ fun NoteCardComponent(
 }
 
 @Composable
+private fun DebouncedCardTextEffect(
+    itemId: String,
+    currentText: String,
+    lastCommitted: String,
+    onCommit: (String) -> Unit
+) {
+    val latestText by rememberUpdatedState(currentText)
+    val latestCommitted by rememberUpdatedState(lastCommitted)
+    val latestOnCommit by rememberUpdatedState(onCommit)
+    LaunchedEffect(itemId, currentText) {
+        if (currentText == lastCommitted) return@LaunchedEffect
+        delay(300L)
+        if (latestText != latestCommitted) latestOnCommit(latestText)
+    }
+    DisposableEffect(itemId) {
+        onDispose { if (latestText != latestCommitted) latestOnCommit(latestText) }
+    }
+}
+
+@Composable
 internal fun NoteCardContent(item: ComponentItem, onTextChanged: (String) -> Unit) {
     val cardColors = LocalCardColors.current
     val isEditMode = LocalIsEditMode.current
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     var noteField by remember(item.id) { mutableStateOf(TextFieldValue(item.textContent, TextRange(item.textContent.length))) }
+    var lastCommitted by remember(item.id) { mutableStateOf(item.textContent) }
     LaunchedEffect(item.textContent) {
-        if (item.textContent != noteField.text) noteField = TextFieldValue(item.textContent, TextRange(item.textContent.length))
+        if (item.textContent != lastCommitted) {
+            lastCommitted = item.textContent
+            if (item.textContent != noteField.text) {
+                noteField = TextFieldValue(item.textContent, TextRange(item.textContent.length))
+            }
+        }
     }
+    fun flushNote(text: String) {
+        if (text != lastCommitted) { lastCommitted = text; onTextChanged(text) }
+    }
+    DebouncedCardTextEffect(item.id, noteField.text, lastCommitted, ::flushNote)
     var isAppending by remember(item.id) { mutableStateOf(false) }
     val boundMdLabel = remember(item.intentUri, item.subtitle) {
         com.example.globalminusone.data.policy.resolveBoundMarkdownLabel(item.intentUri, item.subtitle)
@@ -187,11 +198,8 @@ internal fun NoteCardContent(item: ComponentItem, onTextChanged: (String) -> Uni
     Column(modifier = Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         NoteCardTextArea(
             noteField = noteField, isEditMode = isEditMode, cardColors = cardColors,
-            onFocusAndFieldChange = { updated ->
-                val textChanged = updated.text != noteField.text
-                noteField = updated
-                if (textChanged) onTextChanged(updated.text)
-            },
+            onFocusAndFieldChange = { noteField = it },
+            onBlurFlush = { flushNote(noteField.text) },
             modifier = Modifier.weight(1f).fillMaxWidth()
         )
         if (boundMdLabel.isNotEmpty()) {
@@ -200,7 +208,7 @@ internal fun NoteCardContent(item: ComponentItem, onTextChanged: (String) -> Uni
                     context = context, scope = scope, uriString = item.intentUri, boundLabel = boundMdLabel,
                     fileTemplate = item.markdownFileTemplate, entryTemplate = item.markdownEntryTemplate,
                     noteText = noteField.text, isAppending = isAppending, setAppending = { isAppending = it },
-                    onCleared = { noteField = TextFieldValue(""); onTextChanged("") }
+                    onCleared = { noteField = TextFieldValue(""); flushNote("") }
                 )
             }
         }
@@ -210,7 +218,7 @@ internal fun NoteCardContent(item: ComponentItem, onTextChanged: (String) -> Uni
 @Composable
 private fun NoteCardTextArea(
     noteField: TextFieldValue, isEditMode: Boolean, cardColors: CardColorPalette,
-    onFocusAndFieldChange: (TextFieldValue) -> Unit, modifier: Modifier = Modifier
+    onFocusAndFieldChange: (TextFieldValue) -> Unit, onBlurFlush: () -> Unit, modifier: Modifier = Modifier
 ) {
     val noteScroll = rememberScrollState()
     val canScrollNote = !isEditMode && (noteScroll.canScrollForward || noteScroll.canScrollBackward)
@@ -231,11 +239,12 @@ private fun NoteCardTextArea(
         ) {
             BasicTextField(
                 value = noteField, onValueChange = onFocusAndFieldChange, enabled = !isEditMode,
-                modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = minAreaHeight).focusRequester(focusRequester),
+                modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = minAreaHeight)
+                    .focusRequester(focusRequester).onFocusChanged { if (!it.isFocused) onBlurFlush() },
                 textStyle = TextStyle(color = cardColors.textPrimary, fontSize = 12.sp, lineHeight = 16.sp),
                 cursorBrush = SolidColor(cardColors.accent),
                 decorationBox = { inner ->
-                    if (noteField.text.isEmpty()) Text(text = "点击可输入便签...", color = cardColors.textPlaceholder, fontSize = 12.sp)
+                    if (noteField.text.isEmpty()) Text("点击可输入便签...", color = cardColors.textPlaceholder, fontSize = 12.sp)
                     inner()
                 }
             )
@@ -280,37 +289,30 @@ private fun NoteCardMarkdownAppendBar(
 internal fun TextLabelCardContent(item: ComponentItem, onTextChanged: (String) -> Unit) {
     val cardColors = LocalCardColors.current
     val isEditMode = LocalIsEditMode.current
-    var textContent by remember(item.id, item.textContent) { mutableStateOf(item.textContent) }
+    var textContent by remember(item.id) { mutableStateOf(item.textContent) }
+    var lastCommitted by remember(item.id) { mutableStateOf(item.textContent) }
+    LaunchedEffect(item.textContent) {
+        if (item.textContent != lastCommitted) {
+            lastCommitted = item.textContent
+            if (item.textContent != textContent) textContent = item.textContent
+        }
+    }
+    fun flushLabel(text: String) {
+        if (text != lastCommitted) { lastCommitted = text; onTextChanged(text) }
+    }
+    DebouncedCardTextEffect(item.id, textContent, lastCommitted, ::flushLabel)
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(8.dp),
-        contentAlignment = Alignment.CenterStart
-    ) {
+    Box(modifier = Modifier.fillMaxSize().padding(8.dp), contentAlignment = Alignment.CenterStart) {
         BasicTextField(
-            value = textContent,
-            onValueChange = {
-                textContent = it
-                onTextChanged(it)
-            },
-            enabled = !isEditMode,
-            modifier = Modifier.fillMaxWidth(),
-            textStyle = TextStyle(
-                color = cardColors.textPrimary,
-                fontSize = TEXT_LABEL_FONT_SIZE_SP.sp,
-                lineHeight = TEXT_LABEL_LINE_HEIGHT_SP.sp,
-                fontWeight = FontWeight.Medium
-            ),
+            value = textContent, onValueChange = { textContent = it }, enabled = !isEditMode,
+            modifier = Modifier.fillMaxWidth().onFocusChanged { if (!it.isFocused) flushLabel(textContent) },
+            textStyle = TextStyle(color = cardColors.textPrimary, fontSize = TEXT_LABEL_FONT_SIZE_SP.sp,
+                lineHeight = TEXT_LABEL_LINE_HEIGHT_SP.sp, fontWeight = FontWeight.Medium),
             cursorBrush = SolidColor(cardColors.accent),
             decorationBox = { inner ->
                 if (textContent.isEmpty()) {
-                    Text(
-                        text = "点击编辑文字...",
-                        color = cardColors.textPlaceholder,
-                        fontSize = TEXT_LABEL_FONT_SIZE_SP.sp,
-                        lineHeight = TEXT_LABEL_LINE_HEIGHT_SP.sp
-                    )
+                    Text("点击编辑文字...", color = cardColors.textPlaceholder,
+                        fontSize = TEXT_LABEL_FONT_SIZE_SP.sp, lineHeight = TEXT_LABEL_LINE_HEIGHT_SP.sp)
                 }
                 inner()
             }

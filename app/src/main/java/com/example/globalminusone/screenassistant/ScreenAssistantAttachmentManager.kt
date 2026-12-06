@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -182,6 +183,8 @@ internal object ScreenAssistantAttachmentManager {
             )
             saveIndex(context, listLexicons(context) + attachment)
             Result.success(attachment)
+        } catch (c: CancellationException) {
+            throw c
         } catch (t: Throwable) {
             Log.w(TAG, "importLexiconFromUri failed", t)
             Result.failure(t)

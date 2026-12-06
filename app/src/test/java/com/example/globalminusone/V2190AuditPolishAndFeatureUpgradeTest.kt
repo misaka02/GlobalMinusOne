@@ -344,7 +344,10 @@ class V2190AuditPolishAndFeatureUpgradeTest {
         )
         var historyDirCreated = false
         var rejectDelete = false
-        val server = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0)
+        val serverExecutor = Executors.newFixedThreadPool(4)
+        val server = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 16).apply {
+            executor = serverExecutor
+        }
         server.createContext("/") { ex ->
             val path = ex.requestURI.path.trimStart('/')
             requests += "${ex.requestMethod} /$path"
@@ -418,6 +421,7 @@ class V2190AuditPolishAndFeatureUpgradeTest {
             assertEquals(2, deleted3)
         } finally {
             server.stop(0)
+            serverExecutor.shutdownNow()
         }
     }
 }

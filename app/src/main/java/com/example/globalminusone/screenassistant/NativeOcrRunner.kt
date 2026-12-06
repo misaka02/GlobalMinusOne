@@ -240,6 +240,8 @@ internal object NativeOcrRunner {
     private var rootDiagSnapshot: (() -> String)? = null
     private var stagedEpoch: Long = -1L
     private var stagedStamp: String = ""
+    private val idleLock = Any()
+    @Volatile
     private var idleShutdownRunnable: Runnable? = null
     private val idleEpoch = java.util.concurrent.atomic.AtomicLong(0L)
 
@@ -757,8 +759,10 @@ internal object NativeOcrRunner {
         p != null && try { p.exitValue(); false } catch (_: IllegalThreadStateException) { true }
 
     private fun cancelIdleShutdown() {
-        idleShutdownRunnable?.let { mainHandler.removeCallbacks(it) }
-        idleShutdownRunnable = null
+        val prev = synchronized(idleLock) {
+            idleShutdownRunnable.also { idleShutdownRunnable = null }
+        }
+        prev?.let { mainHandler.removeCallbacks(it) }
     }
 
     private fun scheduleIdleShutdown(expectedEpoch: Long) {
@@ -766,7 +770,10 @@ internal object NativeOcrRunner {
             cancelIdleShutdown()
             if (idleEpoch.get() != expectedEpoch) return@post
             val t = Runnable { if (idleEpoch.get() == expectedEpoch && !gate.isLocked) shutdown() }
-            idleShutdownRunnable = t
+            val old = synchronized(idleLock) {
+                idleShutdownRunnable.also { idleShutdownRunnable = t }
+            }
+            old?.let { mainHandler.removeCallbacks(it) }
             mainHandler.postDelayed(t, 180_000L)
         }
     }

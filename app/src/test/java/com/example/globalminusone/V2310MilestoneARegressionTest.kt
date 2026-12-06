@@ -164,38 +164,39 @@ class V2310MilestoneARegressionTest {
             val headAcceptEncoding = AtomicReference<String?>(null)
             val rangeGetAcceptEncoding = AtomicReference<String?>(null)
             val headLengthMode = AtomicReference("zero")
-            val server = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0)
-            server.createContext("/") { ex ->
-                ex.requestBody.use { it.readBytes() }
-                when (ex.requestMethod) {
-                    "PUT" -> {
-                        ex.responseHeaders.add("ETag", "W/\"weak-1\"")
-                        ex.sendResponseHeaders(201, -1)
-                    }
-                    "HEAD" -> {
-                        headAcceptEncoding.set(ex.requestHeaders.getFirst("Accept-Encoding"))
-                        ex.responseHeaders.add("ETag", "W/\"weak-1\"")
-                        when (headLengthMode.get()) {
-                            "zero" -> ex.sendResponseHeaders(200, -1)
-                            "gzip" -> {
-                                ex.responseHeaders.add("Content-Encoding", "gzip")
-                                ex.sendResponseHeaders(200, -1)
-                            }
-                            else -> ex.sendResponseHeaders(405, -1)
+            val handle = startLoopbackHttpServer(useLoopbackInetAddress = true) { server ->
+                server.createContext("/") { ex ->
+                    ex.requestBody.use { it.readBytes() }
+                    when (ex.requestMethod) {
+                        "PUT" -> {
+                            ex.responseHeaders.add("ETag", "W/\"weak-1\"")
+                            ex.sendResponseHeaders(201, -1)
                         }
+                        "HEAD" -> {
+                            headAcceptEncoding.set(ex.requestHeaders.getFirst("Accept-Encoding"))
+                            ex.responseHeaders.add("ETag", "W/\"weak-1\"")
+                            when (headLengthMode.get()) {
+                                "zero" -> ex.sendResponseHeaders(200, -1)
+                                "gzip" -> {
+                                    ex.responseHeaders.add("Content-Encoding", "gzip")
+                                    ex.sendResponseHeaders(200, -1)
+                                }
+                                else -> ex.sendResponseHeaders(405, -1)
+                            }
+                        }
+                        "GET" -> {
+                            rangeGetAcceptEncoding.set(ex.requestHeaders.getFirst("Accept-Encoding"))
+                            ex.responseHeaders.add("ETag", "W/\"weak-1\"")
+                            ex.responseHeaders.add("Content-Range", "bytes 0-0/12")
+                            ex.sendResponseHeaders(206, 1)
+                            ex.responseBody.use { it.write('x'.code) }
+                        }
+                        else -> ex.sendResponseHeaders(405, -1)
                     }
-                    "GET" -> {
-                        rangeGetAcceptEncoding.set(ex.requestHeaders.getFirst("Accept-Encoding"))
-                        ex.responseHeaders.add("ETag", "W/\"weak-1\"")
-                        ex.responseHeaders.add("Content-Range", "bytes 0-0/12")
-                        ex.sendResponseHeaders(206, 1)
-                        ex.responseBody.use { it.write('x'.code) }
-                    }
-                    else -> ex.sendResponseHeaders(405, -1)
+                    ex.close()
                 }
-                ex.close()
             }
-            server.start()
+            val server = handle.server
             try {
                 assertNull(parseUncompressedPositiveLength(null, 0L))
                 assertNull(parseUncompressedPositiveLength("gzip", 12L))
@@ -232,7 +233,7 @@ class V2310MilestoneARegressionTest {
                 assertTrue("mismatchRes=$mismatchRes", mismatchRes.getOrNull() is WebDavUploadOutcome.Conflict)
                 assertEquals("identity", rangeGetAcceptEncoding.get())
             } finally {
-                server.stop(0)
+                handle.stop()
             }
         }
 

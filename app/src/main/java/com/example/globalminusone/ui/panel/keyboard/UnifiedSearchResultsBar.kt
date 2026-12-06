@@ -294,7 +294,7 @@ private fun SpotlightQuickPodBody(
                                 activeSide = podContext.activeSide,
                                 ownerToken = podContext.ownerToken,
                                 target = podTarget,
-                                onBeforeOpenPod = { podContext.overlayHost?.dismiss() },
+                                onAfterOpenSuccess = { podContext.overlayHost?.dismiss() },
                                 onClosePanel = onClosePanel
                             )
                         }

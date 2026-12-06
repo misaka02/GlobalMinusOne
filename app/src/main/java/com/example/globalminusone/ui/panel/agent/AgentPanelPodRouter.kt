@@ -56,7 +56,8 @@ private val podRouterTokenGenerator = AtomicLong(0L)
 internal fun rememberAgentPanelPodLauncher(
     repository: MinusOneRepository,
     onClosePanel: () -> Unit,
-    onBeforeOpenPod: () -> Unit = {}
+    onPrepareHost: () -> Unit = {},
+    onAfterOpenSuccess: () -> Unit = {}
 ): (String) -> Boolean {
     val context = LocalContext.current
     val overlayHost = LocalKeyboardCandidateOverlayHost.current
@@ -65,7 +66,8 @@ internal fun rememberAgentPanelPodLauncher(
     val activeSide = LocalPanelActiveSide.current
     val ownerToken = remember { Any() }
     val latestClosePanel by rememberUpdatedState(onClosePanel)
-    val latestBeforeOpen by rememberUpdatedState(onBeforeOpenPod)
+    val latestPrepareHost by rememberUpdatedState(onPrepareHost)
+    val latestAfterOpen by rememberUpdatedState(onAfterOpenSuccess)
     val latestActions by rememberUpdatedState(panelActions)
     val latestPalette by rememberUpdatedState(palette)
     return remember(context, overlayHost, repository, activeSide, ownerToken) {
@@ -81,7 +83,8 @@ internal fun rememberAgentPanelPodLauncher(
                 ownerToken = ownerToken,
                 target = target,
                 sessionToken = token,
-                onBeforeOpenPod = latestBeforeOpen,
+                onPrepareHost = latestPrepareHost,
+                onAfterOpenSuccess = latestAfterOpen,
                 onClosePanel = latestClosePanel
             )
         }
@@ -99,7 +102,8 @@ internal fun dispatchAgentPanelPodTarget(
     ownerToken: Any,
     target: String,
     sessionToken: Long = 0L,
-    onBeforeOpenPod: () -> Unit,
+    onPrepareHost: () -> Unit = {},
+    onAfterOpenSuccess: () -> Unit = {},
     onClosePanel: () -> Unit
 ): Boolean = dispatchAgentPanelPodDetailed(
     context = context,
@@ -111,7 +115,8 @@ internal fun dispatchAgentPanelPodTarget(
     ownerToken = ownerToken,
     target = target,
     sessionToken = sessionToken,
-    onBeforeOpenPod = onBeforeOpenPod,
+    onPrepareHost = onPrepareHost,
+    onAfterOpenSuccess = onAfterOpenSuccess,
     onClosePanel = onClosePanel
 ).status != PodDispatchStatus.REJECTED
 
@@ -130,7 +135,8 @@ internal fun dispatchAgentPanelPodDetailed(
     onResult: (PodDispatchResult) -> Unit = {},
     isMainThread: () -> Boolean = { Looper.myLooper() == Looper.getMainLooper() },
     postToMain: (() -> Unit) -> Unit = ::postOnMainThread,
-    onBeforeOpenPod: () -> Unit,
+    onPrepareHost: () -> Unit = {},
+    onAfterOpenSuccess: () -> Unit = {},
     onClosePanel: () -> Unit
 ): PodDispatchResult {
     val clean = target.trim()
@@ -143,9 +149,10 @@ internal fun dispatchAgentPanelPodDetailed(
         if (!isSessionActive()) {
             return PodDispatchResult(PodDispatchStatus.REJECTED, sessionToken, "session_inactive").also(onResult)
         }
+        onPrepareHost()
         val opened = opener()
         return if (opened) {
-            onBeforeOpenPod()
+            onAfterOpenSuccess()
             PodDispatchResult(PodDispatchStatus.SHOWN, sessionToken).also(onResult)
         } else {
             PodDispatchResult(PodDispatchStatus.REJECTED, sessionToken, "open_failed").also(onResult)

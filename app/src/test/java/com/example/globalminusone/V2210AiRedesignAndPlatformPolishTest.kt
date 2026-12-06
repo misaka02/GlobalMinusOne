@@ -68,29 +68,30 @@ class V2210AiRedesignAndPlatformPolishTest {
     @Test
     fun sharedLlmClientStreamsSseReasoningAnswerAndIncrementalToolCalls() = runBlocking {
         val deltas = CopyOnWriteArrayList<String>()
-        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        server.createContext("/v1/chat/completions") { ex ->
-            ex.requestBody.use { it.readBytes() }
-            val sse = listOf(
-                """data: {"choices":[{"delta":{"reasoning_content":"分析日志"}}]}""",
-                """data: {"choices":[{"delta":{"reasoning_content":"完成。","content":"建议"}}]}""",
-                """data: {"choices":[{"delta":{"content":"检查卡片"}}]}""",
-                """data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"tc_1","function":{"name":"query_","arguments":"{\"limit\":"}}]}}]}""",
-                """data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"runtime_logs","arguments":"10}"}}]}}]}""",
-                "data: [DONE]"
-            ).joinToString("\n\n", postfix = "\n\n").toByteArray(Charsets.UTF_8)
-            ex.responseHeaders.set("Content-Type", "text/event-stream; charset=utf-8")
-            ex.sendResponseHeaders(200, sse.size.toLong())
-            ex.responseBody.use { it.write(sse) }
+        val handle = startLoopbackHttpServer { server ->
+            server.createContext("/v1/chat/completions") { ex ->
+                ex.requestBody.use { it.readBytes() }
+                val sse = listOf(
+                    """data: {"choices":[{"delta":{"reasoning_content":"分析日志"}}]}""",
+                    """data: {"choices":[{"delta":{"reasoning_content":"完成。","content":"建议"}}]}""",
+                    """data: {"choices":[{"delta":{"content":"检查卡片"}}]}""",
+                    """data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"tc_1","function":{"name":"query_","arguments":"{\"limit\":"}}]}}]}""",
+                    """data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"runtime_logs","arguments":"10}"}}]}}]}""",
+                    "data: [DONE]"
+                ).joinToString("\n\n", postfix = "\n\n").toByteArray(Charsets.UTF_8)
+                ex.responseHeaders.set("Content-Type", "text/event-stream; charset=utf-8")
+                ex.sendResponseHeaders(200, sse.size.toLong())
+                ex.responseBody.use { it.write(sse) }
+            }
         }
-        server.start()
+        val server = handle.server
         try {
             val baseUrl = "http://127.0.0.1:${server.address.port}/v1"
             val res = SharedAiLlmClient.chatCompletionStream(
                 AiChatRequest(baseUrl, "sk-test", "deepseek-reasoner", listOf(AiChatMessage("user", "hi"))),
                 onDelta = { d -> deltas += "${d.reasoning}|${d.text}" }
             )
-            assertTrue(res.isSuccess)
+            assertTrue("SSE stream failed: ${res.exceptionOrNull()?.stackTraceToString()}", res.isSuccess)
             val parsed = res.getOrThrow()
             assertEquals("分析日志完成。", parsed.reasoning)
             assertEquals("建议检查卡片", parsed.text)
@@ -100,42 +101,43 @@ class V2210AiRedesignAndPlatformPolishTest {
             assertEquals("{\"limit\":10}", parsed.toolCalls.first().argumentsJson)
             assertTrue(deltas.isNotEmpty())
         } finally {
-            server.stop(0)
+            handle.stop()
         }
     }
 
     @Test
     fun sharedLlmClientStreamFallsBackCleanlyOnJsonContentType() = runBlocking {
-        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        server.createContext("/v1/chat/completions") { ex ->
-            ex.requestBody.use { it.readBytes() }
-            val body = """
-                {
-                  "choices": [{
-                    "message": {
-                      "role": "assistant",
-                      "reasoning_content": "纯JSON降级思考",
-                      "content": "降级答案"
+        val handle = startLoopbackHttpServer { server ->
+            server.createContext("/v1/chat/completions") { ex ->
+                ex.requestBody.use { it.readBytes() }
+                val body = """
+                    {
+                      "choices": [{
+                        "message": {
+                          "role": "assistant",
+                          "reasoning_content": "纯JSON降级思考",
+                          "content": "降级答案"
+                        }
+                      }]
                     }
-                  }]
-                }
-            """.trimIndent().toByteArray(Charsets.UTF_8)
-            ex.responseHeaders.set("Content-Type", "application/json")
-            ex.sendResponseHeaders(200, body.size.toLong())
-            ex.responseBody.use { it.write(body) }
+                """.trimIndent().toByteArray(Charsets.UTF_8)
+                ex.responseHeaders.set("Content-Type", "application/json")
+                ex.sendResponseHeaders(200, body.size.toLong())
+                ex.responseBody.use { it.write(body) }
+            }
         }
-        server.start()
+        val server = handle.server
         try {
             val baseUrl = "http://127.0.0.1:${server.address.port}/v1"
             val res = SharedAiLlmClient.chatCompletionStream(
                 AiChatRequest(baseUrl, "", "local-model", listOf(AiChatMessage("user", "test")))
             )
-            assertTrue(res.isSuccess)
+            assertTrue("SSE stream failed: ${res.exceptionOrNull()?.stackTraceToString()}", res.isSuccess)
             val reply = res.getOrThrow()
             assertEquals("纯JSON降级思考", reply.reasoning)
             assertEquals("降级答案", reply.text)
         } finally {
-            server.stop(0)
+            handle.stop()
         }
     }
 
@@ -234,22 +236,23 @@ class V2210AiRedesignAndPlatformPolishTest {
     fun sharedLlmClientStreamUnblocksImmediatelyOnCancellation() = runBlocking {
         val firstChunkDelivered = CountDownLatch(1)
         val serverRelease = CountDownLatch(1)
-        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        server.createContext("/v1/chat/completions") { ex ->
-            ex.requestBody.use { it.readBytes() }
-            ex.responseHeaders.set("Content-Type", "text/event-stream; charset=utf-8")
-            ex.sendResponseHeaders(200, 0)
-            runCatching {
-                ex.responseBody.write(
-                    "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Paused\"}}]}\n\n"
-                        .toByteArray(Charsets.UTF_8)
-                )
-                ex.responseBody.flush()
-                serverRelease.await(5, TimeUnit.SECONDS)
+        val handle = startLoopbackHttpServer { server ->
+            server.createContext("/v1/chat/completions") { ex ->
+                ex.requestBody.use { it.readBytes() }
+                ex.responseHeaders.set("Content-Type", "text/event-stream; charset=utf-8")
+                ex.sendResponseHeaders(200, 0)
+                runCatching {
+                    ex.responseBody.write(
+                        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Paused\"}}]}\n\n"
+                            .toByteArray(Charsets.UTF_8)
+                    )
+                    ex.responseBody.flush()
+                    serverRelease.await(5, TimeUnit.SECONDS)
+                }
+                runCatching { ex.responseBody.close() }
             }
-            runCatching { ex.responseBody.close() }
         }
-        server.start()
+        val server = handle.server
         try {
             val baseUrl = "http://127.0.0.1:${server.address.port}/v1"
             val t0 = System.currentTimeMillis()
@@ -268,37 +271,38 @@ class V2210AiRedesignAndPlatformPolishTest {
             assertTrue("Cancelled SSE stream should unblock fast (elapsed=${elapsed}ms)", elapsed < 2500L)
         } finally {
             serverRelease.countDown()
-            server.stop(0)
+            handle.stop()
         }
     }
 
     @Test
     fun sharedLlmClientStreamAcceptsObjectToolArgsAndFailsMalformedOnlyStream() = runBlocking {
-        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        server.createContext("/ok/chat/completions") { ex ->
-            ex.requestBody.use { it.readBytes() }
-            val sse = (
-                """data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"tc_obj","function":{"name":"get_runtime_health","arguments":{"detail":true}}}]}}]}""" +
-                    "\n\ndata: [DONE]\n\n"
-                ).toByteArray(Charsets.UTF_8)
-            ex.responseHeaders.set("Content-Type", "text/event-stream; charset=utf-8")
-            ex.sendResponseHeaders(200, sse.size.toLong())
-            ex.responseBody.use { it.write(sse) }
+        val handle = startLoopbackHttpServer { server ->
+            server.createContext("/ok/chat/completions") { ex ->
+                ex.requestBody.use { it.readBytes() }
+                val sse = (
+                    """data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"tc_obj","function":{"name":"get_runtime_health","arguments":{"detail":true}}}]}}]}""" +
+                        "\n\ndata: [DONE]\n\n"
+                    ).toByteArray(Charsets.UTF_8)
+                ex.responseHeaders.set("Content-Type", "text/event-stream; charset=utf-8")
+                ex.sendResponseHeaders(200, sse.size.toLong())
+                ex.responseBody.use { it.write(sse) }
+            }
+            server.createContext("/bad/chat/completions") { ex ->
+                ex.requestBody.use { it.readBytes() }
+                val sse = "data: {not-valid-json\n\ndata: [DONE]\n\n".toByteArray(Charsets.UTF_8)
+                ex.responseHeaders.set("Content-Type", "text/event-stream; charset=utf-8")
+                ex.sendResponseHeaders(200, sse.size.toLong())
+                ex.responseBody.use { it.write(sse) }
+            }
         }
-        server.createContext("/bad/chat/completions") { ex ->
-            ex.requestBody.use { it.readBytes() }
-            val sse = "data: {not-valid-json\n\ndata: [DONE]\n\n".toByteArray(Charsets.UTF_8)
-            ex.responseHeaders.set("Content-Type", "text/event-stream; charset=utf-8")
-            ex.sendResponseHeaders(200, sse.size.toLong())
-            ex.responseBody.use { it.write(sse) }
-        }
-        server.start()
+        val server = handle.server
         try {
             val port = server.address.port
             val okRes = SharedAiLlmClient.chatCompletionStream(
                 AiChatRequest("http://127.0.0.1:$port/ok", "sk-test", "m", listOf(AiChatMessage("user", "hi")))
             )
-            assertTrue(okRes.isSuccess)
+            assertTrue("SSE stream failed: ${okRes.exceptionOrNull()?.stackTraceToString()}", okRes.isSuccess)
             assertEquals("{\"detail\":true}", okRes.getOrThrow().toolCalls.single().argumentsJson)
 
             val badRes = SharedAiLlmClient.chatCompletionStream(
@@ -306,7 +310,7 @@ class V2210AiRedesignAndPlatformPolishTest {
             )
             assertTrue(badRes.isFailure)
         } finally {
-            server.stop(0)
+            handle.stop()
         }
     }
 }

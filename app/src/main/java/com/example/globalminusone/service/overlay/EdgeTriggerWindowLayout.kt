@@ -1,5 +1,9 @@
 package com.example.globalminusone.service.overlay
 
+import android.os.Build
+import android.view.WindowInsets
+import android.view.WindowManager
+import androidx.core.view.WindowInsetsCompat
 import com.example.globalminusone.data.TriggerConfig
 import com.example.globalminusone.data.TriggerPosition
 import com.example.globalminusone.data.TriggerWay
@@ -8,6 +12,49 @@ import kotlin.math.roundToInt
 
 /** Pixel geometry only. The service retains inset acquisition, gravity and window ownership. */
 internal data class EdgeTriggerWindowLayout(val width: Int, val height: Int, val x: Int, val y: Int)
+
+internal fun resolveEffectiveImeBottomPx(
+    avoidInputMethod: Boolean,
+    callbackImeBottomPx: Int,
+    windowMetricsImeBottomPx: Int
+): Int {
+    if (!avoidInputMethod) return 0
+    return maxOf(callbackImeBottomPx.coerceAtLeast(0), windowMetricsImeBottomPx.coerceAtLeast(0))
+}
+
+internal fun queryWindowMetricsImeBottomPx(windowManager: WindowManager?): Int {
+    if (windowManager == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return 0
+    return runCatching {
+        windowManager.currentWindowMetrics.windowInsets.getInsets(WindowInsets.Type.ime()).bottom
+    }.getOrDefault(0)
+}
+
+internal fun refreshEdgeTriggerImeLayout(
+    view: EdgeTriggerView,
+    host: EdgeTriggerHost,
+    callbackInsets: WindowInsetsCompat? = null
+) {
+    val config = host.triggerConfig
+    val position = view.position
+    val needsInsetUpdate = (config.triggerWay == TriggerWay.SIDE_PULLDOWN &&
+        SidePullTriggerPolicy.supports(position)) ||
+        (config.avoidInputMethod && (position == TriggerPosition.LEFT || position == TriggerPosition.RIGHT))
+    if (!needsInsetUpdate) return
+    val (screenWidth, screenHeight) = host.getScreenSize()
+    val target = host.getTriggerLayoutParams(position, screenWidth, screenHeight, config, callbackInsets)
+    val currentLp = view.layoutParams as? WindowManager.LayoutParams
+    if (currentLp?.x != target.x || currentLp.y != target.y || currentLp.height != target.height) {
+        view.post {
+            if (view.isAttachedToWindow) {
+                val (width, height) = host.getScreenSize()
+                val latest = host.getTriggerLayoutParams(
+                    position, width, height, host.triggerConfig, callbackInsets
+                )
+                runCatching { host.updateTriggerLayout(view, latest) }
+            }
+        }
+    }
+}
 
 internal fun calculateEdgeTriggerWindowLayout(
     position: TriggerPosition,

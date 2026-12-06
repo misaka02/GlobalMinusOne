@@ -353,6 +353,8 @@ internal class NativeOcrPublishedCatalog(
                         break
                     }
                     lastErr = CatalogHttpException(r.code, "HTTP ${r.code}")
+                } catch (c: CancellationException) {
+                    throw c
                 } catch (e: Exception) {
                     lastErr = e
                 }

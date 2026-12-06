@@ -133,16 +133,17 @@ internal object MediaSessionMetadataBridge {
     private val cacheLock = Any()
     private var cachedArtKey: String = ""
     private var cachedArtBytes: ByteArray? = null
+    @Volatile
     private var pendingTrackKey: Triple<String, String, String>? = null
     private val artworkCoordinator = ArtworkEncodeCoordinator(
         worker = mediaEncodeExecutor,
         encode = { bmp: Bitmap -> encodeThumbnailJpeg(bmp) },
         onEncoded = { artKey, _, encoded ->
-            synchronized(cacheLock) {
+            val expectedTrack = synchronized(cacheLock) {
                 cachedArtKey = artKey
                 cachedArtBytes = encoded
-            }
-            val expectedTrack = pendingTrackKey ?: return@ArtworkEncodeCoordinator
+                pendingTrackKey
+            } ?: return@ArtworkEncodeCoordinator
             val cur = _activeTrack.value
             if (cur != null && cur.packageName == expectedTrack.first &&
                 cur.title == expectedTrack.second && cur.artist == expectedTrack.third
@@ -169,6 +170,7 @@ internal object MediaSessionMetadataBridge {
     fun refreshFromActiveSessions(context: Context) {
         if (!isNotificationListenerEnabled(context)) {
             artworkCoordinator.invalidate()
+            synchronized(cacheLock) { pendingTrackKey = null }
             _activeTrack.value = null
             return
         }
@@ -184,7 +186,7 @@ internal object MediaSessionMetadataBridge {
             ?: list.firstOrNull { it.metadata != null }
         if (chosen == null) {
             artworkCoordinator.invalidate()
-            pendingTrackKey = null
+            synchronized(cacheLock) { pendingTrackKey = null }
             _activeTrack.value = null
             return
         }
@@ -202,7 +204,10 @@ internal object MediaSessionMetadataBridge {
         val title = readMetaText(meta, MediaMetadata.METADATA_KEY_TITLE, MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
         val artist = readMetaText(meta, MediaMetadata.METADATA_KEY_ARTIST, MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
         if (title.isBlank() && artist.isBlank()) {
-            artworkCoordinator.invalidate(); pendingTrackKey = null; _activeTrack.value = null; return
+            artworkCoordinator.invalidate()
+            synchronized(cacheLock) { pendingTrackKey = null }
+            _activeTrack.value = null
+            return
         }
         val pb = chosen.playbackState
         val duration = (meta?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L).coerceAtLeast(0L)
@@ -236,7 +241,7 @@ internal object MediaSessionMetadataBridge {
             artworkCoordinator.invalidate()
             return cached
         }
-        pendingTrackKey = Triple(pkgName, displayTitle, artist)
+        synchronized(cacheLock) { pendingTrackKey = Triple(pkgName, displayTitle, artist) }
         artworkCoordinator.enqueue(artKey, rawBmp)
         return null
     }

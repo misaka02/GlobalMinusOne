@@ -37,6 +37,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -63,7 +64,9 @@ import com.example.globalminusone.ui.panel.cards.UsageData
 import com.example.globalminusone.ui.panel.cards.loadUsageDataSnapshot
 import com.example.globalminusone.ui.panel.gesture.PanelGestureAxis
 import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -243,7 +246,11 @@ private fun AiUsageEntryCard(
     var showPromptPreview by remember { mutableStateOf(false) }
     var aiResult by remember { mutableStateOf<String?>(null) }
     var aiError by remember { mutableStateOf<String?>(null) }
-    val destination = remember(assistantConfig) { describeUsageAiDestination(context.applicationContext, assistantConfig) }
+    val destination by produceState<UsageAiDestinationPreview?>(null, assistantConfig) {
+        value = withContext(Dispatchers.IO) {
+            describeUsageAiDestination(context.applicationContext, assistantConfig)
+        }
+    }
     val prompt = remember(apps, insights, counts, isToday, includeAppNames) {
         buildExternalAiUsagePrompt(apps, insights, counts.unlocks, counts.notifications, isToday, includeAppNames)
     }
@@ -261,7 +268,7 @@ private fun AiUsageEntryCard(
             }
             Text(formatUsagePrivacyHint(includeAppNames), color = textSecondary, fontSize = 10.sp)
             Text(
-                formatUsageDestinationHint(destination),
+                destination?.let(::formatUsageDestinationHint) ?: "目标：正在检测 AI 接口配置…",
                 color = textSecondary, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis
             )
             AiUsageEntryActions(
@@ -400,13 +407,8 @@ private fun UsageAppRankRow(
     ) {
         Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "$rank",
-                    color = if (rank <= 3) accent else textSecondary,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    style = TABULAR_USAGE_STYLE
-                )
+                Text("$rank", color = if (rank <= 3) accent else textSecondary, fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold, style = TABULAR_USAGE_STYLE)
                 val bmp = iconBmp
                 if (bmp != null) {
                     Image(bmp, contentDescription = null, modifier = Modifier.size(22.dp).clip(RoundedCornerShape(6.dp)))
@@ -415,22 +417,15 @@ private fun UsageAppRankRow(
                 }
                 Text(entry.info.label, color = textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium,
                     modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(
-                    text = "${formatDurationLabel(entry.foregroundMillis)} · $pct%",
-                    color = textSecondary,
-                    fontSize = 11.sp,
-                    style = TABULAR_USAGE_STYLE
-                )
+                Text("${formatDurationLabel(entry.foregroundMillis)} · $pct%", color = textSecondary,
+                    fontSize = 11.sp, style = TABULAR_USAGE_STYLE)
             }
             LinearProgressIndicator(
                 progress = { (entry.foregroundMillis.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f) },
-                color = accent,
-                trackColor = textPrimary.copy(alpha = 0.08f),
+                color = accent, trackColor = textPrimary.copy(alpha = 0.08f),
                 modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp))
             )
-            if (expanded) {
-                ExpandedUsageDetail(entry, isToday, accent, textSecondary, onLaunch, onOpenInfo)
-            }
+            if (expanded) ExpandedUsageDetail(entry, isToday, accent, textSecondary, onLaunch, onOpenInfo)
         }
     }
 }

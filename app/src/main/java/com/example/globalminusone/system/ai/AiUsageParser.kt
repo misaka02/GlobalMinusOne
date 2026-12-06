@@ -1,5 +1,6 @@
 package com.example.globalminusone.system.ai
 
+import com.example.globalminusone.data.ai.AiCostSource
 import com.example.globalminusone.data.ai.AiPricingCatalog
 import com.example.globalminusone.data.ai.AiTokenUsage
 import kotlinx.serialization.json.Json
@@ -133,19 +134,24 @@ internal object AiUsageParser {
         costAmount: Double,
         currencySymbol: String,
         costEstimated: Boolean,
-        costUnknown: Boolean = false
+        costUnknown: Boolean = false,
+        costSource: AiCostSource? = null
     ): String {
         val up = AiPricingCatalog.formatTokenCount(usage.promptTokens.toLong())
         val down = AiPricingCatalog.formatTokenCount(usage.completionTokens.toLong())
         val tot = AiPricingCatalog.formatTokenCount(usage.totalTokens.toLong())
         val base = "$up↑ $down↓ · $tot tok"
+        val sym = AiPricingCatalog.normalizeCurrency(currencySymbol)
+        val isUnknown = costSource == AiCostSource.UNKNOWN || (costSource == null && costUnknown)
         val costPart = when {
-            costUnknown -> " · 费用未知"
+            isUnknown -> " · 费用未知"
             costAmount > 0.0 -> " · ${AiPricingCatalog.formatCost(costAmount, currencySymbol)}"
-            !costEstimated -> " · 本地免费"
+            costSource == AiCostSource.LOCAL_FREE -> " · 本地免费"
+            costSource == AiCostSource.CUSTOM || costSource == AiCostSource.CATALOG -> " · ${sym}0.00"
+            costSource == null && !costEstimated -> " · 未分类"
             else -> ""
         }
-        val suffix = if (usage.estimated || (costEstimated && !costUnknown && costAmount > 0.0)) " (估算)" else ""
+        val suffix = if (usage.estimated || (costEstimated && !isUnknown && costAmount > 0.0)) " (估算)" else ""
         return "$base$costPart$suffix"
     }
 

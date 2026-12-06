@@ -1,5 +1,6 @@
 package com.example.globalminusone.ui.settings
 
+import android.os.Build
 import androidx.compose.runtime.Immutable
 
 internal enum class MainWorkspaceTab(val label: String) {
@@ -30,6 +31,42 @@ internal enum class FileAccessCapability(val label: String) {
     ALL_FILES("全部文件")
 }
 
+internal enum class StoragePermissionRoute {
+    SAF_DIRECTORY_PICKER,
+    MANAGE_ALL_FILES
+}
+
+internal data class StoragePermissionRowSpec(
+    val title: String,
+    val granted: Boolean,
+    val route: StoragePermissionRoute
+)
+
+internal fun resolveStoragePermissionRows(
+    sdkInt: Int,
+    fileCapability: FileAccessCapability,
+    safCapability: FileAccessCapability = fileCapability.takeIf {
+        it == FileAccessCapability.SAF_READ_ONLY || it == FileAccessCapability.SAF_READ_WRITE
+    } ?: FileAccessCapability.NONE
+): List<StoragePermissionRowSpec> {
+    val safRow = when (safCapability) {
+        FileAccessCapability.SAF_READ_WRITE ->
+            StoragePermissionRowSpec("已授权目录 (SAF 可读写)", true, StoragePermissionRoute.SAF_DIRECTORY_PICKER)
+        FileAccessCapability.SAF_READ_ONLY ->
+            StoragePermissionRowSpec("已授权目录 (SAF 只读)", true, StoragePermissionRoute.SAF_DIRECTORY_PICKER)
+        else ->
+            StoragePermissionRowSpec("已授权目录 (SAF)", false, StoragePermissionRoute.SAF_DIRECTORY_PICKER)
+    }
+    if (sdkInt < Build.VERSION_CODES.R) return listOf(safRow)
+    val allFilesGranted = fileCapability == FileAccessCapability.ALL_FILES
+    val allFilesRow = StoragePermissionRowSpec(
+        title = if (allFilesGranted) "所有文件访问 (全部文件)" else "所有文件访问 (可选)",
+        granted = allFilesGranted,
+        route = StoragePermissionRoute.MANAGE_ALL_FILES
+    )
+    return listOf(safRow, allFilesRow)
+}
+
 @Immutable
 internal data class OverviewPermissionStatus(
     val canDrawOverlays: Boolean,
@@ -40,7 +77,10 @@ internal data class OverviewPermissionStatus(
     val isUsageAccessGranted: Boolean,
     val isBatteryOptIgnored: Boolean,
     val fileCapability: FileAccessCapability =
-        if (isStorageGranted) FileAccessCapability.ALL_FILES else FileAccessCapability.NONE
+        if (isStorageGranted) FileAccessCapability.ALL_FILES else FileAccessCapability.NONE,
+    val safCapability: FileAccessCapability = fileCapability.takeIf {
+        it == FileAccessCapability.SAF_READ_ONLY || it == FileAccessCapability.SAF_READ_WRITE
+    } ?: FileAccessCapability.NONE
 ) {
     val coreReadyCount: Int
         get() = listOf(canDrawOverlays, isAccessibilityEnabled).count { it }

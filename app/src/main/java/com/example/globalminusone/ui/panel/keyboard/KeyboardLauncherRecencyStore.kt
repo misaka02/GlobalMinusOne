@@ -167,8 +167,10 @@ internal object KeyboardSharedAppIndexCache {
         return KeyboardSearchMatchWindow(candidates = matched, reachableKeys = reachable, isReady = true)
     }
 
-    fun resetForTests() {
+    fun clear() {
         cachedKey = null
         cachedIndex = emptyList()
     }
+
+    fun resetForTests() = clear()
 }

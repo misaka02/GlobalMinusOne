@@ -16,8 +16,8 @@ import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.ScenarioModeItem
 import com.example.globalminusone.data.state.advancedConfigFlow
 import com.example.globalminusone.service.capture.runBoundedBlockingWork
+import com.example.globalminusone.system.ScenarioSignalProbe
 import com.example.globalminusone.system.SystemAccessibilityActions
-import com.example.globalminusone.system.SystemController
 import com.example.globalminusone.system.copyTextSafely
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
@@ -56,7 +56,6 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
     private val activeWindowTracker = ActiveWindowTracker()
     private val activityVerifyCache = HashMap<String, Boolean>(32)
     private val screenshotExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
-    private var systemController: SystemController? = null
     private var cachedKeyguardManager: android.app.KeyguardManager? = null
     private var cachedPowerManager: android.os.PowerManager? = null
     private var serviceScope: CoroutineScope? = null
@@ -89,12 +88,13 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
         instance = this
         _connectedState.value = true
         com.example.globalminusone.system.accessibility.AccessibilityKeepAliveStore.resetPulseFailures(this)
-        val sc = SystemController(this)
-        systemController = sc
         scenarioTracker = ScenarioAdjustmentTracker(SharedPreferencesScenarioRestorePersistence(this))
         if (cachedPowerManager?.isInteractive != false && cachedKeyguardManager?.isKeyguardLocked != true) {
             scenarioTracker.recoverPendingOnStartup(
-                sc::getMediaVolumePercent, sc::setMediaVolumePercent, sc::getBrightnessPercent, sc::setBrightnessPercent
+                readVolume = { ScenarioSignalProbe.getMediaVolumePercent(this) },
+                writeVolume = { ScenarioSignalProbe.setMediaVolumePercent(this, it) },
+                readBrightness = { ScenarioSignalProbe.getBrightnessPercent(this) },
+                writeBrightness = { ScenarioSignalProbe.setBrightnessPercent(this, it) }
             )
         }
         val repo = MinusOneRepository.getInstance(this)
@@ -154,8 +154,6 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
         _connectedState.value = false
         _activeWindow.value = cleared.current
         _recentActivities.value = cleared.history
-        systemController?.release()
-        systemController = null
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
@@ -230,21 +228,22 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
 
     private fun applyScenarioForPackage(pkg: String, repo: MinusOneRepository) {
         if (cachedPowerManager?.isInteractive != true || cachedKeyguardManager?.isKeyguardLocked == true) return
-        val sc = systemController ?: return
-        val signals = com.example.globalminusone.system.ScenarioSignalProbe.readSignals(this, pkg)
-        val scenario = com.example.globalminusone.data.policy.resolveMatchingScenarioRule(
-            repo.state.value.advancedConfig.scenarioModes,
-            signals
-        )
+        val modes = repo.state.value.advancedConfig.scenarioModes
+        if (modes.none { it.enabled }) {
+            if (::scenarioTracker.isInitialized && scenarioTracker.activePackage != null) restoreScenario()
+            return
+        }
+        val signals = ScenarioSignalProbe.readSignals(this, pkg, rules = modes)
+        val scenario = com.example.globalminusone.data.policy.resolveMatchingScenarioRule(modes, signals)
         if (::scenarioTracker.isInitialized && scenario != null) {
             scenarioTracker.apply(
                 pkg = pkg,
                 volumeTarget = scenario.volumePercent,
                 brightnessTarget = scenario.brightnessPercent,
-                readVolume = sc::getMediaVolumePercent,
-                writeVolume = sc::setMediaVolumePercent,
-                readBrightness = sc::getBrightnessPercent,
-                writeBrightness = sc::setBrightnessPercent
+                readVolume = { ScenarioSignalProbe.getMediaVolumePercent(this) },
+                writeVolume = { ScenarioSignalProbe.setMediaVolumePercent(this, it) },
+                readBrightness = { ScenarioSignalProbe.getBrightnessPercent(this) },
+                writeBrightness = { ScenarioSignalProbe.setBrightnessPercent(this, it) }
             )
             com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.info(
                 com.example.globalminusone.data.diagnostics.RuntimeLogCategory.SCENARIO,
@@ -344,12 +343,11 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
 
     private fun restoreScenario() {
         if (!::scenarioTracker.isInitialized) return
-        val sc = systemController
         scenarioTracker.restoreAll(
-            writeVolume = { sc?.setMediaVolumePercent(it) == true },
-            writeBrightness = { sc?.setBrightnessPercent(it) == true },
-            readVolume = { sc?.getMediaVolumePercent() },
-            readBrightness = { sc?.getBrightnessPercent() }
+            writeVolume = { ScenarioSignalProbe.setMediaVolumePercent(this, it) },
+            writeBrightness = { ScenarioSignalProbe.setBrightnessPercent(this, it) },
+            readVolume = { ScenarioSignalProbe.getMediaVolumePercent(this) },
+            readBrightness = { ScenarioSignalProbe.getBrightnessPercent(this) }
         )
     }
 
@@ -469,6 +467,9 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
     override fun performQuickSettings(): Boolean = performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
     override fun performPowerDialog(): Boolean = performGlobalAction(GLOBAL_ACTION_POWER_DIALOG)
     override fun performSplitScreen(): Boolean = performGlobalAction(GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN)
+
+    fun dismissNotificationShade(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+        performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
 
     override fun performLastApp(): Boolean {
         val success = performRecents()

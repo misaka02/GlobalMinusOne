@@ -356,15 +356,17 @@ class WidgetHostManager private constructor(context: Context) {
         appWidgetHost.appWidgetIds.toSet()
     }.getOrDefault(emptySet())
 
-    fun deleteWidgetId(appWidgetId: Int) {
-        try {
+    fun deleteWidgetId(appWidgetId: Int): Boolean {
+        return try {
             hostViewCache.remove(appWidgetId)?.let { view ->
                 view.clearHostCallbacks()
                 (view.parent as? ViewGroup)?.removeView(view)
             }
             appWidgetHost.deleteAppWidgetId(appWidgetId)
+            true
         } catch (e: Exception) {
             Log.w(TAG, "deleteWidgetId error for id: $appWidgetId", e)
+            false
         }
     }
 

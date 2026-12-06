@@ -190,23 +190,15 @@ internal class EdgeTriggerView(
 
     override fun onApplyWindowInsets(insets: android.view.WindowInsets): android.view.WindowInsets {
         val applied = super.onApplyWindowInsets(insets)
-        val config = host.triggerConfig
-        val needsInsetUpdate = (config.triggerWay == TriggerWay.SIDE_PULLDOWN && SidePullTriggerPolicy.supports(position)) ||
-            (config.avoidInputMethod && (position == TriggerPosition.LEFT || position == TriggerPosition.RIGHT))
-        if (needsInsetUpdate) {
-            val (screenWidth, screenHeight) = host.getScreenSize()
-            val compatInsets = WindowInsetsCompat.toWindowInsetsCompat(insets, this)
-            val target = host.getTriggerLayoutParams(position, screenWidth, screenHeight, config, compatInsets)
-            val currentLp = layoutParams as? WindowManager.LayoutParams
-            if (currentLp?.x != target.x || currentLp.y != target.y || currentLp.height != target.height) post {
-                val latest = host.triggerConfig
-                if (isAttachedToWindow) {
-                    val (width, height) = host.getScreenSize()
-                    runCatching { host.updateTriggerLayout(this, host.getTriggerLayoutParams(position, width, height, latest, compatInsets)) }
-                }
-            }
-        }
+        refreshEdgeTriggerImeLayout(this, host, WindowInsetsCompat.toWindowInsetsCompat(insets, this))
         return applied
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        if (visibility == VISIBLE && isAttachedToWindow) {
+            refreshEdgeTriggerImeLayout(this, host, null)
+        }
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {

@@ -41,6 +41,7 @@ import com.example.globalminusone.data.customcard.LoadedCustomCard
 import com.example.globalminusone.system.ai.ScreenCaptureAiBridge
 import com.example.globalminusone.system.customcard.CustomCardHostGateway
 import com.example.globalminusone.system.customcard.DeclarativeHostCallbacks
+import com.example.globalminusone.system.customcard.runCatchingCancellable
 import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.panel.cards.CardColorPalette
 import java.util.concurrent.ConcurrentHashMap
@@ -64,13 +65,22 @@ internal data class CustomCardRuntimeViewState(
     val runtimeError: String? = null
 )
 
+internal enum class MountLifecycleState {
+    UNSTARTED,
+    RUNNING,
+    COMPLETED,
+    CANCELLED
+}
+
 @Stable
 internal class CustomCardSlotState(initialStorage: Map<String, String>) {
     var viewState by mutableStateOf(CustomCardRuntimeViewState(storageValues = initialStorage))
     val actionMutex = Mutex()
     var localBindingsReady by mutableStateOf(false)
     var initialDataReady by mutableStateOf(false)
-    var mountedExecuted: Boolean = false
+    var mountState: MountLifecycleState = MountLifecycleState.UNSTARTED
+    val mountedExecuted: Boolean
+        get() = mountState == MountLifecycleState.COMPLETED
     var lastPanelActive: Boolean = false
 }
 
@@ -124,13 +134,24 @@ internal object DeclarativeLifecycleCoordinator {
             return
         }
         if (!initialDataReady) return
-        if (!slotState.mountedExecuted) {
-            slotState.mountedExecuted = true
-            if (onMountActions.isNotEmpty()) runActions(onMountActions)
+        if (slotState.mountState != MountLifecycleState.COMPLETED) {
+            slotState.mountState = MountLifecycleState.RUNNING
+            try {
+                if (onMountActions.isNotEmpty()) runActions(onMountActions)
+                slotState.mountState = MountLifecycleState.COMPLETED
+            } catch (c: CancellationException) {
+                slotState.mountState = MountLifecycleState.CANCELLED
+                throw c
+            }
         }
         if (!slotState.lastPanelActive) {
-            slotState.lastPanelActive = true
-            if (onPanelOpenActions.isNotEmpty()) runActions(onPanelOpenActions)
+            try {
+                if (onPanelOpenActions.isNotEmpty()) runActions(onPanelOpenActions)
+                slotState.lastPanelActive = true
+            } catch (c: CancellationException) {
+                slotState.lastPanelActive = false
+                throw c
+            }
         }
     }
 }
@@ -259,7 +280,7 @@ private suspend fun resolveLiveCardForRevision(
     cardId: String,
     expectedRevision: Long,
     ioDispatcher: CoroutineDispatcher
-): Result<LoadedCustomCard> = runCatching {
+): Result<LoadedCustomCard> = runCatchingCancellable {
     val live = if (cardId.isBlank()) {
         fallbackCard
     } else {

@@ -8,17 +8,41 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 @Volatile private var stashLoaded = false
 private val stashItemsFlow = MutableStateFlow<List<TransferStashItem>>(emptyList())
 private val stashBurnAfterReadFlow = MutableStateFlow(false)
 private val stashAutoExpireDaysFlow = MutableStateFlow(7)
+private val stashPersistErrorFlow = MutableStateFlow<String?>(null)
+private val pendingArtifactCleanup = ArrayList<TransferStashItem>()
+private val stashPersistSeq = AtomicLong(0L)
+private val stashBurnSeq = AtomicLong(0L)
+private val stashExpireSeq = AtomicLong(0L)
+private val stashPersistExecutor = Executors.newSingleThreadExecutor { task ->
+    Thread(task, "GmoTransferStashPersist").apply { isDaemon = true }
+}
 
 internal fun resetTransferStashStoreForTest() {
     stashLoaded = false
     stashItemsFlow.value = emptyList()
     stashBurnAfterReadFlow.value = false
     stashAutoExpireDaysFlow.value = TransferStashStore.DEFAULT_EXPIRE_DAYS
+    stashPersistErrorFlow.value = null
+    synchronized(pendingArtifactCleanup) { pendingArtifactCleanup.clear() }
+    stashPersistSeq.incrementAndGet()
+    stashBurnSeq.incrementAndGet()
+    stashExpireSeq.incrementAndGet()
+}
+
+internal fun clearTransferStashPersistError() {
+    stashPersistErrorFlow.value = null
+}
+
+internal fun flushTransferStashPersistenceForTest() {
+    stashPersistExecutor.submit { }.get(5, TimeUnit.SECONDS)
 }
 
 internal object TransferStashStore {
@@ -31,6 +55,7 @@ internal object TransferStashStore {
     val items: StateFlow<List<TransferStashItem>> = stashItemsFlow.asStateFlow()
     val burnAfterRead: StateFlow<Boolean> = stashBurnAfterReadFlow.asStateFlow()
     val autoExpireDays: StateFlow<Int> = stashAutoExpireDaysFlow.asStateFlow()
+    val lastPersistError: StateFlow<String?> = stashPersistErrorFlow.asStateFlow()
 
     private val dropListeners = CopyOnWriteArrayList<(Set<String>) -> Unit>()
 
@@ -78,8 +103,15 @@ internal object TransferStashStore {
     fun setBurnAfterRead(context: Context, enabled: Boolean) {
         ensureLoaded(context)
         stashBurnAfterReadFlow.value = enabled
-        context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-            .edit().putBoolean(KEY_BURN, enabled).apply()
+        val app = context.applicationContext
+        val seq = stashBurnSeq.incrementAndGet()
+        stashPersistExecutor.execute {
+            if (seq != stashBurnSeq.get()) return@execute
+            val ok = runCatching {
+                app.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit().putBoolean(KEY_BURN, enabled).commit()
+            }.getOrDefault(false)
+            if (!ok) stashPersistErrorFlow.value = "中转站设置保存失败，请检查存储空间"
+        }
     }
 
     @Synchronized
@@ -87,8 +119,15 @@ internal object TransferStashStore {
         ensureLoaded(context)
         val sanitized = days.coerceAtLeast(0)
         stashAutoExpireDaysFlow.value = sanitized
-        context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-            .edit().putInt(KEY_EXPIRE_DAYS, sanitized).apply()
+        val app = context.applicationContext
+        val seq = stashExpireSeq.incrementAndGet()
+        stashPersistExecutor.execute {
+            if (seq != stashExpireSeq.get()) return@execute
+            val ok = runCatching {
+                app.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit().putInt(KEY_EXPIRE_DAYS, sanitized).commit()
+            }.getOrDefault(false)
+            if (!ok) stashPersistErrorFlow.value = "中转站设置保存失败，请检查存储空间"
+        }
         val pruned = TransferStashOperations.pruneExpiredUnpinned(stashItemsFlow.value, sanitized)
         if (pruned != stashItemsFlow.value) saveItems(context, pruned)
     }
@@ -163,12 +202,34 @@ internal object TransferStashStore {
     ) {
         val cleaned = TransferStashOperations.pruneExpiredUnpinned(next, stashAutoExpireDaysFlow.value, nowMs)
         val previous = stashItemsFlow.value
-        val committed = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-            .edit().putString(KEY_ITEMS, TransferStashOperations.encode(cleaned)).commit()
-        if (!committed) return
         val dropped = TransferStashOperations.droppedItems(previous, cleaned)
         stashItemsFlow.value = cleaned
-        cleanupDroppedStashArtifacts(context.applicationContext, dropped, cleaned)
+        if (dropped.isNotEmpty()) {
+            synchronized(pendingArtifactCleanup) { pendingArtifactCleanup.addAll(dropped) }
+            notifyDropListeners(dropped.mapTo(HashSet(dropped.size)) { it.id })
+        }
+        val app = context.applicationContext
+        val encoded = TransferStashOperations.encode(cleaned)
+        val seq = stashPersistSeq.incrementAndGet()
+        stashPersistExecutor.execute {
+            if (seq == stashPersistSeq.get()) {
+                val committed = runCatching {
+                    app.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                        .edit().putString(KEY_ITEMS, encoded).commit()
+                }.getOrDefault(false)
+                if (!committed) {
+                    stashPersistErrorFlow.value = "中转站内容落盘失败，请检查存储空间"
+                } else if (seq == stashPersistSeq.get()) {
+                    stashPersistErrorFlow.value = null
+                    val toClean = synchronized(pendingArtifactCleanup) {
+                        pendingArtifactCleanup.toList().also { pendingArtifactCleanup.clear() }
+                    }
+                    if (toClean.isNotEmpty()) {
+                        cleanupDroppedStashArtifacts(app, toClean, stashItemsFlow.value)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -177,9 +238,6 @@ private fun cleanupDroppedStashArtifacts(
     dropped: List<TransferStashItem>,
     remaining: List<TransferStashItem>
 ) {
-    if (dropped.isNotEmpty()) {
-        TransferStashStore.notifyDropListeners(dropped.mapTo(HashSet(dropped.size)) { it.id })
-    }
     val ownAuthority = "${appContext.packageName}.files"
     val rootDir = File(appContext.filesDir, "transfer_stash").canonicalFile
     dropped.forEach { entry ->

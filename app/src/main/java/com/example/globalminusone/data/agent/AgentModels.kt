@@ -1,5 +1,6 @@
 package com.example.globalminusone.data.agent
 
+import com.example.globalminusone.data.ai.AiCostSource
 import com.example.globalminusone.data.ai.AiTokenUsage
 import com.example.globalminusone.data.customcard.StagedCustomCardPackage
 import kotlinx.serialization.Serializable
@@ -97,7 +98,9 @@ internal data class AgentChatUiMessage(
     val costAmount: Double = 0.0,
     val currencySymbol: String = "¥",
     val costEstimated: Boolean = false,
-    val costUnknown: Boolean = false
+    val costUnknown: Boolean = false,
+    val costSource: AiCostSource? = null,
+    val createdAtMs: Long = 0L
 )
 
 internal data class AgentBubbleActions(
@@ -131,7 +134,9 @@ internal data class PersistedAgentMessage(
     val currencySymbol: String = "¥",
     val costEstimated: Boolean = false,
     val costUnknown: Boolean = false,
-    val actionsConfirmed: Boolean = false
+    val actionsConfirmed: Boolean = false,
+    val costSource: AiCostSource? = null,
+    val createdAtMs: Long = 0L
 )
 
 @Serializable
@@ -139,5 +144,8 @@ internal data class PersistedAgentSession(
     val id: String,
     val title: String,
     val updatedAtMs: Long,
-    val messages: List<PersistedAgentMessage> = emptyList()
+    val messages: List<PersistedAgentMessage> = emptyList(),
+    val privacyCutoffMessageId: Long = 0L,
+    val lastOutboundProviderKey: String = "",
+    val providerIsolationCutoffMessageId: Long = 0L
 )

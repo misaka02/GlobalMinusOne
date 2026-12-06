@@ -26,10 +26,15 @@ internal object FileManagerTransferHelper {
         val expectedSha256: String
     )
 
+    data class DirChildSignature(
+        val name: String,
+        val isDirectory: Boolean
+    )
+
     data class CopiedDirRecord(
         val source: BrowserLocation,
         val target: BrowserLocation,
-        val expectedChildNames: Set<String>
+        val expectedChildren: Set<DirChildSignature>
     )
 
     class VerifiedCopyManifest(
@@ -68,14 +73,14 @@ internal object FileManagerTransferHelper {
     }
 
     private suspend fun copyFileAndRecordDigest(
-        source: InputStream,
-        target: OutputStream
+        openSource: () -> InputStream,
+        openTarget: () -> OutputStream
     ): StreamDigest {
         val digest = MessageDigest.getInstance("SHA-256")
         var total = 0L
         val buffer = ByteArray(64 * 1024)
-        source.use { src ->
-            target.use { dst ->
+        openSource().use { src ->
+            openTarget().use { dst ->
                 while (true) {
                     currentCoroutineContext().ensureActive()
                     val read = src.read(buffer)
@@ -106,17 +111,17 @@ internal object FileManagerTransferHelper {
         try {
             adapter.onProgress(entry.name)
             if (entry.isDirectory) {
-                val expectedNames = LinkedHashSet<String>()
+                val expectedChildren = LinkedHashSet<DirChildSignature>()
                 adapter.listChildren(entry.location).forEach { child ->
                     check(child.blockedReason == null) { "无法复制受保护目录" }
-                    expectedNames += child.name
+                    expectedChildren += DirChildSignature(child.name, child.isDirectory)
                     copyTreeComputingManifest(child, created, depth + 1, adapter, manifest)
                 }
-                manifest.dirs += CopiedDirRecord(entry.location, created, expectedNames)
+                manifest.dirs += CopiedDirRecord(entry.location, created, expectedChildren)
             } else {
                 val streamDigest = copyFileAndRecordDigest(
-                    adapter.openInput(entry.location),
-                    adapter.openOutput(created)
+                    { adapter.openInput(entry.location) },
+                    { adapter.openOutput(created) }
                 )
                 manifest.files += CopiedFileRecord(
                     entry.location,
@@ -163,8 +168,16 @@ internal object FileManagerTransferHelper {
         }
         for (dirRec in manifest.dirs) {
             currentCoroutineContext().ensureActive()
-            val actualNames = listChildren(dirRec.target).mapTo(HashSet()) { it.name }
-            if (!dirRec.expectedChildNames.all { it in actualNames }) {
+            val liveSource = listChildren(dirRec.source).mapTo(HashSet()) {
+                DirChildSignature(it.name, it.isDirectory)
+            }
+            if (liveSource != dirRec.expectedChildren) {
+                throw IOException("源目录在复制期间发生变化（${dirRec.source.title}）")
+            }
+            val liveTarget = listChildren(dirRec.target).mapTo(HashSet()) {
+                DirChildSignature(it.name, it.isDirectory)
+            }
+            if (!dirRec.expectedChildren.all { it in liveTarget }) {
                 throw IOException("目标目录清单不完整（${dirRec.target.title}）")
             }
         }
@@ -177,7 +190,9 @@ internal object FileManagerTransferHelper {
         listChildren: suspend (BrowserLocation) -> List<BrowserEntry>,
         onInvalidateDest: () -> Unit
     ) {
-        runCatching { verifyCopiedTreeBeforeDelete(manifest, openInput, listChildren) }.onFailure { err ->
+        com.example.globalminusone.system.customcard.runCatchingCancellable {
+            verifyCopiedTreeBeforeDelete(manifest, openInput, listChildren)
+        }.onFailure { err ->
             onInvalidateDest()
             val msg = "已复制到目标，但校验未通过，已保留源文件未删除：$entryName（${err.message}）"
             throw IOException(msg, err)

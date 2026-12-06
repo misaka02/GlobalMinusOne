@@ -25,10 +25,12 @@ import com.example.globalminusone.data.ScreenAssistantConfig
 import com.example.globalminusone.data.ScreenOcrEngine
 import com.example.globalminusone.data.ScreenTranslateEngine
 import com.example.globalminusone.screenassistant.AccessibilityScreenSnapshot
+import com.example.globalminusone.screenassistant.OcrRecognitionResult
 import com.example.globalminusone.screenassistant.ScreenAssistantAttachmentManager
 import com.example.globalminusone.screenassistant.ScreenAssistantPolicy
 import com.example.globalminusone.screenassistant.ScreenAssistantWorkSession
 import com.example.globalminusone.screenassistant.ScreenCaptureHub
+import com.example.globalminusone.screenassistant.ScreenImageExtractionResult
 import com.example.globalminusone.screenassistant.ScreenImageExtractor
 import com.example.globalminusone.screenassistant.ScreenImageScope
 import com.example.globalminusone.screenassistant.ScreenOcrCoordinator
@@ -36,6 +38,8 @@ import com.example.globalminusone.screenassistant.ScreenTextInpainter
 import com.example.globalminusone.screenassistant.ScreenTextSelectionPolicy
 import com.example.globalminusone.screenassistant.ScreenTranslateEngineImpl
 import com.example.globalminusone.screenassistant.SubImageResult
+import com.example.globalminusone.service.screenassistant.LeaseAwareImageExportPort
+import com.example.globalminusone.service.screenassistant.ScreenAssistantBitmapTracker
 import com.example.globalminusone.service.screenassistant.ScreenAssistantBlur
 import com.example.globalminusone.service.screenassistant.ScreenAssistantCanvasView
 import com.example.globalminusone.service.screenassistant.ScreenAssistantHudController
@@ -82,6 +86,7 @@ internal class ScreenAssistantOverlay(
     private var blurredBackdropBitmap: Bitmap? = null
     private var inpaintedBitmap: Bitmap? = null
     private var extractedSubImages: List<SubImageResult> = emptyList()
+    private var bitmapTracker: ScreenAssistantBitmapTracker? = null
     private var activeSession: ScreenAssistantWorkSession? = null
     private var activeSnapshotDeferred: Deferred<AccessibilityScreenSnapshot>? = null
     private var latestScreenSnapshot = AccessibilityScreenSnapshot(emptyList(), emptyList())
@@ -119,6 +124,7 @@ internal class ScreenAssistantOverlay(
         val snapshot = ScreenCaptureHub.projectSnapshotToCrop(initialSnapshot, snapshotCrop)
         latestScreenSnapshot = snapshot
         sourceBitmap = bitmap
+        val tracker = ScreenAssistantBitmapTracker(bitmap).also { bitmapTracker = it }
         activeSnapshotDeferred = snapshotDeferred
         inpaintedBitmap = null
         val density = context.resources.displayMetrics.density
@@ -160,10 +166,9 @@ internal class ScreenAssistantOverlay(
 
         val imageActions = ScreenAssistantImageActions(
             session,
-            ScreenAssistantImageExport(
-                context,
-                { msg -> if (uiReady) hud.showBanner(msg) },
-                ::dismiss
+            LeaseAwareImageExportPort(
+                ScreenAssistantImageExport(context, { msg -> if (uiReady) hud.showBanner(msg) }, ::dismiss),
+                tracker
             )
         )
 
@@ -215,14 +220,14 @@ internal class ScreenAssistantOverlay(
             if (blurStarted || !isCurrent() || bitmap.isRecycled) return
             blurStarted = true
             session.launch("景深虚化") {
-                val blurred = withContext(Dispatchers.Default) {
-                    ScreenAssistantBlur.createSpotlightBackdrop(bitmap)
-                }
+                val blurred = tracker.sourceLease.useIfAlive { bmp ->
+                    withContext(Dispatchers.Default) { ScreenAssistantBlur.createSpotlightBackdrop(bmp) }
+                } ?: return@launch
                 if (isCurrent()) {
                     blurredBackdropBitmap = blurred
                     if (uiReady && presentation.focusState != FocusState.IDLE) canvasView.invalidate()
-                } else if (blurred != null && blurred !== bitmap && !blurred.isRecycled) {
-                    blurred.recycle()
+                } else {
+                    tracker.recycleDetachedBitmap(blurred)
                 }
             }
         }
@@ -233,16 +238,15 @@ internal class ScreenAssistantOverlay(
             if (active.none { ScreenTextSelectionPolicy.shouldRenderTranslatedOverlay(it.text, it.translatedText) }) return
             inpaintJob?.cancel()
             inpaintJob = opWork.launch(
-                "背景修复",
-                presentation.begin(Work.INPAINT),
+                "背景修复", presentation.begin(Work.INPAINT),
                 produce = {
-                    withContext(Dispatchers.Default) {
-                        ScreenTextInpainter.createInpaintedScreenBitmap(bitmap, active)
+                    tracker.sourceLease.useIfAlive { bmp ->
+                        withContext(Dispatchers.Default) { ScreenTextInpainter.createInpaintedScreenBitmap(bmp, active) }
                     }
                 }
-            ) {
-                inpaintedBitmap = it
-                canvasView.invalidate()
+            ) { next ->
+                val prev = inpaintedBitmap; inpaintedBitmap = next; canvasView.invalidate()
+                tracker.swapInpaintedBitmap(canvasView, prev)
             }
         }
 
@@ -271,7 +275,8 @@ internal class ScreenAssistantOverlay(
             val op = presentation.begin(Work.TRANSLATION)
             val curCfg = cfg()
             inpaintJob?.cancel()
-            inpaintedBitmap = null
+            val prevInpainted = inpaintedBitmap; inpaintedBitmap = null
+            tracker.swapInpaintedBitmap(if (uiReady) canvasView else null, prevInpainted)
             presentation.translating = true
             presentation.translateStatusText = "正在使用 ${curCfg.translateEngine.label} 翻译…"
             refreshAll()
@@ -285,7 +290,8 @@ internal class ScreenAssistantOverlay(
                 presentation.translating = false
                 res.onSuccess {
                     presentation.translatedBlocks = it
-                    presentation.translateStatusText = "${curCfg.translateEngine.label} 完成 · 按住看原文"
+                    presentation.translateStatusText = ScreenTranslateEngineImpl.lastPartialWarning
+                        ?: "${curCfg.translateEngine.label} 完成 · 按住看原文"
                     ensureInpaint()
                 }.onFailure { err ->
                     val m = err.localizedMessage?.trim()?.take(38).orEmpty()
@@ -465,7 +471,9 @@ internal class ScreenAssistantOverlay(
                             bitmap = crop, rawEncodedBytes = null, rawExtension = "png",
                             rawMimeType = "image/png", isUnderlyingOriginal = false
                         )
-                        extractedSubImages = extractedSubImages.toMutableList().apply { set(target.index, updated) }
+                        val nextSubs = extractedSubImages.toMutableList().apply { set(target.index, updated) }
+                        extractedSubImages = nextSubs
+                        tracker.replaceSubImages(nextSubs)
                         presentation.selectSubImage(target.index)
                         presentation.adjustingSubImageCrop = true
                         refreshAll()
@@ -538,6 +546,7 @@ internal class ScreenAssistantOverlay(
                                         cbmp
                                     )
                                     extractedSubImages = updated
+                                    tracker.replaceSubImages(updated)
                                     presentation.selectSubImage(updated.lastIndex)
                                     refreshAll()
                                     hud.showBanner("✓ 已识别图片 (${cr - cl}×${cb - ct})")
@@ -690,33 +699,28 @@ internal class ScreenAssistantOverlay(
                 "提图",
                 op,
                 produce = {
-                    ScreenImageExtractor.extractSubImages(
-                        bitmap = bitmap,
-                        snapshot = snapshot,
-                        context = context,
-                        allowLsposedViewCapture = allowLsposed,
-                        scope = if (isCroppedRegion) ScreenImageScope.SELECTED_REGION else ScreenImageScope.FULL_SCREEN,
-                        snapshotDeferred = snapshotDeferred,
-                        snapshotCrop = snapshotCrop
-                    ) { prelim ->
-                        withContext(Dispatchers.Main) {
-                            if (isCurrent() &&
-                                presentation.accepts(op) &&
-                                !presentation.subImagesDone &&
-                                extractedSubImages.isEmpty() &&
-                                prelim.isNotEmpty()
-                            ) {
-                                extractedSubImages = prelim
-                                refreshAll()
+                    tracker.sourceLease.useIfAlive { bmp ->
+                        ScreenImageExtractor.extractSubImages(
+                            bitmap = bmp, snapshot = snapshot, context = context,
+                            allowLsposedViewCapture = allowLsposed,
+                            scope = if (isCroppedRegion) ScreenImageScope.SELECTED_REGION else ScreenImageScope.FULL_SCREEN,
+                            snapshotDeferred = snapshotDeferred, snapshotCrop = snapshotCrop
+                        ) { prelim ->
+                            withContext(Dispatchers.Main) {
+                                if (isCurrent() && presentation.accepts(op) && !presentation.subImagesDone &&
+                                    extractedSubImages.isEmpty() && prelim.isNotEmpty()
+                                ) {
+                                    extractedSubImages = prelim; tracker.replaceSubImages(prelim); refreshAll()
+                                }
                             }
                         }
-                    }
+                    } ?: ScreenImageExtractionResult(emptyList(), "")
                 }
             ) { result ->
                 val selId = extractedSubImages.getOrNull(presentation.activeSubImageIndex)?.candidate?.id
                 val subs = result.images
                 val origCount = subs.count { it.isUnderlyingOriginal }
-                extractedSubImages = subs
+                extractedSubImages = subs; tracker.replaceSubImages(subs)
                 presentation.originalSourceNote = result.originalSourceNote
                 presentation.subImagesDone = true
                 val hitIdx = subs.indexOfFirst { it.candidate.id == selId }
@@ -747,10 +751,9 @@ internal class ScreenAssistantOverlay(
         val startOcr: () -> Unit = ocr@{
             if (!isCurrent()) return@ocr
             val op = presentation.begin(Work.RECOGNITION)
-            recognitionJob?.cancel()
-            translationJob?.cancel()
-            inpaintJob?.cancel()
-            inpaintedBitmap = null
+            recognitionJob?.cancel(); translationJob?.cancel(); inpaintJob?.cancel()
+            val prevInpaint = inpaintedBitmap; inpaintedBitmap = null
+            tracker.swapInpaintedBitmap(if (uiReady) canvasView else null, prevInpaint)
             if (latestSnapshot.textNodes.isNotEmpty() && presentation.blocks.isEmpty()) {
                 presentation.acceptBlocks(ScreenTextSelectionPolicy.inReadingOrder(latestSnapshot.textNodes))
                 presentation.ocrStatusText = "正在补全画面文字与图片…"
@@ -776,9 +779,11 @@ internal class ScreenAssistantOverlay(
                             }
                         }
                     }
-                    ScreenOcrCoordinator.recognizeTextBlocks(context, bitmap, snap, curCfg, allowRoot) {
-                        if (snapshotDeferred?.isCompleted == true) awaitEnrichedSnapshot(150L) else latestSnapshot
-                    }
+                    tracker.sourceLease.useIfAlive { bmp ->
+                        ScreenOcrCoordinator.recognizeTextBlocks(context, bmp, snap, curCfg, allowRoot) {
+                            if (snapshotDeferred?.isCompleted == true) awaitEnrichedSnapshot(150L) else latestSnapshot
+                        }
+                    } ?: OcrRecognitionResult(emptyList(), "已释放", "")
                 }
             ) { res ->
                 presentation.acceptBlocks(res.blocks)
@@ -829,10 +834,10 @@ internal class ScreenAssistantOverlay(
             backCallback = null
             runCatching { windowManager.removeView(view) }
         }
-        extractedSubImages = emptyList()
-        blurredBackdropBitmap = null
-        inpaintedBitmap = null
-        sourceBitmap = null
+        val blurred = blurredBackdropBitmap; val inpainted = inpaintedBitmap; val tracker = bitmapTracker
+        bitmapTracker = null; extractedSubImages = emptyList(); blurredBackdropBitmap = null
+        inpaintedBitmap = null; sourceBitmap = null
+        tracker?.retireAllAfterViewRemoved(blurred, inpainted)
         latestScreenSnapshot = AccessibilityScreenSnapshot(emptyList(), emptyList())
     }
 

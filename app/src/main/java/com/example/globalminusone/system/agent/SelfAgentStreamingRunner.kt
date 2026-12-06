@@ -211,7 +211,8 @@ private suspend fun invokeStreamingStep(
                 costAmount = recordedCost?.totalCost ?: 0.0,
                 currencySymbol = recordedCost?.currencySymbol ?: cfg.profile.currencySymbol.ifBlank { "¥" },
                 costEstimated = recordedCost?.isEstimatedPrice ?: false,
-                costUnknown = recordedCost?.priceConfidence == AiPriceConfidence.UNKNOWN
+                costUnknown = recordedCost?.priceConfidence == AiPriceConfidence.UNKNOWN,
+                costSource = recordedCost?.costSource
             )
         }
         null
@@ -262,7 +263,8 @@ private suspend fun finishLoopSuccess(
             costAmount = cost?.totalCost ?: 0.0,
             currencySymbol = cost?.currencySymbol ?: cfg.profile.currencySymbol.ifBlank { "¥" },
             costEstimated = cost?.isEstimatedPrice ?: false,
-            costUnknown = cost?.priceConfidence == AiPriceConfidence.UNKNOWN
+            costUnknown = cost?.priceConfidence == AiPriceConfidence.UNKNOWN,
+            costSource = cost?.costSource
         )
     }
 }

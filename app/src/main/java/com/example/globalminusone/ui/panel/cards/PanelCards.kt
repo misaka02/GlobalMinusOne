@@ -1118,7 +1118,8 @@ private fun Stage3ToolCardPopOut(
             item = item, podKind = FloatingPodKind.COUNTDOWN, defaultTitle = "倒计时",
             icon = Icons.Rounded.AccessTime, isEditMode = isEditMode, horizontalAnchor = anchor,
             podWidthDp = 300f, podHeightDp = 175f, showHeader = true,
-            inlineContent = { CountdownTimerCardContent() }, podContent = { CountdownTimerCardContent() }
+            inlineContent = { CountdownTimerCardContent(expandedState = { repository.isPanelExpanded }) },
+            podContent = { CountdownTimerCardContent() }
         )
         ComponentType.QR_CODE_CARD -> {
             val clipAccess = rememberClipboardTextAccess(systemController)

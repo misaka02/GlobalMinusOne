@@ -68,17 +68,17 @@ internal object BackupRecoveryCleanup {
         val archives = entries
             .filter { it.isFile && it.name.startsWith("before-") && it.extension == "zip" }
             .sortedWith(compareByDescending<File> { it.lastModified() }.thenByDescending { it.name })
-        val journal = RestoreTransactionJournal.readPending(filesDir)
-        val protectedZipName = journal?.recoveryFileName
+        val unresolved = RestoreTransactionJournal.listUnresolved(filesDir)
+        val protectedZipNames = unresolved.mapTo(HashSet()) { it.recoveryFileName }
         val (readable, corrupt) = archives.partition(::isReadableRecoveryZip)
         val keepLimit = keepCount.coerceAtLeast(1)
         val kept = readable.take(keepLimit)
         readable.drop(keepLimit).forEach { oldZip ->
-            if (oldZip.name != protectedZipName) runCatching { oldZip.delete() }
+            if (oldZip.name !in protectedZipNames) runCatching { oldZip.delete() }
         }
         // Keep up to keepLimit unreadable zips untouched when present so recovery artifact checks remain fail-safe.
         corrupt.drop(keepLimit).forEach { oldBad ->
-            if (oldBad.name != protectedZipName) runCatching { oldBad.delete() }
+            if (oldBad.name !in protectedZipNames) runCatching { oldBad.delete() }
         }
         return kept to corrupt.isNotEmpty()
     }
@@ -89,9 +89,9 @@ internal object BackupRecoveryCleanup {
         keepRecoveryCount: Int = DEFAULT_KEEP_RECOVERY_COUNT,
         protectedAssetDirs: Set<String> = emptySet()
     ) {
-        val journal = RestoreTransactionJournal.readPending(filesDir)
+        val unresolved = RestoreTransactionJournal.listUnresolved(filesDir)
         val (keptZips, hasCorruptArchive) = pruneOldRecoveryZipsInternal(filesDir, keepRecoveryCount)
-        if (hasCorruptArchive || journal != null) return
+        if (hasCorruptArchive || unresolved.isNotEmpty()) return
         val assetsRoot = File(filesDir, "native-backup-assets")
         if (!assetsRoot.isDirectory) return
         // Fail-safe: abort asset cleanup if any retained recovery snapshot cannot be parsed.

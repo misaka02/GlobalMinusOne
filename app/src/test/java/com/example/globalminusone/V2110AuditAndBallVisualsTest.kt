@@ -36,6 +36,7 @@ import java.net.SocketAddress
 import java.net.URI
 import java.net.URL
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
@@ -145,7 +146,10 @@ class V2110AuditAndBallVisualsTest {
 
     @Test
     fun `webdav client follows same-origin redirects on HEAD PUT GET and blocks cross-origin`() {
-        val evilServer = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0)
+        val evilExecutor = Executors.newFixedThreadPool(2)
+        val evilServer = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 16).apply {
+            executor = evilExecutor
+        }
         val crossAuth = AtomicReference<String?>(null)
         evilServer.createContext("/leak") { ex ->
             crossAuth.set(ex.requestHeaders.getFirst("Authorization"))
@@ -154,7 +158,10 @@ class V2110AuditAndBallVisualsTest {
         }
         evilServer.start()
 
-        val davServer = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0)
+        val davExecutor = Executors.newFixedThreadPool(4)
+        val davServer = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 16).apply {
+            executor = davExecutor
+        }
         val storedBytes = AtomicReference<ByteArray>(ByteArray(0))
         davServer.createContext("/redirect") { ex ->
             ex.requestBody.use { it.readBytes() }
@@ -248,6 +255,8 @@ class V2110AuditAndBallVisualsTest {
         } finally {
             davServer.stop(0)
             evilServer.stop(0)
+            davExecutor.shutdownNow()
+            evilExecutor.shutdownNow()
         }
     }
 

@@ -33,6 +33,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.agent.AgentChatUiMessage
+import com.example.globalminusone.data.ai.AiCostSource
 import com.example.globalminusone.data.ai.AiModelUsageEntry
 import com.example.globalminusone.data.ai.AiPricingCatalog
 import com.example.globalminusone.data.ai.AiUsageBucket
@@ -52,7 +53,9 @@ private data class SessionUsageAggregate(
     val costUsd: Double,
     val unknownPriceCount: Int,
     val freeCount: Int,
-    val estimatedCount: Int
+    val estimatedCount: Int,
+    val zeroCustomCount: Int,
+    val unclassifiedCount: Int
 ) {
     fun toBucket(): AiUsageBucket = AiUsageBucket(
         requestCount = messageCount,
@@ -63,7 +66,9 @@ private data class SessionUsageAggregate(
         costUsd = costUsd,
         unknownPriceRequests = unknownPriceCount,
         freeRequests = freeCount,
-        estimatedPriceRequests = estimatedCount
+        estimatedPriceRequests = estimatedCount,
+        zeroCustomRequests = zeroCustomCount,
+        unclassifiedRequests = unclassifiedCount
     )
 }
 
@@ -131,31 +136,48 @@ internal fun AgentUsageOverlayBody(
     }
 }
 
+internal fun summarizeSessionUsageBucket(messages: List<AgentChatUiMessage>): AiUsageBucket =
+    summarizeSessionUsage(messages).toBucket()
+
+private enum class SessionCostKind { UNKNOWN, FREE, ZERO_CUSTOM, ESTIMATED, CATALOG_ZERO, UNCLASSIFIED, PAID }
+
+private fun classifyMessageCost(msg: AgentChatUiMessage, safeCost: Double): SessionCostKind = when (msg.costSource) {
+    AiCostSource.UNKNOWN -> SessionCostKind.UNKNOWN
+    AiCostSource.LOCAL_FREE -> SessionCostKind.FREE
+    AiCostSource.CUSTOM -> if (safeCost == 0.0) SessionCostKind.ZERO_CUSTOM else SessionCostKind.PAID
+    AiCostSource.CATALOG -> if (safeCost == 0.0) SessionCostKind.CATALOG_ZERO else SessionCostKind.ESTIMATED
+    null -> when {
+        msg.costUnknown -> SessionCostKind.UNKNOWN
+        msg.costEstimated -> SessionCostKind.ESTIMATED
+        safeCost == 0.0 -> SessionCostKind.UNCLASSIFIED
+        else -> SessionCostKind.PAID
+    }
+}
+
 private fun summarizeSessionUsage(messages: List<AgentChatUiMessage>): SessionUsageAggregate {
-    var count = 0
-    var prompt = 0L
-    var completion = 0L
-    var total = 0L
-    var cny = 0.0
-    var usd = 0.0
-    var unknownCount = 0
-    var freeCount = 0
-    var estCount = 0
+    var count = 0; var prompt = 0L; var completion = 0L; var total = 0L
+    var cny = 0.0; var usd = 0.0
+    var unknownCount = 0; var freeCount = 0; var estCount = 0; var zeroCustomCount = 0; var unclassifiedCount = 0
     messages.forEach { msg ->
         val u = msg.usage ?: return@forEach
-        count++
-        prompt += u.promptTokens.coerceAtLeast(0)
-        completion += u.completionTokens.coerceAtLeast(0)
-        total += u.totalTokens.coerceAtLeast(0)
+        count++; prompt += u.promptTokens.coerceAtLeast(0)
+        completion += u.completionTokens.coerceAtLeast(0); total += u.totalTokens.coerceAtLeast(0)
         val safeCost = msg.costAmount.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
-        when {
-            msg.costUnknown -> unknownCount++
-            safeCost == 0.0 && !msg.costEstimated -> freeCount++
-            msg.costEstimated -> estCount++
+        when (classifyMessageCost(msg, safeCost)) {
+            SessionCostKind.UNKNOWN -> unknownCount++
+            SessionCostKind.FREE -> freeCount++
+            SessionCostKind.ZERO_CUSTOM -> zeroCustomCount++
+            SessionCostKind.ESTIMATED -> estCount++
+            SessionCostKind.CATALOG_ZERO -> { estCount++; zeroCustomCount++ }
+            SessionCostKind.UNCLASSIFIED -> unclassifiedCount++
+            SessionCostKind.PAID -> Unit
         }
         if (msg.currencySymbol == "$") usd += safeCost else cny += safeCost
     }
-    return SessionUsageAggregate(count, prompt, completion, total, cny, usd, unknownCount, freeCount, estCount)
+    return SessionUsageAggregate(
+        count, prompt, completion, total, cny, usd,
+        unknownCount, freeCount, estCount, zeroCustomCount, unclassifiedCount
+    )
 }
 
 @Composable
@@ -298,7 +320,8 @@ internal fun MessageUsageMetaRow(msg: AgentChatUiMessage, modifier: Modifier = M
         costAmount = msg.costAmount,
         currencySymbol = msg.currencySymbol,
         costEstimated = msg.costEstimated,
-        costUnknown = msg.costUnknown
+        costUnknown = msg.costUnknown,
+        costSource = msg.costSource
     )
     Text(
         text = text,

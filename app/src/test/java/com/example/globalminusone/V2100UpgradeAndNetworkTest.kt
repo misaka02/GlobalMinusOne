@@ -44,35 +44,37 @@ class V2100UpgradeAndNetworkTest {
 
     @Test
     fun `webdav options handles trailing slash same-origin 301 and blocks cross-origin auth leak`() {
-        val targetServer = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0)
         val crossAuth = AtomicReference<String?>(null)
-        targetServer.createContext("/target") { ex ->
-            crossAuth.set(ex.requestHeaders.getFirst("Authorization"))
-            ex.sendResponseHeaders(200, -1)
-            ex.close()
-        }
-        targetServer.start()
-
-        val davServer = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0)
-        davServer.createContext("/dav/") { ex ->
-            when {
-                ex.requestMethod == "OPTIONS" -> ex.sendResponseHeaders(200, -1)
-                ex.requestMethod == "MKCOL" -> ex.sendResponseHeaders(201, -1)
-                else -> ex.sendResponseHeaders(405, -1)
+        val targetHandle = startLoopbackHttpServer(useLoopbackInetAddress = true) { target ->
+            target.createContext("/target") { ex ->
+                crossAuth.set(ex.requestHeaders.getFirst("Authorization"))
+                ex.sendResponseHeaders(200, -1)
+                ex.close()
             }
-            ex.close()
         }
-        davServer.createContext("/alias/") { ex ->
-            ex.responseHeaders.add("Location", "http://127.0.0.1:${davServer.address.port}/dav/")
-            ex.sendResponseHeaders(301, -1)
-            ex.close()
+        val targetServer = targetHandle.server
+
+        val davHandle = startLoopbackHttpServer(useLoopbackInetAddress = true) { dav ->
+            dav.createContext("/dav/") { ex ->
+                when {
+                    ex.requestMethod == "OPTIONS" -> ex.sendResponseHeaders(200, -1)
+                    ex.requestMethod == "MKCOL" -> ex.sendResponseHeaders(201, -1)
+                    else -> ex.sendResponseHeaders(405, -1)
+                }
+                ex.close()
+            }
+            dav.createContext("/alias/") { ex ->
+                ex.responseHeaders.add("Location", "http://127.0.0.1:${dav.address.port}/dav/")
+                ex.sendResponseHeaders(301, -1)
+                ex.close()
+            }
+            dav.createContext("/evil/") { ex ->
+                ex.responseHeaders.add("Location", "http://127.0.0.1:${targetServer.address.port}/target")
+                ex.sendResponseHeaders(302, -1)
+                ex.close()
+            }
         }
-        davServer.createContext("/evil/") { ex ->
-            ex.responseHeaders.add("Location", "http://127.0.0.1:${targetServer.address.port}/target")
-            ex.sendResponseHeaders(302, -1)
-            ex.close()
-        }
-        davServer.start()
+        val davServer = davHandle.server
 
         try {
             val port = davServer.address.port
@@ -81,7 +83,7 @@ class V2100UpgradeAndNetworkTest {
                     WebDavSyncConfig(serverUrl = "http://127.0.0.1:$port/alias", username = "u", password = "p")
                 )
             }
-            assertTrue(okRes.isSuccess)
+            assertTrue("Loopback request failed: ${okRes.exceptionOrNull()?.stackTraceToString()}", okRes.isSuccess)
 
             val mkcolCode = WebDavMkcolSocketClient.mkcol(
                 dirUrl = URL("http://127.0.0.1:$port/dav/My%20Backup/"),
@@ -99,25 +101,26 @@ class V2100UpgradeAndNetworkTest {
             assertTrue(crossRes.isFailure)
             assertNull(crossAuth.get())
         } finally {
-            davServer.stop(0)
-            targetServer.stop(0)
+            davHandle.stop()
+            targetHandle.stop()
         }
     }
 
     @Test
     fun `lexicon download follows validated 302 redirect and url policy blocks userinfo or query`() {
-        val server = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0)
-        server.createContext("/start") { ex ->
-            ex.responseHeaders.add("Location", "/final.tsv")
-            ex.sendResponseHeaders(302, -1)
-            ex.close()
+        val handle = startLoopbackHttpServer(useLoopbackInetAddress = true) { server ->
+            server.createContext("/start") { ex ->
+                ex.responseHeaders.add("Location", "/final.tsv")
+                ex.sendResponseHeaders(302, -1)
+                ex.close()
+            }
+            server.createContext("/final.tsv") { ex ->
+                val body = "hello\t你好".toByteArray(Charsets.UTF_8)
+                ex.sendResponseHeaders(200, body.size.toLong())
+                ex.responseBody.use { it.write(body) }
+            }
         }
-        server.createContext("/final.tsv") { ex ->
-            val body = "hello\t你好".toByteArray(Charsets.UTF_8)
-            ex.sendResponseHeaders(200, body.size.toLong())
-            ex.responseBody.use { it.write(body) }
-        }
-        server.start()
+        val server = handle.server
         try {
             val conn = openValidatedHttpConnection(URL("http://127.0.0.1:${server.address.port}/start"))
             try {
@@ -127,7 +130,7 @@ class V2100UpgradeAndNetworkTest {
                 conn.disconnect()
             }
         } finally {
-            server.stop(0)
+            handle.stop()
         }
 
         assertTrue(WebDavEncryptedArchiveCodec.validateWebDavBaseUrl("https://u:p@dav.example.com/dav").isFailure)

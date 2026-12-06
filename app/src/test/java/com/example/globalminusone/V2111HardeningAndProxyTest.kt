@@ -73,42 +73,43 @@ class V2111HardeningAndProxyTest {
     fun `webdav mkcol follows same-origin 308 redirect and blocks cross-origin 301`() {
         val receivedPaths = mutableListOf<String>()
         val receivedAuth = mutableListOf<String?>()
-        val davServer = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0)
-        val evilServer = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0)
         val evilHits = AtomicInteger(0)
+        val evilHandle = startLoopbackHttpServer(useLoopbackInetAddress = true) { evil ->
+            evil.createContext("/") { ex ->
+                evilHits.incrementAndGet()
+                ex.requestBody.use { it.readBytes() }
+                ex.responseHeaders.set("Connection", "close")
+                ex.sendResponseHeaders(200, -1)
+                ex.close()
+            }
+        }
+        val evilServer = evilHandle.server
 
-        evilServer.createContext("/") { ex ->
-            evilHits.incrementAndGet()
-            ex.requestBody.use { it.readBytes() }
-            ex.responseHeaders.set("Connection", "close")
-            ex.sendResponseHeaders(200, -1)
-            ex.close()
+        val davHandle = startLoopbackHttpServer(useLoopbackInetAddress = true) { dav ->
+            dav.createContext("/old/") { ex ->
+                ex.requestBody.use { it.readBytes() }
+                ex.responseHeaders.set("Connection", "close")
+                ex.responseHeaders.add("Location", "/v2/Sub/")
+                ex.sendResponseHeaders(308, -1)
+                ex.close()
+            }
+            dav.createContext("/v2/Sub/") { ex ->
+                receivedPaths += "${ex.requestMethod} ${ex.requestURI}"
+                receivedAuth += ex.requestHeaders.getFirst("Authorization")
+                ex.requestBody.use { it.readBytes() }
+                ex.responseHeaders.set("Connection", "close")
+                ex.sendResponseHeaders(201, -1)
+                ex.close()
+            }
+            dav.createContext("/cross/") { ex ->
+                ex.requestBody.use { it.readBytes() }
+                ex.responseHeaders.set("Connection", "close")
+                ex.responseHeaders.add("Location", "http://127.0.0.1:${evilServer.address.port}/leak/")
+                ex.sendResponseHeaders(301, -1)
+                ex.close()
+            }
         }
-        evilServer.start()
-
-        davServer.createContext("/old/") { ex ->
-            ex.requestBody.use { it.readBytes() }
-            ex.responseHeaders.set("Connection", "close")
-            ex.responseHeaders.add("Location", "/v2/Sub/")
-            ex.sendResponseHeaders(308, -1)
-            ex.close()
-        }
-        davServer.createContext("/v2/Sub/") { ex ->
-            receivedPaths += "${ex.requestMethod} ${ex.requestURI}"
-            receivedAuth += ex.requestHeaders.getFirst("Authorization")
-            ex.requestBody.use { it.readBytes() }
-            ex.responseHeaders.set("Connection", "close")
-            ex.sendResponseHeaders(201, -1)
-            ex.close()
-        }
-        davServer.createContext("/cross/") { ex ->
-            ex.requestBody.use { it.readBytes() }
-            ex.responseHeaders.set("Connection", "close")
-            ex.responseHeaders.add("Location", "http://127.0.0.1:${evilServer.address.port}/leak/")
-            ex.sendResponseHeaders(301, -1)
-            ex.close()
-        }
-        davServer.start()
+        val davServer = davHandle.server
 
         try {
             val port = davServer.address.port
@@ -135,8 +136,8 @@ class V2111HardeningAndProxyTest {
             assertTrue(blocked is IllegalStateException)
             assertEquals(0, evilHits.get())
         } finally {
-            davServer.stop(0)
-            evilServer.stop(0)
+            davHandle.stop()
+            evilHandle.stop()
         }
     }
 

@@ -29,11 +29,26 @@ data class AiTokenUsage(
 }
 
 @Serializable
+enum class AiCostSource(val label: String) {
+    LOCAL_FREE("本地免费"),
+    CATALOG("参考目录"),
+    CUSTOM("自定义单价"),
+    UNKNOWN("单价未知")
+}
+
+@Serializable
 enum class AiPriceConfidence(val label: String) {
     CUSTOM("自定义单价"),
     LOCAL_FREE("本地免费"),
     REFERENCE("参考估算"),
     UNKNOWN("单价未知")
+}
+
+internal fun AiPriceConfidence.toCostSource(): AiCostSource = when (this) {
+    AiPriceConfidence.LOCAL_FREE -> AiCostSource.LOCAL_FREE
+    AiPriceConfidence.REFERENCE -> AiCostSource.CATALOG
+    AiPriceConfidence.CUSTOM -> AiCostSource.CUSTOM
+    AiPriceConfidence.UNKNOWN -> AiCostSource.UNKNOWN
 }
 
 data class AiModelPriceRate(
@@ -51,7 +66,8 @@ data class AiCostResult(
     val totalCost: Double,
     val currencySymbol: String,
     val isEstimatedPrice: Boolean,
-    val priceConfidence: AiPriceConfidence = if (isEstimatedPrice) AiPriceConfidence.REFERENCE else AiPriceConfidence.CUSTOM
+    val priceConfidence: AiPriceConfidence = if (isEstimatedPrice) AiPriceConfidence.REFERENCE else AiPriceConfidence.CUSTOM,
+    val costSource: AiCostSource = priceConfidence.toCostSource()
 )
 
 @Serializable
@@ -66,7 +82,9 @@ data class AiUsageBucket(
     val costUsd: Double = 0.0,
     val unknownPriceRequests: Int = 0,
     val freeRequests: Int = 0,
-    val estimatedPriceRequests: Int = 0
+    val estimatedPriceRequests: Int = 0,
+    val zeroCustomRequests: Int = 0,
+    val unclassifiedRequests: Int = 0
 )
 
 @Serializable
@@ -190,7 +208,8 @@ internal object AiPricingCatalog {
             totalCost = (inputCost + outputCost).sanitizeNonNegative(),
             currencySymbol = rate.currencySymbol,
             isEstimatedPrice = rate.isReference,
-            priceConfidence = rate.priceConfidence
+            priceConfidence = rate.priceConfidence,
+            costSource = rate.priceConfidence.toCostSource()
         )
     }
 
@@ -234,12 +253,19 @@ internal object AiPricingCatalog {
                 else -> base
             }
         }
-        return when {
-            bucket.requestCount <= 0 -> "--"
-            bucket.unknownPriceRequests > 0 && bucket.freeRequests > 0 -> "本地免费+未知(${bucket.unknownPriceRequests}次)"
-            bucket.unknownPriceRequests > 0 -> "单价未知"
-            bucket.freeRequests > 0 -> "本地免费"
-            else -> "¥0"
+        return formatZeroCostBucket(bucket)
+    }
+
+    private fun formatZeroCostBucket(bucket: AiUsageBucket): String = when {
+        bucket.requestCount <= 0 -> "--"
+        bucket.unknownPriceRequests > 0 && bucket.freeRequests > 0 -> "本地免费+未知(${bucket.unknownPriceRequests}次)"
+        bucket.unknownPriceRequests > 0 -> "单价未知"
+        else -> {
+            val parts = ArrayList<String>(3)
+            if (bucket.freeRequests > 0) parts += "本地免费"
+            if (bucket.zeroCustomRequests > 0) parts += "¥0.00"
+            if (bucket.unclassifiedRequests > 0) parts += "未分类"
+            if (parts.isEmpty()) "未分类" else parts.joinToString("+")
         }
     }
 }

@@ -109,6 +109,8 @@ import com.example.globalminusone.service.overlay.SuspensionBallHost
 import com.example.globalminusone.service.overlay.SuspensionBallView
 import com.example.globalminusone.service.overlay.computeBallWindowGeometry
 import com.example.globalminusone.service.overlay.calculateEdgeTriggerWindowLayout
+import com.example.globalminusone.service.overlay.queryWindowMetricsImeBottomPx
+import com.example.globalminusone.service.overlay.resolveEffectiveImeBottomPx
 import com.example.globalminusone.service.embedded.embeddedHostFocusFlags
 import com.example.globalminusone.service.overlay.ensureOverlayWindowRegistered
 import com.example.globalminusone.service.overlay.handleOverlayStart
@@ -236,12 +238,10 @@ class OverlayService : Service() {
         )
         if (!::widgetHostManager.isInitialized) widgetHostManager = WidgetHostManager.getInstance(this)
         if (widgetReconciler == null) {
+            com.example.globalminusone.service.overlay.WidgetAuthorizationGuard.restoreFromStore(this)
             widgetReconciler = WidgetLifecycleReconciler(widgetHostManager::deleteWidgetId).apply {
-                reconcileStartupOrphans(
-                    widgetHostManager.allocatedWidgetIds(),
-                    repository.committedDiskWidgetIds(),
-                    repository.retainedWidgetIdsForHost()
-                )
+                reconcileStartupOrphans(widgetHostManager.allocatedWidgetIds(),
+                    repository.committedDiskWidgetIds(), repository.retainedWidgetIdsForHost())
             }
         }
         if (powerGuard == null) {
@@ -1365,14 +1365,11 @@ class OverlayService : Service() {
         val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-        val imeBottomPx = if (config.avoidInputMethod && callbackInsets != null) {
-            callbackInsets.getInsets(WindowInsetsCompat.Type.ime()).bottom
-        } else if (config.avoidInputMethod && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            runCatching {
-                windowManager.currentWindowMetrics.windowInsets
-                    .getInsets(android.view.WindowInsets.Type.ime()).bottom
-            }.getOrDefault(0)
-        } else 0
+        val imeBottomPx = resolveEffectiveImeBottomPx(
+            config.avoidInputMethod,
+            callbackInsets?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0,
+            queryWindowMetricsImeBottomPx(windowManager)
+        )
         val pkg = repository.currentForegroundPackage.value
         val st = repository.state.value
         val narrow = resolveScenarioTriggerProtection(

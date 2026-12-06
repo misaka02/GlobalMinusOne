@@ -189,4 +189,62 @@ final class ShizukuOcrProcessSupport {
         }
         return sb.length() == 0 ? null : sb.toString();
     }
+
+    static void shutdownDaemon(
+            final Process process,
+            final BufferedWriter writer,
+            final ExecutorService readExec,
+            final boolean graceful
+    ) {
+        if (graceful && writer != null) {
+            ExecutorService byeExec = newIoExecutor("gmo-ocr-bye");
+            Future<Void> byeFuture = byeExec.submit(() -> {
+                writer.write("{\"id\":\"bye\",\"cmd\":\"quit\"}\n");
+                writer.flush();
+                return null;
+            });
+            try {
+                byeFuture.get(150L, TimeUnit.MILLISECONDS);
+            } catch (Exception ignored) {
+                byeFuture.cancel(true);
+            } finally {
+                byeExec.shutdownNow();
+            }
+            if (process != null && isProcessAlive(process)) {
+                try {
+                    process.waitFor(200L, TimeUnit.MILLISECONDS);
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        if (process != null) {
+            try {
+                process.destroyForcibly();
+            } catch (Exception ignored) {
+            }
+            closeQuietly(process.getOutputStream());
+            closeQuietly(process.getInputStream());
+            closeQuietly(process.getErrorStream());
+        }
+        if (readExec != null) {
+            readExec.shutdownNow();
+        }
+    }
+
+    private static void closeQuietly(java.io.Closeable closeable) {
+        if (closeable == null) return;
+        try {
+            closeable.close();
+        } catch (IOException ignored) {
+        }
+    }
+
+    private static boolean isProcessAlive(Process process) {
+        try {
+            process.exitValue();
+            return false;
+        } catch (IllegalThreadStateException alive) {
+            return true;
+        }
+    }
 }

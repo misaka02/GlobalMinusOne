@@ -51,6 +51,10 @@ internal object ScreenTranslateEngineImpl {
     @Volatile
     private var googleUnreachableUntilMs: Long = 0L
 
+    @Volatile
+    var lastPartialWarning: String? = null
+        private set
+
     private val edgeTokenLock = Any()
 
     suspend fun translateBlocks(
@@ -58,6 +62,7 @@ internal object ScreenTranslateEngineImpl {
         blocks: List<ScreenTextBlock>,
         config: ScreenAssistantConfig
     ): Result<List<ScreenTextBlock>> = withContext(Dispatchers.IO) {
+        lastPartialWarning = null
         if (blocks.isEmpty()) return@withContext Result.success(emptyList())
         val targetLang = config.targetLanguage.ifBlank { "zh-CN" }
         val targetIndices = blocks.indices.filter { ScreenAssistantPolicy.needsTranslation(blocks[it].text, targetLang) }
@@ -74,25 +79,17 @@ internal object ScreenTranslateEngineImpl {
                     Result.success(subset.mapIndexed { i, b -> b.copy(translatedText = out.getOrElse(i) { b.text }) })
                 }
             }
-            ScreenTranslateEngine.BILIBILI_INDEX -> translateViaOpenAiChatEndpoint(
-                subset,
-                TranslateEndpointSpec(
-                    context = context,
-                    profile = AiProviderProfile(
-                        id = "bilibili_index_builtin",
-                        name = "B站公益翻译",
-                        baseUrl = ScreenAssistantPolicy.BILIBILI_INDEX_BASE_URL
-                    ),
-                    endpoint = "${ScreenAssistantPolicy.BILIBILI_INDEX_BASE_URL}/chat/completions",
-                    model = ScreenAssistantPolicy.BILIBILI_INDEX_MODEL,
-                    apiKey = "index",
-                    targetLanguage = targetLang,
-                    temperature = 0.0,
-                    disableThinking = true,
-                    timeoutMs = 30_000,
-                    rateLimitHint = "B站公益翻译并发受限，请稍后重试或切换传统免费引擎"
-                )
-            )
+    ScreenTranslateEngine.BILIBILI_INDEX -> translateViaOpenAiChatEndpoint(
+        subset,
+        TranslateEndpointSpec(
+            context,
+            AiProviderProfile("bilibili_index_builtin", "B站公益翻译", ScreenAssistantPolicy.BILIBILI_INDEX_BASE_URL),
+            "${ScreenAssistantPolicy.BILIBILI_INDEX_BASE_URL}/chat/completions",
+            ScreenAssistantPolicy.BILIBILI_INDEX_MODEL,
+            "index", targetLang, 0.0, true, 30_000,
+            "B站公益翻译并发受限，请稍后重试或切换传统免费引擎"
+        )
+    )
             ScreenTranslateEngine.LLM_API -> translateViaLlm(context, subset, config, targetLang)
             ScreenTranslateEngine.TRADITIONAL_FREE -> translateViaTraditional(subset, config, targetLang)
         }
@@ -137,31 +134,17 @@ internal object ScreenTranslateEngineImpl {
         return translateViaOpenAiChatEndpoint(
             blocks,
             TranslateEndpointSpec(
-                context = context,
-                profile = poolTarget?.first?.profile,
-                endpoint = endpoint,
-                model = model,
-                apiKey = apiKey,
-                targetLanguage = targetLang,
-                temperature = if (isBilibili) 0.0 else 0.2,
-                disableThinking = isBilibili,
-                timeoutMs = if (isBilibili) 30_000 else 25_000,
-                rateLimitHint = if (isBilibili) "B站公益翻译并发受限，请稍后重试或切换引擎" else "大模型 API 请求受限或额度不足，请稍后重试"
+                context, poolTarget?.first?.profile, endpoint, model, apiKey, targetLang,
+                if (isBilibili) 0.0 else 0.2, isBilibili, if (isBilibili) 30_000 else 25_000,
+                if (isBilibili) "B站公益翻译并发受限，请稍后重试或切换引擎" else "大模型 API 请求受限或额度不足，请稍后重试"
             )
         )
     }
 
     private data class TranslateEndpointSpec(
-        val context: Context,
-        val profile: AiProviderProfile?,
-        val endpoint: String,
-        val model: String,
-        val apiKey: String,
-        val targetLanguage: String,
-        val temperature: Double,
-        val disableThinking: Boolean,
-        val timeoutMs: Int,
-        val rateLimitHint: String
+        val context: Context, val profile: AiProviderProfile?, val endpoint: String, val model: String,
+        val apiKey: String, val targetLanguage: String, val temperature: Double,
+        val disableThinking: Boolean, val timeoutMs: Int, val rateLimitHint: String
     )
 
     private suspend fun translateViaOpenAiChatEndpoint(
@@ -176,9 +159,7 @@ internal object ScreenTranslateEngineImpl {
         val sysPrompt = "Translate each numbered text value naturally into $langDesc keeping concise UI tone. " +
             "Return ONLY a JSON object mapping string index keys to translated strings, e.g. {\"0\":\"...\",\"1\":\"...\"}."
 
-        val translatedBlocks = ArrayList<ScreenTextBlock>(blocks.size)
-        for (batch in blocks.chunked(24)) {
-            currentCoroutineContext().ensureActive()
+        val outcome = translateLlmBatchesConcurrently(blocks, batchSize = 24) { batch ->
             val itemsPayload = buildJsonObject { batch.forEachIndexed { idx, b -> put(idx.toString(), b.text) } }
             val req = buildJsonObject {
                 put("model", spec.model); put("temperature", spec.temperature)
@@ -188,11 +169,11 @@ internal object ScreenTranslateEngineImpl {
                     add(buildJsonObject { put("role", "user"); put("content", itemsPayload.toString()) })
                 })
             }
-            val batchResult = ScreenOcrCoordinator.postJsonWithAuth(
+            ScreenOcrCoordinator.postJsonWithAuthCancellable(
                 spec.endpoint, spec.apiKey, req.toString(), spec.timeoutMs
             ).mapCatching { body ->
                 val rawContent = ScreenOcrCoordinator.extractOpenAiContent(body)
-                val usage = AiUsageParser.parseOrEstimateFromRawJson(body, sysPrompt + "\n" + itemsPayload.toString(), rawContent)
+                val usage = AiUsageParser.parseOrEstimateFromRawJson(body, "$sysPrompt\n$itemsPayload", rawContent)
                 AiUsageStatsStore.recordUsage(spec.context, AiUsageSlot.TRANSLATE, spec.profile, spec.model, usage)
                 val stripped = ScreenAssistantPolicy.stripThinkingTags(rawContent)
                 val parsed = ScreenAssistantPolicy.parseBatchTranslationJson(stripped, batch.size)
@@ -210,10 +191,17 @@ internal object ScreenTranslateEngineImpl {
                 }
                 throw err
             }
-            if (batchResult.isFailure) return@withContext Result.failure(batchResult.exceptionOrNull() ?: IllegalStateException("大模型翻译失败"))
-            translatedBlocks.addAll(batchResult.getOrThrow())
         }
-        Result.success(translatedBlocks)
+        if (outcome.succeededBatches == 0) {
+            return@withContext Result.failure(outcome.firstError ?: IllegalStateException("大模型翻译失败"))
+        }
+        if (outcome.failedBatches > 0) {
+            val total = outcome.succeededBatches + outcome.failedBatches
+            val warning = "部分批次翻译失败（已保留 ${outcome.succeededBatches}/$total 批译文）"
+            lastPartialWarning = warning
+            AppRuntimeLogStore.warn(RuntimeLogCategory.OCR, "TRANSLATE_PARTIAL", warning)
+        }
+        Result.success(outcome.blocks)
     }
 
     private suspend fun translateViaTraditional(
@@ -333,9 +321,12 @@ internal object ScreenTranslateEngineImpl {
         targetLang: String,
         maxChunkSize: Int = 14,
         maxChunkChars: Int = 1500,
-        singleCall: (text: String, sourceLang: String) -> String
+        fallbackMaxConcurrency: Int = FALLBACK_ITEM_CONCURRENCY,
+        fallbackBudgetMs: Long = FALLBACK_TOTAL_BUDGET_MS,
+        singleCall: suspend (text: String, sourceLang: String) -> String
     ): List<String> {
         val out = ArrayList<String>(texts.size)
+        val fallbackBudget = FallbackRequestBudget(fallbackBudgetMs)
         for (chunk in chunkByLimits(texts, maxChunkSize, maxChunkChars, overheadPerItem = 12)) {
             currentCoroutineContext().ensureActive()
             val explicitFrom = detectBatchExplicitSourceLang(chunk, targetLang) ?: "auto"
@@ -348,18 +339,20 @@ internal object ScreenTranslateEngineImpl {
                     if (ScreenAssistantPolicy.isLikelyForeignUntranslated(orig, fixed[idx], targetLang)) {
                         currentCoroutineContext().ensureActive()
                         val src = ScreenAssistantPolicy.inferMyMemorySourceLang(orig, targetLang)
-                        runCatching { singleCall(orig, src) }.onFailure { if (it is CancellationException) throw it }.getOrNull()?.takeIf { it.isNotBlank() }?.let {
-                            fixed[idx] = it
-                        }
+                        runCatching { singleCall(orig, src) }
+                            .onFailure { if (it is CancellationException) throw it }
+                            .getOrNull()?.takeIf { it.isNotBlank() }?.let { fixed[idx] = it }
                     }
                 }
                 out.addAll(fixed)
             } else {
-                chunk.forEach { single ->
-                    currentCoroutineContext().ensureActive()
-                    val src = ScreenAssistantPolicy.inferMyMemorySourceLang(single, targetLang)
-                    out.add(runCatching { singleCall(single, src) }.onFailure { if (it is CancellationException) throw it }.getOrDefault(single))
+                val fallback = translateChunkWithRequestBudget(chunk, fallbackMaxConcurrency, fallbackBudget) { single ->
+                    singleCall(single, ScreenAssistantPolicy.inferMyMemorySourceLang(single, targetLang))
                 }
+                if (fallback.timedOut) {
+                    lastPartialWarning = "部分文本翻译超时，已保留原文"
+                }
+                out.addAll(fallback.items)
             }
         }
         return out
@@ -450,11 +443,11 @@ internal object ScreenTranslateEngineImpl {
             ?.jsonPrimitive?.contentOrNull?.ifBlank { text } ?: text
     }
 
-    private fun callLibreTranslate(endpoint: String, text: String, targetLang: String): String {
+    private suspend fun callLibreTranslate(endpoint: String, text: String, targetLang: String): String {
         val payload = buildJsonObject {
             put("q", text); put("source", "auto"); put("target", if (targetLang.startsWith("zh")) "zh" else targetLang); put("format", "text")
         }
-        val body = ScreenOcrCoordinator.postJsonWithAuth(endpoint, "", payload.toString(), timeoutMs = 10_000).getOrThrow()
+        val body = ScreenOcrCoordinator.postJsonWithAuthCancellable(endpoint, "", payload.toString(), timeoutMs = 10_000).getOrThrow()
         val obj = json.parseToJsonElement(body).jsonObject
         return obj["translatedText"]?.jsonPrimitive?.contentOrNull ?: obj["translation"]?.jsonPrimitive?.contentOrNull ?: text
     }

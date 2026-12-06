@@ -42,10 +42,20 @@ internal fun rootReadCommand(request: RootReadRequest): String = when(request) {
     is RootReadRequest.ListDirectory -> {
         val dir = rootShellPath(request.path)
         "d=$dir; [ -d \"\$d\" ] && [ -r \"\$d\" ] || exit 73; " +
+            "rs=\$(printf '\\036'); us=\$(printf '\\037'); printf 'GMO_BATCH_V1\\000'; " +
+            "set --; c=0; " +
             "for p in \"\$d\"/* \"\$d\"/.[!.]* \"\$d\"/..?*; do " +
             "[ -e \"\$p\" ] || [ -L \"\$p\" ] || continue; " +
-            "if [ -L \"\$p\" ]; then k=l; elif [ -d \"\$p\" ]; then k=d; elif [ -f \"\$p\" ]; then k=f; else k=o; fi; " +
-            "m=\$(stat -c '%s %Y' -- \"\$p\") || exit 74; printf '%s\\000%s\\000%s\\000' \"\$k\" \"\$m\" \"\$p\"; done"
+            "case \"\$p\" in *\"\$rs\"*|*\"\$us\"*) " +
+            "m=\$(stat -c '%f %s %Y' -- \"\$p\" 2>/dev/null) || m='8000 0 0'; " +
+            "s=\$(printf '%s' \"\$p\" | tr \"\${rs}\${us}\" '\\001\\002'); " +
+            "printf '%s%s%s%s\\n' \"\$rs\" \"\$m\" \"\$us\" \"\$s\"; continue ;; esac; " +
+            "set -- \"\$@\" \"\$p\"; c=\$((c + 1)); " +
+            "if [ \"\$c\" -ge 128 ]; then " +
+            "stat -c \"\${rs}%f %s %Y\${us}%n\" -- \"\$@\" 2>/dev/null || true; set --; c=0; fi; " +
+            "done; " +
+            "if [ \"\$c\" -gt 0 ]; then stat -c \"\${rs}%f %s %Y\${us}%n\" -- \"\$@\" 2>/dev/null || true; fi; " +
+            "printf '%sGMO_BATCH_END\\000' \"\$rs\""
     }
 }
 

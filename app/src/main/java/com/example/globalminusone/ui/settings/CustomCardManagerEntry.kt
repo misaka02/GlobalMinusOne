@@ -36,6 +36,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -86,7 +87,9 @@ internal fun CustomCardSettingsEntry(
     val store = remember(context) { CustomCardPackageStore.forAppFilesDir(context.filesDir) }
     val revision by CustomCardStoreRegistry.revision.collectAsState()
     val errorRevision by CustomCardStoreRegistry.errorRevision.collectAsState()
-    val cards = remember(revision, errorRevision) { store.listInstalled() }
+    val cards by produceState<List<CustomCardInstallRecord>>(emptyList(), revision, errorRevision) {
+        value = withContext(Dispatchers.IO) { store.listInstalled() }
+    }
     val uiState = remember { CustomCardManagerUiState() }
     var lastConsumedImportToken by rememberSaveable { mutableLongStateOf(0L) }
 

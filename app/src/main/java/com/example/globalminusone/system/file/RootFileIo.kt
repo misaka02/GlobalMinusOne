@@ -149,21 +149,59 @@ internal fun decodeRootListing(bytes: ByteArray, mimeForName: (String) -> String
     val decoder = Charsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
     val text = decoder.decode(java.nio.ByteBuffer.wrap(bytes)).toString()
     if (text.isEmpty()) return emptyList()
+    if (text.startsWith("GMO_BATCH_V1\u0000")) return decodeBatchedRootListing(text, mimeForName)
     val fields = text.split('\u0000')
     check(fields.last().isEmpty() && (fields.size - 1) % 3 == 0) { "root目录返回格式不完整，未显示部分结果" }
     return (0 until fields.lastIndex step 3).map { i ->
-        val kind = fields[i]; val path = fields[i + 2]
         val metadata = fields[i + 1].split(' ')
         check(metadata.size == 2) { "root元数据无效" }
-        val name = File(path).name
-        val blocked = when {
-            path.any { it.code < 32 || it.code == 127 } -> "名称含控制字节，当前root操作不支持"
-            kind == "l" -> "符号链接：为避免跟随到意外目标，暂不直接操作"
-            kind !in setOf("d", "f") -> "设备/套接字等特殊节点不支持预览或写入"
-            else -> null
-        }
-        BrowserEntry(BrowserLocation(name, path = if (blocked == null) normalizeRootPath(path) else path, rootAccess = true), name, kind == "d",
-            if (kind == "d") DocumentsContract.Document.MIME_TYPE_DIR else mimeForName(name),
-            if (kind == "d") null else metadata[0].toLongOrNull()?.takeIf { it >= 0 }, metadata[1].toLongOrNull()?.takeIf { it > 0 }?.times(1000), blocked)
+        buildRootBrowserEntry(fields[i], fields[i + 2], metadata[0], metadata[1], mimeForName)
     }
+}
+
+private fun decodeBatchedRootListing(text: String, mimeForName: (String) -> String): List<BrowserEntry> {
+    val body = text.removePrefix("GMO_BATCH_V1\u0000")
+    check(body.endsWith("\u001eGMO_BATCH_END\u0000")) { "root目录返回格式不完整，未显示部分结果" }
+    val records = body.removeSuffix("\u001eGMO_BATCH_END\u0000").split('\u001e')
+    return records.filter { it.isNotEmpty() }.map { rec ->
+        val sep = rec.indexOf('\u001f')
+        check(sep > 0) { "root批量元数据格式无效" }
+        val tokens = rec.substring(0, sep).trim().split(' ')
+        check(tokens.size == 3) { "root元数据无效" }
+        val mode = tokens[0].toLongOrNull(16) ?: error("root模式位无效")
+        val kind = when (mode and 0xF000L) {
+            0xA000L -> "l"
+            0x4000L -> "d"
+            0x8000L -> "f"
+            else -> "o"
+        }
+        val rawPath = rec.substring(sep + 1).removeSuffix("\n")
+        buildRootBrowserEntry(kind, rawPath, tokens[1], tokens[2], mimeForName)
+    }
+}
+
+private fun buildRootBrowserEntry(
+    kind: String,
+    path: String,
+    sizeStr: String,
+    mtimeStr: String,
+    mimeForName: (String) -> String
+): BrowserEntry {
+    val name = File(path).name
+    val blocked = when {
+        path.any { it.code < 32 || it.code == 127 } -> "名称含控制字节，当前root操作不支持"
+        kind == "l" -> "符号链接：为避免跟随到意外目标，暂不直接操作"
+        kind !in setOf("d", "f") -> "设备/套接字等特殊节点不支持预览或写入"
+        else -> null
+    }
+    val location = BrowserLocation(name, path = if (blocked == null) normalizeRootPath(path) else path, rootAccess = true)
+    return BrowserEntry(
+        location = location,
+        name = name,
+        isDirectory = kind == "d",
+        mimeType = if (kind == "d") DocumentsContract.Document.MIME_TYPE_DIR else mimeForName(name),
+        size = if (kind == "d") null else sizeStr.toLongOrNull()?.takeIf { it >= 0 },
+        modified = mtimeStr.toLongOrNull()?.takeIf { it > 0 }?.times(1000),
+        blockedReason = blocked
+    )
 }
