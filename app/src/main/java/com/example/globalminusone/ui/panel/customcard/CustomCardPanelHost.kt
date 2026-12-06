@@ -297,12 +297,12 @@ private fun BindDeclarativeLifecycleEffect(
             latestLaunch(enabledSpec.onMount, buildSlotEvalContext(loaded, propsJson, slotState.viewState))
         }
     }
-    LaunchedEffect(panelActive, loaded, isEditMode, slotState, slotState.initialDataReady) {
+    LaunchedEffect(panelActive, loaded, isEditMode, slotState, slotState.localBindingsReady) {
         if (!panelActive) {
             slotState.lastPanelActive = false
             return@LaunchedEffect
         }
-        if (enabledSpec == null || loaded == null || !slotState.initialDataReady) return@LaunchedEffect
+        if (enabledSpec == null || loaded == null || !slotState.localBindingsReady) return@LaunchedEffect
         val wasActive = slotState.lastPanelActive
         slotState.lastPanelActive = true
         if (!wasActive && enabledSpec.onPanelOpen.isNotEmpty()) {
@@ -358,6 +358,7 @@ private fun BindCustomCardDataEffect(
                 hostMetrics = mergedMetrics,
                 hostLists = hostBindings.lists
             )
+            slotState.localBindingsReady = true
             spec.dataSource?.let { source ->
                 refreshRemoteDataIfNeeded(source, manifest, props, mergedMetrics, slotState, store)
             }

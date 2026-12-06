@@ -9,6 +9,16 @@ internal fun extractNotificationVerificationCode(text: String): String? {
     return after.find(text)?.groupValues?.get(1) ?: before.find(text)?.groupValues?.get(1)
 }
 
+/** Matches OTP digits within individual notification fields so separated title + body do not fuse falsely. */
+internal fun extractNotificationVerificationCodeFromFields(fields: Iterable<CharSequence>): String? {
+    for (field in fields) {
+        val text = field.toString().trim()
+        if (text.isEmpty()) continue
+        extractNotificationVerificationCode(text)?.let { return it }
+    }
+    return null
+}
+
 /** Bounded, process-local notification deduplication; never retains notification text. */
 class NotificationEventGate {
     private val recent = LinkedHashMap<Int, Long>()

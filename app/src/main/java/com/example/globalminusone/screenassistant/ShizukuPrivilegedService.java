@@ -130,21 +130,13 @@ public final class ShizukuPrivilegedService extends Binder {
                 case OP_DUMP_UI_TREE:
                     handleDumpUiTree(data, reply);
                     return true;
-                case OP_DUMP_XML:
-                    handlePipeCommand(
-                            data,
-                            reply,
-                            new String[]{
-                                    "/system/bin/sh",
-                                    "-c",
-                                    "f=/data/local/tmp/gmo_shz_ui.xml; rm -f \"$f\"; " +
-                                            "/system/bin/timeout -k 1s 2s /system/bin/uiautomator dump --compressed \"$f\" >/dev/null 2>&1 " +
-                                            "&& /system/bin/cat \"$f\"; rm -f \"$f\""
-                            },
-                            4000L,
-                            4 * 1024 * 1024
-                    );
+                case OP_DUMP_XML: {
+                    ParcelFileDescriptor xmlOut = ParcelFileDescriptor.CREATOR.createFromParcel(data);
+                    if (xmlOut != null) xmlOut.close();
+                    reply.writeNoException();
+                    reply.writeInt(0);
                     return true;
+                }
                 case OP_OCR_HAS_FILE:
                     handleHasFile(data, reply);
                     return true;
@@ -219,15 +211,9 @@ public final class ShizukuPrivilegedService extends Binder {
                 flagDontSuppress = UiAutomation.class.getField("FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES").getInt(null);
             } catch (Throwable ignored) {
             }
-            try {
-                Method connectInt = UiAutomation.class.getDeclaredMethod("connect", int.class);
-                connectInt.setAccessible(true);
-                connectInt.invoke(ua, flagDontSuppress);
-            } catch (NoSuchMethodException noFlags) {
-                Method connectNoArg = UiAutomation.class.getDeclaredMethod("connect");
-                connectNoArg.setAccessible(true);
-                connectNoArg.invoke(ua);
-            }
+            Method connectInt = UiAutomation.class.getDeclaredMethod("connect", int.class);
+            connectInt.setAccessible(true);
+            connectInt.invoke(ua, flagDontSuppress);
             AccessibilityServiceInfo info = ua.getServiceInfo();
             if (info != null) {
                 info.flags |= AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
@@ -323,7 +309,6 @@ public final class ShizukuPrivilegedService extends Binder {
             out.flush();
             return emitted[0];
         }
-        streamFallbackXml(out);
         return 0;
     }
 
@@ -388,35 +373,6 @@ public final class ShizukuPrivilegedService extends Binder {
         try {
             node.recycle();
         } catch (Throwable ignored) {
-        }
-    }
-
-    private static void streamFallbackXml(OutputStream out) {
-        java.lang.Process proc = null;
-        try {
-            proc = new ProcessBuilder(
-                    "/system/bin/sh",
-                    "-c",
-                    "f=/data/local/tmp/gmo_uia_fb_" + Process.myPid() + ".xml; rm -f \"$f\"; " +
-                            "/system/bin/timeout -k 1s 2s /system/bin/uiautomator dump --compressed \"$f\" >/dev/null 2>&1 " +
-                            "&& /system/bin/cat \"$f\"; rm -f \"$f\""
-            ).start();
-            byte[] buf = new byte[16384];
-            int total = 0;
-            try (InputStream in = proc.getInputStream()) {
-                int n;
-                while ((n = in.read(buf)) >= 0) {
-                    if (n == 0) continue;
-                    total += n;
-                    if (total > 4 * 1024 * 1024) break;
-                    out.write(buf, 0, n);
-                }
-            }
-            out.flush();
-            proc.waitFor(3500L, TimeUnit.MILLISECONDS);
-        } catch (Throwable ignored) {
-        } finally {
-            if (proc != null) proc.destroy();
         }
     }
 
@@ -569,10 +525,6 @@ public final class ShizukuPrivilegedService extends Binder {
     }
 
     private void stopOcrDaemon() {
-        java.lang.Process active = ocrDaemon;
-        if (active != null) {
-            try { active.destroyForcibly(); } catch (Exception ignored) {}
-        }
         synchronized (ocrLock) {
             try {
                 if (ocrWriter != null) {
@@ -582,6 +534,9 @@ public final class ShizukuPrivilegedService extends Binder {
             } catch (Exception ignored) {
             }
             try {
+                if (ocrDaemon != null && isProcessAlive(ocrDaemon)) {
+                    ocrDaemon.waitFor(250L, TimeUnit.MILLISECONDS);
+                }
                 if (ocrDaemon != null) ocrDaemon.destroyForcibly();
             } catch (Exception ignored) {
             }

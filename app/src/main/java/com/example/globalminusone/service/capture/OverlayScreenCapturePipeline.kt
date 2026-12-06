@@ -257,7 +257,12 @@ internal class OverlayScreenCapturePipeline<F : Any, A : Any>(
                         var delivered = false
                         try {
                             if (ui.destroying || !captureSession.isCurrentGeneration(generation)) return@launch
-                            val readyEnriched = withTimeoutOrNull(450L) { enrichmentDeferred.await() }
+                            val readyEnriched = try {
+                                withTimeoutOrNull(450L) { enrichmentDeferred.await() }
+                            } catch (_: CancellationException) {
+                                currentCoroutineContext().ensureActive()
+                                null
+                            }
                             val initialSnap = if (readyEnriched != null) {
                                 ScreenCaptureHub.mergeSnapshots(
                                     primary = readyEnriched,

@@ -108,37 +108,44 @@ internal class AtomicStateFileStore(
     }
 
     fun writeSync(raw: String, notifyCommitted: Boolean = true): Boolean = synchronized(ioLock) {
-        synchronized(stateLock) {
-            scheduledTask?.cancel(false)
-            scheduledTask = null
-            pendingRaw = null
-            pendingRevision++
-        }
+        val revBefore = synchronized(stateLock) { pendingRevision }
         try {
             writeAtomically(raw)
-        } catch (_: IOException) {
+        } catch (io: IOException) {
+            onWriteFailed(io)
             return@synchronized false
         }
         synchronized(stateLock) {
-            cachedRaw = raw
-            hasCachedRaw = true
+            if (pendingRevision == revBefore) {
+                scheduledTask?.cancel(false)
+                scheduledTask = null
+                pendingRaw = null
+                pendingRevision++
+                cachedRaw = raw
+                hasCachedRaw = true
+            }
         }
         if (notifyCommitted) onWriteCommitted()
         true
     }
 
     fun deleteSync(): Boolean = synchronized(ioLock) {
+        val revBefore = synchronized(stateLock) { pendingRevision }
+        val tmpGone = !tempFile.exists() || tempFile.delete()
+        val bakGone = !backupFile.exists() || backupFile.delete()
+        val tgtGone = !targetFile.exists() || targetFile.delete()
+        if (!tmpGone || !bakGone || !tgtGone) return@synchronized false
         synchronized(stateLock) {
-            scheduledTask?.cancel(false)
-            scheduledTask = null
-            pendingRaw = null
-            pendingRevision++
-            cachedRaw = null
-            hasCachedRaw = false
+            if (pendingRevision == revBefore) {
+                scheduledTask?.cancel(false)
+                scheduledTask = null
+                pendingRaw = null
+                pendingRevision++
+                cachedRaw = null
+                hasCachedRaw = false
+            }
         }
-        quietDelete(tempFile)
-        quietDelete(backupFile)
-        !targetFile.exists() || targetFile.delete()
+        true
     }
 
     private fun flushRevision(expectedRevision: Long) {

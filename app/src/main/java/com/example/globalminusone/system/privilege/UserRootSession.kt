@@ -242,7 +242,7 @@ object UserRootSession {
         val lease = authorizedEpoch() ?: return null
         val cmd = "f=/data/local/tmp/gmo_ui_dump_\$\$.xml; trap 'rm -f \"\$f\"' EXIT; " +
             "/system/bin/timeout -k 1s 2s /system/bin/uiautomator dump --compressed \"\$f\" >/dev/null 2>&1 && /system/bin/cat \"\$f\""
-        val raw = runAuthorized(cmd, null, 4 * 1024 * 1024, 5_000, lease)
+        val raw = runAuthorized(cmd, null, 4 * 1024 * 1024, 5_000, lease, preserveSessionOnTimeout = true)
         if (!isAuthorizationCurrent(lease) || raw.timedOut || raw.exit != 0) return null
         val xml = raw.bytes.toString(Charsets.UTF_8)
         return xml.takeIf { it.contains("<hierarchy") || it.contains("<node") }

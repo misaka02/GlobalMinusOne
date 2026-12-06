@@ -68,6 +68,7 @@ internal data class CustomCardRuntimeViewState(
 internal class CustomCardSlotState(initialStorage: Map<String, String>) {
     var viewState by mutableStateOf(CustomCardRuntimeViewState(storageValues = initialStorage))
     val actionMutex = Mutex()
+    var localBindingsReady by mutableStateOf(false)
     var initialDataReady by mutableStateOf(false)
     var mountedExecuted: Boolean = false
     var lastPanelActive: Boolean = false

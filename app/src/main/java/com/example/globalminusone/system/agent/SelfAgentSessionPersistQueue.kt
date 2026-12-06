@@ -33,6 +33,7 @@ internal object SelfAgentSessionPersistQueue {
     private val latestTicketBySession = HashMap<String, Long>()
     private val tombstonedSessions = LinkedHashSet<String>()
     private val backgroundNoticeIdsBySession = HashMap<String, MutableSet<Long>>()
+    private val rollbackConfirmedIdsBySession = HashMap<String, MutableSet<Long>>()
 
     fun nextTicket(sessionId: String): Long = synchronized(seqLock) {
         val next = seqGen.incrementAndGet()
@@ -51,6 +52,7 @@ internal object SelfAgentSessionPersistQueue {
             tombstonedSessions.add(sessionId)
             latestTicketBySession[sessionId] = seqGen.incrementAndGet()
             backgroundNoticeIdsBySession.remove(sessionId)
+            rollbackConfirmedIdsBySession.remove(sessionId)
         }
     }
 
@@ -134,18 +136,13 @@ internal object SelfAgentSessionPersistQueue {
         persistMutex.withLock {
             if (isTombstoned(sessionId)) return@withLock
             synchronized(seqLock) {
-                latestTicketBySession[sessionId] = seqGen.incrementAndGet()
                 backgroundNoticeIdsBySession.getOrPut(sessionId) { LinkedHashSet() }.add(notice.id)
+                if (rollbackConfirmedMessageId != null) {
+                    rollbackConfirmedIdsBySession.getOrPut(sessionId) { LinkedHashSet() }.add(rollbackConfirmedMessageId)
+                }
             }
             runCatching {
-                val (_, all) = SelfAgentSessionStore.loadState(appCtx)
-                val target = all.firstOrNull { it.id == sessionId } ?: return@withLock
-                val base = SelfAgentSessionStore.toUiMessages(target.messages).map { msg ->
-                    if (rollbackConfirmedMessageId != null && msg.id == rollbackConfirmedMessageId) {
-                        msg.copy(actionsConfirmed = false)
-                    } else msg
-                }
-                val next = if (base.any { it.id == notice.id }) base else base + notice
+                val next = mergeBackgroundNoticeOnDisk(appCtx, sessionId, notice, rollbackConfirmedMessageId) ?: return@withLock
                 val saved = SelfAgentSessionStore.saveSession(appCtx, sessionId, next, updateActiveId = false)
                 sessionsFlow.value = SelfAgentSessionStore.toSummaries(saved)
             }
@@ -173,25 +170,73 @@ internal object SelfAgentSessionPersistQueue {
         sessionsFlow: MutableStateFlow<List<AgentSessionSummary>>
     ) {
         persistMutex.withLock {
-            val (shouldWrite, preservedIds) = synchronized(seqLock) {
+            val snapshotState = synchronized(seqLock) {
                 val ok = sessionId !in tombstonedSessions && latestTicketBySession[sessionId] == ticket
                 val ids = backgroundNoticeIdsBySession[sessionId]?.toSet().orEmpty()
-                ok to ids
+                val rollbacks = rollbackConfirmedIdsBySession[sessionId]?.toSet().orEmpty()
+                Triple(ok, ids, rollbacks)
             }
+            val (shouldWrite, preservedIds, rolledBackIds) = snapshotState
             if (!shouldWrite) return@withLock
             runCatching {
-                val finalMsgs = if (preservedIds.isEmpty()) {
-                    messages
-                } else {
-                    val diskMsgs = SelfAgentSessionStore.loadState(context).second
-                        .firstOrNull { it.id == sessionId }
-                        ?.let { SelfAgentSessionStore.toUiMessages(it.messages) }
-                        .orEmpty()
-                    mergeMessagesById(diskMsgs, messages, preservedIds)
-                }
+                val finalMsgs = resolveMessagesToPersist(context, sessionId, messages, preservedIds, rolledBackIds)
                 val saved = SelfAgentSessionStore.saveSession(context, sessionId, finalMsgs, updateActiveId = false)
+                prunePersistedIds(sessionId, finalMsgs, rolledBackIds)
                 sessionsFlow.value = SelfAgentSessionStore.toSummaries(saved)
             }
         }
     }
+
+    private fun prunePersistedIds(
+        sessionId: String,
+        finalMsgs: List<AgentChatUiMessage>,
+        rolledBackIds: Set<Long>
+    ) {
+        val writtenIds = finalMsgs.mapTo(HashSet()) { it.id }
+        synchronized(seqLock) {
+            pruneSetMap(backgroundNoticeIdsBySession, sessionId, writtenIds)
+            pruneSetMap(rollbackConfirmedIdsBySession, sessionId, rolledBackIds)
+        }
+    }
+}
+
+private fun pruneSetMap(map: MutableMap<String, MutableSet<Long>>, key: String, removeIds: Set<Long>) {
+    if (removeIds.isEmpty()) return
+    map[key]?.let { set ->
+        set.removeAll(removeIds)
+        if (set.isEmpty()) map.remove(key)
+    }
+}
+
+private fun mergeBackgroundNoticeOnDisk(
+    appCtx: Context,
+    sessionId: String,
+    notice: AgentChatUiMessage,
+    rollbackConfirmedMessageId: Long?
+): List<AgentChatUiMessage>? {
+    val target = SelfAgentSessionStore.loadState(appCtx).second.firstOrNull { it.id == sessionId } ?: return null
+    val base = SelfAgentSessionStore.toUiMessages(target.messages).map { msg ->
+        if (rollbackConfirmedMessageId != null && msg.id == rollbackConfirmedMessageId) {
+            msg.copy(actionsConfirmed = false)
+        } else msg
+    }
+    return if (base.any { it.id == notice.id }) base else base + notice
+}
+
+private fun resolveMessagesToPersist(
+    context: Context,
+    sessionId: String,
+    messages: List<AgentChatUiMessage>,
+    preservedIds: Set<Long>,
+    rolledBackIds: Set<Long>
+): List<AgentChatUiMessage> {
+    val adjusted = if (rolledBackIds.isEmpty()) messages else {
+        messages.map { msg -> if (msg.id in rolledBackIds) msg.copy(actionsConfirmed = false) else msg }
+    }
+    if (preservedIds.isEmpty()) return adjusted
+    val diskMsgs = SelfAgentSessionStore.loadState(context).second
+        .firstOrNull { it.id == sessionId }
+        ?.let { SelfAgentSessionStore.toUiMessages(it.messages) }
+        .orEmpty()
+    return SelfAgentSessionPersistQueue.mergeMessagesById(diskMsgs, adjusted, preservedIds)
 }

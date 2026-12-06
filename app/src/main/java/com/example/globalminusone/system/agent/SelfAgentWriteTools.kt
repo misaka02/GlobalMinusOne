@@ -181,6 +181,7 @@ internal object SelfAgentWriteTools {
         context: Context? = null
     ): AgentActionStagingResult {
         val feature = str(args, "feature")
+        if (feature == "webdav_upload") return stageWebDavUploadFeature(args, tier, context)
         val errMsg = if (feature == "open_browser") {
             runCatching { SelfAgentLayoutExtraExecutors.resolveBrowserPodTarget(args) }.exceptionOrNull()?.message
         } else null
@@ -194,12 +195,19 @@ internal object SelfAgentWriteTools {
             "open_file_browser" -> "打开负一屏文件浏览器"
             "open_settings" -> "打开主设置界面 (${str(args, "settingsScreen").ifBlank { "OVERVIEW" }})"
             "webdav_probe" -> "检测当前 WebDAV 配置与远端连接状态"
-            "webdav_upload" -> SelfAgentLayoutExtraExecutors.describeWebDavUploadStageOp(context)
             else -> return err("不支持的功能 feature：$feature")
         }
-        val effectiveArgs = if (feature == "webdav_upload") {
-            WebDavUploadApprovalGuard.attachApprovedTarget(context, args)
-        } else args
+        return staged(AgentToolRegistry.TOOL_INVOKE_FEATURE, "调用负一屏功能", desc, tier, args)
+    }
+
+    private fun stageWebDavUploadFeature(
+        args: JsonObject,
+        tier: AgentSafetyTier,
+        context: Context?
+    ): AgentActionStagingResult {
+        val meta = loadWebDavMetaSafe(context)
+        val desc = SelfAgentLayoutExtraExecutors.describeWebDavUploadStageOp(context, meta)
+        val effectiveArgs = WebDavUploadApprovalGuard.attachApprovedTarget(meta, args)
         return staged(AgentToolRegistry.TOOL_INVOKE_FEATURE, "调用负一屏功能", desc, tier, effectiveArgs)
     }
 
@@ -272,3 +280,10 @@ private fun strOrJson(obj: JsonObject, key: String): String = when (val el = obj
 private fun intArg(obj: JsonObject, key: String): Int? = (obj[key] as? JsonPrimitive)?.intOrNull
 
 private fun boolArg(obj: JsonObject, key: String): Boolean? = (obj[key] as? JsonPrimitive)?.booleanOrNull
+
+private fun loadWebDavMetaSafe(context: Context?): com.example.globalminusone.data.backup.WebDavTargetMetadata? =
+    context?.let {
+        runCatching {
+            com.example.globalminusone.data.backup.WebDavSyncCredentialsStore.loadTargetMetadataFast(it)
+        }.getOrNull()
+    }

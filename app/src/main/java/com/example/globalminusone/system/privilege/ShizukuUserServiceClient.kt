@@ -6,7 +6,14 @@ import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.IBinder
 import android.os.SystemClock
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -49,28 +56,57 @@ internal object ShizukuPermissions {
     }
 }
 
-/** Shared Shizuku UserService binder lifecycle manager (connect, timeout, cooldown, unbind). */
+private fun buildUserServiceArgs(
+    serviceClassName: String,
+    tag: String,
+    processSuffix: String,
+    version: Int,
+    pkg: String
+): Shizuku.UserServiceArgs = Shizuku.UserServiceArgs(ComponentName(pkg, serviceClassName))
+    .daemon(false)
+    .tag(tag)
+    .processNameSuffix(processSuffix)
+    .version(version)
+
+/**
+ * Shared Shizuku UserService binder lifecycle manager with coalesced in-flight connect
+ * and generation-isolated teardown so concurrent callers or single-caller cancellation
+ * cannot unbind an active shared UserService.
+ */
+@Suppress("LongParameterList")
 internal class ShizukuUserServiceClient(
     private val serviceClassName: String,
     private val tag: String,
     private val processSuffix: String,
     private val version: Int,
     private val connectTimeoutMs: Long = 10_000L,
-    private val failureCooldownMs: Long = 0L
+    private val failureCooldownMs: Long = 0L,
+    private val clockMs: () -> Long = { SystemClock.elapsedRealtime() },
+    private val bindAction: (String, ServiceConnection) -> Unit = { pkg, conn ->
+        Shizuku.bindUserService(buildUserServiceArgs(serviceClassName, tag, processSuffix, version, pkg), conn)
+    },
+    private val unbindAction: (String, ServiceConnection) -> Unit = { pkg, conn ->
+        runCatching {
+            Shizuku.unbindUserService(buildUserServiceArgs(serviceClassName, tag, processSuffix, version, pkg), conn, true)
+        }
+    },
+    private val mainDispatcherProvider: () -> CoroutineDispatcher = { Dispatchers.Main.immediate }
 ) {
-    @Volatile
+    private val connectLock = Any()
+    private val timeoutScope by lazy { CoroutineScope(SupervisorJob() + mainDispatcherProvider()) }
+    private var generation: Long = 0L
     private var binder: IBinder? = null
-
-    @Volatile
     private var connection: ServiceConnection? = null
-
-    @Volatile
     private var boundPackage: String? = null
+    private var inFlightConnect: CompletableDeferred<IBinder?>? = null
+    private var inFlightTimeoutJob: Job? = null
 
     @Volatile
     private var lastFailureMs: Long = 0L
 
-    fun peekLiveBinder(): IBinder? = binder?.takeIf { it.isBinderAlive }
+    fun peekLiveBinder(): IBinder? = synchronized(connectLock) {
+        binder?.takeIf { it.isBinderAlive }
+    }
 
     fun clearCooldown() {
         lastFailureMs = 0L
@@ -78,59 +114,165 @@ internal class ShizukuUserServiceClient(
 
     suspend fun connect(context: Context): IBinder? {
         peekLiveBinder()?.let { return it }
-        if (failureCooldownMs > 0L) {
-            val prev = lastFailureMs
-            if (prev > 0L && SystemClock.elapsedRealtime() - prev < failureCooldownMs) return null
-        }
         val appPkg = (context.applicationContext ?: context).packageName
-        return withContext(Dispatchers.Main.immediate) {
-            peekLiveBinder()?.let { return@withContext it }
-            close()
-            val args = userServiceArgs(appPkg)
+        val (sharedDeferred, start) = prepareConnect(appPkg) ?: return null
+        if (start != null) {
+            launchBindForGeneration(appPkg, start, sharedDeferred)
+        }
+        return sharedDeferred.await()
+    }
+
+    private data class PendingBindStart(
+        val gen: Long,
+        val conn: ServiceConnection,
+        val staleConn: ServiceConnection?,
+        val stalePkg: String?
+    )
+
+    private fun prepareConnect(appPkg: String): Pair<CompletableDeferred<IBinder?>, PendingBindStart?>? {
+        synchronized(connectLock) {
+            binder?.takeIf { it.isBinderAlive }?.let { live ->
+                return CompletableDeferred<IBinder?>(live) to null
+            }
+            inFlightConnect?.takeUnless { it.isCompleted }?.let { inflight ->
+                return inflight to null
+            }
+            if (failureCooldownMs > 0L) {
+                val prev = lastFailureMs
+                if (prev > 0L && clockMs() - prev < failureCooldownMs) return null
+            }
+            val staleConn = connection
+            val stalePkg = boundPackage
+            val gen = ++generation
+            binder = null
+            connection = null
+            inFlightTimeoutJob?.cancel()
+            inFlightTimeoutJob = null
+            val deferred = CompletableDeferred<IBinder?>()
+            val conn = createGenerationConnection(gen, appPkg, deferred)
+            connection = conn
             boundPackage = appPkg
-            val bound = withTimeoutOrNull(connectTimeoutMs) {
-                suspendCancellableCoroutine<IBinder?> { continuation ->
-                    val conn = object : ServiceConnection {
-                        override fun onServiceConnected(name: ComponentName, service: IBinder) {
-                            if (continuation.isActive && connection === this) {
-                                binder = service
-                                lastFailureMs = 0L
-                                continuation.resume(service)
-                            }
-                        }
+            inFlightConnect = deferred
+            return deferred to PendingBindStart(gen, conn, staleConn, stalePkg)
+        }
+    }
 
-                        override fun onServiceDisconnected(name: ComponentName) {
-                            if (connection === this) {
-                                binder = null
-                                if (continuation.isActive) continuation.resume(null)
-                            }
-                        }
-
-                        override fun onNullBinding(name: ComponentName) = onServiceDisconnected(name)
-                        override fun onBindingDied(name: ComponentName) = onServiceDisconnected(name)
-                    }
-                    connection = conn
-                    continuation.invokeOnCancellation { close() }
-                    runCatching { Shizuku.bindUserService(args, conn) }.onFailure {
-                        if (continuation.isActive) continuation.resume(null)
-                    }
+    private fun launchBindForGeneration(
+        appPkg: String,
+        start: PendingBindStart,
+        deferred: CompletableDeferred<IBinder?>
+    ) {
+        timeoutScope.launch {
+            if (start.staleConn != null && !start.stalePkg.isNullOrBlank()) {
+                unbindAction(start.stalePkg, start.staleConn)
+            }
+            val timeoutJob = launch {
+                delay(connectTimeoutMs.coerceAtLeast(1L))
+                failGeneration(start.gen, recordCooldown = true)
+            }
+            val stillActive = synchronized(connectLock) {
+                if (start.gen == generation && inFlightConnect === deferred) {
+                    inFlightTimeoutJob = timeoutJob
+                    true
+                } else {
+                    timeoutJob.cancel()
+                    false
                 }
             }
-            if (bound == null) {
-                if (failureCooldownMs > 0L) lastFailureMs = SystemClock.elapsedRealtime()
-                close()
+            if (!stillActive) return@launch
+            runCatching { bindAction(appPkg, start.conn) }.onFailure {
+                failGeneration(start.gen, recordCooldown = true)
             }
-            bound
+        }
+    }
+
+    private fun createGenerationConnection(
+        gen: Long,
+        appPkg: String,
+        deferred: CompletableDeferred<IBinder?>
+    ): ServiceConnection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName, service: IBinder) {
+            var accept = false
+            var timeoutToCancel: Job? = null
+            synchronized(connectLock) {
+                if (gen == generation && connection === this) {
+                    binder = service
+                    lastFailureMs = 0L
+                    if (inFlightConnect === deferred) inFlightConnect = null
+                    timeoutToCancel = inFlightTimeoutJob
+                    inFlightTimeoutJob = null
+                    accept = true
+                }
+            }
+            timeoutToCancel?.cancel()
+            if (accept) {
+                deferred.complete(service)
+            } else {
+                unbindAction(appPkg, this)
+            }
+        }
+
+        override fun onServiceDisconnected(name: ComponentName) {
+            failGeneration(gen, expectedConn = this, recordCooldown = false)
+        }
+
+        override fun onNullBinding(name: ComponentName) =
+            failGeneration(gen, expectedConn = this, recordCooldown = true)
+
+        override fun onBindingDied(name: ComponentName) =
+            failGeneration(gen, expectedConn = this, recordCooldown = false)
+    }
+
+    private fun failGeneration(
+        gen: Long,
+        expectedConn: ServiceConnection? = null,
+        recordCooldown: Boolean
+    ) {
+        val oldConn: ServiceConnection?
+        val oldPkg: String?
+        val pending: CompletableDeferred<IBinder?>?
+        val timeoutJob: Job?
+        synchronized(connectLock) {
+            if (gen != generation) return
+            if (expectedConn != null && connection !== expectedConn) return
+            if (recordCooldown && failureCooldownMs > 0L) lastFailureMs = clockMs()
+            generation++
+            binder = null
+            oldConn = connection
+            oldPkg = boundPackage
+            pending = inFlightConnect
+            timeoutJob = inFlightTimeoutJob
+            connection = null
+            inFlightConnect = null
+            inFlightTimeoutJob = null
+        }
+        timeoutJob?.cancel()
+        pending?.complete(null)
+        if (oldConn != null && !oldPkg.isNullOrBlank()) {
+            unbindAction(oldPkg, oldConn)
         }
     }
 
     fun close() {
-        binder = null
-        val old = connection
-        val pkg = boundPackage
-        connection = null
-        if (old != null && !pkg.isNullOrBlank()) {
-            runCatching { Shizuku.unbindUserService(userServiceArgs(pkg), old, true) }
+        val oldConn: ServiceConnection?
+        val oldPkg: String?
+        val pending: CompletableDeferred<IBinder?>?
+        val timeoutJob: Job?
+        synchronized(connectLock) {
+            generation++
+            binder = null
+            oldConn = connection
+            oldPkg = boundPackage
+            pending = inFlightConnect
+            timeoutJob = inFlightTimeoutJob
+            connection = null
+            inFlightConnect = null
+            inFlightTimeoutJob = null
+        }
+        timeoutJob?.cancel()
+        pending?.complete(null)
+        if (oldConn != null && !oldPkg.isNullOrBlank()) {
+            unbindAction(oldPkg, oldConn)
         }
     }
 
@@ -142,11 +284,4 @@ internal class ShizukuUserServiceClient(
             close()
         }
     }
-
-    private fun userServiceArgs(pkg: String): Shizuku.UserServiceArgs =
-        Shizuku.UserServiceArgs(ComponentName(pkg, serviceClassName))
-            .daemon(false)
-            .tag(tag)
-            .processNameSuffix(processSuffix)
-            .version(version)
 }

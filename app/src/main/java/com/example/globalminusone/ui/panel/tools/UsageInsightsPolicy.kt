@@ -202,6 +202,13 @@ internal suspend fun requestConfiguredLlmUsageEvaluation(
         val usage = resp.usage ?: AiUsageParser.estimateUsageForRequest(request.messages, resp.reasoning, resp.text, model = target.model)
         AiUsageStatsStore.recordUsage(context, AiUsageSlot.AGENT, target.profile, target.model, usage)
         ScreenAssistantPolicy.stripThinkingTags(resp.text).trim().ifBlank { error("大模型未返回有效评估文本") }
+    }.recoverCatching { err ->
+        if (err is kotlinx.coroutines.CancellationException) throw err
+        val msg = err.message.orEmpty()
+        if (msg.contains("禁止解析到内网或保留地址")) {
+            throw IllegalStateException("$msg（若连接自建局域网模型，请在模型池中改用明确局域网 IP 或本机地址，避免公网 HTTPS 域名指向内网）", err)
+        }
+        throw err
     }
 }
 

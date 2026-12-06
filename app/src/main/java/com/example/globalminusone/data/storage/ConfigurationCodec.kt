@@ -71,14 +71,17 @@ internal object ConfigurationCodec {
             if (snapObj == null) {
                 profile
             } else {
-                val snapVer = validateStateSchemaVersion(snapObj)
-                if (snapVer < CURRENT_STATE_SCHEMA_VERSION) {
-                    val snap = json.decodeFromString<GlobalMinusOneState>(profile.stateJson).migrateLegacyRowGapSentinels()
-                    profileChanged = true
-                    profile.copy(stateJson = encode(snap))
-                } else {
-                    profile
-                }
+                // Isolate corrupt or higher-schema inactive profiles so cold-start home layout stays intact.
+                runCatching {
+                    val snapVer = validateStateSchemaVersion(snapObj)
+                    if (snapVer < CURRENT_STATE_SCHEMA_VERSION) {
+                        val snap = json.decodeFromString<GlobalMinusOneState>(profile.stateJson).migrateLegacyRowGapSentinels()
+                        profileChanged = true
+                        profile.copy(stateJson = encode(snap))
+                    } else {
+                        profile
+                    }
+                }.getOrDefault(profile)
             }
         }
         return if (profileChanged) migratedRoot.copy(profiles = migratedProfiles) else migratedRoot

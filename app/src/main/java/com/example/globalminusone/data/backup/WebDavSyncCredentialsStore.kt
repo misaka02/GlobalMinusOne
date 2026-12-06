@@ -17,6 +17,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
+internal data class WebDavTargetMetadata(
+    val serverUrl: String = "",
+    val remotePath: String = DEFAULT_WEB_DAV_REMOTE_PATH,
+    val username: String = "",
+    val configGeneration: Long = 1L
+)
+
 internal data class WebDavSyncConfig(
     val serverUrl: String = "",
     val username: String = "",
@@ -35,9 +42,11 @@ internal data class WebDavSyncConfig(
  * Isolated credential storage for optional WebDAV sync. Never written to `GlobalMinusOneState`
  * or backup snapshots; password & passphrase are encrypted via AndroidKeyStore AES-256-GCM.
  */
+private fun webDavPrefs(context: Context) =
+    context.applicationContext.getSharedPreferences("gmo_webdav_sync_v1", Context.MODE_PRIVATE)
+
 internal object WebDavSyncCredentialsStore {
     private const val TAG = "WebDavSyncStore"
-    private const val PREFS_NAME = "gmo_webdav_sync_v1"
     private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
     private const val KEY_ALIAS = "gmo_webdav_sync_secret_v1"
 
@@ -60,9 +69,6 @@ internal object WebDavSyncCredentialsStore {
     private val _metadataVersion = MutableStateFlow(0L)
     val metadataVersion: StateFlow<Long> = _metadataVersion.asStateFlow()
 
-    private fun prefs(context: Context) =
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-
     @Synchronized
     private fun getOrCreateKey(): SecretKey {
         val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
@@ -82,7 +88,7 @@ internal object WebDavSyncCredentialsStore {
     }
 
     fun load(context: Context): WebDavSyncConfig {
-        val p = prefs(context)
+        val p = webDavPrefs(context)
         val historyPaths = p.getString(KEY_HISTORY_PATHS, "").orEmpty()
             .lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
         return WebDavSyncConfig(
@@ -103,7 +109,7 @@ internal object WebDavSyncCredentialsStore {
     fun save(context: Context, config: WebDavSyncConfig): Boolean {
         val encPass = encryptOrNull(config.password) ?: return false
         val encPhrase = encryptOrNull(config.encryptionPassphrase) ?: return false
-        val p = prefs(context)
+        val p = webDavPrefs(context)
         val cleanUrl = config.serverUrl.trim()
         val cleanPath = config.remotePath.trim().ifBlank { DEFAULT_WEB_DAV_REMOTE_PATH }
         val cleanUser = config.username.trim()
@@ -150,7 +156,7 @@ internal object WebDavSyncCredentialsStore {
         expectedGeneration: Long? = null
     ) {
         if (expectedGeneration != null && configGenerationCounter.get() != expectedGeneration) return
-        prefs(context).edit().apply {
+        webDavPrefs(context).edit().apply {
             summary?.let { putString(KEY_LAST_SYNC, it) }
             remoteValidator?.let { putString(KEY_LAST_VALIDATOR, it) }
             if (clearConflict) remove(KEY_CONFLICT_PENDING)
@@ -160,37 +166,49 @@ internal object WebDavSyncCredentialsStore {
 
     fun markConflictPending(context: Context, pending: Boolean, expectedGeneration: Long? = null) {
         if (expectedGeneration != null && configGenerationCounter.get() != expectedGeneration) return
-        prefs(context).edit().putBoolean(KEY_CONFLICT_PENDING, pending).apply()
+        webDavPrefs(context).edit().putBoolean(KEY_CONFLICT_PENDING, pending).apply()
         _metadataVersion.update { it + 1L }
     }
 
-    fun isAutoSyncEligibleFast(context: Context): Boolean = prefs(context).let {
+    fun isAutoSyncEligibleFast(context: Context): Boolean = webDavPrefs(context).let {
         it.getBoolean(KEY_AUTO_SYNC_WIFI, false) &&
             it.getString(KEY_SERVER_URL, "").orEmpty().isNotBlank() &&
             it.getString(KEY_PASSPHRASE, "").orEmpty().isNotBlank()
     }
 
-    fun setAutoSyncWifiEnabled(context: Context, enabled: Boolean) {
-        prefs(context).edit().putBoolean(KEY_AUTO_SYNC_WIFI, enabled).apply()
+    fun loadTargetMetadataFast(context: Context): WebDavTargetMetadata {
+        val p = webDavPrefs(context)
+        val gen = configGenerationCounter.get()
+        return WebDavTargetMetadata(
+            serverUrl = p.getString(KEY_SERVER_URL, "").orEmpty().trim(),
+            remotePath = p.getString(KEY_REMOTE_PATH, DEFAULT_WEB_DAV_REMOTE_PATH).orEmpty()
+                .trim().ifBlank { DEFAULT_WEB_DAV_REMOTE_PATH },
+            username = p.getString(KEY_USERNAME, "").orEmpty().trim(),
+            configGeneration = gen
+        )
     }
 
-    fun isPendingAutoSync(context: Context): Boolean = prefs(context).getBoolean(KEY_PENDING_AUTO_SYNC, false)
+    fun setAutoSyncWifiEnabled(context: Context, enabled: Boolean) {
+        webDavPrefs(context).edit().putBoolean(KEY_AUTO_SYNC_WIFI, enabled).apply()
+    }
+
+    fun isPendingAutoSync(context: Context): Boolean = webDavPrefs(context).getBoolean(KEY_PENDING_AUTO_SYNC, false)
 
     fun markPendingAutoSync(context: Context, pending: Boolean, expectedGeneration: Long? = null) {
         if (expectedGeneration != null && configGenerationCounter.get() != expectedGeneration) return
-        prefs(context).edit().putBoolean(KEY_PENDING_AUTO_SYNC, pending).apply()
+        webDavPrefs(context).edit().putBoolean(KEY_PENDING_AUTO_SYNC, pending).apply()
     }
 
     fun loadLastAutoSyncDigest(context: Context): String =
-        prefs(context).getString(KEY_LAST_AUTO_SYNC_DIGEST, "").orEmpty()
+        webDavPrefs(context).getString(KEY_LAST_AUTO_SYNC_DIGEST, "").orEmpty()
 
     fun saveLastAutoSyncDigest(context: Context, digest: String, expectedGeneration: Long? = null) {
         if (expectedGeneration != null && configGenerationCounter.get() != expectedGeneration) return
-        prefs(context).edit().putString(KEY_LAST_AUTO_SYNC_DIGEST, digest).apply()
+        webDavPrefs(context).edit().putString(KEY_LAST_AUTO_SYNC_DIGEST, digest).apply()
     }
 
     fun updateHistorySnapshotPaths(context: Context, paths: List<String>) {
-        prefs(context).edit()
+        webDavPrefs(context).edit()
             .putString(KEY_HISTORY_PATHS, paths.map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n"))
             .apply()
         _metadataVersion.update { it + 1L }

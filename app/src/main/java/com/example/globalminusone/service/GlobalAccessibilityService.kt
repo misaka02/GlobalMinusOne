@@ -31,7 +31,7 @@ import com.example.globalminusone.service.overlay.ActiveWindowTracker
 import com.example.globalminusone.service.overlay.NotificationEventGate
 import com.example.globalminusone.service.overlay.ScenarioAdjustmentTracker
 import com.example.globalminusone.service.overlay.captureAccessibilityScreenSnapshot
-import com.example.globalminusone.service.overlay.extractNotificationVerificationCode
+import com.example.globalminusone.service.overlay.extractNotificationVerificationCodeFromFields
 import com.example.globalminusone.service.overlay.isTrackableForegroundPackage
 import com.example.globalminusone.service.overlay.isVerifiedActivityClass
 
@@ -291,8 +291,7 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
                 extras.getCharSequence(android.app.Notification.EXTRA_BIG_TEXT)?.let { texts.add(it) }
             }
         }
-        val fullContent = texts.joinToString(" ")
-        val code = extractNotificationVerificationCode(fullContent) ?: return
+        val code = extractNotificationVerificationCodeFromFields(texts) ?: return
         if (!verificationGate.accept(listOf(pkg, code).hashCode(), android.os.SystemClock.elapsedRealtime())) return
         // OTPs must not enter persistent clipboard history or appear in a Toast preview.
         if (copyTextSafely(applicationContext, "VerificationCode", code, sensitive = true)) {

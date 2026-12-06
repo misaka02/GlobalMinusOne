@@ -241,6 +241,7 @@ internal object NativeOcrRunner {
     private var stagedEpoch: Long = -1L
     private var stagedStamp: String = ""
     private var idleShutdownRunnable: Runnable? = null
+    private val idleEpoch = java.util.concurrent.atomic.AtomicLong(0L)
 
     @Volatile
     var lastDiagnostic: String = ""
@@ -294,6 +295,8 @@ internal object NativeOcrRunner {
                     ?: return@launch
                 val routes = store.resolveModelRoutes(packId) ?: return@launch
                 if (!gate.tryLock()) return@launch
+                val idleToken = idleEpoch.incrementAndGet()
+                cancelIdleShutdown()
                 try {
                     withTimeoutOrNull(8_000L) {
                         val priv = resolvePrivilege(allowRootAutoConnect) ?: return@withTimeoutOrNull
@@ -321,9 +324,9 @@ internal object NativeOcrRunner {
                                 )
                             )
                         }
-                        scheduleIdleShutdown()
                     }
                 } finally {
+                    scheduleIdleShutdown(idleToken)
                     gate.unlock()
                 }
             }
@@ -357,6 +360,8 @@ internal object NativeOcrRunner {
         }
 
         return gate.withLock {
+            val idleToken = idleEpoch.incrementAndGet()
+            cancelIdleShutdown()
             var activePriv = resolvePrivilege(allowRootAutoConnect) ?: run {
                 lastDiagnostic = "Root/Shizuku 均未就绪(Root=${UserRootSession.status.value})"
                 return@withLock null
@@ -466,13 +471,13 @@ internal object NativeOcrRunner {
                     lastDiagnostic = "原生引擎错误: ${parsed.error}"
                     return@withLock null
                 }
-                scheduleIdleShutdown()
                 NativeOcrRunResult(
                     ScreenTextSelectionPolicy.inReadingOrder(parsed.blocks),
                     "原生加速 OCR (${parsed.engine}, ${parsed.elapsedMs}ms)",
                     parsed.elapsedMs
                 )
             } finally {
+                scheduleIdleShutdown(idleToken)
                 withContext(NonCancellable + Dispatchers.IO) { reqFile.delete() }
             }
         }
@@ -736,46 +741,31 @@ internal object NativeOcrRunner {
     }
 
     private suspend fun syncIfNeeded(
-        app: Context,
-        subDir: String,
-        name: String,
-        sha256: String,
-        exec: Boolean,
-        file: File
+        app: Context, subDir: String, name: String, sha256: String, exec: Boolean, file: File
     ): Boolean = ScreenCaptureHub.shizukuOcrHasFile(app, subDir, name, sha256) ||
         ScreenCaptureHub.shizukuOcrSyncFile(app, subDir, name, sha256, exec, file)
 
     private fun destroyRootDaemon() {
-        runCatching {
-            rootWriter?.write("{\"id\":\"bye\",\"cmd\":\"quit\"}\n")
-            rootWriter?.flush()
-        }
+        runCatching { rootWriter?.write("{\"id\":\"bye\",\"cmd\":\"quit\"}\n"); rootWriter?.flush() }
         runCatching { rootProcess?.destroyForcibly() }
-        rootProcess = null
-        rootWriter = null
-        rootReader = null
-        rootEpoch = -1L
-        rootDiagSnapshot = null
+        rootProcess = null; rootWriter = null; rootReader = null; rootEpoch = -1L; rootDiagSnapshot = null
         rootRevokeHandle?.let { runCatching { it.close() } }
         rootRevokeHandle = null
     }
 
-    private fun isAlive(p: Process?): Boolean = p != null && try {
-        p.exitValue()
-        false
-    } catch (_: IllegalThreadStateException) {
-        true
-    }
+    private fun isAlive(p: Process?): Boolean =
+        p != null && try { p.exitValue(); false } catch (_: IllegalThreadStateException) { true }
 
     private fun cancelIdleShutdown() {
         idleShutdownRunnable?.let { mainHandler.removeCallbacks(it) }
         idleShutdownRunnable = null
     }
 
-    private fun scheduleIdleShutdown() {
+    private fun scheduleIdleShutdown(expectedEpoch: Long) {
         mainHandler.post {
             cancelIdleShutdown()
-            val t = Runnable { shutdown() }
+            if (idleEpoch.get() != expectedEpoch) return@post
+            val t = Runnable { if (idleEpoch.get() == expectedEpoch && !gate.isLocked) shutdown() }
             idleShutdownRunnable = t
             mainHandler.postDelayed(t, 180_000L)
         }

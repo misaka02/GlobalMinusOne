@@ -63,6 +63,7 @@ internal fun WebDavSyncEntry(repository: MinusOneRepository) {
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var showConfigDialog by remember { mutableStateOf(false) }
+    var dialogConfigSnapshot by remember { mutableStateOf<WebDavSyncConfig?>(null) }
     var showSnapshotPicker by remember { mutableStateOf(false) }
     var conflictValidator by remember { mutableStateOf<String?>(null) }
     var pendingPreview by remember { mutableStateOf<WebDavDownloadPreview?>(null) }
@@ -111,7 +112,7 @@ internal fun WebDavSyncEntry(repository: MinusOneRepository) {
         config = config,
         busy = !actionsReady,
         restoreAllowed = restoreAllowed,
-        onOpenConfig = { showConfigDialog = true },
+        onOpenConfig = { dialogConfigSnapshot = config; showConfigDialog = true },
         onUpload = { triggerUpload(forceOverwrite = false) },
         onDownload = { if (config.historySnapshotPaths.isEmpty()) triggerDownload() else showSnapshotPicker = true }
     )
@@ -122,13 +123,13 @@ internal fun WebDavSyncEntry(repository: MinusOneRepository) {
         }
     }
     WebDavSyncDialogs(
-        repository = repository, config = config, busy = busy, restoreAllowed = restoreAllowed,
-        showConfigDialog = showConfigDialog, pendingBackup = pendingPreview?.backup,
-        conflictValidator = conflictValidator, message = message,
-        onDismissConfig = { showConfigDialog = false },
+        repository = repository, config = config, dialogConfigSnapshot = dialogConfigSnapshot,
+        busy = busy, restoreAllowed = restoreAllowed, showConfigDialog = showConfigDialog,
+        pendingBackup = pendingPreview?.backup, conflictValidator = conflictValidator, message = message,
+        onDismissConfig = { showConfigDialog = false; dialogConfigSnapshot = null },
         onSaveConfig = { updated ->
             config = resolveSavedWebDavConfig(config, updated)
-            showConfigDialog = false; message = "WebDAV 凭据已加密保存至本机密钥库"
+            showConfigDialog = false; dialogConfigSnapshot = null; message = "WebDAV 凭据已加密保存至本机密钥库"
         },
         onSaveError = { message = "WebDAV 凭据加密存储失败，请检查系统密钥库状态" },
         onDismissPending = { if (!busy) pendingPreview = null },
@@ -184,6 +185,7 @@ private suspend fun executeWebDavRestore(
 private fun WebDavSyncDialogs(
     repository: MinusOneRepository,
     config: WebDavSyncConfig,
+    dialogConfigSnapshot: WebDavSyncConfig?,
     busy: Boolean,
     restoreAllowed: Boolean,
     showConfigDialog: Boolean,
@@ -201,7 +203,7 @@ private fun WebDavSyncDialogs(
     onDismissMessage: () -> Unit
 ) {
     if (showConfigDialog) {
-        WebDavConfigDialog(initial = config, onDismiss = onDismissConfig, onSave = onSaveConfig, onSaveError = onSaveError)
+        WebDavConfigDialog(dialogConfigSnapshot ?: config, onDismissConfig, onSaveConfig, onSaveError)
     }
     conflictValidator?.let { validator ->
         WorkspaceDialogFrame(

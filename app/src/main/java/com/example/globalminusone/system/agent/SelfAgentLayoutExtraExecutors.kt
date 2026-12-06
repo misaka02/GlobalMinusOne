@@ -132,8 +132,9 @@ internal object SelfAgentLayoutExtraExecutors {
         repo: MinusOneRepository,
         args: JsonObject = JsonObject(emptyMap())
     ): String {
+        val liveGen = WebDavSyncCredentialsStore.currentConfigGeneration
         val cfg = WebDavSyncCredentialsStore.load(context)
-        WebDavUploadApprovalGuard.verifyApprovedTarget(cfg, args)
+        WebDavUploadApprovalGuard.verifyApprovedTarget(cfg, args, liveGen)
         check(cfg.serverUrl.isNotBlank()) { "WebDAV 尚未配置服务器地址，请先在配置与备份页完成设置" }
         check(cfg.encryptionPassphrase.length >= 6) { "请先在 WebDAV 设置至少 6 位端到端加密口令" }
         return when (val outcome = WebDavSyncClient.uploadEncryptedSnapshot(context, repo, cfg).getOrThrow()) {
@@ -159,14 +160,20 @@ internal object SelfAgentLayoutExtraExecutors {
     fun describeBrowserFeatureOp(args: JsonObject): String =
         str(args, "url").let { u -> if (u.isNotBlank()) "在内置浏览器打开 $u" else "打开内置浏览器" }
 
-    fun describeWebDavUploadStageOp(context: Context?): String {
-        val serverUrl = context?.let { ctx ->
-            runCatching { WebDavSyncCredentialsStore.load(ctx).serverUrl.trim() }.getOrNull()
-        }.orEmpty()
+    fun describeWebDavUploadStageOp(
+        context: Context?,
+        target: com.example.globalminusone.data.backup.WebDavTargetMetadata? = null
+    ): String {
+        val resolved = target ?: context?.let { ctx ->
+            runCatching { WebDavSyncCredentialsStore.loadTargetMetadataFast(ctx) }.getOrNull()
+        }
+        val serverUrl = resolved?.serverUrl.orEmpty().trim()
+        val remotePath = resolved?.remotePath.orEmpty().trim()
         val hostLabel = if (serverUrl.isBlank()) {
             "已配置 WebDAV 服务端"
         } else {
-            runCatching { URI(serverUrl).host?.takeIf { it.isNotBlank() } }.getOrNull() ?: serverUrl.take(40)
+            val host = runCatching { URI(serverUrl).host?.takeIf { it.isNotBlank() } }.getOrNull() ?: serverUrl.take(40)
+            if (remotePath.isNotBlank()) "$host ($remotePath)" else host
         }
         return "将全量加密备份（含面板、浏览器与自定义卡片）上传至 WebDAV（$hostLabel）；远端写入不可由本地一键撤销"
     }

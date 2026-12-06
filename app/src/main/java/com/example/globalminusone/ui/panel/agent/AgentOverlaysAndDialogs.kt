@@ -46,6 +46,8 @@ import com.example.globalminusone.data.agent.AgentPrivacySettings
 import com.example.globalminusone.data.agent.AgentSessionSummary
 import com.example.globalminusone.data.ai.AiModelPoolPolicy
 import com.example.globalminusone.data.ai.AiUsageSlot
+import com.example.globalminusone.data.ai.ResolvedAiTarget
+import com.example.globalminusone.system.agent.SelfAgentOrchestrator
 import com.example.globalminusone.system.ai.AiModelPoolStore
 import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.settings.AiModelPoolEditorBody
@@ -71,9 +73,51 @@ internal fun ActiveModelSelectorPill(
     val active = remember(pool) { AiModelPoolPolicy.resolveActiveTarget(pool, AiUsageSlot.AGENT) }
     val allChoices = remember(pool) { AiModelPoolPolicy.buildFlatModelChoices(pool, AiUsageSlot.AGENT) }
     var pickerOpen by remember { mutableStateOf(false) }
+    var pendingProviderSwitch by remember { mutableStateOf<ResolvedAiTarget?>(null) }
 
+    ModelSelectorPillChip(active = active, onClick = { pickerOpen = true }, modifier = modifier)
+    if (pickerOpen) {
+        SearchableAiModelPickerModal(
+            slot = AiUsageSlot.AGENT,
+            choices = allChoices,
+            active = active,
+            onDismiss = { pickerOpen = false },
+            onManage = onOpenModelPool,
+            onSelect = { t ->
+                val crossProvider = active != null && t.profile.id != active.profile.id &&
+                    SelfAgentOrchestrator.messages.value.isNotEmpty()
+                if (crossProvider) {
+                    pickerOpen = false
+                    pendingProviderSwitch = t
+                } else {
+                    scope.launch {
+                        withContext(Dispatchers.IO) {
+                            AiModelPoolStore.selectActiveModel(appContext, AiUsageSlot.AGENT, t.profile.id, t.model)
+                        }
+                    }
+                }
+            }
+        )
+    }
+    CrossProviderSwitchConfirmDialog(pendingProviderSwitch, { pendingProviderSwitch = null }) { next, newChat ->
+        pendingProviderSwitch = null
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                AiModelPoolStore.selectActiveModel(appContext, AiUsageSlot.AGENT, next.profile.id, next.model)
+            }
+            if (newChat) SelfAgentOrchestrator.startNewSession(appContext)
+        }
+    }
+}
+
+@Composable
+private fun ModelSelectorPillChip(
+    active: ResolvedAiTarget?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
     Surface(
-        onClick = { pickerOpen = true },
+        onClick = onClick,
         modifier = modifier,
         shape = RoundedCornerShape(999.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -95,21 +139,31 @@ internal fun ActiveModelSelectorPill(
             Icon(Icons.Rounded.ArrowDropDown, "切换模型", Modifier.size(16.dp))
         }
     }
-    if (pickerOpen) {
-        SearchableAiModelPickerModal(
-            slot = AiUsageSlot.AGENT,
-            choices = allChoices,
-            active = active,
-            onDismiss = { pickerOpen = false },
-            onManage = onOpenModelPool,
-            onSelect = { t ->
-                scope.launch {
-                    withContext(Dispatchers.IO) {
-                        AiModelPoolStore.selectActiveModel(appContext, AiUsageSlot.AGENT, t.profile.id, t.model)
-                    }
-                }
-            }
+}
+
+@Composable
+private fun CrossProviderSwitchConfirmDialog(
+    target: ResolvedAiTarget?,
+    onDismiss: () -> Unit,
+    onConfirm: (ResolvedAiTarget, Boolean) -> Unit
+) {
+    target ?: return
+    val body = "当前对话已有上下文记录。继续留在当前会话并发送消息时，会将历史对话一并发送给新服务商「${target.profile.name}」。建议开启新对话隔离历史。"
+    if (com.example.globalminusone.ui.panel.LocalPanelModalHostOrNull.current != null) {
+        com.example.globalminusone.ui.panel.PanelAlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("切换至其他模型服务商") },
+            text = { Text(body) },
+            confirmButton = { TextButton(onClick = { onConfirm(target, true) }) { Text("开启新对话（推荐）") } },
+            dismissButton = { TextButton(onClick = { onConfirm(target, false) }) { Text("保留当前对话") } }
         )
+    } else {
+        com.example.globalminusone.ui.settings.WorkspaceDialogFrame(
+            title = "切换至其他模型服务商",
+            onDismiss = onDismiss,
+            confirmButton = { TextButton(onClick = { onConfirm(target, true) }) { Text("开启新对话（推荐）") } },
+            dismissButton = { TextButton(onClick = { onConfirm(target, false) }) { Text("保留当前对话") } }
+        ) { Text(body) }
     }
 }
 

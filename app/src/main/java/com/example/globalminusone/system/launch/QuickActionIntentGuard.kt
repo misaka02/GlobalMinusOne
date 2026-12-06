@@ -3,12 +3,14 @@ package com.example.globalminusone.system.launch
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import java.net.URI
 import java.util.Locale
 
 /**
  * Validates quick-action URIs and resolved self-package components before launching them
- * so dangerous schemes (`file://`, `javascript:`) and unexported internal screens are blocked
- * while legitimate `http/https` URLs, third-party app schemes, and public actions continue working.
+ * so dangerous schemes (`file://`, `javascript:`) and unexported internal screens/providers
+ * are blocked fail-closed while legitimate `http/https` URLs, third-party app schemes,
+ * and public actions continue working.
  */
 internal object QuickActionIntentGuard {
     private val BLOCKED_VIEW_SCHEMES = setOf("file", "javascript", "vbscript", "data", "blob")
@@ -26,15 +28,43 @@ internal object QuickActionIntentGuard {
         return null
     }
 
-    fun validateIntentTarget(context: Context, uri: String, intent: Intent) {
+    internal fun validateUriAndAuthority(
+        ownPackageName: String,
+        uri: String,
+        dataScheme: String?,
+        dataAuthority: String?
+    ) {
         validateUriScheme(uri)?.let { throw IllegalArgumentException(it) }
+        val resolvedScheme = dataScheme?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        require(resolvedScheme !in BLOCKED_VIEW_SCHEMES) { "不支持的危险链接协议" }
         val trimmed = uri.trim()
-        if (trimmed.startsWith("content:", ignoreCase = true) &&
-            intent.data?.authority.equals("${context.packageName}.fileprovider", ignoreCase = true)
-        ) {
-            throw IllegalArgumentException("禁止访问本应用私有文件")
+        val uriAuthority = if (trimmed.startsWith("content:", ignoreCase = true)) {
+            runCatching { URI(trimmed).authority }.getOrNull()
+        } else null
+        val effAuthority = (dataAuthority?.takeIf { it.isNotBlank() } ?: uriAuthority)
+            ?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (trimmed.startsWith("content:", ignoreCase = true) || resolvedScheme == "content") {
+            val pkgLower = ownPackageName.lowercase(Locale.ROOT)
+            val isOwnFileProvider = effAuthority == "$pkgLower.files" ||
+                effAuthority == pkgLower ||
+                effAuthority == "$pkgLower.fileprovider"
+            require(!isOwnFileProvider) { "禁止访问本应用私有文件" }
         }
-        if (trimmed.startsWith("intent:")) return
+    }
+
+    fun validateIntentTarget(context: Context, uri: String, intent: Intent) {
+        val dataUri = intent.data
+        validateUriAndAuthority(context.packageName, uri, dataUri?.scheme, dataUri?.authority)
+        val effAuth = (dataUri?.authority ?: if (uri.trim().startsWith("content:", true)) {
+            runCatching { URI(uri.trim()).authority }.getOrNull()
+        } else null)?.trim().orEmpty()
+        if (effAuth.isNotEmpty()) {
+            @Suppress("DEPRECATION")
+            val ownProvider = runCatching {
+                context.packageManager.resolveContentProvider(effAuth, 0)?.packageName == context.packageName
+            }.getOrDefault(false)
+            require(!ownProvider) { "禁止访问本应用私有文件" }
+        }
         val resolved = intent.component?.let {
             @Suppress("DEPRECATION")
             runCatching { context.packageManager.getActivityInfo(it, 0) }.getOrNull()
@@ -45,6 +75,19 @@ internal object QuickActionIntentGuard {
             val permOk = resolved.permission.isNullOrBlank() ||
                 context.checkSelfPermission(resolved.permission) == PackageManager.PERMISSION_GRANTED
             require(resolved.exported && resolved.enabled && permOk) { "快捷方式目标未公开或无启动权限" }
+        }
+    }
+
+    fun redactUriForLog(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        val parsed = runCatching { URI(trimmed) }.getOrNull()
+        val scheme = parsed?.scheme ?: trimmed.substringBefore(':', "")
+        val auth = parsed?.authority?.takeIf { it.isNotBlank() }?.substringAfterLast('@')
+        return when {
+            scheme.isNotBlank() && auth != null -> "$scheme://$auth/..."
+            scheme.isNotBlank() -> "$scheme:<redacted>"
+            else -> "<redacted>"
         }
     }
 }

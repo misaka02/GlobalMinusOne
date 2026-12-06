@@ -37,7 +37,8 @@ internal data class RemoteProbe(
     val validator: String,
     val etag: String,
     val uncertain: Boolean = false,
-    val resolvedUrl: URL? = null
+    val resolvedUrl: URL? = null,
+    val contentLength: Long? = null
 )
 
 internal object WebDavSyncClient {
@@ -126,7 +127,8 @@ internal object WebDavSyncClient {
         if (attempt.code !in 200..299) {
             throw WebDavHttpException(attempt.code, formatHttpError("上传失败", attempt.code))
         }
-        val resolvedValidator = resolvePostUploadValidator(attempt.validator, effectiveTarget, config)
+        val resolvedValidator = resolvePostUploadValidator(attempt.validator, effectiveTarget, config, encrypted.size.toLong())
+            ?: return WebDavUploadOutcome.Conflict("远端快照在上传后校验大小不一致，可能已被其他设备修改")
         val historySuffix = archiveRollingHistoryIfEnabled(context, baseUrl, config, encrypted)
         val stamp = SimpleDateFormat("MM-dd HH:mm", Locale.ROOT).format(Date())
         val cardSuffix = if (payload.customCardPackages.isNotEmpty()) " · ${payload.customCardPackages.size} 张自定义卡片" else ""
@@ -250,7 +252,13 @@ internal object WebDavSyncClient {
     internal fun probeRemoteValidator(targetUrl: URL, config: WebDavSyncConfig): RemoteProbe =
         executeWithSameOriginRedirects(targetUrl, "HEAD", config) { conn, code, finalUrl ->
             when {
-                code in 200..299 -> RemoteProbe(true, extractValidator(conn), extractEtag(conn), resolvedUrl = finalUrl)
+                code in 200..299 -> RemoteProbe(
+                    exists = true,
+                    validator = extractValidator(conn),
+                    etag = extractEtag(conn),
+                    resolvedUrl = finalUrl,
+                    contentLength = conn.contentLengthLong.takeIf { it >= 0L }
+                )
                 code == 404 || code == 410 -> RemoteProbe(false, "", "", resolvedUrl = finalUrl)
                 code == 405 || code == 501 -> probeRemoteByRangeGet(finalUrl, config)
                 else -> throw IllegalStateException(formatHttpError("校验远端版本失败", code))
@@ -265,8 +273,14 @@ internal object WebDavSyncClient {
             configure = { setRequestProperty("Range", "bytes=0-0") }
         ) { conn, code, finalUrl ->
             when {
-                code == 200 || code == 206 ->
-                    RemoteProbe(true, extractValidator(conn), extractEtag(conn), resolvedUrl = finalUrl)
+                code == 200 || code == 206 -> {
+                    val totalLen = conn.getHeaderField("Content-Range")
+                        ?.substringAfter('/', "")
+                        ?.trim()
+                        ?.toLongOrNull()
+                        ?: conn.contentLengthLong.takeIf { code == 200 && it >= 0L }
+                    RemoteProbe(true, extractValidator(conn), extractEtag(conn), resolvedUrl = finalUrl, contentLength = totalLen)
+                }
                 code == 404 || code == 410 -> RemoteProbe(false, "", "", resolvedUrl = finalUrl)
                 else -> RemoteProbe(exists = true, validator = "", etag = "", uncertain = true, resolvedUrl = finalUrl)
             }
@@ -455,11 +469,15 @@ private fun classifyOptionsStatus(code: Int): String = when {
 private fun resolvePostUploadValidator(
     uploadValidator: String,
     targetUrl: URL,
-    config: WebDavSyncConfig
-): String {
+    config: WebDavSyncConfig,
+    expectedBytes: Long? = null
+): String? {
     if (isStrongWebDavEtag(uploadValidator)) return uploadValidator
-    val probed = runCatching { WebDavSyncClient.probeRemoteValidator(targetUrl, config).validator }.getOrNull()
-    return probed?.takeIf { it.isNotBlank() } ?: uploadValidator
+    val probed = runCatching { WebDavSyncClient.probeRemoteValidator(targetUrl, config) }.getOrNull() ?: return uploadValidator
+    if (expectedBytes != null && probed.contentLength != null && probed.contentLength != expectedBytes) {
+        return null
+    }
+    return probed.validator.takeIf { it.isNotBlank() } ?: uploadValidator
 }
 
 private fun formatHttpError(prefix: String, code: Int): String = when (code) {
@@ -470,6 +488,8 @@ private fun formatHttpError(prefix: String, code: Int): String = when (code) {
 
 private inline fun <T> runCatchingIo(block: () -> T): Result<T> = try {
     Result.success(block())
+} catch (e: WebDavHttpException) {
+    Result.failure(e)
 } catch (e: IOException) {
     Result.failure(IllegalStateException("网络读写失败：${e.localizedMessage ?: "连接超时或服务器不可达"}", e))
 } catch (e: IllegalArgumentException) {

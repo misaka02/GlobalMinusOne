@@ -67,7 +67,7 @@ internal class AndroidOverlayCaptureBackend(private val context: Context) :
                 context = context,
                 screenW = winW,
                 screenH = winH,
-                allowRootAutoConnect = config.rootModeEnabled
+                allowRootAutoConnect = false
             )
         }
         val rawA11y = a11yDeferred.await()

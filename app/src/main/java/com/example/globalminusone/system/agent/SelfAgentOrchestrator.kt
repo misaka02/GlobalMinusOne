@@ -42,14 +42,9 @@ private val _undoSnapshot = MutableStateFlow<AgentUndoSnapshot?>(null)
 private val _sessions = MutableStateFlow<List<AgentSessionSummary>>(emptyList())
 private val _activeSessionId = MutableStateFlow(UUID.randomUUID().toString())
 
-@Volatile
-private var privacyLoaded = false
-
-@Volatile
-private var sessionsLoaded = false
-
-@Volatile
-private var activeJob: Job? = null
+@Volatile private var privacyLoaded = false
+@Volatile private var sessionsLoaded = false
+@Volatile private var activeJob: Job? = null
 
 private val turnAttachments = LinkedHashMap<Long, CapturedScreenAttachment>()
 private val deletedSessions = LinkedHashSet<String>()
@@ -170,14 +165,10 @@ internal object SelfAgentOrchestrator {
         if (privacyLoaded) return _privacy.value
         val p = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val loaded = AgentPrivacySettings(
-            allowReadNotes = p.getBoolean("allow_notes", false),
-            allowReadClipboard = p.getBoolean("allow_clipboard", false),
-            allowReadTodos = p.getBoolean("allow_todos", false),
-            allowReadStash = p.getBoolean("allow_stash", false)
+            p.getBoolean("allow_notes", false), p.getBoolean("allow_clipboard", false),
+            p.getBoolean("allow_todos", false), p.getBoolean("allow_stash", false)
         )
-        _privacy.value = loaded
-        privacyLoaded = true
-        return loaded
+        _privacy.value = loaded; privacyLoaded = true; return loaded
     }
 
     fun updatePrivacy(context: Context, next: AgentPrivacySettings) {
@@ -259,16 +250,27 @@ internal object SelfAgentOrchestrator {
         }
     ) {
         if (_isBusy.value) return
-        val lastUserMsg: AgentChatUiMessage
-        val lastAttachment: CapturedScreenAttachment?
-        synchronized(confirmLock) {
+        val step = synchronized(confirmLock) {
             val cur = _messages.value
             val lastUserIdx = cur.indexOfLast { it.role == AgentMessageRole.USER }
             if (lastUserIdx < 0) return
-            lastUserMsg = cur[lastUserIdx]
-            lastAttachment = turnAttachments.remove(lastUserMsg.id)
-            _messages.value = cur.take(lastUserIdx)
+            val lastUser = cur[lastUserIdx]
+            val cached = turnAttachments[lastUser.id]
+            if (lastUser.text.trim().isEmpty() && cached == null) {
+                val sid = _activeSessionId.value
+                val tip = AgentChatUiMessage(msgIdGen.getAndIncrement(), AgentMessageRole.SYSTEM_NOTICE, "原消息仅含图片且缓存已失效，已保留会话，请重新附加截图后再试")
+                val next = cur + tip
+                _messages.value = next
+                null to PendingSessionPersist(sid, next, SelfAgentSessionPersistQueue.nextTicket(sid))
+            } else {
+                turnAttachments.remove(lastUser.id); _messages.value = cur.take(lastUserIdx)
+                (lastUser to cached) to null
+            }
         }
+        step.second?.let { p ->
+            SelfAgentSessionPersistQueue.enqueueOrdered(context, p.sessionId, p.messages, p.ticket, _sessions); return
+        }
+        val (lastUserMsg, lastAttachment) = step.first ?: return
         sendUserMessage(context, repository, lastUserMsg.text, lastAttachment, llmDispatcher, streamExecutor)
     }
 
@@ -303,14 +305,10 @@ internal object SelfAgentOrchestrator {
             val sid = _activeSessionId.value
             Triple(sid, next, SelfAgentSessionPersistQueue.nextTicket(sid))
         }
-        context?.applicationContext?.let { appCtx ->
-            SelfAgentSessionPersistQueue.enqueueOrdered(appCtx, activeId, nextMsgs, ticket, _sessions)
-        }
+        context?.applicationContext?.let { SelfAgentSessionPersistQueue.enqueueOrdered(it, activeId, nextMsgs, ticket, _sessions) }
     }
 
-    fun trimMemoryCaches() = synchronized(confirmLock) {
-        turnAttachments.clear()
-    }
+    fun trimMemoryCaches() = synchronized(confirmLock) { turnAttachments.clear() }
 
     suspend fun undoLastMutation(
         context: Context,

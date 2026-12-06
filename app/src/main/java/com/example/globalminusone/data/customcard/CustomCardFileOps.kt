@@ -4,6 +4,7 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -159,21 +160,27 @@ internal object CustomCardFileOps {
         }
         val targetDir = File(rootDir, cardId)
         val sorted = dirs.sortedByDescending { it.lastModified() }
-        if (!targetDir.isDirectory) {
-            val newest = sorted.firstOrNull() ?: return
-            if (moveOrCopyDir(newest, targetDir)) {
-                sorted.drop(1).forEach { if (it.exists()) it.deleteRecursively() }
-            } else {
-                targetDir.deleteRecursively()
-            }
+        val targetValid = targetDir.isDirectory && File(targetDir, CustomCardPackageStore.FILE_MANIFEST).isFile
+        if (targetValid) {
+            sorted.forEach { if (it.exists()) it.deleteRecursively() }
             return
         }
-        sorted.forEach { if (it.exists()) it.deleteRecursively() }
+        val validBackup = sorted.firstOrNull { File(it, CustomCardPackageStore.FILE_MANIFEST).isFile } ?: return
+        if (targetDir.exists()) targetDir.deleteRecursively()
+        if (moveOrCopyDir(validBackup, targetDir)) {
+            sorted.filter { it != validBackup }.forEach { if (it.exists()) it.deleteRecursively() }
+        } else {
+            targetDir.deleteRecursively()
+        }
     }
 
     private fun moveOrCopyDir(source: File, dest: File): Boolean {
         if (source.renameTo(dest)) return true
-        val copied = source.copyRecursively(dest, overwrite = true)
+        val copied = try {
+            source.copyRecursively(dest, overwrite = true)
+        } catch (_: IOException) {
+            false
+        }
         if (!copied) {
             dest.deleteRecursively()
             return false

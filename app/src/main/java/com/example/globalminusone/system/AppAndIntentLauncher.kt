@@ -770,7 +770,8 @@ object AppAndIntentLauncher {
             context.startActivity(intent, options)
             return true
         } catch (e: Exception) {
-            Log.w("AppAndIntentLauncher", "Failed to launch quick action with URI: $uri", e)
+            val safeUri = com.example.globalminusone.system.launch.QuickActionIntentGuard.redactUriForLog(uri)
+            Log.w("AppAndIntentLauncher", "Failed to launch quick action: $safeUri", e)
             Toast.makeText(context, if (e is IllegalArgumentException) e.message ?: "快捷方式目标无效" else "无法打开快捷方式: ${item.title}", Toast.LENGTH_SHORT).show()
             return false
         }

@@ -13,6 +13,9 @@ import kotlinx.serialization.encodeToString
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.UUID
 
 internal const val INDEPENDENT_BROWSER_PREFS_NAME = "independent_browser_prefs"
@@ -144,9 +147,13 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
     fun preview(input: InputStream): DecodedNativeBackup =
         NativeBackupCodec.readCompatible(input, snapshotPrefs(library), snapshotPrefs(settings))
 
-    fun latestRecoveryFile(): File? = File(context.filesDir, "native-backup-recovery").listFiles()
-        ?.filter { it.isFile && it.name.startsWith("before-") && it.extension == "zip" }
-        ?.maxByOrNull { it.lastModified() }
+    fun latestRecoveryFile(): File? {
+        val zips = File(context.filesDir, "native-backup-recovery").listFiles()
+            ?.filter { it.isFile && it.name.startsWith("before-") && it.extension == "zip" }
+            ?.sortedWith(compareByDescending<File> { it.lastModified() }.thenByDescending { it.name })
+            .orEmpty()
+        return zips.firstOrNull(BackupRecoveryCleanup::isReadableRecoveryZip)
+    }
 
     /** Recovery archive is complete and closed before any replacement. Keep it on any error. */
     fun restore(backup: DecodedNativeBackup): File {
@@ -236,9 +243,10 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
     }
 
     private fun createPreRestoreRecoveryFile(includeCustomCards: Boolean): File {
-        runCatching { BackupRecoveryCleanup.pruneOldRecoveryZips(context.filesDir) }
         val recoveryDir = File(context.filesDir, "native-backup-recovery").apply { check(isDirectory || mkdirs()) }
-        val recovery = File(recoveryDir, "before-${System.currentTimeMillis()}-${UUID.randomUUID()}.zip")
+        val baseName = "before-${System.currentTimeMillis()}-${UUID.randomUUID()}.zip"
+        val tmp = File(recoveryDir, "$baseName.tmp")
+        val recovery = File(recoveryDir, baseName)
         try {
             val snapshot = captureScoped(
                 mode = BackupExportMode.FULL,
@@ -246,9 +254,17 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
                 includeCustomCardStorage = includeCustomCards,
                 failOnCardError = includeCustomCards
             )
-            recovery.outputStream().use { NativeBackupCodec.write(it, snapshot) }
+            tmp.outputStream().use { NativeBackupCodec.write(it, snapshot) }
+            check(BackupRecoveryCleanup.isReadableRecoveryZip(tmp)) { "恢复前备份校验失败" }
+            try {
+                Files.move(tmp.toPath(), recovery.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(tmp.toPath(), recovery.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+            runCatching { BackupRecoveryCleanup.pruneOldRecoveryZips(context.filesDir) }
         } catch (failure: Exception) {
-            recovery.delete()
+            runCatching { tmp.delete() }
+            runCatching { recovery.delete() }
             throw failure
         }
         return recovery

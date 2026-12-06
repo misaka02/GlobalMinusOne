@@ -12,6 +12,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -74,15 +75,14 @@ internal fun SelfAgentChatPanel(
     val activeOverlay = externalOverlay ?: internalOverlay
     val setDiag: (Boolean) -> Unit = { internalShowDiagnostics = it; onDiagnosticsChange(it) }
     val setOverlay: (AgentActiveOverlay) -> Unit = { internalOverlay = it; onOverlayChange(it) }
-    var inputText by remember { mutableStateOf("") }
-    var pendingAttachment by remember { mutableStateOf<CapturedScreenAttachment?>(null) }
+    val draft = rememberSessionDraftState(activeSessionId)
 
     LaunchedEffect(context) { SelfAgentOrchestrator.ensureSessionsLoaded(context); SelfAgentOrchestrator.loadPrivacy(context) }
     LaunchedEffect(deliveredCapture) {
-        if (deliveredCapture != null) { pendingAttachment = ScreenCaptureAiBridge.consumeDeliveredAttachment(); setDiag(false) }
+        if (deliveredCapture != null) { draft.attachment = ScreenCaptureAiBridge.consumeDeliveredAttachment(); setDiag(false) }
     }
     LaunchedEffect(panelAiWindow.requestToken) {
-        ScreenCaptureAiBridge.consumePanelAiPrefill().takeIf { it.isNotEmpty() }?.let { inputText = it; setDiag(false) }
+        ScreenCaptureAiBridge.consumePanelAiPrefill().takeIf { it.isNotEmpty() }?.let { draft.text = it; setDiag(false) }
     }
     AgentInternalBackEffect(
         activeOverlay != AgentActiveOverlay.NONE, moreMenuOpen,
@@ -92,22 +92,57 @@ internal fun SelfAgentChatPanel(
     AgentPanelFrame(
         repository = repository, showDiagnostics = showDiagnostics, compact = compact, returnTarget = returnTarget,
         callbacks = callbacks, windowActions = windowActions, saConfig = saConfig,
-        uiState = AgentStageUiState(inputText, pendingAttachment, messages, busy, visibleUndoTitle),
+        uiState = AgentStageUiState(draft.text, draft.attachment, messages, busy, visibleUndoTitle),
         activeOverlay = activeOverlay, moreMenuOpen = moreMenuOpen, sessions = sessions,
-        activeSessionId = activeSessionId, privacy = privacy, onInputChange = { inputText = it },
-        onAttachmentChange = { pendingAttachment = it },
+        activeSessionId = activeSessionId, privacy = privacy, onInputChange = { draft.text = it },
+        onAttachmentChange = { draft.attachment = it },
         onSubmit = { prompt ->
-            launchAgentPromptSubmit(prompt, busy, pendingAttachment, context, repository, scope) {
-                pendingAttachment = null; inputText = ""; setDiag(false)
+            val submittedSessionId = activeSessionId
+            launchAgentPromptSubmit(prompt, busy, draft.attachment, context, repository, scope) {
+                draft.clearSubmitted(submittedSessionId)
+                setDiag(false)
             }
         },
         onSelectMode = { moreMenuOpen = false; setDiag(it) },
         onNewChat = {
             moreMenuOpen = false; setDiag(false); setOverlay(AgentActiveOverlay.NONE)
+            draft.clearCurrent()
             SelfAgentOrchestrator.startNewSession(context)
         },
         onMoreMenuChange = { moreMenuOpen = it }, onOverlayChange = setOverlay, modifier = modifier
     )
+}
+
+private class SessionDraftState(private val activeSessionIdProvider: () -> String) {
+    private val textBySession = mutableStateMapOf<String, String>()
+    private val attachBySession = mutableStateMapOf<String, CapturedScreenAttachment?>()
+    var lastSessionId by mutableStateOf(activeSessionIdProvider())
+    var text by mutableStateOf("")
+    var attachment by mutableStateOf<CapturedScreenAttachment?>(null)
+
+    fun switchTo(nextSessionId: String) {
+        if (lastSessionId == nextSessionId) return
+        if (text.isNotEmpty()) textBySession[lastSessionId] = text else textBySession.remove(lastSessionId)
+        if (attachment != null) attachBySession[lastSessionId] = attachment else attachBySession.remove(lastSessionId)
+        lastSessionId = nextSessionId
+        text = textBySession[nextSessionId].orEmpty()
+        attachment = attachBySession[nextSessionId]
+    }
+
+    fun clearSubmitted(submittedId: String) {
+        textBySession.remove(submittedId); attachBySession.remove(submittedId)
+        if (activeSessionIdProvider() == submittedId) clearCurrent()
+    }
+
+    fun clearCurrent() { text = ""; attachment = null }
+}
+
+@Composable
+private fun rememberSessionDraftState(activeSessionId: String): SessionDraftState {
+    val latestSessionId by rememberUpdatedState(activeSessionId)
+    val state = remember { SessionDraftState { latestSessionId } }
+    LaunchedEffect(activeSessionId) { state.switchTo(activeSessionId) }
+    return state
 }
 
 @Suppress("LongParameterList")

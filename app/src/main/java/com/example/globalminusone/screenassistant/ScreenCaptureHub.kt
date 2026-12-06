@@ -87,7 +87,7 @@ internal suspend fun <T> awaitScreenCaptureResult(
  * - Direct Shizuku UserService bridge for native ARM64 OCR daemon IPC.
  */
 internal object ScreenCaptureHub {
-    const val USER_SERVICE_VERSION = 10
+    const val USER_SERVICE_VERSION = 11
 
     private const val SHIZUKU_WORK_DIR = "/data/local/tmp/gmo-ocr-v1"
     private val PACKAGE_REGEX = Regex("^[a-zA-Z0-9_]+(\\.[a-zA-Z0-9_]+)+$")
@@ -187,6 +187,7 @@ internal object ScreenCaptureHub {
         }
     }
 
+    @Suppress("UNUSED_PARAMETER")
     suspend fun captureUiTreeSnapshot(
         context: Context,
         screenW: Int,
@@ -203,31 +204,7 @@ internal object ScreenCaptureHub {
                 }
             }
         }
-        val rootOk = UserRootSession.authorizedEpoch() != null ||
-            (allowRootAutoConnect && ensureRootAutoConnectedIfEnabled(true))
-        if (rootOk) {
-            val xml = UserRootSession.dumpUiHierarchyXml()
-            if (!xml.isNullOrBlank()) return parseXml(xml, screenW, screenH)
-        }
-        return null
-    }
-
-    suspend fun captureXmlSnapshot(
-        context: Context,
-        screenW: Int,
-        screenH: Int
-    ): AccessibilityScreenSnapshot? {
-        if (UserRootSession.authorizedEpoch() != null) {
-            val xml = UserRootSession.dumpUiHierarchyXml()
-            if (!xml.isNullOrBlank()) return parseXml(xml, screenW, screenH)
-        }
-        if (shizukuAuthorized()) {
-            val bytes = transactPipe(context, ShizukuPrivilegedService.OP_DUMP_XML, 4 * 1024 * 1024)
-            val xml = bytes?.toString(Charsets.UTF_8)
-            if (!xml.isNullOrBlank() && (xml.contains("<hierarchy") || xml.contains("<node"))) {
-                return parseXml(xml, screenW, screenH)
-            }
-        }
+        // Never fall back to `/system/bin/uiautomator dump`, which suppresses active AccessibilityServices.
         return null
     }
 
@@ -312,8 +289,10 @@ internal object ScreenCaptureHub {
                     check(remote.transact(IBinder.FIRST_CALL_TRANSACTION, d, r, 0))
                     r.readException()
                     r.readString() to ""
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (ex: Exception) {
-                    disconnectShizuku()
+                    if (!remote.isBinderAlive || ex is android.os.RemoteException) disconnectShizuku()
                     null to "Shizuku OCR RPC 失败(${ex.message ?: ex.javaClass.simpleName})"
                 } finally {
                     d.recycle()
@@ -347,40 +326,38 @@ internal object ScreenCaptureHub {
         val remote = connectShizuku(context.applicationContext) ?: return null
         return shizukuGate.withLock {
             withContext(Dispatchers.IO) {
-                val pipe = runCatching { ParcelFileDescriptor.createPipe() }.getOrNull() ?: return@withContext null
-                val fut = CompletableFuture.supplyAsync({
-                    pipe[0].use { readPfd ->
-                        readBoundedStream(ParcelFileDescriptor.AutoCloseInputStream(readPfd), maxBytes)
-                    }
-                }, pipePool)
-                val d = Parcel.obtain()
-                val r = Parcel.obtain()
-                try {
-                    d.writeInterfaceToken(ShizukuPrivilegedService.DESCRIPTOR)
-                    d.writeInt(op)
-                    pipe[1].writeToParcel(d, 0)
-                    runCatching { pipe[1].close() }
-                    check(remote.transact(IBinder.FIRST_CALL_TRANSACTION, d, r, 0))
-                    r.readException()
-                    r.readInt()
-                    withTimeoutOrNull(4_500L) {
-                        suspendCancellableCoroutine<ByteArray?> { cont ->
-                            fut.whenComplete { bytes, err ->
-                                if (!cont.isActive) return@whenComplete
-                                if (err != null) cont.resume(null) else cont.resume(bytes)
-                            }
-                        }
-                    }
-                } catch (_: Exception) {
-                    fut.cancel(true)
-                    disconnectShizuku()
-                    null
-                } finally {
-                    d.recycle()
-                    r.recycle()
-                    runCatching { pipe[1].close() }
-                }
+                executePipeTransaction(remote, op, maxBytes)
             }
+        }
+    }
+
+    private suspend fun executePipeTransaction(remote: IBinder, op: Int, maxBytes: Int): ByteArray? {
+        val pipe = runCatching { ParcelFileDescriptor.createPipe() }.getOrNull() ?: return null
+        val fut = CompletableFuture.supplyAsync({
+            pipe[0].use { readPfd -> readBoundedStream(ParcelFileDescriptor.AutoCloseInputStream(readPfd), maxBytes) }
+        }, pipePool)
+        val d = Parcel.obtain()
+        val r = Parcel.obtain()
+        return try {
+            d.writeInterfaceToken(ShizukuPrivilegedService.DESCRIPTOR)
+            d.writeInt(op)
+            pipe[1].writeToParcel(d, 0)
+            runCatching { pipe[1].close() }
+            check(remote.transact(IBinder.FIRST_CALL_TRANSACTION, d, r, 0))
+            r.readException()
+            r.readInt()
+            awaitPipeFuture(fut)
+        } catch (cancelled: CancellationException) {
+            fut.cancel(true)
+            throw cancelled
+        } catch (ex: Exception) {
+            fut.cancel(true)
+            if (!remote.isBinderAlive || ex is android.os.RemoteException) disconnectShizuku()
+            null
+        } finally {
+            d.recycle()
+            r.recycle()
+            runCatching { pipe[1].close() }
         }
     }
 
@@ -877,3 +854,13 @@ internal object ScreenCaptureHub {
         return AccessibilityScreenSnapshot(texts, media, obs, snapshot.foregroundPackage)
     }
 }
+
+private suspend fun awaitPipeFuture(fut: CompletableFuture<ByteArray?>): ByteArray? =
+    withTimeoutOrNull(4_500L) {
+        suspendCancellableCoroutine { cont ->
+            fut.whenComplete { bytes, err ->
+                if (!cont.isActive) return@whenComplete
+                if (err != null) cont.resume(null) else cont.resume(bytes)
+            }
+        }
+    }

@@ -57,9 +57,11 @@ final class ShizukuOcrProcessSupport {
         });
     }
 
+    private static final int MAX_REPLY_CHARS = 2 * 1024 * 1024;
+
     static String readLineWithTimeout(ExecutorService executor, final BufferedReader reader, long timeoutMs)
             throws Exception {
-        Future<String> future = executor.submit(reader::readLine);
+        Future<String> future = executor.submit(() -> readBoundedLine(reader));
         try {
             return future.get(timeoutMs, TimeUnit.MILLISECONDS);
         } catch (TimeoutException timeout) {
@@ -70,5 +72,22 @@ final class ShizukuOcrProcessSupport {
             if (cause instanceof Exception) throw (Exception) cause;
             throw new IllegalStateException("Native OCR read failed", cause);
         }
+    }
+
+    private static String readBoundedLine(BufferedReader reader) throws IOException {
+        StringBuilder sb = new StringBuilder(256);
+        int ch;
+        while ((ch = reader.read()) >= 0) {
+            if (ch == '\n') {
+                int len = sb.length();
+                if (len > 0 && sb.charAt(len - 1) == '\r') sb.setLength(len - 1);
+                return sb.toString();
+            }
+            if (sb.length() >= MAX_REPLY_CHARS) {
+                throw new IllegalStateException("Native OCR reply exceeds size limit");
+            }
+            sb.append((char) ch);
+        }
+        return sb.length() == 0 ? null : sb.toString();
     }
 }

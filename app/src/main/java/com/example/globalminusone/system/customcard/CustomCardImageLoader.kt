@@ -12,9 +12,12 @@ import java.io.File
 import java.io.InputStream
 import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -151,19 +154,33 @@ internal object CustomCardImageLoader {
         cachedLookup: (String) -> Bitmap? = { remoteCache.get(it) },
         fetcher: suspend () -> Bitmap?
     ): Bitmap? {
-        val mine = CompletableDeferred<Bitmap?>()
-        val existing = inFlightByKey.putIfAbsent(cacheKey, mine)
-        if (existing != null) return existing.await()?.takeUnless { it.isRecycled }
-        var result: Bitmap? = null
-        try {
-            val sem = inFlightPermits.getOrPut(cardId) { Semaphore(MAX_CONCURRENT_PER_CARD) }
-            result = sem.withPermit {
-                cachedLookup(cacheKey)?.takeUnless { it.isRecycled } ?: fetcher()
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val mine = CompletableDeferred<Bitmap?>()
+            val existing = inFlightByKey.putIfAbsent(cacheKey, mine)
+            if (existing != null) {
+                try {
+                    return existing.await()?.takeUnless { it.isRecycled }
+                } catch (_: CancellationException) {
+                    currentCoroutineContext().ensureActive()
+                    continue
+                }
             }
-            return result
-        } finally {
-            inFlightByKey.remove(cacheKey, mine)
-            mine.complete(result)
+            var result: Bitmap? = null
+            var cancelledByLeader: CancellationException? = null
+            try {
+                val sem = inFlightPermits.getOrPut(cardId) { Semaphore(MAX_CONCURRENT_PER_CARD) }
+                result = sem.withPermit {
+                    cachedLookup(cacheKey)?.takeUnless { it.isRecycled } ?: fetcher()
+                }
+                return result
+            } catch (cancelled: CancellationException) {
+                cancelledByLeader = cancelled
+                throw cancelled
+            } finally {
+                inFlightByKey.remove(cacheKey, mine)
+                if (cancelledByLeader != null) mine.cancel(cancelledByLeader) else mine.complete(result)
+            }
         }
     }
 
