@@ -12,9 +12,6 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
-import java.nio.file.AtomicMoveNotSupportedException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.Locale
 
@@ -222,14 +219,9 @@ internal object FileManagerTransferHelper {
     fun tryAtomicLocalMove(source: File, destDir: File, targetName: String): BrowserLocation? {
         check(destDir.isDirectory && destDir.canWrite()) { "目标目录不可写" }
         val destFile = File(destDir, targetName)
-        check(!destFile.exists()) { "目标已有同名项目，未覆盖" }
-        return try {
-            Files.move(source.toPath(), destFile.toPath(), StandardCopyOption.ATOMIC_MOVE)
+        return if (FileManagerConditionalOps.trySameVolumeMoveWithoutOverwrite(source, destFile)) {
             BrowserLocation(targetName, path = destFile.absolutePath)
-        } catch (_: AtomicMoveNotSupportedException) {
-            null
-        } catch (err: IOException) {
-            if (destFile.exists()) throw IllegalStateException("目标已有同名项目，未覆盖", err)
+        } else {
             null
         }
     }

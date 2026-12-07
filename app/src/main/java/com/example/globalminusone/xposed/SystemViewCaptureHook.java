@@ -553,6 +553,7 @@ public final class SystemViewCaptureHook implements IXposedHookLoadPackage {
             closeQuietly(readSide);
             return new RemoteExecResult(new byte[0], cmd + " 超时 (" + timeoutMs + "ms)", true);
         } catch (Throwable err) {
+            if (err instanceof InterruptedException) Thread.currentThread().interrupt();
             if (execFut != null) execFut.cancel(true);
             if (readFut != null) readFut.cancel(true);
             Throwable root = err.getCause() != null ? err.getCause() : err;

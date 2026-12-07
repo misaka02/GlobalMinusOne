@@ -12,7 +12,10 @@ import androidx.activity.ComponentActivity
 import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
 import com.example.globalminusone.data.storage.StashSharePolicy
+import com.example.globalminusone.data.storage.StashWriteOutcome
 import com.example.globalminusone.data.storage.TransferStashStore
+import com.example.globalminusone.data.storage.addTextToStashWithResult
+import com.example.globalminusone.data.storage.addUriToStashWithResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -100,7 +103,11 @@ class ShareToStashActivity : ComponentActivity() {
         var rejectedFull = 0
         var failed = 0
         shareIntent.getStringExtra(Intent.EXTRA_TEXT)?.trim()?.takeIf { it.isNotEmpty() }?.let { txt ->
-            if (TransferStashStore.addText(this, txt)) saved++ else rejectedFull++
+            when (addTextToStashWithResult(this, txt)) {
+                StashWriteOutcome.SAVED -> saved++
+                StashWriteOutcome.REJECTED_FULL -> rejectedFull++
+                StashWriteOutcome.PERSIST_FAILED -> failed++
+            }
         }
         val mime = shareIntent.type.orEmpty()
         val allUris = extractUris(shareIntent)
@@ -164,22 +171,33 @@ class ShareToStashActivity : ComponentActivity() {
             return if (status == UriIngestStatus.FAILED) UriIngestStatus.SKIPPED_OVERSIZE else status
         }
         return when (val copied = copyUriToPrivateCache(uri, meta.displayName)) {
-            is CacheCopyResult.Success -> {
-                val ownUri = FileProvider.getUriForFile(this, "${packageName}.files", copied.file)
-                val added = TransferStashStore.addUri(
-                    this, ownUri.toString(), meta.displayName, mime, copied.file.absolutePath
-                )
-                if (added) UriIngestStatus.SAVED
-                else {
-                    runCatching { if (copied.file.exists()) copied.file.delete() }
-                    UriIngestStatus.REJECTED_FULL
-                }
-            }
+            is CacheCopyResult.Success -> handleCopiedStashCacheFile(copied, meta, mime)
             CacheCopyResult.Oversize -> {
                 val status = tryPersistReadableUri(shareIntent, uri, meta.displayName, mime)
                 if (status == UriIngestStatus.FAILED) UriIngestStatus.SKIPPED_OVERSIZE else status
             }
             CacheCopyResult.IoError -> tryPersistReadableUri(shareIntent, uri, meta.displayName, mime)
+        }
+    }
+
+    private fun handleCopiedStashCacheFile(
+        copied: CacheCopyResult.Success,
+        meta: SharedFileMeta,
+        mime: String
+    ): UriIngestStatus {
+        val ownUri = FileProvider.getUriForFile(this, "${packageName}.files", copied.file)
+        return when (
+            addUriToStashWithResult(this, ownUri.toString(), meta.displayName, mime, copied.file.absolutePath)
+        ) {
+            StashWriteOutcome.SAVED -> UriIngestStatus.SAVED
+            StashWriteOutcome.REJECTED_FULL -> {
+                runCatching { if (copied.file.exists()) copied.file.delete() }
+                UriIngestStatus.REJECTED_FULL
+            }
+            StashWriteOutcome.PERSIST_FAILED -> {
+                runCatching { if (copied.file.exists()) copied.file.delete() }
+                UriIngestStatus.FAILED
+            }
         }
     }
 
@@ -195,14 +213,15 @@ class ShareToStashActivity : ComponentActivity() {
             false
         }
         if (!persisted) return UriIngestStatus.FAILED
-        val added = TransferStashStore.addUri(this, uri.toString(), displayName, mime)
-        if (!added) {
-            if (!alreadyPersisted) {
-                runCatching { contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-            }
-            return UriIngestStatus.REJECTED_FULL
+        val outcome = addUriToStashWithResult(this, uri.toString(), displayName, mime)
+        if (outcome != StashWriteOutcome.SAVED && !alreadyPersisted) {
+            runCatching { contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
         }
-        return UriIngestStatus.SAVED
+        return when (outcome) {
+            StashWriteOutcome.SAVED -> UriIngestStatus.SAVED
+            StashWriteOutcome.REJECTED_FULL -> UriIngestStatus.REJECTED_FULL
+            StashWriteOutcome.PERSIST_FAILED -> UriIngestStatus.FAILED
+        }
     }
 
     private fun copyUriToPrivateCache(uri: Uri, displayName: String): CacheCopyResult {

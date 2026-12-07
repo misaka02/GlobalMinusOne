@@ -49,6 +49,8 @@ import com.example.globalminusone.data.TriggerSide
 import com.example.globalminusone.data.TriggerWay
 import com.example.globalminusone.system.SystemController
 import com.example.globalminusone.system.AppAndIntentLauncher
+import com.example.globalminusone.system.accessibility.AccessibilityKeepAliveManager
+import com.example.globalminusone.system.privilege.ExternalAuthorizationGate
 import com.example.globalminusone.ui.panel.MinusOneOverlayContainer
 import com.example.globalminusone.ui.panel.cards.UserIconCache
 import com.example.globalminusone.ui.panel.container.collectComponentTreeIcons
@@ -241,7 +243,7 @@ class OverlayService : Service() {
             com.example.globalminusone.service.overlay.WidgetAuthorizationGuard.restoreFromStore(this)
             widgetReconciler = WidgetLifecycleReconciler(widgetHostManager::deleteWidgetId).apply {
                 reconcileStartupOrphans(widgetHostManager.allocatedWidgetIds(),
-                    repository.committedDiskWidgetIds(), repository.retainedWidgetIdsForHost())
+                    repository.committedDiskWidgetIds(), repository.retainedWidgetIdsForHost(), repository.isStartupConfigDegraded)
             }
         }
         if (powerGuard == null) {
@@ -293,9 +295,8 @@ class OverlayService : Service() {
         }
         if (!panelWindowBinding.hasParams) setupPanelOverlayWindow() else recoverPanelWindow()
         serviceScope.launch(Dispatchers.IO) {
-            com.example.globalminusone.system.accessibility.AccessibilityKeepAliveManager.ensureAccessibilityAliveIfOptedIn(
-                this@OverlayService, repository.state.value.triggerConfig.serviceEnabled, GlobalAccessibilityService.instance != null, true)
-        }
+            AccessibilityKeepAliveManager.ensureAccessibilityAliveIfOptedIn(this@OverlayService,
+                repository.state.value.triggerConfig.serviceEnabled, { GlobalAccessibilityService.instance != null }, true) }
         if (!packageReceiverRegistered) {
             val filter = IntentFilter().apply {
                 addAction(Intent.ACTION_PACKAGE_ADDED)
@@ -341,6 +342,12 @@ class OverlayService : Service() {
                 setExternalAuthorizationPending(windowCoordination.requestAuthorization(
                     OverlayWindowCoordination.AuthorizationSource.SYSTEM_CONTROLS, pending
                 ))
+            }
+        }
+        serviceScope.launch {
+            ExternalAuthorizationGate.pending.collect { pending ->
+                setExternalAuthorizationPending(windowCoordination.requestAuthorization(
+                    OverlayWindowCoordination.AuthorizationSource.PRIVILEGED_PROMPTS, pending))
             }
         }
         serviceScope.launch {

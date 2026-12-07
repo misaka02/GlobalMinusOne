@@ -132,9 +132,16 @@ private fun BindAgentDraftEffects(
     }
     LaunchedEffect(deliveredCapture, sessionsReady) {
         if (sessionsReady && deliveredCapture != null) {
-            draft.switchTo(SelfAgentOrchestrator.activeSessionId.value)
-            draft.attachment = ScreenCaptureAiBridge.consumeDeliveredAttachment()
-            latestSetDiag(false)
+            val item = ScreenCaptureAiBridge.consumeDeliveredAttachment() ?: return@LaunchedEffect
+            val activeId = SelfAgentOrchestrator.activeSessionId.value
+            val targetSid = item.targetSessionId.ifBlank { activeId }
+            if (targetSid == activeId) {
+                draft.switchTo(activeId)
+                draft.attachment = item
+                latestSetDiag(false)
+            } else {
+                draft.attachBySession[targetSid] = item
+            }
         }
     }
     LaunchedEffect(requestToken, sessionsReady) {
@@ -150,7 +157,7 @@ private fun BindAgentDraftEffects(
 
 internal class SessionDraftState(private val activeSessionIdProvider: () -> String) {
     private val textBySession = mutableStateMapOf<String, String>()
-    private val attachBySession = mutableStateMapOf<String, CapturedScreenAttachment?>()
+    internal val attachBySession = mutableStateMapOf<String, CapturedScreenAttachment?>()
     var lastSessionId by mutableStateOf(activeSessionIdProvider())
     var text by mutableStateOf("")
     var attachment by mutableStateOf<CapturedScreenAttachment?>(null)
@@ -375,12 +382,14 @@ private fun handleAgentCaptureAction(
             else onAttach(snap)
         }
         AiCaptureMode.LOCAL_IMAGE, AiCaptureMode.LOCAL_FILE -> {
-            ScreenCaptureAiBridge.requestCapture(mode, returnTarget)
+            val sid = SelfAgentOrchestrator.activeSessionId.value
             if (returnTarget.isPanelOverlayTarget) onBeforeCaptureLaunch()
-            launchAiAttachmentPicker(context, isImage = mode == AiCaptureMode.LOCAL_IMAGE, returnTarget = returnTarget)
+            launchAiAttachmentPicker(
+                context, isImage = mode == AiCaptureMode.LOCAL_IMAGE, returnTarget = returnTarget, targetSessionId = sid
+            )
         }
         AiCaptureMode.REGION_IMAGE, AiCaptureMode.REGION_OCR_TEXT -> {
-            ScreenCaptureAiBridge.requestCapture(mode, returnTarget)
+            ScreenCaptureAiBridge.requestCapture(mode, returnTarget, targetSessionId = SelfAgentOrchestrator.activeSessionId.value)
             onBeforeCaptureLaunch()
             OverlayService.start(context, OverlayService.ACTION_REGION_SCREENSHOT)
         }

@@ -4,6 +4,7 @@ import android.content.Context
 import com.example.globalminusone.data.agent.AgentChatUiMessage
 import com.example.globalminusone.data.agent.AgentMessageRole
 import java.net.URI
+import java.security.MessageDigest
 import java.util.Locale
 
 internal const val PROVIDER_SWITCH_ISOLATION_NOTICE =
@@ -29,15 +30,32 @@ internal data class TurnGuardResolution(
     val isolationCutoffId: Long
 )
 
-internal fun buildOutboundProviderKey(baseUrl: String, apiMode: String = "openai_chat"): String {
+internal fun buildOutboundProviderKey(
+    baseUrl: String,
+    apiMode: String = "openai_chat",
+    profileId: String = "",
+    apiKey: String = ""
+): String {
     val cleanUrl = baseUrl.trim().trimEnd('/').lowercase(Locale.ROOT)
     val cleanMode = apiMode.trim().lowercase(Locale.ROOT).ifBlank { "openai_chat" }
-    val hostPart = runCatching {
+    val endpointPart = runCatching {
         val uri = URI(cleanUrl)
         val host = uri.host?.lowercase(Locale.ROOT).orEmpty()
-        if (host.isBlank()) null else if (uri.port > 0) "$host:${uri.port}" else host
+        if (host.isBlank()) null
+        else {
+            val scheme = uri.scheme?.lowercase(Locale.ROOT)?.ifBlank { "https" } ?: "https"
+            val hostPort = if (uri.port > 0) "$host:${uri.port}" else host
+            val path = uri.path?.trimEnd('/').orEmpty()
+            "$scheme://$hostPort$path"
+        }
     }.getOrNull() ?: cleanUrl.ifBlank { "default" }
-    return "$hostPart|$cleanMode"
+    val pidPart = profileId.trim().takeIf { it.isNotEmpty() }?.let { "|pid=$it" }.orEmpty()
+    val keyHashPart = apiKey.trim().takeIf { it.isNotEmpty() }?.let { key ->
+        val digest = MessageDigest.getInstance("SHA-256").digest(key.toByteArray(Charsets.UTF_8))
+        val shortHex = digest.take(6).joinToString("") { "%02x".format(it) }
+        "|key=$shortHex"
+    }.orEmpty()
+    return "$endpointPart|$cleanMode$pidPart$keyHashPart"
 }
 
 internal fun evaluateProviderSwitch(
@@ -50,7 +68,7 @@ internal fun evaluateProviderSwitch(
     val hasActivePriorContext = historyBeforeTurn.any {
         it.role != AgentMessageRole.SYSTEM_NOTICE && it.id > existingIsolationCutoffId
     }
-    val switched = prev.isNotBlank() && prev != targetProviderKey && hasActivePriorContext
+    val switched = hasActivePriorContext && (prev.isBlank() || prev != targetProviderKey)
     val nextCutoff = if (switched) {
         maxOf(existingIsolationCutoffId, historyBeforeTurn.maxOfOrNull { it.id } ?: 0L)
     } else {
@@ -97,9 +115,11 @@ internal fun resolveTurnGuardState(
     context: Context,
     sessionId: String,
     baseUrl: String,
-    historyBeforeTurn: List<AgentChatUiMessage>
+    historyBeforeTurn: List<AgentChatUiMessage>,
+    profileId: String = "",
+    apiKey: String = ""
 ): TurnGuardResolution {
-    val targetKey = buildOutboundProviderKey(baseUrl)
+    val targetKey = buildOutboundProviderKey(baseUrl, profileId = profileId, apiKey = apiKey)
     val (meta, globalRevokedAt) = loadSessionGuardMetadata(context, sessionId)
     val decision = evaluateProviderSwitch(
         meta.lastOutboundProviderKey,
@@ -121,3 +141,5 @@ internal fun resolveTurnGuardState(
         isolationCutoffId = decision.isolationCutoffMessageId
     )
 }
+
+internal fun isLocalHostUrl(raw: String): Boolean = com.example.globalminusone.data.ai.AiModelPoolPolicy.isLocalHostUrl(raw)

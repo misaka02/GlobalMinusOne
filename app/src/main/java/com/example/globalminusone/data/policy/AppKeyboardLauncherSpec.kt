@@ -190,6 +190,9 @@ fun withCardPresentationMode(
     mode: LauncherCardPresentationMode
 ): ComponentItem {
     if (item.type !in POPOUT_CAPABLE_CARD_TYPES) return item
+    val migratedMdUri = if (item.type == ComponentType.NOTE_CARD &&
+        item.markdownUri.isBlank() && isValidMarkdownBindingUri(item.intentUri)
+    ) item.intentUri else item.markdownUri
     val nextUri = encodeCardPresentationIntentUri(item, mode)
     return if (mode == LauncherCardPresentationMode.POPUP_ICON) {
         item.copy(
@@ -199,7 +202,8 @@ fun withCardPresentationMode(
             gridSpanY = 1,
             autoHeight = false,
             showTitle = false,
-            intentUri = nextUri
+            intentUri = nextUri,
+            markdownUri = migratedMdUri
         )
     } else {
         val (inlineW, inlineH, spanX, spanY) = when (item.type) {
@@ -231,7 +235,8 @@ fun withCardPresentationMode(
             gridSpanY = spanY,
             autoHeight = false,
             showTitle = showInlineTitle,
-            intentUri = nextUri
+            intentUri = nextUri,
+            markdownUri = migratedMdUri
         )
     }
 }

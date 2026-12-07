@@ -630,6 +630,7 @@ data class ComponentItem(
     val appLaunchMode: AppLaunchMode = AppLaunchMode.NORMAL,
     val orientation: ComponentOrientation = ComponentOrientation.AUTO,
     val intentUri: String = "",
+    val markdownUri: String = "",
     val markdownFileTemplate: String = "",
     val markdownEntryTemplate: String = "",
     val iconName: String = "",

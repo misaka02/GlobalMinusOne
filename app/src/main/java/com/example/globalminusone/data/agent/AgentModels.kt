@@ -61,7 +61,9 @@ internal data class AgentUndoSnapshot(
     val deletedCards: List<AgentDeletedCardBackup> = emptyList(),
     val preAccessibilityKeepAlive: Boolean? = null,
     val operationId: String = java.util.UUID.randomUUID().toString(),
-    val targetSessionId: String = ""
+    val targetSessionId: String = "",
+    val postMutationStashHash: String = "",
+    val primaryConfigRestored: Boolean = false
 )
 
 enum class AgentMessageRole {

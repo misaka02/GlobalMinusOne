@@ -41,6 +41,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -54,9 +55,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.globalminusone.data.storage.StashWriteOutcome
 import com.example.globalminusone.data.storage.TransferStashItem
 import com.example.globalminusone.data.storage.TransferStashKind
 import com.example.globalminusone.data.storage.TransferStashStore
+import com.example.globalminusone.data.storage.addTextToStashWithResult
 import com.example.globalminusone.data.storage.clearTransferStashPersistError
 import com.example.globalminusone.system.ClipboardCopyStatus
 import com.example.globalminusone.ui.AppIcons as Icons
@@ -66,7 +69,9 @@ import com.example.globalminusone.ui.panel.cards.LocalCardColors
 import com.example.globalminusone.ui.panel.gesture.PanelGestureAxis
 import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
 import com.example.globalminusone.ui.panel.gesture.rememberPanelFlingBehavior
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.InputStream
@@ -77,7 +82,7 @@ private const val STASH_THUMBNAIL_PX = 96
 @Composable
 internal fun TransferStashCardContent(clipboardAccess: ClipboardTextAccess) {
     val context = LocalContext.current
-    val hostView = LocalView.current
+    val scope = rememberCoroutineScope(); val hostView = LocalView.current
     val palette = LocalCardColors.current
     val collapsePanel = LocalPanelActions.current.closePanelForExternalApp
     val items by TransferStashStore.items.collectAsState()
@@ -103,7 +108,7 @@ internal fun TransferStashCardContent(clipboardAccess: ClipboardTextAccess) {
         StashHeaderActions(
             burnAfterRead = burnAfterRead, autoExpireDays = autoExpireDays,
             hasItems = items.isNotEmpty(), accent = palette.accent, textPrimary = palette.textPrimary,
-            onGrabClipboard = { grabClipboardIntoStash(context, clipboardAccess) },
+            onGrabClipboard = { grabClipboardIntoStash(context, clipboardAccess, scope) },
             onToggleBurn = { TransferStashStore.setBurnAfterRead(context, !burnAfterRead) },
             onCycleExpire = { TransferStashStore.setAutoExpireDays(context, nextExpireDays(autoExpireDays)) },
             onClear = { TransferStashStore.clearUnpinned(context) }
@@ -137,14 +142,16 @@ internal fun TransferStashCardContent(clipboardAccess: ClipboardTextAccess) {
     }
 }
 
-private fun grabClipboardIntoStash(context: Context, clipboardAccess: ClipboardTextAccess) {
+private fun grabClipboardIntoStash(context: Context, clipboardAccess: ClipboardTextAccess, scope: CoroutineScope) {
     val txt = clipboardAccess.readCurrentClipboardText()?.trim().orEmpty()
-    if (txt.isEmpty()) {
-        Toast.makeText(context, "剪贴板为空", Toast.LENGTH_SHORT).show()
-    } else if (TransferStashStore.addText(context, txt)) {
-        Toast.makeText(context, "已收入临时中转站", Toast.LENGTH_SHORT).show()
-    } else {
-        Toast.makeText(context, "中转站已满（30 条均已置顶）", Toast.LENGTH_SHORT).show()
+    if (txt.isEmpty()) { Toast.makeText(context, "剪贴板为空", Toast.LENGTH_SHORT).show(); return }
+    scope.launch {
+        val msg = when (withContext(Dispatchers.IO) { addTextToStashWithResult(context, txt) }) {
+            StashWriteOutcome.SAVED -> "已收入临时中转站"
+            StashWriteOutcome.REJECTED_FULL -> "中转站已满（30 条均已置顶）"
+            StashWriteOutcome.PERSIST_FAILED -> "中转站落盘失败，请检查存储空间"
+        }
+        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
     }
 }
 

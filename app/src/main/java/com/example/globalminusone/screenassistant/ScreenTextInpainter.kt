@@ -167,7 +167,7 @@ internal object ScreenTextInpainter {
     }
 
     fun enrichBlocksFromBitmap(bitmap: Bitmap, blocks: List<ScreenTextBlock>): List<ScreenTextBlock> {
-        if (blocks.isEmpty()) return blocks
+        if (blocks.isEmpty() || bitmap.width < 2 || bitmap.height < 2) return blocks
         val w = bitmap.width; val h = bitmap.height
         return blocks.map { block ->
             val style = analyzeBlockStyle(bitmap, block)
@@ -249,7 +249,7 @@ internal object ScreenTextInpainter {
         while (p < n) {
             var q = p + 1
             while (q < n && anchorDividers[q] < 0) q++
-            val spanPx = (anchorDividers[q] - anchorDividers[p]).coerceAtLeast(q - p)
+            val spanPx = (anchorDividers[q] - anchorDividers[p]).coerceAtLeast(0)
             val totalW = (p until q).sumOf { charAdvanceWeight(text[it]) }.coerceAtLeast(1.0)
             var acc = 0.0
             for (k in p + 1 until q) {
@@ -259,12 +259,24 @@ internal object ScreenTextInpainter {
             p = q
         }
 
+        if (rw < n) {
+            for (i in 1 until n) {
+                dividers[i] = anchorDividers[i].coerceIn(dividers[i - 1], rightPx)
+            }
+            return List(n) { i ->
+                val cl = dividers[i].coerceIn(leftPx, rightPx - 1)
+                val cr = max(cl + 1, dividers[i + 1]).coerceAtMost(rightPx)
+                TextCharSpan(i, i + 1, cl, topPx, cr, bottomPx)
+            }
+        }
         val avgCharW = (rw.toFloat() / n.coerceAtLeast(1)).coerceAtLeast(4f)
         val snapRadius = (avgCharW * 0.45f).roundToInt().coerceIn(3, 22)
         for (i in 1 until n) {
-            val baseX = anchorDividers[i].coerceIn(dividers[i - 1] + 1, rightPx - (n - i))
+            val minX = dividers[i - 1] + 1
+            val maxX = max(minX, rightPx - (n - i))
+            val baseX = anchorDividers[i].coerceIn(minX, maxX)
             var chosen = baseX
-            if (inkColumns != null && inkColumns.size >= rw) {
+            if (inkColumns != null && inkColumns.size >= rw && rw >= 2) {
                 val baseRel = (baseX - leftPx).coerceIn(1, rw - 1)
                 val lo = max(dividers[i - 1] - leftPx + 1, baseRel - snapRadius).coerceIn(1, rw - 1)
                 val hi = min(rightPx - leftPx - (n - i), baseRel + snapRadius).coerceIn(lo, rw - 1)
@@ -273,7 +285,7 @@ internal object ScreenTextInpainter {
                 val valleyCols = (lo..hi).filter { inkColumns[it] <= minInk + 0.05f }
                 if (valleyCols.isNotEmpty()) chosen = leftPx + valleyCols[valleyCols.size / 2]
             }
-            dividers[i] = chosen.coerceIn(dividers[i - 1] + 1, rightPx - (n - i))
+            dividers[i] = chosen.coerceIn(minX, maxX)
         }
 
         return List(n) { i ->

@@ -51,6 +51,9 @@ public final class ShizukuRadioService extends Binder {
             }
             if (!process.waitFor(1, TimeUnit.SECONDS)) throw new IllegalStateException("Radio command timed out");
             reply.writeNoException(); reply.writeInt(process.exitValue()); reply.writeString(output.toString("UTF-8"));
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            reply.writeException(new IllegalStateException("Shizuku radio operation interrupted", error));
         } catch (Exception error) {
             reply.writeException(new IllegalStateException("Shizuku radio operation failed", error));
         } finally {

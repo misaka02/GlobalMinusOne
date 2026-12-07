@@ -182,11 +182,12 @@ internal fun ComponentEditContentSection(
             )
         }
         if (item.type == ComponentType.NOTE_CARD) {
+            val resolvedMdUri = com.example.globalminusone.data.policy.resolveNoteMarkdownUri(draft.markdownUri, draft.intentUri)
             com.example.globalminusone.ui.panel.tools.NoteMarkdownBindingSection(
                 pageId = originalPageId,
                 componentId = item.id,
                 pendingDraft = pendingDraft,
-                boundUri = draft.intentUri,
+                boundUri = resolvedMdUri,
                 boundSubtitle = item.subtitle,
                 fileTemplate = draft.markdownFileTemplate,
                 entryTemplate = draft.markdownEntryTemplate,
@@ -196,7 +197,11 @@ internal fun ComponentEditContentSection(
                 textSecondary = modalTextSecondary,
                 onFileTemplateChange = { draft.markdownFileTemplate = it; syncLive() },
                 onEntryTemplateChange = { draft.markdownEntryTemplate = it; syncLive() },
-                onClearBinding = { draft.intentUri = ""; syncLive() }
+                onClearBinding = {
+                    draft.markdownUri = ""
+                    if (com.example.globalminusone.data.policy.isValidMarkdownBindingUri(draft.intentUri)) draft.intentUri = ""
+                    syncLive()
+                }
             )
         }
     }
@@ -321,6 +326,7 @@ internal fun ComponentEditContentSection(
     val draftPreviewItem = remember(
         item,
         draft.intentUri,
+        draft.markdownUri,
         draft.gridSpanX,
         draft.gridSpanY,
         draft.w,
@@ -337,6 +343,7 @@ internal fun ComponentEditContentSection(
             onSave = { updatedStyle ->
                 val mutated = withFloatingPodStyle(draftPreviewItem, updatedStyle)
                 draft.intentUri = mutated.intentUri
+                draft.markdownUri = mutated.markdownUri
                 val saved = syncLive()
                 if (saved) showPodStyleDialog = false
                 saved

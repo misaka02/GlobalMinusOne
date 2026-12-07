@@ -5,7 +5,7 @@ package com.example.globalminusone.service.overlay
  * A teardown callback may update state, but must never recreate auxiliary windows.
  */
 internal class OverlayWindowCoordination {
-    enum class AuthorizationSource { APPLICATION_WINDOWS, SYSTEM_CONTROLS }
+    enum class AuthorizationSource { APPLICATION_WINDOWS, SYSTEM_CONTROLS, PRIVILEGED_PROMPTS }
 
     private val authorizationSources = mutableSetOf<AuthorizationSource>()
     var panelClosing = false

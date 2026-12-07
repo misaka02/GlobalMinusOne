@@ -33,25 +33,37 @@ internal object ShizukuPermissions {
     }.getOrDefault(false)
 
     suspend fun requestAuthorization(timeoutMs: Long = 30_000L): Boolean = withContext(Dispatchers.Main.immediate) {
-        if (isAuthorized()) return@withContext true
-        if (!isServiceAvailable()) return@withContext false
-        val code = requestCodes.incrementAndGet()
-        var listener: Shizuku.OnRequestPermissionResultListener? = null
-        try {
-            withTimeoutOrNull(timeoutMs) {
-                suspendCancellableCoroutine { continuation ->
-                    listener = Shizuku.OnRequestPermissionResultListener { reqCode, result ->
-                        if (reqCode == code && continuation.isActive) {
-                            continuation.resume(result == PackageManager.PERMISSION_GRANTED)
+        requestAuthorizationWithBridge(isAuthorized = ::isAuthorized, isAvailable = ::isServiceAvailable) {
+            val code = requestCodes.incrementAndGet()
+            var listener: Shizuku.OnRequestPermissionResultListener? = null
+            try {
+                withTimeoutOrNull(timeoutMs) {
+                    suspendCancellableCoroutine { continuation ->
+                        listener = Shizuku.OnRequestPermissionResultListener { reqCode, result ->
+                            if (reqCode == code && continuation.isActive) {
+                                continuation.resume(result == PackageManager.PERMISSION_GRANTED)
+                            }
+                        }.also(Shizuku::addRequestPermissionResultListener)
+                        runCatching { Shizuku.requestPermission(code) }.onFailure {
+                            if (continuation.isActive) continuation.resume(false)
                         }
-                    }.also(Shizuku::addRequestPermissionResultListener)
-                    runCatching { Shizuku.requestPermission(code) }.onFailure {
-                        if (continuation.isActive) continuation.resume(false)
                     }
-                }
-            } == true
-        } finally {
-            listener?.let(Shizuku::removeRequestPermissionResultListener)
+                } == true
+            } finally {
+                listener?.let(Shizuku::removeRequestPermissionResultListener)
+            }
+        }
+    }
+
+    internal suspend fun requestAuthorizationWithBridge(
+        isAuthorized: () -> Boolean,
+        isAvailable: () -> Boolean,
+        requestPrompt: suspend () -> Boolean
+    ): Boolean {
+        if (isAuthorized()) return true
+        if (!isAvailable()) return false
+        return ExternalAuthorizationGate.runWithPrompt(needsPrompt = true) {
+            requestPrompt()
         }
     }
 }

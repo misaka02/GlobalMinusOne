@@ -52,6 +52,7 @@ class FileAccessActivity : ComponentActivity() {
     private lateinit var repository: MinusOneRepository
     private var launched = false
     private var completed = false
+    private var browserUploadClosedPanel = false
     private var pendingDocument: PendingDocumentAccess? = null
     private var documentProcessing = false
 
@@ -130,14 +131,13 @@ class FileAccessActivity : ComponentActivity() {
         val data = result.data
         val uri = data?.data
         if (intent.action == ACTION_PICK_BROWSER_UPLOAD) {
-            BrowserFileChooserBridge.completeFromActivityResult(result.resultCode, data)
-            completed = true; finishAndRemoveTask(); return@registerForActivityResult
+            finishBrowserUpload(result.resultCode, data); return@registerForActivityResult
         }
         val isPanelImport = isOneShotPanelImportAction(intent.action)
         val isAiAttach = isAiAttachmentPickAction(intent.action)
         if (result.resultCode != RESULT_OK || uri == null) {
             when {
-                isAiAttach -> { ScreenCaptureAiBridge.consumePendingRequest(); finishAiAttachmentPick("") }
+                isAiAttach -> { ScreenCaptureAiBridge.consumePendingRequest(clearPreserveContext = true); finishAiAttachmentPick("") }
                 isPanelImport -> { publishPanelImportCancelled(intent); finishAccess("", silent = true) }
                 else -> finishAccess("已取消选择文件")
             }
@@ -165,8 +165,13 @@ class FileAccessActivity : ComponentActivity() {
         val preferImage = intent.action == ACTION_PICK_AI_IMAGE
         lifecycleScope.launch {
             try {
-                val res = withContext(Dispatchers.IO) { importAiAttachmentFromUri(this@FileAccessActivity, uri, preferImage) }
-                ScreenCaptureAiBridge.consumePendingRequest()
+                val pending = ScreenCaptureAiBridge.consumePendingRequest()
+                val res = withContext(Dispatchers.IO) {
+                    importAiAttachmentFromUri(
+                        this@FileAccessActivity, uri, preferImage,
+                        pending?.targetSessionId.orEmpty(), pending?.requestId ?: 0L
+                    )
+                }
                 val att = res.getOrNull()
                 val msg = att?.let { "已附加：${it.sourceLabel}" }
                     ?: (res.exceptionOrNull()?.message ?: "读取文件失败")
@@ -298,6 +303,7 @@ class FileAccessActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         repository = MinusOneRepository.getInstance(this)
         launched = savedInstanceState?.getBoolean("launched") ?: false
+        browserUploadClosedPanel = savedInstanceState?.getBoolean("browser_upload_closed_panel") ?: false
         pendingDocument = savedInstanceState?.let { saved ->
             saved.getString("pending_document_uri")?.let { uri ->
                 PendingDocumentAccess(uri, saved.getInt("pending_document_flags"))
@@ -305,11 +311,9 @@ class FileAccessActivity : ComponentActivity() {
         }
         onBackPressedDispatcher.addCallback(this) {
             when {
-                intent.action == ACTION_PICK_BROWSER_UPLOAD -> {
-                    BrowserFileChooserBridge.cancelPending(); completed = true; finishAndRemoveTask()
-                }
+                intent.action == ACTION_PICK_BROWSER_UPLOAD -> finishBrowserUpload()
                 isAiAttachmentPickAction(intent.action) -> {
-                    ScreenCaptureAiBridge.consumePendingRequest(); finishAiAttachmentPick("")
+                    ScreenCaptureAiBridge.consumePendingRequest(clearPreserveContext = true); finishAiAttachmentPick("")
                 }
                 isOneShotPanelImportAction(intent.action) -> {
                     publishPanelImportCancelled(intent); finishAccess("", silent = true)
@@ -326,19 +330,19 @@ class FileAccessActivity : ComponentActivity() {
     }
 
     private fun launchAfterPanelClose() {
+        val isBrowserUpload = intent.action == ACTION_PICK_BROWSER_UPLOAD
         lifecycleScope.launch {
             val skipPanelClose = intent.getBooleanExtra(EXTRA_RETURN_TO_SETTINGS, false) ||
                 (isAiAttachmentPickAction(intent.action) && !readAiCaptureReturnTarget(intent).isPanelOverlayTarget)
             if (!skipPanelClose && repository.isOverlayServiceRunning.value) {
                 val previousClose = repository.panelCloseGeneration.value
+                browserUploadClosedPanel = isBrowserUpload
                 OverlayService.start(this@FileAccessActivity, OverlayService.ACTION_CLOSE_PANEL)
                 if (!awaitFilePickerPanelRelease(repository.isPanelExpanded, repository.panelCloseGeneration, previousClose)) {
                     when {
-                        intent.action == ACTION_PICK_BROWSER_UPLOAD -> {
-                            BrowserFileChooserBridge.cancelPending(); completed = true; finishAndRemoveTask()
-                        }
+                        isBrowserUpload -> finishBrowserUpload()
                         isAiAttachmentPickAction(intent.action) -> {
-                            ScreenCaptureAiBridge.consumePendingRequest(); finishAiAttachmentPick("面板尚未收起，请重试")
+                            ScreenCaptureAiBridge.consumePendingRequest(clearPreserveContext = true); finishAiAttachmentPick("面板尚未收起，请重试")
                         }
                         else -> finishAccess("面板尚未收起，已取消打开选择器，请重试")
                     }
@@ -357,13 +361,23 @@ class FileAccessActivity : ComponentActivity() {
             ACTION_PICK_NOTE_MARKDOWN, ACTION_PICK_CUSTOM_CARD_FILE, ACTION_PICK_BACKUP_PAGE_FILE,
             ACTION_PICK_AI_IMAGE, ACTION_PICK_AI_FILE, ACTION_PICK_BROWSER_UPLOAD -> launchDocumentPicker()
             ACTION_ALL_FILES -> launchAllFilesSettings()
-            ACTION_ADD_DIRECTORY, ACTION_ADD_WRITABLE_DIRECTORY, ACTION_PICK_NOTE_MARKDOWN_TREE -> launchTreePicker()
+            ACTION_ADD_DIRECTORY, ACTION_ADD_WRITABLE_DIRECTORY, ACTION_PICK_NOTE_MARKDOWN_TREE -> runCatching {
+                val wantsWrite = intent.action == ACTION_ADD_WRITABLE_DIRECTORY ||
+                    intent.action == ACTION_PICK_NOTE_MARKDOWN_TREE
+                treePicker.launch(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                    val rw = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                    val wp = if (wantsWrite) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0
+                    addFlags(rw or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION or wp)
+                    intent.getStringExtra(EXTRA_REPLACE_URI)?.let { putExtra(DocumentsContract.EXTRA_INITIAL_URI, Uri.parse(it)) }
+                })
+            }.onFailure { finishAccess("此设备无法打开目录选择器") }
             else -> finishAccess("文件访问请求无效")
         }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putBoolean("launched", launched)
+        outState.putBoolean("browser_upload_closed_panel", browserUploadClosedPanel)
         pendingDocument?.let {
             outState.putString("pending_document_uri", it.uri)
             outState.putInt("pending_document_flags", it.flags)
@@ -376,11 +390,9 @@ class FileAccessActivity : ComponentActivity() {
             documentPicker.launch(buildDocumentPickerIntent())
         } catch (_: Exception) {
             when {
-                intent.action == ACTION_PICK_BROWSER_UPLOAD -> {
-                    BrowserFileChooserBridge.cancelPending(); completed = true; finishAndRemoveTask()
-                }
+                intent.action == ACTION_PICK_BROWSER_UPLOAD -> finishBrowserUpload()
                 isAiAttachmentPickAction(intent.action) -> {
-                    ScreenCaptureAiBridge.consumePendingRequest(); finishAiAttachmentPick("此设备无法打开文件选择器")
+                    ScreenCaptureAiBridge.consumePendingRequest(clearPreserveContext = true); finishAiAttachmentPick("此设备无法打开文件选择器")
                 }
                 isOneShotPanelImportAction(intent.action) -> {
                     val msg = "此设备无法打开文件选择器"
@@ -414,28 +426,12 @@ class FileAccessActivity : ComponentActivity() {
         }
     }
 
-    private fun launchTreePicker() {
-        try {
-            treePicker.launch(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-                val wantsWrite = intent.action == ACTION_ADD_WRITABLE_DIRECTORY || intent.action == ACTION_PICK_NOTE_MARKDOWN_TREE
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
-                    Intent.FLAG_GRANT_PREFIX_URI_PERMISSION or (if (wantsWrite) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0))
-                intent.getStringExtra(EXTRA_REPLACE_URI)?.let { putExtra(DocumentsContract.EXTRA_INITIAL_URI, Uri.parse(it)) }
-            })
-        } catch (_: Exception) {
-            finishAccess("此设备无法打开目录选择器")
-        }
-    }
-
     private fun launchAllFilesSettings() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             finishAccess("此系统请使用「添加目录」授予所需目录的读取权限")
             return
         }
-        if (Environment.isExternalStorageManager()) {
-            finishAccess("已授权手机共享存储")
-            return
-        }
+        if (Environment.isExternalStorageManager()) { finishAccess("已授权手机共享存储"); return }
         try {
             allFilesSettings.launch(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")))
         } catch (_: Exception) {
@@ -448,17 +444,21 @@ class FileAccessActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        if (!completed && intent.action == ACTION_PICK_BROWSER_UPLOAD) {
-            BrowserFileChooserBridge.cancelPending()
-        }
+        if (!completed && intent.action == ACTION_PICK_BROWSER_UPLOAD) finishBrowserUpload(finishActivity = false)
         super.onDestroy()
+    }
+
+    private fun finishBrowserUpload(resultCode: Int? = null, data: Intent? = null, finishActivity: Boolean = true) {
+        val reopen = browserUploadClosedPanel; browserUploadClosedPanel = false
+        if (finishActivity) { completed = true; finishAndRemoveTask() }
+        BrowserFileChooserBridge.finishUploadStep(intent, resultCode, data, reopenPanel = reopen) {
+            OverlayService.start(this, OverlayService.ACTION_OPEN_PANEL)
+        }
     }
 
     private fun finishAccess(message: String, silent: Boolean = false) {
         if (completed) return
-        completed = true
-        pendingDocument = null
-        finishAndRemoveTask()
+        completed = true; pendingDocument = null; finishAndRemoveTask()
         val pickedFile = intent.action in setOf(
             ACTION_PICK_FILE, ACTION_PICK_IMAGE, ACTION_PICK_COMPONENT_ICON, ACTION_PICK_APP_ICON,
             ACTION_PICK_NOTE_MARKDOWN, ACTION_PICK_NOTE_MARKDOWN_TREE, ACTION_PICK_CUSTOM_CARD_FILE, ACTION_PICK_BACKUP_PAGE_FILE

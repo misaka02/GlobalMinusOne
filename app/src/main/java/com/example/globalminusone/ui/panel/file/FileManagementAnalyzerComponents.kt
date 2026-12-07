@@ -297,7 +297,7 @@ internal fun FileManagementAnalyzerConfirmDialogs(
         PanelAlertDialog(
             onDismissRequest = { state.cleanAllEmptyConfirm = false },
             title = { Text("一键清理 ${emptyDirs.size} 个空文件夹？") },
-            text = { Text("删除前将逐个复核目录确实为空；若目录内已有新文件会自动跳过保护。", fontSize = 12.sp) },
+            text = { Text("删除前将逐个复核目录确实为空；本地/Root 仅执行非递归空目录删除，SAF 目录因提供方限制将自动跳过保护。", fontSize = 12.sp) },
             confirmButton = {
                 TextButton(
                     onClick = {

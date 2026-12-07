@@ -227,7 +227,9 @@ private fun decodeStreamingCorrectedImage(context: Context, uri: Uri, name: Stri
 internal fun importAiAttachmentFromUri(
     context: Context,
     uri: Uri,
-    preferImage: Boolean
+    preferImage: Boolean,
+    targetSessionId: String = "",
+    requestId: Long = 0L
 ): Result<CapturedScreenAttachment> = runCatching {
     require(uri.scheme == "content") { "系统返回的文件地址无效" }
     val name = queryDocumentDisplayName(context, uri, if (preferImage) "image.jpg" else "file.txt")
@@ -241,7 +243,9 @@ internal fun importAiAttachmentFromUri(
             imageBase64Jpeg = b64,
             width = outW,
             height = outH,
-            engineUsed = "LOCAL_IMAGE"
+            engineUsed = "LOCAL_IMAGE",
+            targetSessionId = targetSessionId,
+            requestId = requestId
         )
     } else {
         val bytes = readBoundedDocumentBytes(
@@ -261,7 +265,9 @@ internal fun importAiAttachmentFromUri(
             width = 0,
             height = 0,
             engineUsed = "LOCAL_FILE",
-            maxTextChars = AI_ATTACHMENT_MAX_TEXT_CHARS
+            maxTextChars = AI_ATTACHMENT_MAX_TEXT_CHARS,
+            targetSessionId = targetSessionId,
+            requestId = requestId
         )
     }
 }
@@ -269,10 +275,11 @@ internal fun importAiAttachmentFromUri(
 internal fun launchAiAttachmentPicker(
     context: Context,
     isImage: Boolean,
-    returnTarget: AiCaptureReturnTarget
+    returnTarget: AiCaptureReturnTarget,
+    targetSessionId: String = ""
 ) {
     val mode = if (isImage) AiCaptureMode.LOCAL_IMAGE else AiCaptureMode.LOCAL_FILE
-    ScreenCaptureAiBridge.requestCapture(mode, returnTarget)
+    val req = ScreenCaptureAiBridge.requestCapture(mode, returnTarget, targetSessionId = targetSessionId)
     runCatching {
         context.startActivity(Intent(context, FileAccessActivity::class.java).apply {
             action = if (isImage) FileAccessActivity.ACTION_PICK_AI_IMAGE else FileAccessActivity.ACTION_PICK_AI_FILE
@@ -280,7 +287,7 @@ internal fun launchAiAttachmentPicker(
             putExtra(FileAccessActivity.EXTRA_AI_RETURN_TARGET, returnTarget.name)
         })
     }.onFailure {
-        ScreenCaptureAiBridge.consumePendingRequest()
+        ScreenCaptureAiBridge.consumePendingRequest(expectedRequestId = req.requestId, clearPreserveContext = true)
         if (returnTarget == AiCaptureReturnTarget.PANEL_AI_POD) {
             ScreenCaptureAiBridge.requestReopenPanelPod()
             com.example.globalminusone.system.file.PanelFileBrowser.completeAccess(context, "", returnToBrowser = false)

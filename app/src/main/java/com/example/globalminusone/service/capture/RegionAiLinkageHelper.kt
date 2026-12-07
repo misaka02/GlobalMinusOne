@@ -2,7 +2,6 @@ package com.example.globalminusone.service.capture
 
 import android.content.ContentValues
 import android.content.Context
-import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Rect
 import android.net.Uri
@@ -151,7 +150,9 @@ internal object RegionAiLinkageHelper {
                     width = w,
                     height = h,
                     engineUsed = engineUsed,
-                    deliverToChat = true
+                    deliverToChat = true,
+                    targetSessionId = pending?.targetSessionId.orEmpty(),
+                    requestId = pending?.requestId ?: 0L
                 )
                 withContext(Dispatchers.Main) {
                     reopenAiHost(appContext, returnTarget, mode)
@@ -181,14 +182,10 @@ internal object RegionAiLinkageHelper {
         when (target) {
             AiCaptureReturnTarget.PANEL_AI_POD -> {
                 ScreenCaptureAiBridge.requestReopenPanelPod()
-                context.startService(
-                    Intent(context, OverlayService::class.java).apply { action = OverlayService.ACTION_OPEN_PANEL }
-                )
+                OverlayService.start(context, OverlayService.ACTION_OPEN_PANEL)
             }
             AiCaptureReturnTarget.PANEL_SUB_AI -> {
-                context.startService(
-                    Intent(context, OverlayService::class.java).apply { action = OverlayService.ACTION_OPEN_PANEL }
-                )
+                OverlayService.start(context, OverlayService.ACTION_OPEN_PANEL)
             }
             AiCaptureReturnTarget.SETTINGS_AI,
             AiCaptureReturnTarget.NONE -> AppAndIntentLauncher.launchMainSettings(context, "AI_AGENT")

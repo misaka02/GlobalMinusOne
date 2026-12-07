@@ -192,9 +192,10 @@ internal fun NoteCardContent(item: ComponentItem, onTextChanged: (String) -> Uni
     }
     DebouncedCardTextEffect(item.id, noteField.text, lastCommitted, ::flushNote)
     var isAppending by remember(item.id) { mutableStateOf(false) }
-    val boundMdLabel = remember(item.intentUri, item.subtitle) {
-        com.example.globalminusone.data.policy.resolveBoundMarkdownLabel(item.intentUri, item.subtitle)
-    }
+    val boundMdUri = remember(item.markdownUri, item.intentUri) {
+        com.example.globalminusone.data.policy.resolveNoteMarkdownUri(item.markdownUri, item.intentUri) }
+    val boundMdLabel = remember(boundMdUri, item.subtitle) {
+        com.example.globalminusone.data.policy.resolveBoundMarkdownLabel(boundMdUri, item.subtitle) }
     Column(modifier = Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         NoteCardTextArea(
             noteField = noteField, isEditMode = isEditMode, cardColors = cardColors,
@@ -205,7 +206,7 @@ internal fun NoteCardContent(item: ComponentItem, onTextChanged: (String) -> Uni
         if (boundMdLabel.isNotEmpty()) {
             NoteCardMarkdownAppendBar(boundMdLabel, isAppending, !isEditMode, cardColors.accent, cardColors.textSecondary) {
                 com.example.globalminusone.ui.panel.tools.triggerNoteMarkdownAppend(
-                    context = context, scope = scope, uriString = item.intentUri, boundLabel = boundMdLabel,
+                    context = context, scope = scope, uriString = boundMdUri, boundLabel = boundMdLabel,
                     fileTemplate = item.markdownFileTemplate, entryTemplate = item.markdownEntryTemplate,
                     noteText = noteField.text, isAppending = isAppending, setAppending = { isAppending = it },
                     onCleared = { noteField = TextFieldValue(""); flushNote("") }

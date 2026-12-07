@@ -132,13 +132,13 @@ internal object CompactQrEncoder {
         var rem = data
         repeat(10) { rem = (rem shl 1) xor ((rem ushr 9) * 0x537) }
         val bits = ((data shl 10) or rem) xor 0x5412
-        for (i in 0 until 6) mod[8 * size + i] = ((bits ushr i) and 1) != 0
-        mod[8 * size + 7] = ((bits ushr 6) and 1) != 0
+        for (i in 0 until 6) mod[i * size + 8] = ((bits ushr i) and 1) != 0
+        mod[7 * size + 8] = ((bits ushr 6) and 1) != 0
         mod[8 * size + 8] = ((bits ushr 7) and 1) != 0
-        mod[7 * size + 8] = ((bits ushr 8) and 1) != 0
-        for (i in 9 until 15) mod[(14 - i) * size + 8] = ((bits ushr i) and 1) != 0
-        for (i in 0 until 8) mod[(size - 1 - i) * size + 8] = ((bits ushr i) and 1) != 0
-        for (i in 8 until 15) mod[8 * size + (size - 15 + i)] = ((bits ushr i) and 1) != 0
+        mod[8 * size + 7] = ((bits ushr 8) and 1) != 0
+        for (i in 9 until 15) mod[8 * size + (14 - i)] = ((bits ushr i) and 1) != 0
+        for (i in 0 until 8) mod[8 * size + (size - 1 - i)] = ((bits ushr i) and 1) != 0
+        for (i in 8 until 15) mod[(size - 15 + i) * size + 8] = ((bits ushr i) and 1) != 0
     }
 
     private fun writeVersionBits(size: Int, version: Int, mod: BooleanArray) {

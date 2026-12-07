@@ -20,7 +20,9 @@ import com.example.globalminusone.data.backup.WebDavUploadOutcome
 import com.example.globalminusone.data.backup.flushWebDavFlagPersistenceForTest
 import com.example.globalminusone.data.backup.resetWebDavFlagMirrorForTest
 import com.example.globalminusone.data.policy.ScenarioSystemCondition
+import com.example.globalminusone.data.storage.StashWriteOutcome
 import com.example.globalminusone.data.storage.TransferStashStore
+import com.example.globalminusone.data.storage.addTextToStashWithResult
 import com.example.globalminusone.data.storage.flushTransferStashPersistenceForTest
 import com.example.globalminusone.data.storage.resetTransferStashStoreForTest
 import com.example.globalminusone.system.ScenarioSignalProbe
@@ -308,8 +310,9 @@ class V2320Wave2IoBackupPowerTest {
         assertTrue(TransferStashStore.burnAfterRead.value)
 
         failCommits.set(true)
-        assertTrue(TransferStashStore.addText(ctx, "will_fail_disk"))
-        flushTransferStashPersistenceForTest()
+        assertEquals(StashWriteOutcome.PERSIST_FAILED, addTextToStashWithResult(ctx, "will_fail_disk"))
+        assertFalse(TransferStashStore.addText(ctx, "will_fail_disk_2"))
+        assertEquals(2, TransferStashStore.items.value.size)
         assertNotNull(TransferStashStore.lastPersistError.value)
     }
 

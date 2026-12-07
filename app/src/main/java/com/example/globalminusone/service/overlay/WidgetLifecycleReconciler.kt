@@ -161,10 +161,12 @@ internal class WidgetLifecycleReconciler(
     fun reconcileStartupOrphans(
         hostAllocatedIds: Set<Int>,
         committedDiskWidgetIds: Set<Int>,
-        currentMemoryRetainedIds: Set<Int>
+        currentMemoryRetainedIds: Set<Int>,
+        configLoadDegraded: Boolean = false
     ): List<Int> {
         latestCommittedDiskIds = committedDiskWidgetIds
         latestMemoryRetainedIds = currentMemoryRetainedIds
+        if (configLoadDegraded) return emptyList()
         val deleted = ArrayList<Int>()
         hostAllocatedIds.forEach { id ->
             val orphan = id > 0 &&

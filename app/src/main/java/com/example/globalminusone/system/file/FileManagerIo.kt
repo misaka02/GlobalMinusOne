@@ -594,8 +594,7 @@ class FileManagerIo(context: Context, private val browser: FileBrowserIo) {
     suspend fun deleteEmptyDirectoryKeepingAnalyzerCache(dirLocation: BrowserLocation) = withContext(Dispatchers.IO) {
         val children = browser.list(dirLocation)
         check(children.isEmpty()) { "目录「${dirLocation.title}」已不再为空，已跳过删除" }
-        val dirEntry = BrowserEntry(dirLocation, dirLocation.title, true, DocumentsContract.Document.MIME_TYPE_DIR, null, null)
-        deleteOne(dirEntry)
+        FileManagerConditionalOps.deleteVerifiedEmptyDirectory(dirLocation, browser.hasAllFilesAccess())
         browser.invalidateAllDirectories()
         synchronized(scans) {
             for (k in scans.keys.toList()) {

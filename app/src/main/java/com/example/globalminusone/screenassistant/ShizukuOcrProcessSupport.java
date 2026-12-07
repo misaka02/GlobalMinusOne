@@ -23,7 +23,33 @@ final class ShizukuOcrProcessSupport {
     private ShizukuOcrProcessSupport() {
     }
 
-    static Thread startStderrDrainer(final Process process, final StringBuilder stderrRing) {
+    static final class BoundedTextRing {
+        private final Object lock = new Object();
+        private final StringBuilder buffer = new StringBuilder();
+
+        void append(String chunk) {
+            synchronized (lock) {
+                buffer.append(chunk);
+                if (buffer.length() > STDERR_RING_LIMIT) {
+                    buffer.delete(0, buffer.length() - STDERR_RING_LIMIT);
+                }
+            }
+        }
+
+        void clear() {
+            synchronized (lock) {
+                buffer.setLength(0);
+            }
+        }
+
+        String snapshot() {
+            synchronized (lock) {
+                return buffer.toString().trim();
+            }
+        }
+    }
+
+    static Thread startStderrDrainer(final Process process, final BoundedTextRing stderrRing) {
         Thread drainer = new Thread(() -> {
             byte[] buf = new byte[1024];
             try (InputStream err = process.getErrorStream()) {
@@ -31,12 +57,7 @@ final class ShizukuOcrProcessSupport {
                 while ((n = err.read(buf)) >= 0) {
                     if (n <= 0) continue;
                     String chunk = new String(buf, 0, n, StandardCharsets.UTF_8);
-                    synchronized (stderrRing) {
-                        stderrRing.append(chunk);
-                        if (stderrRing.length() > STDERR_RING_LIMIT) {
-                            stderrRing.delete(0, stderrRing.length() - STDERR_RING_LIMIT);
-                        }
-                    }
+                    stderrRing.append(chunk);
                 }
             } catch (IOException ignored) {
             }
@@ -46,10 +67,8 @@ final class ShizukuOcrProcessSupport {
         return drainer;
     }
 
-    static String snapshotStderr(StringBuilder stderrRing) {
-        synchronized (stderrRing) {
-            return stderrRing.toString().trim();
-        }
+    static String snapshotStderr(BoundedTextRing stderrRing) {
+        return stderrRing.snapshot();
     }
 
     static ExecutorService newIoExecutor(final String threadName) {
@@ -205,6 +224,9 @@ final class ShizukuOcrProcessSupport {
             });
             try {
                 byeFuture.get(150L, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                byeFuture.cancel(true);
             } catch (Exception ignored) {
                 byeFuture.cancel(true);
             } finally {
@@ -213,6 +235,8 @@ final class ShizukuOcrProcessSupport {
             if (process != null && isProcessAlive(process)) {
                 try {
                     process.waitFor(200L, TimeUnit.MILLISECONDS);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
                 } catch (Exception ignored) {
                 }
             }

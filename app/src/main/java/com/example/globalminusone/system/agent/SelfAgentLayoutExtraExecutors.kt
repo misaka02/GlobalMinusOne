@@ -143,6 +143,7 @@ internal object SelfAgentLayoutExtraExecutors {
             is WebDavUploadOutcome.Success -> "已加密上传至 WebDAV：${outcome.summary}"
             is WebDavUploadOutcome.Conflict ->
                 error("远端 WebDAV 快照已被其他设备更新（存在冲突），请前往设置 > 配置与备份确认后再上传")
+            is WebDavUploadOutcome.StaleConfig -> error(outcome.reason)
         }
     }
 

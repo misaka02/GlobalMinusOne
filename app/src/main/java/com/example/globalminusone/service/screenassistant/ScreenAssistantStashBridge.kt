@@ -2,27 +2,53 @@ package com.example.globalminusone.service.screenassistant
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.os.Handler
+import android.os.Looper
 import android.widget.Toast
 import androidx.core.content.FileProvider
+import com.example.globalminusone.data.storage.StashWriteOutcome
 import com.example.globalminusone.data.storage.TransferStashStore
+import com.example.globalminusone.data.storage.addTextToStashWithResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
 
+private val stashBridgeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+internal fun stashTextOutcomeMessage(outcome: StashWriteOutcome): String = when (outcome) {
+    StashWriteOutcome.SAVED -> "已暂存文字至中转站"
+    StashWriteOutcome.REJECTED_FULL -> "中转站已满（30 条均已置顶），无法继续暂存"
+    StashWriteOutcome.PERSIST_FAILED -> "中转站落盘失败，请检查存储空间"
+}
+
 internal fun stashTextToTransfer(
     context: Context,
     rawText: String,
-    feedback: ((String) -> Unit)? = null
+    feedback: ((String) -> Unit)? = null,
+    ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    mainDispatcher: CoroutineDispatcher = Dispatchers.Main
 ) {
     val clean = rawText.trim()
     if (clean.isEmpty()) return
-    val added = TransferStashStore.addText(context, clean)
-    val msg = if (added) "已暂存文字至中转站" else "中转站已满（30 条均已置顶），无法继续暂存"
-    if (feedback != null) feedback(msg) else Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+    val app = context.applicationContext
+    stashBridgeScope.launch(ioDispatcher) {
+        val outcome = addTextToStashWithResult(app, clean)
+        val msg = stashTextOutcomeMessage(outcome)
+        if (feedback != null) {
+            withContext(mainDispatcher) { feedback(msg) }
+        } else {
+            Handler(Looper.getMainLooper()).post {
+                Toast.makeText(app, msg, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 }
 
 internal suspend fun stashScreenImageToTransfer(

@@ -1,7 +1,6 @@
 package com.example.globalminusone.ui.settings
 
 import android.content.Context
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,40 +10,37 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.globalminusone.data.GlobalMinusOneState
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.backup.BackupImportSelection
-import com.example.globalminusone.data.backup.DEFAULT_WEB_DAV_REMOTE_PATH
 import com.example.globalminusone.data.backup.DecodedNativeBackup
 import com.example.globalminusone.data.backup.NativeBackupStore
-import com.example.globalminusone.data.backup.WEB_DAV_PROVIDER_PRESETS
-import com.example.globalminusone.data.backup.WEB_DAV_RETENTION_OPTIONS
+import com.example.globalminusone.data.backup.VersionedWebDavConfig
 import com.example.globalminusone.data.backup.WebDavDownloadPreview
 import com.example.globalminusone.data.backup.WebDavSyncClient
 import com.example.globalminusone.data.backup.WebDavSyncConfig
 import com.example.globalminusone.data.backup.WebDavSyncCredentialsStore
 import com.example.globalminusone.data.backup.WebDavUploadOutcome
+import com.example.globalminusone.data.backup.buildWebDavHistorySnapshotPath
+import com.example.globalminusone.data.backup.conflictMatchesLiveConfig
+import com.example.globalminusone.data.backup.isFullRemoteBaselineRestore
+import com.example.globalminusone.data.backup.isStrongWebDavEtag
 import com.example.globalminusone.data.backup.isWebDavEndpointOrAccountChanged
-import com.example.globalminusone.data.backup.sanitizeHistoryRetentionCount
 import com.example.globalminusone.data.state.RestoreGuardSlice
 import com.example.globalminusone.ui.collectStateSlice
 import kotlinx.coroutines.CancellationException
@@ -57,94 +53,219 @@ internal fun WebDavSyncEntry(repository: MinusOneRepository) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val restoreGuard by repository.collectStateSlice { RestoreGuardSlice(it.editMode, it.advancedConfig.layoutLocked) }
-    val restoreAllowed = restoreGuard.restoreAllowed
-    var config by remember { mutableStateOf(WebDavSyncConfig()) }
+    var versionedConfig by remember { mutableStateOf(VersionedWebDavConfig(0L, WebDavSyncConfig())) }
     var configLoaded by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var showConfigDialog by remember { mutableStateOf(false) }
     var dialogConfigSnapshot by remember { mutableStateOf<WebDavSyncConfig?>(null) }
     var showSnapshotPicker by remember { mutableStateOf(false) }
-    var conflictValidator by remember { mutableStateOf<String?>(null) }
+    var conflictState by remember { mutableStateOf<WebDavUploadOutcome.Conflict?>(null) }
     var pendingPreview by remember { mutableStateOf<WebDavDownloadPreview?>(null) }
     val storeVersion by WebDavSyncCredentialsStore.metadataVersion.collectAsState()
     LaunchedEffect(context, storeVersion) {
-        config = withContext(Dispatchers.IO) { WebDavSyncCredentialsStore.load(context) }
-        configLoaded = true
+        val loaded = withContext(Dispatchers.IO) { WebDavSyncCredentialsStore.loadVersioned(context) }
+        if (loaded.generation != versionedConfig.generation) conflictState = null
+        versionedConfig = loaded; configLoaded = true
     }
-    fun runTask(task: suspend () -> Unit) {
-        if (busy || !configLoaded) return
-        busy = true
-        scope.launch {
-            try {
-                task()
-            } finally {
-                busy = false
-            }
+    fun launchBusy(block: suspend () -> Unit) {
+        if (!busy && configLoaded) {
+            busy = true; scope.launch { try { block() } finally { busy = false } }
         }
     }
-
-    fun triggerUpload(forceOverwrite: Boolean) {
-        runTask {
-            val res = WebDavSyncClient.uploadEncryptedSnapshot(context, repository, config, forceOverwrite)
-            res.onSuccess { outcome ->
-                when (outcome) {
-                    is WebDavUploadOutcome.Success -> {
-                        config = withContext(Dispatchers.IO) { WebDavSyncCredentialsStore.load(context) }
-                        message = "已加密上传至 WebDAV：${outcome.summary}"
-                    }
-                    is WebDavUploadOutcome.Conflict -> conflictValidator = outcome.remoteValidator
-                }
-            }.onFailure { message = it.message ?: "WebDAV 上传失败" }
+    val launchUpload: (WebDavUploadParams) -> Unit = { params ->
+        launchBusy {
+            executeWebDavUploadAction(
+                context, repository, params, { versionedConfig = it }, { message = it }, { conflictState = it }
+            )
         }
     }
-
-    fun triggerDownload(targetPath: String = config.remotePath) {
-        runTask {
-            WebDavSyncClient.downloadAndPreviewSnapshot(context, repository, config, targetPath)
-                .onSuccess { pendingPreview = it }
-                .onFailure { message = it.message ?: "WebDAV 拉取失败" }
-        }
+    val launchDownload: (String) -> Unit = { targetPath ->
+        val snap = versionedConfig
+        launchBusy { executeWebDavDownloadAction(context, repository, snap, targetPath, { pendingPreview = it }, { message = it }) }
     }
-
-    val actionsReady = !busy && configLoaded
-    WebDavSyncOverviewSection(
-        config = config,
-        busy = !actionsReady,
-        restoreAllowed = restoreAllowed,
-        onOpenConfig = { dialogConfigSnapshot = config; showConfigDialog = true },
-        onUpload = { triggerUpload(forceOverwrite = false) },
-        onDownload = { if (config.historySnapshotPaths.isEmpty()) triggerDownload() else showSnapshotPicker = true }
+    WebDavSyncBody(
+        repository = repository, versionedConfig = versionedConfig, configLoaded = configLoaded,
+        busy = busy, restoreAllowed = restoreGuard.restoreAllowed, showConfigDialog = showConfigDialog,
+        dialogConfigSnapshot = dialogConfigSnapshot, showSnapshotPicker = showSnapshotPicker,
+        pendingPreview = pendingPreview, conflictState = conflictState, message = message,
+        onShowConfig = { dialogConfigSnapshot = versionedConfig.config; showConfigDialog = true },
+        onDismissConfig = { showConfigDialog = false; dialogConfigSnapshot = null },
+        onConfigChange = { versionedConfig = it; conflictState = null },
+        onShowSnapshotPicker = { showSnapshotPicker = it },
+        onPendingPreviewChange = { pendingPreview = it },
+        onConflictChange = { conflictState = it },
+        onMessage = { message = it },
+        onLaunchUpload = launchUpload, onLaunchDownload = launchDownload, onLaunchBusy = ::launchBusy
     )
-    WebDavAutoSyncEntryRow(config = config, enabled = actionsReady, onConfigChange = { config = it })
+}
+
+@Suppress("LongParameterList")
+@Composable
+private fun WebDavSyncBody(
+    repository: MinusOneRepository,
+    versionedConfig: VersionedWebDavConfig,
+    configLoaded: Boolean,
+    busy: Boolean,
+    restoreAllowed: Boolean,
+    showConfigDialog: Boolean,
+    dialogConfigSnapshot: WebDavSyncConfig?,
+    showSnapshotPicker: Boolean,
+    pendingPreview: WebDavDownloadPreview?,
+    conflictState: WebDavUploadOutcome.Conflict?,
+    message: String?,
+    onShowConfig: () -> Unit,
+    onDismissConfig: () -> Unit,
+    onConfigChange: (VersionedWebDavConfig) -> Unit,
+    onShowSnapshotPicker: (Boolean) -> Unit,
+    onPendingPreviewChange: (WebDavDownloadPreview?) -> Unit,
+    onConflictChange: (WebDavUploadOutcome.Conflict?) -> Unit,
+    onMessage: (String?) -> Unit,
+    onLaunchUpload: (WebDavUploadParams) -> Unit,
+    onLaunchDownload: (String) -> Unit,
+    onLaunchBusy: (suspend () -> Unit) -> Unit
+) {
+    val context = LocalContext.current
+    val config = versionedConfig.config
+    WebDavSyncOverviewSection(
+        config = config, busy = busy || !configLoaded, restoreAllowed = restoreAllowed,
+        onOpenConfig = onShowConfig,
+        onUpload = { onLaunchUpload(WebDavUploadParams(false, versionedConfig.generation, config)) },
+        onDownload = { if (config.historySnapshotPaths.isEmpty()) onLaunchDownload(config.remotePath) else onShowSnapshotPicker(true) }
+    )
+    WebDavAutoSyncEntryRow(config = config, enabled = !busy && configLoaded, onConfigChange = {
+        onConfigChange(VersionedWebDavConfig(WebDavSyncCredentialsStore.currentConfigGeneration, it))
+    })
     if (showSnapshotPicker) {
-        WebDavSnapshotPickerDialog(config, onDismiss = { showSnapshotPicker = false }) { path ->
-            showSnapshotPicker = false; triggerDownload(path)
+        WebDavSnapshotPickerDialog(config, onDismiss = { onShowSnapshotPicker(false) }) { path ->
+            onShowSnapshotPicker(false); onLaunchDownload(path)
         }
     }
     WebDavSyncDialogs(
         repository = repository, config = config, dialogConfigSnapshot = dialogConfigSnapshot,
         busy = busy, restoreAllowed = restoreAllowed, showConfigDialog = showConfigDialog,
-        pendingBackup = pendingPreview?.backup, conflictValidator = conflictValidator, message = message,
-        onDismissConfig = { showConfigDialog = false; dialogConfigSnapshot = null },
+        pendingBackup = pendingPreview?.backup, conflictState = conflictState, message = message,
+        onDismissConfig = onDismissConfig,
         onSaveConfig = { updated ->
-            config = resolveSavedWebDavConfig(config, updated)
-            showConfigDialog = false; dialogConfigSnapshot = null; message = "WebDAV 凭据已加密保存至本机密钥库"
+            val resolved = resolveSavedWebDavConfig(config, updated)
+            onConfigChange(VersionedWebDavConfig(WebDavSyncCredentialsStore.currentConfigGeneration, resolved))
+            onDismissConfig(); onMessage("WebDAV 凭据已加密保存至本机密钥库")
         },
-        onSaveError = { message = "WebDAV 配置写入失败，请检查存储空间或系统密钥库状态" },
-        onDismissPending = { if (!busy) pendingPreview = null },
+        onSaveError = { onMessage("WebDAV 配置写入失败，请检查存储空间或系统密钥库状态") },
+        onDismissPending = { if (!busy) onPendingPreviewChange(null) },
         onConfirmRestore = { _, selection ->
             val preview = pendingPreview ?: return@WebDavSyncDialogs
-            runTask {
-                message = executeWebDavRestore(context, repository, preview, selection) { pendingPreview = null }
-                config = withContext(Dispatchers.IO) { WebDavSyncCredentialsStore.load(context) }
+            onLaunchBusy {
+                onMessage(executeWebDavRestore(context, repository, preview, selection) { onPendingPreviewChange(null) })
+                onConfigChange(withContext(Dispatchers.IO) { WebDavSyncCredentialsStore.loadVersioned(context) })
             }
         },
-        onDismissConflict = { conflictValidator = null },
-        onConflictPullFirst = { conflictValidator = null; triggerDownload() },
-        onConflictForceUpload = { conflictValidator = null; triggerUpload(forceOverwrite = true) },
-        onDismissMessage = { message = null }
+        onDismissConflict = { onConflictChange(null) },
+        onConflictPullFirst = { onConflictChange(null); onLaunchDownload(config.remotePath) },
+        onConflictForceUpload = { confirmed ->
+            onConflictChange(null); dispatchConflictForceUpload(confirmed, versionedConfig, onMessage, onLaunchUpload)
+        },
+        onConflictSaveCopy = { confirmed ->
+            onConflictChange(null); dispatchConflictSaveCopy(confirmed, versionedConfig, onMessage, onLaunchUpload)
+        },
+        onDismissMessage = { onMessage(null) }
     )
+}
+
+private data class WebDavUploadParams(
+    val forceOverwrite: Boolean,
+    val expectedGeneration: Long,
+    val cfgSnapshot: WebDavSyncConfig,
+    val expectedRemoteEtag: String? = null,
+    val expectedRemoteValidator: String? = null,
+    val overrideRemotePath: String? = null,
+    val expectedResolvedUrl: String? = null
+)
+
+@Suppress("LongParameterList")
+private suspend fun executeWebDavUploadAction(
+    context: Context,
+    repository: MinusOneRepository,
+    params: WebDavUploadParams,
+    onReloaded: (VersionedWebDavConfig) -> Unit,
+    onMessage: (String) -> Unit,
+    onConflict: (WebDavUploadOutcome.Conflict) -> Unit
+) {
+    val res = WebDavSyncClient.uploadEncryptedSnapshot(
+        context, repository, params.cfgSnapshot, params.forceOverwrite,
+        expectedGeneration = params.expectedGeneration, expectedRemoteEtag = params.expectedRemoteEtag,
+        expectedRemoteValidator = params.expectedRemoteValidator, overrideRemotePath = params.overrideRemotePath,
+        expectedResolvedUrl = params.expectedResolvedUrl
+    )
+    res.onSuccess { outcome ->
+        onReloaded(withContext(Dispatchers.IO) { WebDavSyncCredentialsStore.loadVersioned(context) })
+        when (outcome) {
+            is WebDavUploadOutcome.Success -> onMessage("已加密上传至 WebDAV：${outcome.summary}")
+            is WebDavUploadOutcome.Conflict -> onConflict(outcome)
+            is WebDavUploadOutcome.StaleConfig -> onMessage(outcome.reason)
+        }
+    }.onFailure { onMessage(it.message ?: "WebDAV 上传失败") }
+}
+
+@Suppress("LongParameterList")
+private suspend fun executeWebDavDownloadAction(
+    context: Context,
+    repository: MinusOneRepository,
+    snap: VersionedWebDavConfig,
+    targetPath: String,
+    onPreview: (WebDavDownloadPreview) -> Unit,
+    onMessage: (String) -> Unit
+) {
+    WebDavSyncClient.downloadAndPreviewSnapshot(
+        context, repository, snap.config, targetPath, expectedGeneration = snap.generation
+    ).onSuccess(onPreview).onFailure { onMessage(it.message ?: "WebDAV 拉取失败") }
+}
+
+private fun dispatchConflictForceUpload(
+    confirmed: WebDavUploadOutcome.Conflict,
+    versionedConfig: VersionedWebDavConfig,
+    onMessage: (String) -> Unit,
+    onUpload: (WebDavUploadParams) -> Unit
+) {
+    if (!conflictMatchesLiveConfig(confirmed, versionedConfig)) {
+        onMessage("WebDAV 配置已变更，旧冲突确认已失效，请重新上传检查。")
+    } else if (isStrongWebDavEtag(confirmed.remoteEtag)) {
+        onUpload(
+            WebDavUploadParams(
+                forceOverwrite = true, expectedGeneration = confirmed.configGeneration,
+                cfgSnapshot = versionedConfig.config, expectedRemoteEtag = confirmed.remoteEtag,
+                expectedResolvedUrl = confirmed.resolvedUrl
+            )
+        )
+    } else {
+        onUpload(
+            WebDavUploadParams(
+                forceOverwrite = true, expectedGeneration = confirmed.configGeneration,
+                cfgSnapshot = versionedConfig.config, expectedRemoteValidator = confirmed.remoteValidator,
+                expectedResolvedUrl = confirmed.resolvedUrl
+            )
+        )
+    }
+}
+
+private fun dispatchConflictSaveCopy(
+    confirmed: WebDavUploadOutcome.Conflict,
+    versionedConfig: VersionedWebDavConfig,
+    onMessage: (String) -> Unit,
+    onUpload: (WebDavUploadParams) -> Unit
+) {
+    if (!conflictMatchesLiveConfig(confirmed, versionedConfig)) {
+        onMessage("WebDAV 配置已变更，旧冲突确认已失效。")
+    } else {
+        val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.ROOT).format(java.util.Date())
+        onUpload(
+            WebDavUploadParams(
+                forceOverwrite = false, expectedGeneration = confirmed.configGeneration,
+                cfgSnapshot = versionedConfig.config,
+                overrideRemotePath = buildWebDavHistorySnapshotPath(versionedConfig.config.remotePath, "conflict-$stamp")
+            )
+        )
+    }
 }
 
 private fun resolveSavedWebDavConfig(prev: WebDavSyncConfig, updated: WebDavSyncConfig): WebDavSyncConfig =
@@ -160,17 +281,23 @@ private suspend fun executeWebDavRestore(
     selection: BackupImportSelection,
     onSuccessClear: () -> Unit
 ): String = runCatching {
+    val fullBaseline = isFullRemoteBaselineRestore(preview.backup.payload, selection)
     withContext(Dispatchers.IO) {
         NativeBackupStore(context, repository).restoreSelective(preview.backup, selection)
-        if (preview.isPrimarySnapshot && preview.remoteValidator.isNotBlank()) {
+        if (preview.isPrimarySnapshot && preview.remoteValidator.isNotBlank() && fullBaseline) {
             val gen = preview.configGeneration.takeIf { it > 0L }
             WebDavSyncCredentialsStore.updateLastSyncMetadata(
                 context, remoteValidator = preview.remoteValidator, clearConflict = true, expectedGeneration = gen
             )
         }
     }
+    fullBaseline
 }.fold(
-    onSuccess = { onSuccessClear(); "已从 WebDAV 加密快照恢复，恢复前备份已保留在“分层备份与恢复”中。" },
+    onSuccess = { fullBaseline ->
+        onSuccessClear()
+        if (fullBaseline) "已从 WebDAV 加密快照完整恢复，恢复前备份已保留在“分层备份与恢复”中。"
+        else "已完成部分恢复（未将整包标为已同步，后续上传前仍会核对冲突）；恢复前备份已保留在“分层备份与恢复”中。"
+    },
     onFailure = { err -> if (err is CancellationException) throw err else err.message ?: "恢复失败" }
 )
 
@@ -183,7 +310,7 @@ private fun WebDavSyncDialogs(
     restoreAllowed: Boolean,
     showConfigDialog: Boolean,
     pendingBackup: DecodedNativeBackup?,
-    conflictValidator: String?,
+    conflictState: WebDavUploadOutcome.Conflict?,
     message: String?,
     onDismissConfig: () -> Unit,
     onSaveConfig: (WebDavSyncConfig) -> Unit,
@@ -192,27 +319,35 @@ private fun WebDavSyncDialogs(
     onConfirmRestore: (DecodedNativeBackup, BackupImportSelection) -> Unit,
     onDismissConflict: () -> Unit,
     onConflictPullFirst: () -> Unit,
-    onConflictForceUpload: () -> Unit,
+    onConflictForceUpload: (WebDavUploadOutcome.Conflict) -> Unit,
+    onConflictSaveCopy: (WebDavUploadOutcome.Conflict) -> Unit,
     onDismissMessage: () -> Unit
 ) {
     if (showConfigDialog) {
         WebDavConfigDialog(dialogConfigSnapshot ?: config, onDismissConfig, onSaveConfig, onSaveError)
     }
-    conflictValidator?.let { validator ->
+    conflictState?.let { conflict ->
+        val strongEtag = isStrongWebDavEtag(conflict.remoteEtag)
         WorkspaceDialogFrame(
             title = "检测到远端快照有更新",
-            subtitle = "标识：$validator",
+            subtitle = "标识：${conflict.remoteValidator}",
             onDismiss = onDismissConflict,
             dismissButton = { TextButton(onClick = onDismissConflict) { Text("取消") } },
             confirmButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     TextButton(enabled = restoreAllowed && !busy, onClick = onConflictPullFirst) { Text("先拉取预览") }
-                    FilledTonalButton(enabled = !busy, onClick = onConflictForceUpload) { Text("仍覆盖上传") }
+                    if (!strongEtag) {
+                        OutlinedButton(enabled = !busy, onClick = { onConflictSaveCopy(conflict) }) { Text("存独立副本") }
+                    }
+                    FilledTonalButton(enabled = !busy, onClick = { onConflictForceUpload(conflict) }) {
+                        Text(if (strongEtag) "覆盖该版本" else "复核后覆盖")
+                    }
                 }
             }
         ) {
             Text(
-                "WebDAV 服务器上已存在与上次同步记录不一致的备份（可能是其他设备上传），建议先拉取确认，或选择强行覆盖远端快照。",
+                if (strongEtag) "远端备份与上次同步不一致，提交时将携带 ETag 条件校验；若期间他端再次更新将自动中止。"
+                else "当前服务端未提供强 ETag，建议先拉取预览或存为独立副本；若选择复核后覆盖，提交前将再次检查远端状态。",
                 style = MaterialTheme.typography.bodySmall
             )
         }
@@ -274,220 +409,6 @@ private fun WebDavSyncOverviewSection(
             OutlinedButton(onClick = onOpenConfig, enabled = !busy) { Text("配置服务器") }
             OutlinedButton(onClick = onUpload, enabled = !busy && configured) { Text("加密上传") }
             OutlinedButton(onClick = onDownload, enabled = !busy && configured && restoreAllowed) { Text("拉取并恢复…") }
-        }
-    }
-}
-
-@Composable
-private fun WebDavConfigDialog(
-    initial: WebDavSyncConfig,
-    onDismiss: () -> Unit,
-    onSave: (WebDavSyncConfig) -> Unit,
-    onSaveError: () -> Unit
-) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var serverUrl by remember(initial) { mutableStateOf(initial.serverUrl) }
-    var username by remember(initial) { mutableStateOf(initial.username) }
-    var password by remember(initial) { mutableStateOf(initial.password) }
-    var remotePath by remember(initial) { mutableStateOf(initial.remotePath.ifBlank { DEFAULT_WEB_DAV_REMOTE_PATH }) }
-    var passphrase by remember(initial) { mutableStateOf(initial.encryptionPassphrase) }
-    var historyRetention by remember(initial) { mutableIntStateOf(sanitizeHistoryRetentionCount(initial.historyRetentionCount)) }
-    var selectedPresetHint by remember { mutableStateOf<String?>(null) }
-    var testStatus by remember { mutableStateOf<String?>(null) }
-    var testing by remember { mutableStateOf(false) }
-    var saving by remember { mutableStateOf(false) }
-
-    fun buildDraft() = initial.copy(
-        serverUrl = serverUrl.trim(), username = username.trim(), password = password,
-        remotePath = remotePath.trim().ifBlank { DEFAULT_WEB_DAV_REMOTE_PATH },
-        encryptionPassphrase = passphrase,
-        historyRetentionCount = historyRetention
-    )
-
-    WorkspaceDialogFrame(
-        title = "配置 WebDAV 加密同步",
-        subtitle = "公网地址强制 HTTPS；加密口令仅本地持有，遗忘后无法恢复远端快照",
-        onDismiss = { if (!saving) onDismiss() },
-        dismissButton = { TextButton(enabled = !saving, onClick = onDismiss) { Text("取消") } },
-        confirmButton = {
-            WebDavConfigConfirmRow(
-                testing = testing, saving = saving, canSave = passphrase.length >= 6 && serverUrl.isNotBlank(),
-                onTest = {
-                    testing = true; testStatus = "正在测试连接…"
-                    scope.launch {
-                        testStatus = WebDavSyncClient.testConnection(buildDraft()).getOrElse { it.message ?: "连接失败" }
-                        testing = false
-                    }
-                },
-                onSave = {
-                    saving = true
-                    val updated = buildDraft()
-                    scope.launch {
-                        val ok = withContext(Dispatchers.IO) { WebDavSyncCredentialsStore.save(context, updated) }
-                        saving = false
-                        if (ok) onSave(updated) else onSaveError()
-                    }
-                }
-            )
-        }
-    ) {
-        WebDavConfigFormFields(
-            serverUrl = serverUrl, onServerUrlChange = { serverUrl = it },
-            username = username, onUsernameChange = { username = it },
-            password = password, onPasswordChange = { password = it },
-            remotePath = remotePath, onRemotePathChange = { remotePath = it },
-            passphrase = passphrase, onPassphraseChange = { passphrase = it },
-            testStatus = testStatus,
-            headerContent = {
-                WebDavPresetSelectorRow(serverUrl, selectedPresetHint) { preset ->
-                    serverUrl = preset.serverUrl; remotePath = preset.remotePath; selectedPresetHint = preset.hint
-                }
-            },
-            footerContent = { WebDavHistoryRetentionRow(historyRetention) { historyRetention = it } }
-        )
-    }
-}
-
-@Composable
-private fun WebDavConfigConfirmRow(
-    testing: Boolean,
-    saving: Boolean,
-    canSave: Boolean,
-    onTest: () -> Unit,
-    onSave: () -> Unit
-) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        TextButton(enabled = !testing && !saving, onClick = onTest) { Text("测试连接") }
-        FilledTonalButton(enabled = !saving && canSave, onClick = onSave) {
-            Text(if (saving) "保存中…" else "保存")
-        }
-    }
-}
-
-@Composable
-private fun WebDavPresetSelectorRow(
-    currentUrl: String,
-    presetHint: String?,
-    onSelectPreset: (com.example.globalminusone.data.backup.WebDavProviderPreset) -> Unit
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text("常用服务商预设", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            WEB_DAV_PROVIDER_PRESETS.forEach { preset ->
-                FilterChip(
-                    selected = currentUrl.trim().equals(preset.serverUrl, ignoreCase = true),
-                    onClick = { onSelectPreset(preset) },
-                    label = { Text(preset.label) }
-                )
-            }
-        }
-        presetHint?.let { hint ->
-            Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
-}
-
-@Composable
-private fun WebDavHistoryRetentionRow(
-    retentionCount: Int,
-    onSelectCount: (Int) -> Unit
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text("远端历史快照保留", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            WEB_DAV_RETENTION_OPTIONS.forEach { option ->
-                FilterChip(
-                    selected = retentionCount == option,
-                    onClick = { onSelectCount(option) },
-                    label = { Text(if (option == 0) "关闭" else "保留 $option 份") }
-                )
-            }
-        }
-        Text(
-            "开启后每次上传额外保留带时间戳的加密副本并自动轮转旧副本。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-    }
-}
-
-@Composable
-private fun WebDavConfigFormFields(
-    serverUrl: String,
-    onServerUrlChange: (String) -> Unit,
-    username: String,
-    onUsernameChange: (String) -> Unit,
-    password: String,
-    onPasswordChange: (String) -> Unit,
-    remotePath: String,
-    onRemotePathChange: (String) -> Unit,
-    passphrase: String,
-    onPassphraseChange: (String) -> Unit,
-    testStatus: String?,
-    headerContent: @Composable () -> Unit = {},
-    footerContent: @Composable () -> Unit = {}
-) {
-    Column(
-        modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        headerContent()
-        OutlinedTextField(
-            value = serverUrl, onValueChange = onServerUrlChange,
-            label = { Text("服务器地址（如 https://dav.jianguoyun.com/dav）") },
-            singleLine = true, modifier = Modifier.fillMaxWidth()
-        )
-        OutlinedTextField(
-            value = username, onValueChange = onUsernameChange,
-            label = { Text("账号 / 用户名") }, singleLine = true, modifier = Modifier.fillMaxWidth()
-        )
-        OutlinedTextField(
-            value = password, onValueChange = onPasswordChange,
-            label = { Text("WebDAV 应用密码") }, singleLine = true,
-            visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth()
-        )
-        OutlinedTextField(
-            value = remotePath, onValueChange = onRemotePathChange,
-            label = { Text("远端快照路径") }, singleLine = true, modifier = Modifier.fillMaxWidth()
-        )
-        OutlinedTextField(
-            value = passphrase, onValueChange = onPassphraseChange,
-            label = { Text("端到端加密口令（至少 6 位）") }, singleLine = true,
-            visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth()
-        )
-        footerContent()
-        testStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
-    }
-}
-
-@Composable
-private fun WebDavSnapshotPickerDialog(
-    config: WebDavSyncConfig,
-    onDismiss: () -> Unit,
-    onSelect: (String) -> Unit
-) {
-    WorkspaceDialogFrame(
-        title = "选择要拉取的 WebDAV 快照",
-        subtitle = "包含当前主快照与本地记录的远端时间戳历史副本",
-        onDismiss = onDismiss,
-        confirmButton = { TextButton(onClick = onDismiss) { Text("取消") } }
-    ) {
-        Column(
-            modifier = Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            FilledTonalButton(onClick = { onSelect(config.remotePath) }, modifier = Modifier.fillMaxWidth()) {
-                Text("当前主快照 · ${config.remotePath.substringAfterLast('/')}")
-            }
-            config.historySnapshotPaths.asReversed().forEach { path ->
-                OutlinedButton(onClick = { onSelect(path) }, modifier = Modifier.fillMaxWidth()) {
-                    Text("历史副本 · ${path.substringAfterLast('/')}")
-                }
-            }
         }
     }
 }

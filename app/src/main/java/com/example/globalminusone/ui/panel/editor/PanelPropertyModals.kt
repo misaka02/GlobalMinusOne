@@ -94,6 +94,7 @@ internal class ComponentEditDraft(item: ComponentItem) {
     var titleText by mutableStateOf(item.title)
     var textContent by mutableStateOf(item.textContent)
     var intentUri by mutableStateOf(item.intentUri)
+    var markdownUri by mutableStateOf(item.markdownUri)
     var markdownFileTemplate by mutableStateOf(item.markdownFileTemplate)
     var markdownEntryTemplate by mutableStateOf(item.markdownEntryTemplate)
     var subPanelId by mutableStateOf(item.subPanelId)
@@ -133,6 +134,7 @@ internal class ComponentEditDraft(item: ComponentItem) {
         title = titleText,
         textContent = textContent,
         intentUri = intentUri,
+        markdownUri = markdownUri,
         markdownFileTemplate = markdownFileTemplate,
         markdownEntryTemplate = markdownEntryTemplate,
         subPanelId = subPanelId,
@@ -250,6 +252,7 @@ fun ComponentEditModal(
         draft.autoHeight = next.autoHeight
         draft.showTitle = next.showTitle
         draft.intentUri = next.intentUri
+        draft.markdownUri = next.markdownUri
         syncLive()
     }
 

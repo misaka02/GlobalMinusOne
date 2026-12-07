@@ -91,6 +91,7 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
         // Retain the aggregate signal for legacy observers; image renderers use only their URI revision.
         _imageAccessGeneration.update { it + 1 }
     }
+    private var stateRevision: Long = 0L
     private var panelEditBaseline: PanelEditSnapshot? = null
     private var lastPersistedState: GlobalMinusOneState? = null
     @Volatile private var persistenceNeedsRetry = false
@@ -114,8 +115,8 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
     @Synchronized
     fun retainedWidgetIdsForHost(): Set<Int> = _state.value.savedWidgetIds() + panelEditBaseline?.widgetIds().orEmpty()
     fun committedDiskWidgetIds(): Set<Int> = configurationStore.diskWidgetSnapshot.committedWidgetIds
+    val isStartupConfigDegraded: Boolean get() = configurationStore.isStartupConfigDegraded
     fun currentPersistenceRevision(): Long = configurationStore.diskWidgetSnapshot.acceptedRevision
-
     /** Preserve the exact unreadable source before any code path replaces the active preference. */
     @Synchronized
     fun ensureCorruptStateBackup(): CorruptStateBackup? = configurationStore.ensureCorruptStateBackup()
@@ -158,39 +159,37 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
     private fun decodeValidatedState(raw: String): GlobalMinusOneState =
         ConfigurationCodec.decodeValidatedState(raw)
 
-    private fun persist(newState: GlobalMinusOneState): Boolean {
-        if (!persistenceNeedsRetry && lastPersistedState == newState) {
-            _persistenceError.value = null
-            lastPersistenceFailure = null
-            return true
+    private fun canSkipWrite(flushSync: Boolean): Boolean =
+        !persistenceNeedsRetry && (!flushSync || !configurationStore.hasPendingAsyncWrite)
+
+    private fun persist(newState: GlobalMinusOneState, flushSync: Boolean = false): Boolean {
+        if (canSkipWrite(flushSync) && lastPersistedState == newState) {
+            _persistenceError.value = null; lastPersistenceFailure = null; return true
         }
-        val result = configurationStore.accept(newState)
+        val result = configurationStore.accept(newState, flushSync)
         if (result.isFailure) {
-            lastPersistenceFailure = result.exceptionOrNull()
-            reportPersistenceFailure()
-            return false
+            lastPersistenceFailure = result.exceptionOrNull(); reportPersistenceFailure(); return false
         }
-        // apply() accepted the update; it does not confirm an asynchronous disk write.
+        // Async schedule accepts without durability; flushSync=true commits to disk before returning.
         lastPersistedState = newState
-        persistenceNeedsRetry = false
-        _persistenceError.value = null
-        lastPersistenceFailure = null
+        persistenceNeedsRetry = false; _persistenceError.value = null; lastPersistenceFailure = null
         return true
     }
 
-    private fun updateState(resolvePanelEdit: Boolean = false, transform: (GlobalMinusOneState) -> GlobalMinusOneState): Boolean {
+    private fun updateState(
+        resolvePanelEdit: Boolean = false, flushSync: Boolean = false, transform: (GlobalMinusOneState) -> GlobalMinusOneState
+    ): Boolean {
         val committed = synchronized(this) {
             val current = _state.value
             val updated = transform(current).withRemovedComponentWidgets(current)
-            if (updated == current && !persistenceNeedsRetry) return@synchronized 0
+            if (updated == current && canSkipWrite(flushSync)) return@synchronized 0
             // Only finishPanelEdit may resolve an active draft while baseline is live.
             if (current.editMode && !updated.editMode && panelEditBaseline != null && !resolvePanelEdit) return@synchronized -1
             val stored = (if (resolvePanelEdit) updated else panelEditBaseline?.restore(updated) ?: updated)
                 .copy(editMode = false, selectedComponentId = null)
-            if (!persist(stored)) return@synchronized -1
+            if (!persist(stored, flushSync)) return@synchronized -1
             if (current.editMode && !updated.editMode) panelEditBaseline = null
-            _state.value = updated
-            1
+            stateRevision++; _state.value = updated; 1
         }
         if (committed > 0) onStatePersistedHook?.invoke()
         return committed >= 0
@@ -264,7 +263,7 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
         return if (ok) LinearReorderOutcome.APPLIED else LinearReorderOutcome.WRITE_REJECTED
     }
     fun finishPanelEdit(save: Boolean): Boolean {
-        val ok = updateState(resolvePanelEdit = true) { cur ->
+        val ok = updateState(resolvePanelEdit = true, flushSync = save || persistenceNeedsRetry) { cur ->
             (if (!save) panelEditBaseline?.restore(cur) ?: cur else cur).copy(editMode = false, selectedComponentId = null)
         }
         if (ok) onPanelEditFinishedHook?.invoke()
@@ -1060,7 +1059,8 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
         val saved = updateState { cur ->
             val idx = cur.pages.indexOfFirst { it.id == pageId }.takeIf { it >= 0 } ?: return@updateState cur
             val upd = cur.pages[idx].components.transformComponent(componentId) {
-                matched = true; it.copy(intentUri = uriString, subtitle = fileTitle)
+                val keepUri = it.intentUri.takeUnless { u -> u.trim().startsWith("content://", ignoreCase = true) }.orEmpty()
+                matched = true; it.copy(markdownUri = uriString, intentUri = keepUri, subtitle = fileTitle)
             }
             if (!matched) cur else cur.copy(pages = cur.pages.toMutableList().apply { this[idx] = this[idx].copy(components = upd) })
         }
@@ -1225,9 +1225,12 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
         configurationStore.clearVerifiedCorruptBackup()
         _corruptStateRecoveredNotice.value = false
         _futureSchemaNoticeVersion.value = null
+        stateRevision++
         _state.value = value
         return true
     }
+
+    fun currentStateSnapshot(): Pair<Long, GlobalMinusOneState> = synchronized(this) { stateRevision to _state.value }
 
     fun checkCanRestoreNativeBackup() {
         check(!_state.value.advancedConfig.layoutLocked) { "请先解锁布局，再恢复备份" }
@@ -1236,8 +1239,16 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
     }
     /** Called on IO. Keep state publication after all disk writes; a failed commit is never success. */
     @Synchronized
-    fun restoreNativeBackup(stateJson: String, commitCompanion: () -> Unit, rollbackCompanion: () -> Unit) {
+    fun restoreNativeBackup(
+        stateJson: String,
+        commitCompanion: () -> Unit,
+        rollbackCompanion: () -> Unit,
+        expectedStateRevision: Long? = null
+    ) {
         checkCanRestoreNativeBackup()
+        if (expectedStateRevision != null) {
+            check(stateRevision == expectedStateRevision) { "恢复期间本地配置已发生变化，已中止提交以避免覆盖新修改，请重试" }
+        }
         val parsed = decodeValidatedState(stateJson)
         com.example.globalminusone.data.backup.NativeBackupCodec.validateState(parsed)
         ensureCorruptStateBackup()
@@ -1261,6 +1272,7 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
         configurationStore.clearVerifiedCorruptBackup()
         _corruptStateRecoveredNotice.value = false
         _futureSchemaNoticeVersion.value = null
+        stateRevision++
         _state.value = parsed
         _configurationRestoreGeneration.update { it + 1 }
     }

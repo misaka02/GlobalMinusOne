@@ -141,8 +141,11 @@ data class DeclarativeEvalContext(
     val item: JsonElement? = null,
     val hostLists: Map<String, JsonArray> = emptyMap(),
     val inputValue: String = "",
-    val index: Int = -1
+    val index: Int = -1,
+    val sourceIndex: Int = -1
 )
+
+data class ResolvedDeclarativeListItem(val displayIndex: Int, val sourceIndex: Int, val value: JsonElement)
 
 internal object DeclarativeTemplateEvaluator {
     private val PLACEHOLDER_REGEX = Regex("\\{\\{(.*?)\\}\\}")
@@ -171,25 +174,32 @@ internal object DeclarativeTemplateEvaluator {
     fun resolveList(path: String, ctx: DeclarativeEvalContext, maxItems: Int): List<JsonElement> =
         resolveRawArray(path, ctx).take(maxItems.coerceIn(1, 50))
 
-    fun resolveListFilteredSorted(
-        node: DeclarativeNode,
-        ctx: DeclarativeEvalContext
-    ): List<IndexedValue<JsonElement>> {
-        var list = resolveRawArray(node.items, ctx)
+    fun resolveListItems(node: DeclarativeNode, ctx: DeclarativeEvalContext): List<ResolvedDeclarativeListItem> {
+        var list = resolveRawArray(node.items, ctx).mapIndexed { origIdx, elem -> IndexedValue(origIdx, elem) }
         if (node.filterIf.isNotBlank()) {
-            list = list.filter { elem -> evaluateCondition(node.filterIf, ctx.copy(item = elem)) }
+            list = list.filter { e ->
+                evaluateCondition(node.filterIf, ctx.copy(item = e.value, index = e.index, sourceIndex = e.index))
+            }
         }
         if (node.sortBy.isNotBlank()) {
             val field = node.sortBy.trim().removePrefix("item.")
             list = list.sortedWith { a, b ->
-                val av = ExprVal.Str(resolveJsonPathText(a, field))
-                val bv = ExprVal.Str(resolveJsonPathText(b, field))
+                val av = ExprVal.Str(resolveJsonPathText(a.value, field))
+                val bv = ExprVal.Str(resolveJsonPathText(b.value, field))
                 compareExprValues(av, bv)
             }
             if (node.sortDesc) list = list.asReversed()
         }
-        return list.take(node.maxItems.coerceIn(1, 50)).mapIndexed { idx, el -> IndexedValue(idx, el) }
+        return list.take(node.maxItems.coerceIn(1, 50)).mapIndexed { displayIdx, entry ->
+            ResolvedDeclarativeListItem(displayIdx, entry.index, entry.value)
+        }
     }
+
+    fun resolveListFilteredSorted(
+        node: DeclarativeNode,
+        ctx: DeclarativeEvalContext
+    ): List<IndexedValue<JsonElement>> =
+        resolveListItems(node, ctx).map { IndexedValue(it.displayIndex, it.value) }
 
     private fun resolveRawArray(path: String, ctx: DeclarativeEvalContext): List<JsonElement> {
         val trimmed = path.trim()

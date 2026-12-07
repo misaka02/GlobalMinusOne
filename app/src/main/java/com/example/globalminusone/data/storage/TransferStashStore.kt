@@ -7,9 +7,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
+import java.util.concurrent.Callable
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 @Volatile private var stashLoaded = false
@@ -133,13 +138,8 @@ internal object TransferStashStore {
     }
 
     @Synchronized
-    fun addText(context: Context, text: String): Boolean {
-        ensureLoaded(context)
-        val res = TransferStashOperations.addTextChecked(stashItemsFlow.value, text)
-        if (!res.accepted) return false
-        saveItems(context, res.items)
-        return true
-    }
+    fun addText(context: Context, text: String): Boolean =
+        addTextToStashWithResult(context, text) == StashWriteOutcome.SAVED
 
     fun stashCacheDir(context: Context): File =
         File(context.applicationContext.filesDir, "transfer_stash").apply { mkdirs() }
@@ -151,18 +151,7 @@ internal object TransferStashStore {
         title: String,
         mimeType: String = "",
         localCachePath: String = ""
-    ): Boolean {
-        ensureLoaded(context)
-        val res = TransferStashOperations.addUriChecked(
-            stashItemsFlow.value, uriString, title, mimeType, localCachePath = localCachePath
-        )
-        if (!res.accepted) {
-            cleanupRejectedStashCacheFile(context.applicationContext, stashItemsFlow.value, localCachePath)
-            return false
-        }
-        saveItems(context, res.items)
-        return true
-    }
+    ): Boolean = addUriToStashWithResult(context, uriString, title, mimeType, localCachePath) == StashWriteOutcome.SAVED
 
     @Synchronized
     fun togglePin(context: Context, id: String) {
@@ -183,9 +172,9 @@ internal object TransferStashStore {
     }
 
     @Synchronized
-    fun restoreEncodedSnapshot(context: Context, encodedJson: String) {
+    fun restoreEncodedSnapshot(context: Context, encodedJson: String): Boolean {
         ensureLoaded(context)
-        saveItems(context, TransferStashOperations.decode(encodedJson))
+        return commitTransferStashItemsSynchronously(context, TransferStashOperations.decode(encodedJson))
     }
 
     @Synchronized
@@ -233,6 +222,86 @@ internal object TransferStashStore {
     }
 }
 
+internal fun addTextToStashWithResult(context: Context, text: String): StashWriteOutcome = synchronized(TransferStashStore) {
+    TransferStashStore.ensureLoaded(context)
+    val res = TransferStashOperations.addTextChecked(stashItemsFlow.value, text)
+    if (!res.accepted) return@synchronized StashWriteOutcome.REJECTED_FULL
+    if (commitTransferStashItemsSynchronously(context, res.items)) {
+        StashWriteOutcome.SAVED
+    } else {
+        StashWriteOutcome.PERSIST_FAILED
+    }
+}
+
+internal fun addUriToStashWithResult(
+    context: Context,
+    uriString: String,
+    title: String,
+    mimeType: String = "",
+    localCachePath: String = ""
+): StashWriteOutcome = synchronized(TransferStashStore) {
+    TransferStashStore.ensureLoaded(context)
+    val res = TransferStashOperations.addUriChecked(
+        stashItemsFlow.value, uriString, title, mimeType, localCachePath = localCachePath
+    )
+    if (!res.accepted) {
+        cleanupRejectedStashCacheFile(context.applicationContext, stashItemsFlow.value, localCachePath)
+        return@synchronized StashWriteOutcome.REJECTED_FULL
+    }
+    if (commitTransferStashItemsSynchronously(context, res.items, localCachePath)) {
+        StashWriteOutcome.SAVED
+    } else {
+        StashWriteOutcome.PERSIST_FAILED
+    }
+}
+
+private fun commitTransferStashItemsSynchronously(
+    context: Context,
+    next: List<TransferStashItem>,
+    rejectedCachePath: String = "",
+    nowMs: Long = System.currentTimeMillis()
+): Boolean {
+    val previous = stashItemsFlow.value
+    val cleaned = TransferStashOperations.pruneExpiredUnpinned(next, stashAutoExpireDaysFlow.value, nowMs)
+    val app = context.applicationContext
+    val encoded = TransferStashOperations.encode(cleaned)
+    val previousEncoded = TransferStashOperations.encode(previous)
+    val opSeq = stashPersistSeq.incrementAndGet()
+    // 0=QUEUED, 1=RUNNING, 2=ABORTED_BEFORE_START, 3=DONE_OK, 4=DONE_FAIL, 5=WAIT_EXPIRED
+    val execState = AtomicInteger(0)
+    val prefs = app.getSharedPreferences("gmo_transfer_stash_v1", Context.MODE_PRIVATE)
+    val future = stashPersistExecutor.submit(Callable {
+        if (!execState.compareAndSet(0, 1)) return@Callable false
+        val ok = runCatching { prefs.edit().putString("items_json", encoded).commit() }.getOrDefault(false)
+        if (!execState.compareAndSet(1, if (ok) 3 else 4)) {
+            handleTimedOutStashWriteCompletion(app, prefs, previousEncoded, opSeq, ok, rejectedCachePath)
+        }
+        ok
+    })
+    val (committed, asyncHandled) = awaitStashPersistFuture(future, execState, timeoutMs = 10_000L)
+    if (!committed) {
+        if (!asyncHandled && rejectedCachePath.isNotBlank()) {
+            cleanupRejectedStashCacheFile(app, previous, rejectedCachePath)
+        }
+        stashPersistErrorFlow.value = "中转站内容落盘失败，请检查存储空间"
+        return false
+    }
+    val dropped = TransferStashOperations.droppedItems(previous, cleaned)
+    stashItemsFlow.value = cleaned
+    stashPersistErrorFlow.value = null
+    if (dropped.isNotEmpty()) {
+        TransferStashStore.notifyDropListeners(dropped.mapTo(HashSet(dropped.size)) { it.id })
+    }
+    val toClean = synchronized(pendingArtifactCleanup) {
+        if (dropped.isNotEmpty()) pendingArtifactCleanup.addAll(dropped)
+        pendingArtifactCleanup.toList().also { pendingArtifactCleanup.clear() }
+    }
+    if (toClean.isNotEmpty()) {
+        stashPersistExecutor.execute { cleanupDroppedStashArtifacts(app, toClean, cleaned) }
+    }
+    return true
+}
+
 private fun cleanupDroppedStashArtifacts(
     appContext: Context,
     dropped: List<TransferStashItem>,
@@ -276,5 +345,48 @@ private fun cleanupRejectedStashCacheFile(
         val f = File(trimmed).canonicalFile
         val stillReferenced = items.any { it.localCachePath.isNotBlank() && File(it.localCachePath).canonicalFile == f }
         if (f.parentFile == rootDir && !stillReferenced && f.exists()) f.delete()
+    }
+}
+
+internal fun awaitStashPersistFuture(
+    future: Future<Boolean>,
+    execState: AtomicInteger,
+    timeoutMs: Long
+): Pair<Boolean, Boolean> = try {
+    future.get(timeoutMs, TimeUnit.MILLISECONDS) to false
+} catch (_: InterruptedException) {
+    Thread.currentThread().interrupt()
+    handleStashWaitTimeoutOrInterrupt(future, execState)
+} catch (_: ExecutionException) {
+    false to false
+} catch (_: TimeoutException) {
+    handleStashWaitTimeoutOrInterrupt(future, execState)
+}
+
+private fun handleStashWaitTimeoutOrInterrupt(
+    future: Future<Boolean>,
+    execState: AtomicInteger
+): Pair<Boolean, Boolean> {
+    future.cancel(false)
+    if (execState.compareAndSet(0, 2)) return false to false
+    if (execState.compareAndSet(1, 5)) return false to true
+    return (execState.get() == 3) to false
+}
+
+@Suppress("LongParameterList")
+private fun handleTimedOutStashWriteCompletion(
+    app: Context,
+    prefs: android.content.SharedPreferences,
+    previousEncoded: String,
+    opSeq: Long,
+    ok: Boolean,
+    rejectedCachePath: String
+) {
+    val safeToClean = !ok || (
+        opSeq == stashPersistSeq.get() &&
+            runCatching { prefs.edit().putString("items_json", previousEncoded).commit() }.getOrDefault(false)
+        )
+    if (safeToClean && rejectedCachePath.isNotBlank()) {
+        cleanupRejectedStashCacheFile(app, stashItemsFlow.value, rejectedCachePath)
     }
 }

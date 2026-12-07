@@ -352,12 +352,13 @@ internal fun MinusOneOverlayContainer(
     var editingComponent by remember { mutableStateOf<ComponentItem?>(null) }
     var showEditExitConfirmation by remember { mutableStateOf(false) }
     var afterEditExit by remember { mutableStateOf<(() -> Unit)?>(null) }
-    fun finishEditing(save: Boolean) {
-        if (!repository.finishPanelEdit(save)) return
+    fun finishEditing(save: Boolean): Boolean {
+        if (!repository.finishPanelEdit(save)) return false
         pageViewports.finishEditing(save)
         val followUp = afterEditExit
         afterEditExit = null
         followUp?.invoke()
+        return true
     }
     fun requestFinishEditing() {
         if (repository.hasPanelEditChanges()) showEditExitConfirmation = true
@@ -1090,10 +1091,10 @@ internal fun MinusOneOverlayContainer(
                             title = { Text("保存编辑更改？") },
                             text = { Text("已调整的卡片、布局和面板外观尚未保存。") },
                             confirmButton = { TextButton(onClick = {
-                                finishEditing(save = true); showEditExitConfirmation = false
+                                if (finishEditing(save = true)) showEditExitConfirmation = false
                             }) { Text("保存并退出") } },
                             dismissButton = { Row {
-                                TextButton(onClick = { finishEditing(save = false); showEditExitConfirmation = false }) { Text("放弃更改") }
+                                TextButton(onClick = { if (finishEditing(save = false)) showEditExitConfirmation = false }) { Text("放弃更改") }
                                 TextButton(onClick = { showEditExitConfirmation = false; afterEditExit = null }) { Text("继续编辑") }
                             } }
                         )

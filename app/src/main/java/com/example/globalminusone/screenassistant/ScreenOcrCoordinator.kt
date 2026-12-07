@@ -140,9 +140,7 @@ internal object ScreenOcrCoordinator {
             if (rawResult.note.isNotBlank()) AppRuntimeLogStore.warn(RuntimeLogCategory.OCR, "OCR_EMPTY", rawResult.note)
             return rawResult
         }
-        val enriched = withContext(Dispatchers.Default) {
-            ScreenTextInpainter.enrichBlocksFromBitmap(bitmap, rawResult.blocks)
-        }
+        val enriched = enrichWithFallback(bitmap, rawResult.blocks)
         val previewB64 = withContext(Dispatchers.Default) { ScreenCaptureAiBridge.encodePreviewJpegBase64(bitmap) }
         ScreenCaptureAiBridge.publishCapture(
             sourceLabel = "全局识屏 (${rawResult.engineUsed})",
@@ -155,6 +153,19 @@ internal object ScreenOcrCoordinator {
         )
         return rawResult.copy(blocks = enriched)
     }
+
+    private suspend fun enrichWithFallback(bitmap: Bitmap, blocks: List<ScreenTextBlock>): List<ScreenTextBlock> =
+        withContext(Dispatchers.Default) {
+            runCatching { ScreenTextInpainter.enrichBlocksFromBitmap(bitmap, blocks) }.getOrElse { err ->
+                if (err is CancellationException) throw err
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.OCR,
+                    "OCR_ENRICH_FALLBACK",
+                    err.message ?: "字符边界增强失败，已保留原始识别结果"
+                )
+                blocks
+            }
+        }
 
     private suspend fun resolveReadyPackId(context: Context, config: ScreenAssistantConfig): String? =
         withContext(Dispatchers.IO) {

@@ -29,7 +29,9 @@ enum class AiCaptureReturnTarget {
 data class PendingAiCaptureRequest(
     val mode: AiCaptureMode,
     val returnTarget: AiCaptureReturnTarget,
-    val createdAtMs: Long = System.currentTimeMillis()
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val requestId: Long = 0L,
+    val targetSessionId: String = ""
 )
 
 data class CapturedScreenAttachment(
@@ -40,7 +42,9 @@ data class CapturedScreenAttachment(
     val imageBase64Jpeg: String,
     val width: Int,
     val height: Int,
-    val engineUsed: String = ""
+    val engineUsed: String = "",
+    val targetSessionId: String = "",
+    val requestId: Long = 0L
 )
 
 data class PanelAiWindowState(
@@ -80,11 +84,22 @@ internal object ScreenCaptureAiBridge {
     private val _panelAiWindow = MutableStateFlow(PanelAiWindowState())
     val panelAiWindow: StateFlow<PanelAiWindowState> = _panelAiWindow.asStateFlow()
 
-    fun requestCapture(mode: AiCaptureMode, returnTarget: AiCaptureReturnTarget, nowMs: Long = System.currentTimeMillis()) {
-        synchronized(lock) {
-            pendingRequest = PendingAiCaptureRequest(mode = mode, returnTarget = returnTarget, createdAtMs = nowMs)
-            preservePanelContextUntilMs = if (returnTarget.isPanelOverlayTarget) nowMs + REQUEST_TTL_MS else 0L
-        }
+    fun requestCapture(
+        mode: AiCaptureMode,
+        returnTarget: AiCaptureReturnTarget,
+        nowMs: Long = System.currentTimeMillis(),
+        targetSessionId: String = ""
+    ): PendingAiCaptureRequest = synchronized(lock) {
+        val req = PendingAiCaptureRequest(
+            mode = mode,
+            returnTarget = returnTarget,
+            createdAtMs = nowMs,
+            requestId = nextId.getAndIncrement(),
+            targetSessionId = targetSessionId
+        )
+        pendingRequest = req
+        preservePanelContextUntilMs = if (returnTarget.isPanelOverlayTarget) nowMs + REQUEST_TTL_MS else 0L
+        req
     }
 
     fun shouldPreservePanelContext(nowMs: Long = System.currentTimeMillis()): Boolean = synchronized(lock) {
@@ -109,12 +124,19 @@ internal object ScreenCaptureAiBridge {
         }
     }
 
-    fun consumePendingRequest(nowMs: Long = System.currentTimeMillis()): PendingAiCaptureRequest? = synchronized(lock) {
-        val req = peekPendingRequest(nowMs)
+    fun consumePendingRequest(
+        nowMs: Long = System.currentTimeMillis(),
+        expectedRequestId: Long? = null,
+        clearPreserveContext: Boolean = false
+    ): PendingAiCaptureRequest? = synchronized(lock) {
+        val req = peekPendingRequest(nowMs) ?: return null
+        if (expectedRequestId != null && req.requestId != expectedRequestId) return null
         pendingRequest = null
+        if (clearPreserveContext) preservePanelContextUntilMs = 0L
         req
     }
 
+    @Suppress("LongParameterList")
     fun publishCapture(
         sourceLabel: String,
         ocrText: String,
@@ -124,7 +146,9 @@ internal object ScreenCaptureAiBridge {
         engineUsed: String = "",
         deliverToChat: Boolean = true,
         nowMs: Long = System.currentTimeMillis(),
-        maxTextChars: Int = 6000
+        maxTextChars: Int = 6000,
+        targetSessionId: String = "",
+        requestId: Long = 0L
     ): CapturedScreenAttachment {
         val item = CapturedScreenAttachment(
             id = nextId.getAndIncrement(),
@@ -134,7 +158,9 @@ internal object ScreenCaptureAiBridge {
             imageBase64Jpeg = imageBase64Jpeg,
             width = width,
             height = height,
-            engineUsed = engineUsed
+            engineUsed = engineUsed,
+            targetSessionId = targetSessionId,
+            requestId = requestId
         )
         _latestSnapshot.value = item
         if (deliverToChat) _deliveredAttachment.value = item

@@ -36,6 +36,16 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
         includeCustomCardStorage = true
     )
 
+    fun captureStrictForSync(): DecodedNativeBackup = captureScoped(
+        BackupExportMode.FULL,
+        includeCustomCards = true,
+        includeCustomCardStorage = true,
+        failOnCardError = true
+    ).also { snapshot ->
+        val issue = snapshot.incompleteDataReasons.firstOrNull()
+        check(issue == null) { "快照存在缺失或损坏项，已中止同步：$issue" }
+    }
+
     fun captureScoped(
         mode: BackupExportMode,
         selectedPageIds: Set<String> = emptySet(),
@@ -49,14 +59,18 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
         val state = scopeStateForExport(repository.state.value, mode, selectedPageIds)
         NativeBackupCodec.validateState(state)
         val warnings = mutableListOf<String>()
-        if (corruptBackup != null) warnings += "原配置损坏：本备份保存当前回退后的面板，不是损坏原配置的恢复结果。原文已校验保存至应用恢复目录 ${corruptBackup.name}，请保留该文件。"
+        val incompleteReasons = mutableListOf<String>()
+        if (corruptBackup != null) {
+            warnings += "原配置损坏：本备份保存当前回退后的面板，不是损坏原配置的恢复结果。原文已校验保存至应用恢复目录 ${corruptBackup.name}，请保留该文件。"
+            incompleteReasons += "原配置损坏回退，当前配置非完整用户数据"
+        }
         val (assets, refs, total) = if (mode == BackupExportMode.SETTINGS_ONLY) {
             if (repository.state.value.themeConfig.bgImageUri.isNotBlank()) {
                 warnings += "设置模板不包含自定义背景图片，已自动移除本地壁纸引用。"
             }
             Triple(emptyMap(), emptyMap(), 0L)
         } else {
-            collectImageAssets(state, warnings, failOnImageError = failOnCardError)
+            collectImageAssets(state, warnings, failOnImageError = failOnCardError, incompleteReasons = incompleteReasons)
         }
         val customCardCapture = CustomCardBackupCodec.captureForBackup(
             filesDir = context.filesDir,
@@ -65,7 +79,8 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
             includeCustomCards = includeCustomCards,
             includeStorage = includeCustomCardStorage,
             warnings = warnings,
-            failOnCardError = failOnCardError
+            failOnCardError = failOnCardError,
+            incompleteReasons = incompleteReasons
         )
         val totalBinaryBytes = total + customCardCapture.archives.values.sumOf { it.size.toLong() }
         require(totalBinaryBytes <= 40L * 1024 * 1024) { "图片与自定义卡片包总量超过 40 MiB 安全上限" }
@@ -89,14 +104,16 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
                 customCardStates = customCardCapture.states
             ),
             assets = assets,
-            customCardArchives = customCardCapture.archives
+            customCardArchives = customCardCapture.archives,
+            incompleteDataReasons = incompleteReasons.toList()
         ).also { NativeBackupCodec.validatePayload(it.payload) }
     }
 
     private fun collectImageAssets(
         state: GlobalMinusOneState,
         warnings: MutableList<String>,
-        failOnImageError: Boolean = false
+        failOnImageError: Boolean = false,
+        incompleteReasons: MutableList<String>? = null
     ): Triple<Map<String, ByteArray>, Map<String, String>, Long> {
         val assets = linkedMapOf<String, ByteArray>()
         val refs = linkedMapOf<String, String>()
@@ -129,7 +146,9 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
                 if (failOnImageError && isLocalAssetReference(ref)) {
                     throw IllegalStateException("恢复前图片 ${index + 1} 校验或读取失败：${err.message}", err)
                 }
-                warnings += "图片 ${index + 1} 未打包：${err.message.orEmpty().take(180)}"
+                val msg = "图片 ${index + 1} 未打包：${err.message.orEmpty().take(180)}"
+                warnings += msg
+                incompleteReasons?.add(msg)
             }
         }
         return Triple(assets, refs, total)
@@ -196,15 +215,14 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
         val willRestoreCards =
             safeSelection.importCustomCards && !backup.payload.configurationOnly && hasMatchingArchiveCards
         val recovery = createPreRestoreRecoveryFile(includeCustomCards = willRestoreCards)
-        val oldLibrary = snapshotPrefs(library)
-        val oldSettings = snapshotPrefs(settings)
+        val (baselineRevision, baselineState) = repository.currentStateSnapshot()
         val assetDir = File(context.filesDir, "native-backup-assets/${UUID.randomUUID()}")
         check(assetDir.mkdirs()) { "不能创建图片恢复目录" }
         var enteredTransaction = false
         var journalEntry: RestoreTransactionJournal.Entry? = null
         try {
             val replacements = writeRestoredImageAssets(backup, assetDir)
-            val state = buildSafeMergedBackupState(backup, safeSelection, replacements)
+            val state = buildSafeMergedBackupState(baselineState, backup, safeSelection, replacements)
             NativeBackupCodec.validateState(state)
             val canRestoreCards = safeSelection.importCustomCards && !backup.payload.configurationOnly
             val stagedCustomCards = if (canRestoreCards && backup.customCardArchives.isNotEmpty()) {
@@ -217,8 +235,7 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
             journalEntry = RestoreTransactionJournal.begin(context.filesDir, recovery.name, assetDir.name)
             enteredTransaction = true
             commitRestoreTransaction(
-                state, backup, safeSelection, restoreBrowser,
-                oldLibrary, oldSettings, stagedCustomCards, priorCustomCards
+                state, baselineRevision, backup, safeSelection, restoreBrowser, stagedCustomCards, priorCustomCards
             )
             RestoreTransactionJournal.completeAndClear(context.filesDir, journalEntry.txId)
             runCatching {
@@ -257,18 +274,6 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
         throw IllegalStateException("恢复失败：${failure.message}。恢复前备份保留在 $recoveryName", failure)
     }
 
-    private fun verifyRestoreArchiveAssets(backup: DecodedNativeBackup) {
-        NativeBackupCodec.validatePayload(backup.payload)
-        require(backup.assets.keys == backup.payload.assets.values.toSet()) { "资源缺失" }
-        backup.assets.forEach { (name, bytes) ->
-            require(
-                bytes.size <= NativeBackupCodec.MAX_ASSET_BYTES &&
-                    name == "assets/${NativeBackupCodec.sha256(bytes)}.bin"
-            ) { "资源校验失败" }
-            validateImageDimensions(bytes)
-        }
-    }
-
     private fun createPreRestoreRecoveryFile(includeCustomCards: Boolean): File {
         val recoveryDir = File(context.filesDir, "native-backup-recovery").apply { check(isDirectory || mkdirs()) }
         val baseName = "before-${System.currentTimeMillis()}-${UUID.randomUUID()}.zip"
@@ -300,18 +305,23 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
     @Suppress("LongParameterList")
     private fun commitRestoreTransaction(
         state: GlobalMinusOneState,
+        expectedStateRevision: Long,
         backup: DecodedNativeBackup,
         selection: BackupImportSelection,
         restoreBrowser: Boolean,
-        oldLibrary: Map<String, BackupPreference>,
-        oldSettings: Map<String, BackupPreference>,
         stagedCustomCards: List<StagedBackupCustomCard>,
         priorCustomCards: List<PriorCustomCardSnapshot>
     ) {
+        var oldLibrary: Map<String, BackupPreference> = emptyMap()
+        var oldSettings: Map<String, BackupPreference> = emptyMap()
+        var browserSnapshotted = false
         repository.restoreNativeBackup(
             NativeBackupCodec.json.encodeToString(state),
             commitCompanion = {
                 if (restoreBrowser) {
+                    oldLibrary = snapshotPrefs(library)
+                    oldSettings = snapshotPrefs(settings)
+                    browserSnapshotted = true
                     check(replacePrefs(library, backup.payload.browserLibrary)) { "书签/历史写入失败" }
                     check(replacePrefs(settings, backup.payload.browserSettings)) { "浏览器设置写入失败" }
                 }
@@ -322,16 +332,18 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
                 }
             },
             rollbackCompanion = {
-                val libraryOk = !restoreBrowser || replacePrefs(library, oldLibrary)
-                val settingsOk = !restoreBrowser || replacePrefs(settings, oldSettings)
+                val libraryOk = !browserSnapshotted || replacePrefs(library, oldLibrary)
+                val settingsOk = !browserSnapshotted || replacePrefs(settings, oldSettings)
                 val cardsOk = priorCustomCards.isEmpty() ||
                     CustomCardBackupCodec.rollbackCards(context.filesDir, priorCustomCards)
                 check(libraryOk && settingsOk && cardsOk) { "浏览器设置或自定义卡片回滚失败" }
-            }
+            },
+            expectedStateRevision = expectedStateRevision
         )
     }
 
     private fun buildSafeMergedBackupState(
+        currentState: GlobalMinusOneState,
         backup: DecodedNativeBackup,
         selection: BackupImportSelection,
         replacements: Map<String, String>
@@ -353,7 +365,7 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
         }
         val safeIncoming = sanitizeExternalBackupShellCards(mappedIncoming)
         val effectiveSelection = selection.sanitizeForPayload(backup.payload)
-        return mergeSelectedBackupState(repository.state.value, safeIncoming, effectiveSelection)
+        return mergeSelectedBackupState(currentState, safeIncoming, effectiveSelection)
     }
 
     private fun installationId(): String {
@@ -367,6 +379,18 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
 private fun isLocalAssetReference(ref: String): Boolean {
     val scheme = runCatching { Uri.parse(ref).scheme }.getOrNull()
     return scheme == "file" || scheme == null
+}
+
+private fun verifyRestoreArchiveAssets(backup: DecodedNativeBackup) {
+    NativeBackupCodec.validatePayload(backup.payload)
+    require(backup.assets.keys == backup.payload.assets.values.toSet()) { "资源缺失" }
+    backup.assets.forEach { (name, bytes) ->
+        require(
+            bytes.size <= NativeBackupCodec.MAX_ASSET_BYTES &&
+                name == "assets/${NativeBackupCodec.sha256(bytes)}.bin"
+        ) { "资源校验失败" }
+        validateImageDimensions(bytes)
+    }
 }
 
 private fun writeRestoredImageAssets(backup: DecodedNativeBackup, assetDir: File): Map<String, String> =

@@ -59,8 +59,48 @@ internal data class BackupManifest(val format: String = "GlobalMinusOne", val ve
 data class DecodedNativeBackup(
     val payload: NativeBackupPayload,
     val assets: Map<String, ByteArray>,
-    val customCardArchives: Map<String, ByteArray> = emptyMap()
+    val customCardArchives: Map<String, ByteArray> = emptyMap(),
+    val incompleteDataReasons: List<String> = emptyList()
 )
+
+@Serializable
+internal data class PendingBackupExportSpec(
+    val mode: BackupExportMode,
+    val selectedPageIds: List<String> = emptyList(),
+    val includeCustomCards: Boolean = true,
+    val includeCustomCardStorage: Boolean = false
+)
+
+internal fun encodePendingBackupExportSpec(spec: PendingBackupExportSpec): String =
+    NativeBackupCodec.json.encodeToString(spec)
+
+internal fun decodePendingBackupExportSpec(raw: String?): PendingBackupExportSpec? {
+    if (raw.isNullOrBlank()) return null
+    return runCatching { NativeBackupCodec.json.decodeFromString<PendingBackupExportSpec>(raw) }.getOrNull()
+}
+
+internal fun isFullRemoteBaselineRestore(payload: NativeBackupPayload, selection: BackupImportSelection): Boolean {
+    if (!payload.isFullBackupExport() || payload.configurationOnly) return false
+    val eff = selection.sanitizeForPayload(payload)
+    val allPages = payload.state.pages.map { it.id }
+    val allCards = payload.customCardPackages.keys
+    val flagsComplete = listOf(
+        eff.restoreFullUserData,
+        eff.pageImportMode == PageImportMode.REPLACE_ALL,
+        eff.selectedPageIds.containsAll(allPages),
+        eff.importThemeAndPanel,
+        eff.importTriggersAndBall,
+        !payload.includesBrowserData() || eff.importBrowserData,
+        !payload.includesProfiles() || eff.importProfiles
+    ).all { it }
+    return flagsComplete && hasCompleteCustomCardsForBaseline(allCards, eff)
+}
+
+private fun hasCompleteCustomCardsForBaseline(allCards: Set<String>, eff: BackupImportSelection): Boolean =
+    allCards.isEmpty() || (
+        eff.importCustomCards && eff.includeCustomCardStorage &&
+            (eff.customCardIdsFilter == null || eff.customCardIdsFilter.containsAll(allCards))
+        )
 
 /** No Android calls: archive validation always finishes before the caller touches live preferences. */
 object NativeBackupCodec {

@@ -214,7 +214,7 @@ private fun styleParamPairs(type: ComponentType, style: FloatingPodStyleSpec): L
 }
 
 fun parseFloatingPodStyle(rawUri: String): FloatingPodStyleSpec {
-    if (rawUri.isBlank()) return FloatingPodStyleSpec()
+    if (rawUri.isBlank() || isValidMarkdownBindingUri(rawUri)) return FloatingPodStyleSpec()
     val (_, entries) = splitIntentPrefixAndParams(rawUri)
     if (entries.isEmpty()) return FloatingPodStyleSpec()
     val map = entries.toMap()
@@ -234,41 +234,43 @@ fun parseFloatingPodStyle(rawUri: String): FloatingPodStyleSpec {
     )
 }
 
+private val POD_PREFIX_BY_TYPE = mapOf(
+    ComponentType.APP_KEYBOARD_LAUNCHER to AppKeyboardLauncherSpec.URI_PREFIX,
+    ComponentType.APP_DRAWER_CARD to AppDrawerCardSpec.URI_PREFIX
+)
+
 fun withFloatingPodStyle(item: ComponentItem, style: FloatingPodStyleSpec): ComponentItem {
     if (item.type !in POPOUT_CAPABLE_CARD_TYPES) return item
-    val (parsedPrefix, parsedEntries) = splitIntentPrefixAndParams(item.intentUri)
-    val prefix = when {
-        parsedPrefix.isNotEmpty() -> parsedPrefix
-        item.type == ComponentType.APP_KEYBOARD_LAUNCHER -> AppKeyboardLauncherSpec.URI_PREFIX
-        item.type == ComponentType.APP_DRAWER_CARD -> AppDrawerCardSpec.URI_PREFIX
-        else -> GENERIC_CARD_POD_URI_PREFIX
-    }
-    val baseEntries = if (item.intentUri.isBlank()) {
-        when (item.type) {
-            ComponentType.APP_KEYBOARD_LAUNCHER -> {
-                val baseMode = parseCardPresentationMode(item) ?: LauncherCardPresentationMode.INLINE_CARD
-                splitIntentPrefixAndParams(
-                    AppKeyboardLauncherSpec.fromComponent(item)
-                        .copy(presentationMode = baseMode)
-                        .encodeToIntentUri()
-                ).second
-            }
-            ComponentType.APP_DRAWER_CARD -> {
-                val baseMode = parseCardPresentationMode(item) ?: LauncherCardPresentationMode.INLINE_CARD
-                mutableListOf("mode" to baseMode.name)
-            }
-            else -> mutableListOf()
-        }
+    val legacyNoteMd = item.type == ComponentType.NOTE_CARD && isValidMarkdownBindingUri(item.intentUri)
+    val migratedMdUri = if (legacyNoteMd && item.markdownUri.isBlank()) item.intentUri else item.markdownUri
+    val effectiveUri = if (legacyNoteMd) "" else item.intentUri
+    val (parsedPrefix, parsedEntries) = splitIntentPrefixAndParams(effectiveUri)
+    val prefix = parsedPrefix.ifEmpty { POD_PREFIX_BY_TYPE[item.type] ?: GENERIC_CARD_POD_URI_PREFIX }
+    val baseEntries = if (effectiveUri.isBlank()) {
+        initialFloatingPodEntries(item)
     } else {
         parsedEntries.filterNotTo(ArrayList()) { it.first in POD_STYLE_KEYS }
     }
-    val stylePairs = styleParamPairs(item.type, style)
-    baseEntries.addAll(stylePairs)
-    return item.copy(intentUri = joinIntentPrefixAndParams(prefix, baseEntries))
+    baseEntries.addAll(styleParamPairs(item.type, style))
+    return item.copy(markdownUri = migratedMdUri, intentUri = joinIntentPrefixAndParams(prefix, baseEntries))
+}
+
+private fun initialFloatingPodEntries(item: ComponentItem): MutableList<Pair<String, String>> = when (item.type) {
+    ComponentType.APP_KEYBOARD_LAUNCHER -> {
+        val baseMode = parseCardPresentationMode(item) ?: LauncherCardPresentationMode.INLINE_CARD
+        splitIntentPrefixAndParams(
+            AppKeyboardLauncherSpec.fromComponent(item).copy(presentationMode = baseMode).encodeToIntentUri()
+        ).second
+    }
+    ComponentType.APP_DRAWER_CARD -> {
+        val baseMode = parseCardPresentationMode(item) ?: LauncherCardPresentationMode.INLINE_CARD
+        mutableListOf("mode" to baseMode.name)
+    }
+    else -> mutableListOf()
 }
 
 fun mergeFloatingPodStyleParams(encodedBaseUri: String, existingRawUri: String): String {
-    if (existingRawUri.isBlank()) return encodedBaseUri
+    if (existingRawUri.isBlank() || isValidMarkdownBindingUri(existingRawUri)) return encodedBaseUri
     val style = parseFloatingPodStyle(existingRawUri)
     if (style.isDefault) return encodedBaseUri
     val (prefix, baseEntries) = splitIntentPrefixAndParams(encodedBaseUri)

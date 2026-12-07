@@ -90,10 +90,12 @@ internal object SelfAgentSessionPersistQueue {
         lastOutboundProviderKey: String? = null,
         providerIsolationCutoffMessageId: Long? = null
     ) = withContext(ioDispatcher) {
-        persistLocked(
-            context.applicationContext, sessionId, messages, ticket, sessionsFlow,
-            lastOutboundProviderKey, providerIsolationCutoffMessageId
-        )
+        persistMutex.withLock {
+            persistUnderMutex(
+                context.applicationContext, sessionId, messages, ticket, sessionsFlow,
+                lastOutboundProviderKey, providerIsolationCutoffMessageId
+            )
+        }
     }
 
     fun enqueueOrdered(
@@ -105,7 +107,7 @@ internal object SelfAgentSessionPersistQueue {
     ) {
         val appCtx = context.applicationContext
         persistScope.launch {
-            persistLocked(appCtx, sessionId, messages, ticket, sessionsFlow)
+            persistMutex.withLock { persistUnderMutex(appCtx, sessionId, messages, ticket, sessionsFlow) }
         }
     }
 
@@ -171,7 +173,48 @@ internal object SelfAgentSessionPersistQueue {
     }
 
     @Suppress("LongParameterList")
-    private suspend fun persistLocked(
+    fun enqueuePrivacyRevocation(
+        context: Context,
+        activeSessionId: String,
+        activeLastMessageId: Long,
+        pending: PendingSessionPersist?,
+        sessionsFlow: MutableStateFlow<List<AgentSessionSummary>>,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        val appCtx = context.applicationContext
+        persistScope.launch {
+            recordPrivacyRevocationOrdered(appCtx, activeSessionId, activeLastMessageId, pending, sessionsFlow, nowMs)
+        }
+    }
+
+    @Suppress("LongParameterList")
+    suspend fun recordPrivacyRevocationOrdered(
+        context: Context,
+        activeSessionId: String,
+        activeLastMessageId: Long,
+        pending: PendingSessionPersist?,
+        sessionsFlow: MutableStateFlow<List<AgentSessionSummary>>,
+        nowMs: Long = System.currentTimeMillis()
+    ): Long {
+        val appCtx = context.applicationContext
+        return persistMutex.withLock {
+            if (pending != null) {
+                persistUnderMutex(appCtx, pending.sessionId, pending.messages, pending.ticket, sessionsFlow)
+            }
+            val tombstoned = synchronized(seqLock) { tombstonedSessions.toSet() }
+            val revokedAt = runCatching {
+                SelfAgentSessionStore.recordPrivacyRevocation(
+                    appCtx, activeSessionId, activeLastMessageId, nowMs, excludeSessionIds = tombstoned
+                )
+            }.getOrDefault(nowMs.coerceAtLeast(1L))
+            val refreshed = runCatching { SelfAgentSessionStore.loadState(appCtx).second }.getOrNull()
+            if (refreshed != null) sessionsFlow.value = SelfAgentSessionStore.toSummaries(refreshed)
+            revokedAt
+        }
+    }
+
+    @Suppress("LongParameterList")
+    private fun persistUnderMutex(
         context: Context,
         sessionId: String,
         messages: List<AgentChatUiMessage>,
@@ -180,28 +223,26 @@ internal object SelfAgentSessionPersistQueue {
         lastOutboundProviderKey: String? = null,
         providerIsolationCutoffMessageId: Long? = null
     ) {
-        persistMutex.withLock {
-            val snapshotState = synchronized(seqLock) {
-                val ok = sessionId !in tombstonedSessions && latestTicketBySession[sessionId] == ticket
-                val ids = backgroundNoticeIdsBySession[sessionId]?.toSet().orEmpty()
-                val rollbacks = rollbackConfirmedIdsBySession[sessionId]?.toSet().orEmpty()
-                Triple(ok, ids, rollbacks)
-            }
-            val (shouldWrite, preservedIds, rolledBackIds) = snapshotState
-            if (!shouldWrite) return@withLock
-            runCatching {
-                val finalMsgs = resolveMessagesToPersist(context, sessionId, messages, preservedIds, rolledBackIds)
-                val saved = SelfAgentSessionStore.saveSession(
-                    context = context,
-                    sessionId = sessionId,
-                    messages = finalMsgs,
-                    updateActiveId = false,
-                    lastOutboundProviderKey = lastOutboundProviderKey,
-                    providerIsolationCutoffMessageId = providerIsolationCutoffMessageId
-                )
-                prunePersistedIds(sessionId, finalMsgs, rolledBackIds)
-                sessionsFlow.value = SelfAgentSessionStore.toSummaries(saved)
-            }
+        val snapshotState = synchronized(seqLock) {
+            val ok = sessionId !in tombstonedSessions && latestTicketBySession[sessionId] == ticket
+            val ids = backgroundNoticeIdsBySession[sessionId]?.toSet().orEmpty()
+            val rollbacks = rollbackConfirmedIdsBySession[sessionId]?.toSet().orEmpty()
+            Triple(ok, ids, rollbacks)
+        }
+        val (shouldWrite, preservedIds, rolledBackIds) = snapshotState
+        if (!shouldWrite) return
+        runCatching {
+            val finalMsgs = resolveMessagesToPersist(context, sessionId, messages, preservedIds, rolledBackIds)
+            val saved = SelfAgentSessionStore.saveSession(
+                context = context,
+                sessionId = sessionId,
+                messages = finalMsgs,
+                updateActiveId = false,
+                lastOutboundProviderKey = lastOutboundProviderKey,
+                providerIsolationCutoffMessageId = providerIsolationCutoffMessageId
+            )
+            prunePersistedIds(sessionId, finalMsgs, rolledBackIds)
+            sessionsFlow.value = SelfAgentSessionStore.toSummaries(saved)
         }
     }
 

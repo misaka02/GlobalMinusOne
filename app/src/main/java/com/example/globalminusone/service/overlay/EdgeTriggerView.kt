@@ -47,16 +47,6 @@ internal interface EdgeTriggerHost {
     fun updateTriggerLayout(view: View, params: WindowManager.LayoutParams)
 }
 
-private enum class GestureMode {
-    IDLE,
-    SECOND_SLIDE_PRIMING,
-    CLICK_WAITING,
-    FOLLOW_PANEL_DRAG,
-    SWIPE_ACTION_PENDING,
-    SWIPE_ACTION_TRIGGERED,
-    IGNORED
-}
-
 internal fun resolveEdgeTriggerAlpha(
     touchVisible: Boolean,
     touchAlpha: Float,
@@ -128,17 +118,24 @@ internal class EdgeTriggerView(
         }
 
         override fun onLongPress(e: MotionEvent) {
-            if (hasMoved || (gestureMode != GestureMode.CLICK_WAITING && gestureMode != GestureMode.IDLE)) return
             val config = host.triggerConfig
-            if (config.triggerWay == TriggerWay.SIDE_PULLDOWN) return
             val act = config.longPressAction
-            if (act != GestureAction.NONE) {
-                gestureMode = GestureMode.IGNORED
-                if (config.vibrate) host.performTickHaptic(config.useSystemVibrate)
-                host.executeGestureAction(act) { side -> host.animateOpenPanel(side) }
+            if (!TriggerGesturePolicy.shouldTriggerEdgeLongPress(
+                    isAttachedToWindow, isTouched, hasMoved, gestureMode, config.triggerWay, act
+                )
+            ) {
+                return
             }
+            gestureMode = GestureMode.IGNORED
+            if (config.vibrate) host.performTickHaptic(config.useSystemVibrate)
+            host.executeGestureAction(act) { side -> host.animateOpenPanel(side) }
         }
     })
+
+    private fun cancelGestureDetector() {
+        val cancel = MotionEvent.obtain(0L, 0L, MotionEvent.ACTION_CANCEL, 0f, 0f, 0)
+        try { gestureDetector.onTouchEvent(cancel) } finally { cancel.recycle() }
+    }
 
     private fun obtainVelocityTracker(event: MotionEvent) {
         velocityTracker?.clear() ?: run { velocityTracker = VelocityTracker.obtain() }
@@ -172,6 +169,9 @@ internal class EdgeTriggerView(
     }
 
     override fun onDetachedFromWindow() {
+        isTouched = false
+        gestureMode = GestureMode.IDLE
+        cancelGestureDetector()
         secondSlideGuard.cancel()
         clearSecondSlideHighlight()
         recycleVelocityTracker()
@@ -388,7 +388,7 @@ internal class EdgeTriggerView(
                         secondSlideResetRunnable = resetRunnable
                         postDelayed(resetRunnable, timeoutMs)
                     }
-                    recycleVelocityTracker(); gestureMode = GestureMode.IDLE; return true
+                    recycleVelocityTracker(); cancelGestureDetector(); gestureMode = GestureMode.IDLE; return true
                 }
 
                 velocityTracker?.addMovement(event)
@@ -412,12 +412,14 @@ internal class EdgeTriggerView(
                             host.animateOpenPanel(host.resolveTriggerOpenSide(position))
                         }
                     }
+                    cancelGestureDetector()
                     gestureMode = GestureMode.IDLE
                     return true
                 }
 
                 when (gestureMode) {
                     GestureMode.FOLLOW_PANEL_DRAG -> {
+                        cancelGestureDetector()
                         val dx = event.rawX - downRawX
                         val dy = event.rawY - downRawY
                         val (screenWidth, screenHeight) = host.getScreenSize()
@@ -440,20 +442,17 @@ internal class EdgeTriggerView(
                         val dx = event.rawX - downRawX
                         val dy = event.rawY - downRawY
                         val dist = hypot(dx, dy)
-                        if (TriggerGesturePolicy.isTap(hasMoved, dist, touchSlop.toFloat()) && config.doubleTapAction == GestureAction.NONE && config.singleTapAction != GestureAction.NONE) {
-                            if (config.vibrate) {
-                                host.performTickHaptic(config.useSystemVibrate)
-                            }
-                            host.executeGestureAction(config.singleTapAction) { side ->
-                                host.animateOpenPanel(side)
-                            }
+                        val directTap = TriggerGesturePolicy.isTap(hasMoved, dist, touchSlop.toFloat()) &&
+                            config.doubleTapAction == GestureAction.NONE && config.singleTapAction != GestureAction.NONE
+                        if (directTap) {
+                            cancelGestureDetector()
+                            if (config.vibrate) host.performTickHaptic(config.useSystemVibrate)
+                            host.executeGestureAction(config.singleTapAction) { side -> host.animateOpenPanel(side) }
                         } else {
                             gestureDetector.onTouchEvent(event)
                         }
                     }
-                    else -> {
-                        gestureDetector.onTouchEvent(event)
-                    }
+                    else -> cancelGestureDetector()
                 }
 
                 gestureMode = GestureMode.IDLE
@@ -462,6 +461,7 @@ internal class EdgeTriggerView(
 
             MotionEvent.ACTION_CANCEL -> {
                 isTouched = false
+                gestureDetector.onTouchEvent(event)
                 if (gestureMode == GestureMode.SECOND_SLIDE_PRIMING) {
                     secondSlideGuard.cancel()
                     clearSecondSlideHighlight()

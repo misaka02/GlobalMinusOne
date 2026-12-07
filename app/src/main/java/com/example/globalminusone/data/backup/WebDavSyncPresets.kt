@@ -1,7 +1,42 @@
 package com.example.globalminusone.data.backup
 
+import java.io.IOException
 import java.net.URI
+import java.net.URL
 import java.util.Locale
+
+internal class WebDavHttpException(val statusCode: Int, message: String) : IOException(message)
+
+internal sealed interface WebDavUploadOutcome {
+    data class Success(val summary: String) : WebDavUploadOutcome
+    data class Conflict(
+        val remoteValidator: String,
+        val remoteEtag: String = "",
+        val serverUrl: String = "",
+        val remotePath: String = "",
+        val configGeneration: Long = 0L,
+        val resolvedUrl: String = ""
+    ) : WebDavUploadOutcome
+    data class StaleConfig(val reason: String, val primaryPutCompleted: Boolean = false) : WebDavUploadOutcome
+}
+
+internal data class WebDavDownloadPreview(
+    val backup: DecodedNativeBackup,
+    val remoteValidator: String,
+    val isPrimarySnapshot: Boolean = true,
+    val configGeneration: Long = 0L
+)
+
+internal data class RemoteProbe(
+    val exists: Boolean,
+    val validator: String,
+    val etag: String,
+    val uncertain: Boolean = false,
+    val resolvedUrl: URL? = null,
+    val contentLength: Long? = null,
+    val lastModified: String = "",
+    val confirmedMissing: Boolean = false
+)
 
 internal data class WebDavProviderPreset(
     val id: String,
@@ -122,14 +157,62 @@ internal fun isWebDavEndpointOrAccountChanged(
 
 internal fun detectWebDavPreUploadConflict(
     localValidator: String,
-    probe: RemoteProbe
+    probe: RemoteProbe,
+    serverUrl: String = "",
+    remotePath: String = "",
+    configGeneration: Long = 0L
 ): WebDavUploadOutcome.Conflict? = when {
     probe.uncertain || WebDavSyncClient.hasRemoteConflict(localValidator, probe.exists, probe.validator) ->
-        WebDavUploadOutcome.Conflict(probe.validator.ifBlank { "远端存在较新或不可校验的备份" })
+        WebDavUploadOutcome.Conflict(
+            remoteValidator = probe.validator.ifBlank { "远端存在较新或不可校验的备份" },
+            remoteEtag = probe.etag,
+            serverUrl = serverUrl,
+            remotePath = remotePath,
+            configGeneration = configGeneration,
+            resolvedUrl = probe.resolvedUrl?.toString().orEmpty()
+        )
     probe.exists && !isStrongWebDavEtag(probe.etag) ->
-        WebDavUploadOutcome.Conflict("当前 WebDAV 服务端未提供强 ETag，为防止多端静默互盖请确认后手动覆盖")
+        WebDavUploadOutcome.Conflict(
+            remoteValidator = "当前 WebDAV 服务端未提供强 ETag，为防止多端静默互盖请确认后手动覆盖",
+            remoteEtag = probe.etag,
+            serverUrl = serverUrl,
+            remotePath = remotePath,
+            configGeneration = configGeneration,
+            resolvedUrl = probe.resolvedUrl?.toString().orEmpty()
+        )
     else -> null
 }
+
+private val BLOCKING_SYNC_WARNING_MARKERS = listOf(
+    "原配置损坏",
+    "未打包",
+    "私有存储损坏",
+    "无法写入备份包"
+)
+
+internal fun findBlockingIncompleteSyncReason(backup: DecodedNativeBackup): String? {
+    backup.incompleteDataReasons.firstOrNull { it.isNotBlank() }?.let { return it }
+    return backup.payload.warnings.firstOrNull { warning ->
+        BLOCKING_SYNC_WARNING_MARKERS.any { marker -> marker in warning }
+    }
+}
+
+internal fun isConfigGenerationStale(expectedGeneration: Long?): Boolean =
+    expectedGeneration != null && WebDavSyncCredentialsStore.currentConfigGeneration != expectedGeneration
+
+internal fun conflictMatchesLiveConfig(
+    conflict: WebDavUploadOutcome.Conflict,
+    versioned: VersionedWebDavConfig
+): Boolean =
+    conflict.configGeneration == versioned.generation &&
+        !isWebDavEndpointOrAccountChanged(
+            conflict.serverUrl,
+            conflict.remotePath,
+            versioned.config.username,
+            versioned.config.serverUrl,
+            versioned.config.remotePath,
+            versioned.config.username
+        )
 
 internal fun parseUncompressedPositiveLength(contentEncoding: String?, contentLength: Long): Long? {
     val enc = contentEncoding?.trim().orEmpty()

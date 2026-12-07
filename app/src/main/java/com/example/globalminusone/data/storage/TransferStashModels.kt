@@ -8,6 +8,8 @@ import java.util.UUID
 @Serializable
 enum class TransferStashKind { TEXT, URI }
 
+internal enum class StashWriteOutcome { SAVED, REJECTED_FULL, PERSIST_FAILED }
+
 internal data class TransferStashAddResult(
     val items: List<TransferStashItem>,
     val accepted: Boolean

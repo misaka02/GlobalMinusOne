@@ -18,8 +18,14 @@ internal const val ARG_RESOLVED_PAGE_ID = "resolvedPageId"
 internal const val ARG_RESOLVED_TARGET_PAGE_ID = "resolvedTargetPageId"
 internal const val ARG_STAGED_LAYOUT_REV = "stagedLayoutRev"
 
+internal class AgentUndoPartialException(
+    message: String,
+    val retrySnapshot: AgentUndoSnapshot
+) : IllegalStateException(message)
+
 internal data class AgentUndoRestoreReport(
-    val failedItems: List<String>
+    val failedItems: List<String>,
+    val retrySnapshot: AgentUndoSnapshot? = null
 ) {
     val isComplete: Boolean get() = failedItems.isEmpty()
 }
@@ -36,13 +42,18 @@ internal object SelfAgentUndoAndApprovalSupport {
     fun putSessionUndoSnapshot(
         context: Context,
         sessionId: String,
-        snapshot: AgentUndoSnapshot
-    ): AgentUndoSnapshot {
+        snapshot: AgentUndoSnapshot,
+        expectedCurrentOperationId: String? = null
+    ): AgentUndoSnapshot? {
         val tagged = snapshot.copy(targetSessionId = sessionId)
         val evictedOps = ArrayList<String>(2)
         synchronized(lock) {
-            snapshotsBySession.remove(sessionId)?.let { prev ->
-                if (prev.operationId != tagged.operationId) evictedOps += prev.operationId
+            val prev = snapshotsBySession[sessionId]
+            if (expectedCurrentOperationId != null && prev?.operationId != expectedCurrentOperationId) {
+                return null
+            }
+            snapshotsBySession.remove(sessionId)?.let { old ->
+                if (old.operationId != tagged.operationId) evictedOps += old.operationId
             }
             snapshotsBySession[sessionId] = tagged
             while (snapshotsBySession.size > MAX_TRACKED_UNDO_SESSIONS) {
@@ -112,30 +123,40 @@ internal object SelfAgentUndoAndApprovalSupport {
         snapshot: AgentUndoSnapshot
     ): AgentUndoRestoreReport {
         val failures = ArrayList<String>()
-        restoreStashBackupFiles(snapshot.preTransferStashFilePaths, failures)
-        snapshot.preTransferStashJson?.let { raw ->
-            runCatching { TransferStashStore.restoreEncodedSnapshot(context, raw) }
-                .onFailure { failures += "中转站条目清单" }
-        }
-        if (snapshot.deletedCards.isNotEmpty()) {
+        val failedStashFiles = restoreStashBackupFiles(snapshot.preTransferStashFilePaths, failures)
+        val stashManifestFailed = snapshot.preTransferStashJson?.let { raw ->
+            val ok = runCatching { TransferStashStore.restoreEncodedSnapshot(context, raw) }.getOrDefault(false)
+            if (!ok) failures += "中转站条目清单"
+            !ok
+        } ?: false
+        val failedCards = if (snapshot.deletedCards.isNotEmpty()) {
             restoreDeletedCardBackups(context, snapshot.deletedCards, failures)
-        }
+        } else emptyList()
+        var keepAliveFailed = false
         snapshot.preAccessibilityKeepAlive?.let { prev ->
             runCatching {
                 com.example.globalminusone.system.accessibility.AccessibilityKeepAliveStore.setEnabled(context, prev)
-            }.onFailure { failures += "无障碍保活开关" }
+            }.onFailure { failures += "无障碍保活开关"; keepAliveFailed = true }
         }
+        val failedRemoves = ArrayList<String>()
         if (snapshot.installedCardIdsToRemove.isNotEmpty()) {
             val store = CustomCardPackageStore.forAppFilesDir(context.filesDir)
             snapshot.installedCardIdsToRemove.forEach { cardId ->
                 val ok = runCatching { store.deleteCard(cardId) }.getOrDefault(false)
-                if (!ok) failures += "卸载新增卡片($cardId)"
+                if (!ok) { failures += "卸载新增卡片($cardId)"; failedRemoves += cardId }
             }
         }
-        if (failures.none { it.startsWith("中转站附件") }) {
-            clearUndoStashForOperation(context, snapshot.operationId)
-        }
-        return AgentUndoRestoreReport(failures)
+        val stashFailed = failedStashFiles.isNotEmpty() || stashManifestFailed
+        if (!stashFailed) clearUndoStashForOperation(context, snapshot.operationId)
+        val retry = if (failures.isEmpty()) null else snapshot.copy(
+            primaryConfigRestored = true,
+            preTransferStashJson = if (stashFailed) snapshot.preTransferStashJson else null,
+            preTransferStashFilePaths = failedStashFiles,
+            deletedCards = failedCards,
+            preAccessibilityKeepAlive = if (keepAliveFailed) snapshot.preAccessibilityKeepAlive else null,
+            installedCardIdsToRemove = failedRemoves
+        )
+        return AgentUndoRestoreReport(failures, retry)
     }
 
     fun attachStablePageBindings(
@@ -184,11 +205,13 @@ internal object SelfAgentUndoAndApprovalSupport {
     private fun restoreStashBackupFiles(
         backupPaths: Map<String, String>,
         failures: MutableList<String>
-    ) {
+    ): Map<String, String> {
+        val failed = LinkedHashMap<String, String>()
         backupPaths.forEach { (origPath, backupPath) ->
             val backupFile = File(backupPath)
             if (!backupFile.isFile) {
                 failures += "中转站附件(${File(origPath).name} 缓存已缺失)"
+                failed[origPath] = backupPath
                 return@forEach
             }
             val ok = runCatching {
@@ -197,16 +220,21 @@ internal object SelfAgentUndoAndApprovalSupport {
                 backupFile.delete()
                 true
             }.getOrDefault(false)
-            if (!ok) failures += "中转站附件(${File(origPath).name})"
+            if (!ok) {
+                failures += "中转站附件(${File(origPath).name})"
+                failed[origPath] = backupPath
+            }
         }
+        return failed
     }
 
     private fun restoreDeletedCardBackups(
         context: Context,
         backups: List<AgentDeletedCardBackup>,
         failures: MutableList<String>
-    ) {
+    ): List<AgentDeletedCardBackup> {
         val store = CustomCardPackageStore.forAppFilesDir(context.filesDir)
+        val failed = ArrayList<AgentDeletedCardBackup>()
         backups.forEach { backup ->
             val ok = runCatching {
                 val staged = store.inspectPackage(backup.zipBytes, "${backup.cardId}.zip").getOrThrow()
@@ -221,7 +249,11 @@ internal object SelfAgentUndoAndApprovalSupport {
                 ) { "meta update failed" }
                 true
             }.getOrDefault(false)
-            if (!ok) failures += "自定义卡片(${backup.cardId})"
+            if (!ok) {
+                failures += "自定义卡片(${backup.cardId})"
+                failed += backup
+            }
         }
+        return failed
     }
 }

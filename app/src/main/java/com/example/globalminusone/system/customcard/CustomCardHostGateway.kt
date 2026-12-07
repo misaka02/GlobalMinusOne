@@ -12,7 +12,9 @@ import com.example.globalminusone.data.customcard.DeclarativeEvalContext
 import com.example.globalminusone.data.customcard.DeclarativeHttpSource
 import com.example.globalminusone.data.customcard.DeclarativeTemplateEvaluator
 import com.example.globalminusone.data.customcard.resolveJsonPathText
+import com.example.globalminusone.data.storage.StashWriteOutcome
 import com.example.globalminusone.data.storage.TransferStashStore
+import com.example.globalminusone.data.storage.addTextToStashWithResult
 import com.example.globalminusone.system.SystemMonitor
 import com.example.globalminusone.system.copyTextWithToast
 import com.example.globalminusone.system.readPrimaryClipTextSafely
@@ -421,7 +423,11 @@ private fun executeStashAction(
     require(CustomCardPermission.STASH_WRITE in perms) { "缺少 stash.write 权限" }
     val payload = DeclarativeTemplateEvaluator.renderText(action.value, evalCtx).trim()
     require(payload.isNotEmpty()) { "写入中转站的内容为空" }
-    require(TransferStashStore.addText(context, payload)) { "中转站已满（30 条均已置顶），请先清理" }
+    when (addTextToStashWithResult(context, payload)) {
+        StashWriteOutcome.SAVED -> Unit
+        StashWriteOutcome.REJECTED_FULL -> throw IllegalArgumentException("中转站已满（30 条均已置顶），请先清理")
+        StashWriteOutcome.PERSIST_FAILED -> throw IllegalArgumentException("中转站落盘失败，请检查存储空间")
+    }
     return CustomCardActionOutcome(message = "已存入中转站")
 }
 

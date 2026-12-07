@@ -60,9 +60,9 @@ internal object SelfAgentContextOptimizer {
             (prev.allowReadTodos && !next.allowReadTodos) ||
             (prev.allowReadStash && !next.allowReadStash)
 
-    fun rememberAttachment(
-        cache: LinkedHashMap<Long, CapturedScreenAttachment>,
-        id: Long,
+    fun <K> rememberAttachment(
+        cache: LinkedHashMap<K, CapturedScreenAttachment>,
+        id: K,
         attachment: CapturedScreenAttachment
     ) {
         cache[id] = attachment

@@ -359,6 +359,7 @@ class FileBrowserIo(context: Context) {
             val entries = mutableListOf<BrowserEntry>()
             DirectoryMemoryCache.queryStarted()
             resolver.query(childrenUri, columns, null, null, null)?.use { cursor ->
+                FileManagerConditionalOps.validateSafCursorExtras(cursor.extras)
                 while (cursor.moveToNext()) {
                     currentCoroutineContext().ensureActive()
                     val id = cursor.getString(0) ?: continue

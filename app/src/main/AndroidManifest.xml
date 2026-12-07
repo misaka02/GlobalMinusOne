@@ -223,7 +223,7 @@
             </intent-filter>
         </service>
 
-        <!-- 开机、解锁与更新自动恢复常驻服务与无障碍保活广播接收器 -->
+        <!-- 开机与应用更新自动恢复常驻服务与无障碍保活广播接收器（exported="true" 为系统受保护广播契约所需；BootReceiver.onReceive 严格白名单校验 action、拒绝 data URI 且不读取任何 Intent extra） -->
         <receiver
             android:name=".service.BootReceiver"
             android:directBootAware="false"

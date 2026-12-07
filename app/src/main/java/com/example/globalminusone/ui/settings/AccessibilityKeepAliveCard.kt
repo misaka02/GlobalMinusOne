@@ -161,7 +161,7 @@ private suspend fun runKeepAliveCheckIo(context: Context, forceManualPulse: Bool
         AccessibilityKeepAliveManager.ensureAccessibilityAliveIfOptedIn(
             context = context,
             serviceEnabled = srvOn,
-            isConnected = GlobalAccessibilityService.instance != null,
+            isConnected = { GlobalAccessibilityService.instance != null },
             allowZombiePulse = true,
             forceManualPulse = forceManualPulse
         ).label

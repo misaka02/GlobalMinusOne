@@ -164,12 +164,14 @@ internal object SelfAgentSessionStore {
         context: Context,
         activeSessionId: String = "",
         activeLastMessageId: Long = 0L,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        excludeSessionIds: Set<String> = emptySet()
     ): Long {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val nextAtMs = maxOf(prefs.getLong(KEY_PRIVACY_REVOCATION_AT_MS, 0L), nowMs.coerceAtLeast(1L))
         val existing = decodeSessions(prefs.getString(KEY_SESSIONS, null))
-        val updated = existing.map { session ->
+        val filtered = if (excludeSessionIds.isEmpty()) existing else existing.filterNot { it.id in excludeSessionIds }
+        val updated = filtered.map { session ->
             val maxMsgId = session.messages.maxOfOrNull { it.id } ?: 0L
             val targetFloor = if (session.id == activeSessionId) activeLastMessageId else 0L
             val nextCutoff = maxOf(session.privacyCutoffMessageId, maxMsgId, targetFloor)

@@ -358,7 +358,7 @@ private fun RenderListNode(
     manifest: CustomCardManifest? = null
 ) {
     val template = node.itemTemplate ?: return
-    val elements = DeclarativeTemplateEvaluator.resolveListFilteredSorted(node, ctx)
+    val elements = DeclarativeTemplateEvaluator.resolveListItems(node, ctx)
     if (elements.isEmpty()) {
         val emptyMsg = DeclarativeTemplateEvaluator.renderText(node.emptyText, ctx)
         if (emptyMsg.isNotBlank()) {
@@ -372,10 +372,10 @@ private fun RenderListNode(
         modifier.heightIn(max = node.maxHeight.coerceIn(40, 480).dp).verticalScroll(rememberScrollState())
     } else modifier
     Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = listMod) {
-        elements.forEach { indexed ->
+        elements.forEach { entry ->
             DeclarativeNodeItem(
                 node = template,
-                ctx = ctx.copy(item = indexed.value, index = indexed.index),
+                ctx = ctx.copy(item = entry.value, index = entry.displayIndex, sourceIndex = entry.sourceIndex),
                 colors = colors,
                 isEditMode = isEditMode,
                 onAction = onAction,

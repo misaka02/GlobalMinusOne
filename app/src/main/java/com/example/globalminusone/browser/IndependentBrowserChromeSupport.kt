@@ -1,8 +1,6 @@
 package com.example.globalminusone.browser
 
-import android.app.Activity
 import android.content.Context
-import android.content.Intent
 import android.net.Uri
 import android.view.View
 import android.view.ViewGroup
@@ -44,7 +42,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import com.example.globalminusone.FileAccessActivity
 import com.example.globalminusone.ui.AppIcons
 import kotlin.math.abs
 
@@ -130,97 +127,31 @@ internal class BrowserCustomViewState {
     var customView by mutableStateOf<View?>(null)
         private set
     private var callback: WebChromeClient.CustomViewCallback? = null
+    private var ownerToken: Long? = null
 
-    fun show(view: View, cb: WebChromeClient.CustomViewCallback?) {
+    fun show(view: View, cb: WebChromeClient.CustomViewCallback?, ownerToken: Long? = null) {
         if (customView != null && customView !== view) {
             hide()
         }
         customView = view
-        callback = cb
+        attachCallback(cb, ownerToken)
     }
 
-    fun hide() {
+    internal fun attachCallback(cb: WebChromeClient.CustomViewCallback?, ownerToken: Long? = null) {
+        if (callback != null && callback !== cb) {
+            hide()
+        }
+        callback = cb
+        this.ownerToken = ownerToken
+    }
+
+    fun hide(expectedOwnerToken: Long? = null) {
+        if (expectedOwnerToken != null && ownerToken != null && ownerToken != expectedOwnerToken) return
         val cb = callback
+        ownerToken = null
         callback = null
         customView = null
         runCatching { cb?.onCustomViewHidden() }
-    }
-}
-
-/** Relays WebChromeClient file upload callbacks safely through [FileAccessActivity]. */
-internal object BrowserFileChooserBridge {
-    private const val EXTRA_ACCEPT_TYPES = "browser_upload_accept_types"
-    private const val EXTRA_ALLOW_MULTIPLE = "browser_upload_allow_multiple"
-
-    private val lock = Any()
-    private var pendingCallback: ValueCallback<Array<Uri>>? = null
-
-    fun launch(
-        context: Context,
-        params: WebChromeClient.FileChooserParams?,
-        callback: ValueCallback<Array<Uri>>
-    ): Boolean {
-        val previous = synchronized(lock) {
-            val prev = pendingCallback
-            pendingCallback = callback
-            prev
-        }
-        previous?.let { runCatching { it.onReceiveValue(null) } }
-        val allowMultiple = params?.mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE
-        val acceptTypes = params?.acceptTypes.orEmpty().map { it.trim() }.filter { it.isNotEmpty() }.toTypedArray()
-        val intent = Intent(context, FileAccessActivity::class.java).apply {
-            action = FileAccessActivity.ACTION_PICK_BROWSER_UPLOAD
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            putExtra(EXTRA_ALLOW_MULTIPLE, allowMultiple)
-            putExtra(EXTRA_ACCEPT_TYPES, acceptTypes)
-        }
-        return runCatching {
-            context.startActivity(intent)
-            true
-        }.getOrElse {
-            cancelPending()
-            false
-        }
-    }
-
-    fun buildChooserIntent(source: Intent): Intent {
-        val allowMultiple = source.getBooleanExtra(EXTRA_ALLOW_MULTIPLE, false)
-        val rawAccepts = source.getStringArrayExtra(EXTRA_ACCEPT_TYPES).orEmpty()
-            .filter { it.contains('/') }
-            .distinct()
-        return Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = rawAccepts.singleOrNull() ?: "*/*"
-            if (rawAccepts.size > 1) {
-                putExtra(Intent.EXTRA_MIME_TYPES, rawAccepts.toTypedArray())
-            }
-            if (allowMultiple) {
-                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-            }
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-    }
-
-    fun completeFromActivityResult(resultCode: Int, data: Intent?) {
-        val cb = synchronized(lock) { pendingCallback.also { pendingCallback = null } } ?: return
-        val uris = if (resultCode != Activity.RESULT_OK || data == null) {
-            null
-        } else {
-            val collected = ArrayList<Uri>()
-            data.data?.let(collected::add)
-            data.clipData?.let { clip ->
-                for (idx in 0 until clip.itemCount) {
-                    clip.getItemAt(idx)?.uri?.let(collected::add)
-                }
-            }
-            collected.distinct().takeIf { it.isNotEmpty() }?.toTypedArray()
-        }
-        runCatching { cb.onReceiveValue(uris) }
-    }
-
-    fun cancelPending() {
-        val cb = synchronized(lock) { pendingCallback.also { pendingCallback = null } } ?: return
-        runCatching { cb.onReceiveValue(null) }
     }
 }
 
@@ -233,9 +164,10 @@ internal enum class PrivateHideAction {
 internal fun resolvePrivateHideAction(
     visible: Boolean,
     privateMode: Boolean,
-    gracePeriodSec: Int
+    gracePeriodSec: Int,
+    suspendClear: Boolean = false
 ): PrivateHideAction = when {
-    visible || !privateMode -> PrivateHideAction.KEEP_ACTIVE
+    visible || !privateMode || suspendClear -> PrivateHideAction.KEEP_ACTIVE
     gracePeriodSec <= 0 -> PrivateHideAction.CLEAR_IMMEDIATELY
     else -> PrivateHideAction.START_GRACE_TIMER
 }
@@ -272,6 +204,8 @@ internal fun createBrowserWebChromeClient(
     progressProvider: () -> Int,
     onProgressUpdate: (Int) -> Unit,
     onNavigationUpdate: (WebView) -> Unit,
+    browserOwnerId: String = "",
+    isPrivate: Boolean = false,
     onNightStageSync: (WebView, FrameLayout, NightModeWebViewContext, Int) -> Unit
 ): WebChromeClient = object : WebChromeClient() {
     override fun onProgressChanged(web: WebView, value: Int) {
@@ -352,7 +286,7 @@ internal fun createBrowserWebChromeClient(
             runCatching { cb.onReceiveValue(null) }
             return true
         }
-        return BrowserFileChooserBridge.launch(context, fileChooserParams, cb)
+        return BrowserFileChooserBridge.launch(context, fileChooserParams, cb, browserOwnerId, isPrivate)
     }
 
     override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
@@ -360,11 +294,16 @@ internal fun createBrowserWebChromeClient(
             runCatching { callback?.onCustomViewHidden() }
             return
         }
-        customViewState.show(target, callback)
+        if (!tab.callbacks.accepts(token)) {
+            runCatching { callback?.onCustomViewHidden() }
+            return
+        }
+        customViewState.show(target, callback, ownerToken = token)
     }
 
     override fun onHideCustomView() {
-        customViewState.hide()
+        if (!tab.callbacks.accepts(token)) return
+        customViewState.hide(expectedOwnerToken = token)
     }
 }
 

@@ -58,8 +58,19 @@ internal fun formatMarkdownTemplateEntry(rawNote: String, template: String, date
 internal fun shouldPrefixLeadingNewline(lastByte: Int?): Boolean =
     lastByte != null && lastByte != '\n'.code
 
+internal fun isValidMarkdownBindingUri(rawUri: String): Boolean {
+    val trimmed = rawUri.trim()
+    return trimmed.startsWith("content://", ignoreCase = true) &&
+        trimmed.length > "content://".length &&
+        trimmed.none { it.isWhitespace() }
+}
+
+internal fun resolveNoteMarkdownUri(markdownUri: String, legacyIntentUri: String): String =
+    markdownUri.trim().takeIf(::isValidMarkdownBindingUri)
+        ?: legacyIntentUri.trim().takeIf(::isValidMarkdownBindingUri).orEmpty()
+
 internal fun resolveBoundMarkdownLabel(intentUri: String, subtitle: String): String {
-    if (intentUri.isBlank()) return ""
+    if (!isValidMarkdownBindingUri(intentUri)) return ""
     val cleanSub = subtitle.trim()
     if (cleanSub.isNotEmpty()) return cleanSub
     val decoded = runCatching { java.net.URLDecoder.decode(intentUri, "UTF-8") }.getOrDefault(intentUri)

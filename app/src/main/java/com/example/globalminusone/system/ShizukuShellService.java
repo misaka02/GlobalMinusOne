@@ -71,6 +71,9 @@ public final class ShizukuShellService extends Binder {
             reply.writeInt(result.exitCode);
             reply.writeString(result.text);
             reply.writeInt(result.truncated ? 1 : 0);
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            reply.writeException(new IllegalStateException("Shizuku shell card interrupted", error));
         } catch (Exception error) {
             reply.writeException(new IllegalStateException("Shizuku shell card failed: " + error.getMessage(), error));
         } finally {

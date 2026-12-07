@@ -487,8 +487,9 @@ internal object NativeOcrRunner {
 
     fun shutdown() {
         cancelIdleShutdown()
-        destroyRootDaemon()
-        ScreenCaptureHub.shutdownShizuku()
+        val onMain = runCatching { Looper.getMainLooper()?.thread === Thread.currentThread() }.getOrDefault(false)
+        if (onMain) prewarmScope.launch(Dispatchers.IO) { destroyRootDaemon(); ScreenCaptureHub.shutdownShizuku() }
+        else { destroyRootDaemon(); ScreenCaptureHub.shutdownShizuku() }
     }
 
     private enum class PrivMode { ROOT, SHIZUKU }
@@ -736,9 +737,7 @@ internal object NativeOcrRunner {
             val dictName = "dict_${routes.pack.dictAsset.sha256.take(12)}.txt"
             if (!syncIfNeeded(app, "models", dictName, routes.pack.dictAsset.sha256, false, routes.dictFile)) return null
             "$modelsBase/$dictName"
-        } else {
-            ""
-        }
+        } else ""
         return Triple("$modelsBase/$detName", "$modelsBase/$recName", dictRemote)
     }
 
@@ -747,12 +746,15 @@ internal object NativeOcrRunner {
     ): Boolean = ScreenCaptureHub.shizukuOcrHasFile(app, subDir, name, sha256) ||
         ScreenCaptureHub.shizukuOcrSyncFile(app, subDir, name, sha256, exec, file)
 
+    internal fun terminateProcessNonBlocking(process: Process?, writer: Closeable?, reader: Closeable?) {
+        runCatching { process?.destroyForcibly() }; runCatching { writer?.close() }; runCatching { reader?.close() }
+    }
+
     private fun destroyRootDaemon() {
-        runCatching { rootWriter?.write("{\"id\":\"bye\",\"cmd\":\"quit\"}\n"); rootWriter?.flush() }
-        runCatching { rootProcess?.destroyForcibly() }
-        rootProcess = null; rootWriter = null; rootReader = null; rootEpoch = -1L; rootDiagSnapshot = null
-        rootRevokeHandle?.let { runCatching { it.close() } }
-        rootRevokeHandle = null
+        val proc = rootProcess; val w = rootWriter; val r = rootReader; val revoke = rootRevokeHandle
+        rootProcess = null; rootWriter = null; rootReader = null; rootEpoch = -1L
+        rootDiagSnapshot = null; rootRevokeHandle = null
+        terminateProcessNonBlocking(proc, w, r); runCatching { revoke?.close() }
     }
 
     private fun isAlive(p: Process?): Boolean =

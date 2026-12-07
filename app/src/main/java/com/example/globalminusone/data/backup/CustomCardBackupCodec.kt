@@ -76,6 +76,7 @@ internal object CustomCardBackupCodec {
         return ids
     }
 
+    @Suppress("LongParameterList")
     fun captureForBackup(
         filesDir: File,
         mode: BackupExportMode,
@@ -83,7 +84,8 @@ internal object CustomCardBackupCodec {
         includeCustomCards: Boolean,
         includeStorage: Boolean,
         warnings: MutableList<String>,
-        failOnCardError: Boolean = false
+        failOnCardError: Boolean = false,
+        incompleteReasons: MutableList<String>? = null
     ): CustomCardBackupCapture {
         if (!includeCustomCards || mode == BackupExportMode.SETTINGS_ONLY) return CustomCardBackupCapture()
         val store = CustomCardPackageStore.forAppFilesDir(filesDir)
@@ -94,7 +96,9 @@ internal object CustomCardBackupCodec {
                 val wanted = collectReferencedCardIds(scopedState)
                 val byId = installed.associateBy { it.manifest.id }
                 wanted.filter { it !in byId }.forEach { missingId ->
-                    warnings += "自定义卡片 $missingId 未在本机安装，无法写入备份包。"
+                    val msg = "自定义卡片 $missingId 未在本机安装，无法写入备份包。"
+                    warnings += msg
+                    incompleteReasons?.add(msg)
                 }
                 wanted.mapNotNull { byId[it] }
             }
@@ -110,7 +114,7 @@ internal object CustomCardBackupCodec {
                 .onSuccess { zipBytes ->
                     val entryPath = "custom_cards/$cardId.gmocard.zip"
                     val (storageMap, storageOk) = readCardStorageSnapshot(
-                        store, cardId, includeStorage, failOnCardError, warnings
+                        store, cardId, includeStorage, failOnCardError, warnings, incompleteReasons
                     )
                     packages[cardId] = entryPath
                     archives[entryPath] = zipBytes
@@ -125,18 +129,22 @@ internal object CustomCardBackupCodec {
                     if (failOnCardError) {
                         throw IllegalStateException("恢复前自定义卡片 $cardId 快照失败，已中止恢复：${err.message}", err)
                     }
-                    warnings += "自定义卡片 $cardId 未打包：${err.message.orEmpty().take(120)}"
+                    val msg = "自定义卡片 $cardId 未打包：${err.message.orEmpty().take(120)}"
+                    warnings += msg
+                    incompleteReasons?.add(msg)
                 }
         }
         return CustomCardBackupCapture(packages, states, archives)
     }
 
+    @Suppress("LongParameterList")
     private fun readCardStorageSnapshot(
         store: CustomCardPackageStore,
         cardId: String,
         includeStorage: Boolean,
         failOnCardError: Boolean,
-        warnings: MutableList<String>
+        warnings: MutableList<String>,
+        incompleteReasons: MutableList<String>?
     ): Pair<Map<String, String>, Boolean> {
         if (!includeStorage) return emptyMap<String, String>() to false
         return when (val read = store.readStorageResult(cardId)) {
@@ -146,7 +154,9 @@ internal object CustomCardBackupCodec {
                 if (failOnCardError) {
                     error("恢复前自定义卡片 $cardId 私有存储损坏，已中止快照：${read.reason}")
                 }
-                warnings += "自定义卡片 $cardId 私有存储损坏（${read.reason}），已跳过该卡存储以免误覆为空。"
+                val msg = "自定义卡片 $cardId 私有存储损坏（${read.reason}），已跳过该卡存储以免误覆为空。"
+                warnings += msg
+                incompleteReasons?.add(msg)
                 emptyMap<String, String>() to false
             }
         }

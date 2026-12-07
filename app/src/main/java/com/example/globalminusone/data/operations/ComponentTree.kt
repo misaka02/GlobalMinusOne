@@ -81,9 +81,14 @@ internal fun List<ComponentItem>.mapComponentTree(transform: (ComponentItem) -> 
     transform(if (item.containerComponents.isEmpty()) item else item.copy(containerComponents = item.containerComponents.mapComponentTree(transform)))
 }
 
-fun GlobalMinusOneState.savedWidgetIds(): Set<Int> =
-    (pages.flatMap { it.components.flattenComponents() }.map { it.widgetId } + cards.mapNotNull { it.widgetId })
+internal fun GlobalMinusOneState.directSavedWidgetIds(): Set<Int> =
+    (pages.flatMap { it.components.flattenComponents() }.map { it.widgetId } +
+        cards.mapNotNull { it.widgetId } +
+        subPanelLibrary.flatMap { tpl -> tpl.pages.flatMap { it.components.flattenComponents() } }.map { it.widgetId })
         .filter { it >= 0 }.toSet()
+
+fun GlobalMinusOneState.savedWidgetIds(): Set<Int> =
+    directSavedWidgetIds() + ConfigProfileOperations.profileWidgetIds(profiles)
 
 /** Remove legacy mirrors and bindings only for widget IDs no longer reachable after this mutation. */
 internal fun GlobalMinusOneState.withRemovedComponentWidgets(previous: GlobalMinusOneState): GlobalMinusOneState {

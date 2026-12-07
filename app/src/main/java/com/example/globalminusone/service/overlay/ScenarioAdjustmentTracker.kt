@@ -4,7 +4,8 @@ import android.content.Context
 
 internal data class ScenarioDimensionOwnership(
     val baseline: Int,
-    val lastApplied: Int
+    val lastApplied: Int,
+    val lastRequested: Int = lastApplied
 )
 
 internal data class ScenarioPendingRestore(
@@ -112,12 +113,22 @@ internal class ScenarioAdjustmentTracker(
             return restoreDimension(owned, read, write)
         }
         if (owned != null) {
-            if (owned.lastApplied == target) return owned to false
-            val nextOwned = if (write(target)) owned.copy(lastApplied = target) else owned
+            if (owned.lastRequested == target || owned.lastApplied == target) return owned to false
+            val nextOwned = if (write(target)) {
+                val actualApplied = read()?.takeIf { it in 0..100 } ?: target
+                owned.copy(lastApplied = actualApplied, lastRequested = target)
+            } else {
+                owned
+            }
             return nextOwned to false
         }
         val prior = read()?.takeIf { it in 0..100 } ?: return null to false
-        val acquired = if (write(target)) ScenarioDimensionOwnership(prior, target) else null
+        val acquired = if (write(target)) {
+            val actualApplied = read()?.takeIf { it in 0..100 } ?: target
+            ScenarioDimensionOwnership(baseline = prior, lastApplied = actualApplied, lastRequested = target)
+        } else {
+            null
+        }
         return acquired to false
     }
 

@@ -18,6 +18,16 @@ private val BOOT_RESTORE_ACTIONS = setOf(
     Intent.ACTION_MY_PACKAGE_REPLACED
 )
 
+internal fun isAcceptedBootIntent(action: String?, hasDataUri: Boolean): Boolean =
+    action != null && action in BOOT_RESTORE_ACTIONS && !hasDataUri
+
+internal fun shouldAutoStartOverlayOnBoot(
+    serviceEnabled: Boolean,
+    autoStartOnBoot: Boolean,
+    canDrawOverlays: Boolean,
+    configDegraded: Boolean
+): Boolean = !configDegraded && serviceEnabled && autoStartOnBoot && canDrawOverlays
+
 /**
  * 监听系统受保护开机、解锁与应用更新广播：
  * 1. 自动恢复全局负一屏常驻悬浮窗服务；
@@ -25,11 +35,22 @@ private val BOOT_RESTORE_ACTIONS = setOf(
  */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
-        val action = intent?.action ?: return
-        if (action !in BOOT_RESTORE_ACTIONS) return
+        val action = intent?.action
+        if (!isAcceptedBootIntent(action, intent?.data != null)) return
         val repo = MinusOneRepository.getInstance(context)
+        val configDegraded = repo.isStartupConfigDegraded
+        if (configDegraded) {
+            Log.w("BootReceiver", "Skipping boot auto-start because configuration load was degraded")
+            return
+        }
         val triggerCfg = repo.state.value.triggerConfig
-        if (triggerCfg.serviceEnabled && triggerCfg.autoStartOnBoot && Settings.canDrawOverlays(context)) {
+        if (shouldAutoStartOverlayOnBoot(
+                triggerCfg.serviceEnabled,
+                triggerCfg.autoStartOnBoot,
+                Settings.canDrawOverlays(context),
+                configDegraded = false
+            )
+        ) {
             Log.d("BootReceiver", "Auto-starting OverlayService on $action")
             OverlayService.start(context, silentOnReject = true)
         }
@@ -42,7 +63,7 @@ class BootReceiver : BroadcastReceiver() {
                         AccessibilityKeepAliveManager.ensureAccessibilityAliveIfOptedIn(
                             context = appContext,
                             serviceEnabled = triggerCfg.serviceEnabled,
-                            isConnected = GlobalAccessibilityService.instance != null,
+                            isConnected = { GlobalAccessibilityService.instance != null },
                             allowZombiePulse = true
                         )
                     }.onFailure { err ->

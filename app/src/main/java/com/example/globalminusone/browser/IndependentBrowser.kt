@@ -77,12 +77,22 @@ internal fun IndependentBrowser(
     var address by remember { mutableStateOf(tab.url.takeUnless { it == "about:blank" }.orEmpty()) }
     val jsDialogs = remember { BrowserJsDialogController() }
     val customViewState = remember { BrowserCustomViewState() }
+    val browserOwnerId = remember { java.util.UUID.randomUUID().toString() }
+    val privateUploadActive = BrowserFileChooserBridge.privateUploadOwner.collectAsState().value == browserOwnerId
+    var holdPrivateForUploadReturn by remember { mutableStateOf(false) }
     val currentlyVisible by rememberUpdatedState(visible)
     DisposableEffect(privateMode) {
         val modeSnapshot = privateMode
         onDispose { if (modeSnapshot) privateProfile.finishIfUnbound() }
     }
-    LaunchedEffect(visible, privateMode, session.privateGracePeriodSec) {
+    LaunchedEffect(visible, privateMode, session.privateGracePeriodSec, privateUploadActive) {
+        if (visible || !privateMode) { holdPrivateForUploadReturn = false; return@LaunchedEffect }
+        if (privateUploadActive) { holdPrivateForUploadReturn = true; return@LaunchedEffect }
+        if (holdPrivateForUploadReturn) {
+            delay(800L); holdPrivateForUploadReturn = false
+            val keep = currentlyVisible || !privateMode || BrowserFileChooserBridge.isPreservingPrivate(browserOwnerId)
+            if (keep) return@LaunchedEffect
+        }
         when (resolvePrivateHideAction(visible, privateMode, session.privateGracePeriodSec)) {
             PrivateHideAction.CLEAR_IMMEDIATELY -> { privateMode = false; privateTab = BrowserTab(); address = "" }
             PrivateHideAction.START_GRACE_TIMER -> {
@@ -158,15 +168,9 @@ internal fun IndependentBrowser(
         cancelZoom = view.applyPageZoom(tab.forcePageZoom, requested, { native === view && !tab.renderFailed }) { error = it }
     }
 
-    fun navigationState(view: WebView) {
-        canForward = view.canGoForward()
-    }
+    fun navigationState(view: WebView) { canForward = view.canGoForward() }
 
-    fun leaveEditor() {
-        keyboard?.hide()
-        focus.clearFocus()
-        editingAddress = false
-    }
+    fun leaveEditor() { keyboard?.hide(); focus.clearFocus(); editingAddress = false }
 
     fun togglePrivateMode() {
         leaveEditor()
@@ -201,14 +205,9 @@ internal fun IndependentBrowser(
         val targetView = view ?: return
         if (!tab.readerMode || tab.url == "about:blank") return
         if (!tab.javascriptEnabled) {
-            readerArticle = ReaderArticle(tab.title, "", emptyList())
-            readerLoading = false
-            return
+            readerArticle = ReaderArticle(tab.title, "", emptyList()); readerLoading = false; return
         }
-        if (progress < 100) {
-            readerLoading = true
-            return
-        }
+        if (progress < 100) { readerLoading = true; return }
         readerLoading = true
         runCatching {
             targetView.evaluateJavascript(BrowserDomStyles.extractReaderArticleScript()) { raw ->
@@ -230,12 +229,8 @@ internal fun IndependentBrowser(
     }
 
     LaunchedEffect(tab.readerMode, native, tab.url, tab.javascriptEnabled) {
-        if (tab.readerMode && tab.url != "about:blank") {
-            extractReaderContent(native)
-        } else {
-            readerArticle = null
-            readerLoading = false
-        }
+        if (tab.readerMode && tab.url != "about:blank") extractReaderContent(native)
+        else { readerArticle = null; readerLoading = false }
     }
 
     LaunchedEffect(session.noImageMode, native) {
@@ -262,12 +257,8 @@ internal fun IndependentBrowser(
             return
         }
         val target = desktopPreferredUrl(resolved, tab.desktop)
-        leaveEditor()
-        error = null
-        tab.restorationError = null
-        findOpen = false
-        tab.blockedCount = 0
-        pendingRestoreScrollY = 0
+        leaveEditor(); jsDialogs.dismissAll(); customViewState.hide()
+        error = null; tab.restorationError = null; findOpen = false; tab.blockedCount = 0; pendingRestoreScrollY = 0
         if (target == "about:blank") {
             tab.readerMode = false
             readerArticle = null
@@ -325,14 +316,19 @@ internal fun IndependentBrowser(
     }
     LaunchedEffect(visible) {
         if (!visible) {
+            jsDialogs.dismissAll(); customViewState.hide()
             menuOpen = false; zoomOpen = false; tabsOpen = false; libraryPane = null
             confirmHistoryClear = false; confirmDataClear = false; pendingExternalOpenUrl = null
             leaveEditor()
         }
     }
+    LaunchedEffect(tab.id, privateMode) { jsDialogs.dismissAll(); customViewState.hide() }
     DisposableEffect(Unit) {
         hostInput(true)
-        onDispose { jsDialogs.dismissAll(); customViewState.hide(); BrowserFileChooserBridge.cancelPending(); hostInput(true) }
+        onDispose {
+            jsDialogs.dismissAll(); customViewState.hide()
+            BrowserFileChooserBridge.cancelForOwner(browserOwnerId); hostInput(true)
+        }
     }
 
     val back by rememberUpdatedState<() -> Boolean>({
@@ -464,7 +460,7 @@ internal fun IndependentBrowser(
                     }
                     Box(Modifier.weight(1f).fillMaxWidth()) {
                         if (providerAvailable && !tab.renderFailed && (tab.url != "about:blank" || native != null || tab.state != null)) {
-                            key(privateMode) {
+                            key(tab.id, privateMode) {
                                 AndroidView(
                                     factory = { androidContext ->
                                         FrameLayout(androidContext).apply {
@@ -660,7 +656,7 @@ internal fun IndependentBrowser(
                                                 view.webChromeClient = createBrowserWebChromeClient(
                                                     context, tab, token, session, nightCtx, hostFrame,
                                                     jsDialogs, customViewState, { progress },
-                                                    { progress = it }, ::navigationState
+                                                    { progress = it }, ::navigationState, browserOwnerId, privateMode
                                                 ) { w, f, nCtx, v ->
                                                     syncNightStageIfNeeded(
                                                         w, f, nCtx, v, nightStageSynced, ::syncNightMode
@@ -735,6 +731,7 @@ internal fun IndependentBrowser(
                                                     runCatching { view.webChromeClient = null; view.webViewClient = DetachingWebViewClient }
                                                     jsDialogs.dismissAll()
                                                     customViewState.hide()
+                                                    BrowserFileChooserBridge.cancelForOwner(browserOwnerId)
                                                     runCatching { view.stopLoading(); view.onPause() }
                                                 } finally {
                                                     runCatching { frame.removeView(view) }

@@ -491,23 +491,11 @@ internal class ScreenAssistantOverlay(
                         val bw = bitmap.width
                         val bh = bitmap.height
                         if (cachedSnapMidPx == null) {
-                            val mw = min(360, bw)
-                            val mh = ((bh.toFloat() / bw) * mw).toInt().coerceIn(36, 960)
-                            val px = withContext(Dispatchers.Default) {
-                                if (bitmap.isRecycled) return@withContext null
-                                val scaled = if (bw == mw && bh == mh) bitmap else Bitmap.createScaledBitmap(bitmap, mw, mh, true)
-                                try {
-                                    IntArray(mw * mh).also {
-                                        if (!scaled.isRecycled) scaled.getPixels(it, 0, mw, 0, 0, mw, mh)
-                                    }
-                                } finally {
-                                    if (scaled !== bitmap && !scaled.isRecycled) scaled.recycle()
-                                }
-                            }
-                            if (px != null) {
-                                cachedSnapMidPx = px
-                                cachedSnapMidW = mw
-                                cachedSnapMidH = mh
+                            val sample = withContext(Dispatchers.Default) { tracker.sampleSourceMidPixels() }
+                            if (sample != null) {
+                                cachedSnapMidPx = sample.pixels
+                                cachedSnapMidW = sample.width
+                                cachedSnapMidH = sample.height
                             }
                         }
                         if (!isCurrent() || bitmap.isRecycled) return@launch

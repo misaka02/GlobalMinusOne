@@ -48,9 +48,10 @@ private val _activeSessionId = MutableStateFlow(UUID.randomUUID().toString())
 private val _sessionsReady = MutableStateFlow(false)
 @Volatile private var activeJob: Job? = null
 
-private val turnAttachments = LinkedHashMap<Long, CapturedScreenAttachment>()
+private val turnAttachments = LinkedHashMap<Pair<String, Long>, CapturedScreenAttachment>()
 private val deletedSessions = LinkedHashSet<String>()
 private val regenerateGuard = AtomicBoolean(false)
+private var detachedTurnMessages: Pair<String, List<AgentChatUiMessage>>? = null
 
 /**
  * Process-scoped Self-Agent coordinator managing sessions, privacy gates, concurrency locks,
@@ -73,11 +74,10 @@ internal object SelfAgentOrchestrator {
             if (_sessionsReady.value || seq != sessionMutationSeq.get()) return
             _activeSessionId.value = activeId
             _sessions.value = SelfAgentSessionStore.toSummaries(all)
+            val globalMaxId = all.maxOfOrNull { s -> s.messages.maxOfOrNull { it.id } ?: 0L } ?: 0L
+            msgIdGen.updateAndGet { cur -> maxOf(cur, globalMaxId + 1L) }
             all.firstOrNull { it.id == activeId }?.let { session ->
-                val restored = SelfAgentSessionStore.toUiMessages(session.messages)
-                _messages.value = restored
-                val maxId = restored.maxOfOrNull { it.id } ?: 0L
-                if (maxId >= msgIdGen.get()) msgIdGen.set(maxId + 1L)
+                _messages.value = SelfAgentSessionStore.toUiMessages(session.messages)
             }
             _sessionsReady.value = true
         }
@@ -87,11 +87,10 @@ internal object SelfAgentOrchestrator {
         activeJob?.cancel()
         sessionMutationSeq.incrementAndGet()
         synchronized(confirmLock) {
+            if (_isBusy.value) detachedTurnMessages = _activeSessionId.value to _messages.value
             val nextId = UUID.randomUUID().toString()
             deletedSessions.remove(nextId); SelfAgentSessionPersistQueue.clearTombstone(nextId); _sessionsReady.value = true
-            _activeSessionId.value = nextId
-            _messages.value = emptyList()
-            _undoSnapshot.value = null
+            _activeSessionId.value = nextId; _messages.value = emptyList(); _undoSnapshot.value = null
             sessionIoScope.launch { SelfAgentSessionStore.setActiveSessionId(context, nextId) }
         }
     }
@@ -105,12 +104,13 @@ internal object SelfAgentOrchestrator {
             val target = all.firstOrNull { it.id == sessionId } ?: return@launch
             synchronized(confirmLock) {
                 if (seq != sessionMutationSeq.get()) return@synchronized
+                if (_isBusy.value) detachedTurnMessages = _activeSessionId.value to _messages.value
                 deletedSessions.remove(target.id); SelfAgentSessionPersistQueue.clearTombstone(target.id); _sessionsReady.value = true
                 _activeSessionId.value = target.id
                 val uiMsgs = SelfAgentSessionStore.toUiMessages(target.messages)
                 _messages.value = uiMsgs
                 val maxId = uiMsgs.maxOfOrNull { it.id } ?: 0L
-                if (maxId >= msgIdGen.get()) msgIdGen.set(maxId + 1L)
+                msgIdGen.updateAndGet { cur -> maxOf(cur, maxId + 1L) }
                 _undoSnapshot.value = SelfAgentUndoAndApprovalSupport.getSessionUndoSnapshot(target.id)
                 SelfAgentSessionStore.setActiveSessionId(context, target.id)
             }
@@ -123,13 +123,11 @@ internal object SelfAgentOrchestrator {
         SelfAgentSessionPersistQueue.markTombstoned(sessionId)
         val freshId = UUID.randomUUID().toString()
         synchronized(confirmLock) {
-            deletedSessions.add(sessionId)
+            if (_isBusy.value && _activeSessionId.value == sessionId) detachedTurnMessages = sessionId to _messages.value
+            deletedSessions.add(sessionId); turnAttachments.keys.removeAll { it.first == sessionId }
             SelfAgentUndoAndApprovalSupport.clearSessionCutoff(sessionId)
             if (_undoSnapshot.value?.targetSessionId == sessionId) _undoSnapshot.value = null
-            if (_activeSessionId.value == sessionId) {
-                _activeSessionId.value = freshId
-                _messages.value = emptyList()
-            }
+            if (_activeSessionId.value == sessionId) { _activeSessionId.value = freshId; _messages.value = emptyList() }
         }
         sessionIoScope.launch(ioDispatcher) {
             SelfAgentUndoAndApprovalSupport.removeSessionUndoSnapshot(context, sessionId)
@@ -140,12 +138,12 @@ internal object SelfAgentOrchestrator {
                 if (fallback != null) {
                     deletedSessions.remove(fallback.id); SelfAgentSessionPersistQueue.clearTombstone(fallback.id)
                     _activeSessionId.value = fallback.id
-                    _messages.value = SelfAgentSessionStore.toUiMessages(fallback.messages)
+                    val uiMsgs = SelfAgentSessionStore.toUiMessages(fallback.messages)
+                    _messages.value = uiMsgs
+                    msgIdGen.updateAndGet { cur -> maxOf(cur, (uiMsgs.maxOfOrNull { it.id } ?: 0L) + 1L) }
                     _undoSnapshot.value = SelfAgentUndoAndApprovalSupport.getSessionUndoSnapshot(fallback.id)
                     SelfAgentSessionStore.setActiveSessionId(context, fallback.id)
-                } else {
-                    SelfAgentSessionStore.setActiveSessionId(context, freshId)
-                }
+                } else SelfAgentSessionStore.setActiveSessionId(context, freshId)
             }
         }
     }
@@ -173,24 +171,18 @@ internal object SelfAgentOrchestrator {
                 val cur = _messages.value
                 val sid = _activeSessionId.value
                 val lastId = cur.lastOrNull()?.id ?: 0L
-                revokedSessionId = sid
-                revokedLastMsgId = lastId
+                revokedSessionId = sid; revokedLastMsgId = lastId
                 if (lastId > 0L) {
                     SelfAgentUndoAndApprovalSupport.recordPrivacyContextCutoff(sid, lastId)
                     val tip = AgentChatUiMessage(
                         msgIdGen.getAndIncrement(), AgentMessageRole.SYSTEM_NOTICE,
                         "已撤回模块读取授权：此前已发送给模型的内容无法撤回；后续请求已停止读取该模块，并自动隔离撤权前历史上下文。"
                     )
-                    val updated = cur + tip
-                    _messages.value = updated
+                    val updated = cur + tip; _messages.value = updated
                     PendingSessionPersist(sid, updated, SelfAgentSessionPersistQueue.nextTicket(sid))
                 } else null
             }
-            pending?.let { SelfAgentSessionPersistQueue.enqueueOrdered(context, it.sessionId, it.messages, it.ticket, _sessions) }
-            val appCtx = context.applicationContext
-            sessionIoScope.launch {
-                SelfAgentSessionStore.recordPrivacyRevocation(appCtx, revokedSessionId, revokedLastMsgId)
-            }
+            SelfAgentSessionPersistQueue.enqueuePrivacyRevocation(context, revokedSessionId, revokedLastMsgId, pending, _sessions)
         }
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
             .putBoolean("allow_notes", next.allowReadNotes).putBoolean("allow_clipboard", next.allowReadClipboard)
@@ -199,7 +191,11 @@ internal object SelfAgentOrchestrator {
 
     fun clearConversation() {
         activeJob?.cancel()
-        synchronized(confirmLock) { turnAttachments.clear(); _messages.value = emptyList() }
+        synchronized(confirmLock) {
+            val sid = _activeSessionId.value
+            turnAttachments.keys.removeAll { it.first == sid }
+            _messages.value = emptyList()
+        }
     }
 
     fun stopActiveGeneration() { activeJob?.cancel() }
@@ -214,47 +210,54 @@ internal object SelfAgentOrchestrator {
             SharedAiLlmClient.chatCompletionStream(req, onDelta = onDelta, ioDispatcher = llmDispatcher)
         }
     ) = turnMutex.withLock {
-        ensureSessionsLoaded(context)
         val cleanText = userText.trim()
         if (cleanText.isEmpty() && attachment == null) return@withLock
-        val cred = resolveTurnTargetHelper(context, repository, cleanText, attachment) ?: return@withLock
-        val priv = loadPrivacy(context)
-        val (snapSid, snapMsgs) = synchronized(confirmLock) { _activeSessionId.value to _messages.value }
-        val guard = withContext(llmDispatcher) { resolveTurnGuardState(context, snapSid, cred.profile.baseUrl, snapMsgs) }
-        val assistantId = msgIdGen.getAndIncrement()
-        val (runSessionId, seedMessages) = seedSessionTurnState(cred.model, cleanText, attachment, assistantId, guard.switchNotice)
-        var sessionMessages = seedMessages
         _isBusy.value = true; activeJob = currentCoroutineContext()[Job]
+        var seededTurn: Pair<String, List<AgentChatUiMessage>>? = null
+        var guardMeta: TurnGuardResolution? = null
+        var assistantId = 0L
         try {
+            ensureSessionsLoaded(context)
+            assistantId = msgIdGen.getAndIncrement()
+            val cred = resolveTurnTargetHelper(context, repository, cleanText, attachment) ?: return@withLock
+            val (profile, model, apiKey) = cred
+            val priv = loadPrivacy(context)
+            val (snapSid, snapMsgs, snapSeq) = synchronized(confirmLock) {
+                Triple(_activeSessionId.value, _messages.value, sessionMutationSeq.get())
+            }
+            val guard = withContext(llmDispatcher) {
+                resolveTurnGuardState(context, snapSid, profile.baseUrl, snapMsgs, profile.id, apiKey)
+            }
+            val seeded = seedSessionTurnState(snapSid, snapSeq, model, cleanText, attachment, assistantId, guard.switchNotice)
+                ?: return@withLock
+            guardMeta = guard; seededTurn = seeded
             runCatchingCancellable {
                 val cfg = AgentStreamConfig(
-                    context, repository, priv, cred.profile, cred.model, cred.apiKey, cleanText, attachment,
+                    context, repository, priv, profile, model, apiKey, cleanText, attachment,
                     privacyProvider = { _privacy.value },
                     historyCutoffMessageId = maxOf(
-                        guard.effectiveHistoryCutoffId,
-                        SelfAgentUndoAndApprovalSupport.getPrivacyContextCutoff(runSessionId)
+                        guard.effectiveHistoryCutoffId, SelfAgentUndoAndApprovalSupport.getPrivacyContextCutoff(seeded.first)
                     )
                 )
-                runStreamingAgentLoop(cfg, assistantId, sessionMessages, streamExecutor) { id, transform ->
-                    sessionMessages = applyTurnDelta(runSessionId, sessionMessages, id, transform)
+                runStreamingAgentLoop(cfg, assistantId, seeded.second, streamExecutor) { id, transform ->
+                    seededTurn = seededTurn!!.first to applyTurnDelta(seeded.first, seededTurn!!.second, id, transform)
                 }
-            }.onFailure { err -> sessionMessages = recordTurnCrash(runSessionId, sessionMessages, assistantId, err) }
+            }.onFailure { err -> seededTurn = seeded.first to recordTurnCrash(seeded.first, seededTurn!!.second, assistantId, err) }
         } finally {
-            completeSessionTurnState(runSessionId, sessionMessages, assistantId)?.let { pending ->
-                withContext(NonCancellable + llmDispatcher) {
-                    SelfAgentSessionPersistQueue.persistOrdered(
-                        context, pending.sessionId, pending.messages, pending.ticket, _sessions, llmDispatcher,
-                        guard.targetProviderKey, guard.isolationCutoffId
-                    )
-                }
+            val activeTurn = seededTurn
+            val pending = activeTurn?.let { completeSessionTurnState(it.first, it.second, assistantId) }
+                ?: synchronized(confirmLock) { activeJob = null; _isBusy.value = false; null }
+            if (pending != null) withContext(NonCancellable + llmDispatcher) {
+                SelfAgentSessionPersistQueue.persistOrdered(
+                    context, pending.sessionId, pending.messages, pending.ticket, _sessions, llmDispatcher,
+                    guardMeta?.targetProviderKey, guardMeta?.isolationCutoffId
+                )
             }
         }
     }
 
     suspend fun regenerateLastReply(
-        context: Context,
-        repository: MinusOneRepository,
-        llmDispatcher: CoroutineDispatcher = Dispatchers.IO,
+        context: Context, repository: MinusOneRepository, llmDispatcher: CoroutineDispatcher = Dispatchers.IO,
         streamExecutor: AgentStreamExecutor = { req, onDelta ->
             SharedAiLlmClient.chatCompletionStream(req, onDelta = onDelta, ioDispatcher = llmDispatcher)
         }
@@ -266,37 +269,27 @@ internal object SelfAgentOrchestrator {
                 synchronized(confirmLock) {
                     val cur = _messages.value
                     val idx = cur.indexOfLast { it.role == AgentMessageRole.USER }
-                    if (idx < 0) {
-                        null to null
-                    } else {
-                        val lastUser = cur[idx]
-                        val cached = turnAttachments[lastUser.id]
+                    if (idx < 0) null to null else {
+                        val lastUser = cur[idx]; val attachKey = _activeSessionId.value to lastUser.id
+                        val cached = turnAttachments[attachKey]
                         if (lastUser.text.trim().isEmpty() && cached == null) {
                             val sid = _activeSessionId.value
                             val tip = AgentChatUiMessage(
                                 msgIdGen.getAndIncrement(), AgentMessageRole.SYSTEM_NOTICE,
                                 "原消息仅含图片且缓存已失效，已保留会话，请重新附加截图后再试"
                             )
-                            val next = cur + tip
-                            _messages.value = next
+                            val next = cur + tip; _messages.value = next
                             null to PendingSessionPersist(sid, next, SelfAgentSessionPersistQueue.nextTicket(sid))
-                        } else {
-                            turnAttachments.remove(lastUser.id); _messages.value = cur.take(idx)
-                            (lastUser to cached) to null
-                        }
+                        } else { turnAttachments.remove(attachKey); _messages.value = cur.take(idx); (lastUser to cached) to null }
                     }
                 }
-            } finally {
-                turnMutex.unlock()
-            }
+            } finally { turnMutex.unlock() }
             step.second?.let { p ->
                 SelfAgentSessionPersistQueue.enqueueOrdered(context, p.sessionId, p.messages, p.ticket, _sessions); return
             }
             val (lastUserMsg, lastAttachment) = step.first ?: return
             sendUserMessage(context, repository, lastUserMsg.text, lastAttachment, llmDispatcher, streamExecutor)
-        } finally {
-            regenerateGuard.set(false)
-        }
+        } finally { regenerateGuard.set(false) }
     }
 
     fun launchConfirmMessageActions(
@@ -367,15 +360,24 @@ internal object SelfAgentOrchestrator {
             SelfAgentSessionPersistQueue.persistConfirmResult(
                 context, targetId, notice, fgPersist, bgAppend, _sessions, ioDispatcher
             )
+        } else (res.exceptionOrNull() as? AgentUndoPartialException)?.let { partial ->
+            val stored = SelfAgentUndoAndApprovalSupport.putSessionUndoSnapshot(
+                context, targetId, partial.retrySnapshot, snap.operationId
+            )
+            synchronized(confirmLock) { if (stored != null && _activeSessionId.value == targetId) _undoSnapshot.value = stored }
         }
         return res
     }
 }
 
 private fun seedSessionTurnState(
+    expectedSid: String, expectedSeq: Long,
     modelLabel: String, cleanText: String, attachment: CapturedScreenAttachment?, assistantId: Long,
     switchNotice: String? = null
-): Pair<String, List<AgentChatUiMessage>> = synchronized(confirmLock) {
+): Pair<String, List<AgentChatUiMessage>>? = synchronized(confirmLock) {
+    if (sessionMutationSeq.get() != expectedSeq || _activeSessionId.value != expectedSid ||
+        expectedSid in deletedSessions || SelfAgentSessionPersistQueue.isTombstoned(expectedSid)
+    ) return@synchronized null
     val now = System.currentTimeMillis()
     val noticeMsg = switchNotice?.let {
         AgentChatUiMessage(msgIdGen.getAndIncrement(), AgentMessageRole.SYSTEM_NOTICE, it, createdAtMs = now)
@@ -384,26 +386,23 @@ private fun seedSessionTurnState(
         msgIdGen.getAndIncrement(), AgentMessageRole.USER, cleanText,
         attachment = buildUserAttachSummary(attachment), createdAtMs = now
     )
-    if (attachment != null) SelfAgentContextOptimizer.rememberAttachment(turnAttachments, userMsg.id, attachment)
+    if (attachment != null) SelfAgentContextOptimizer.rememberAttachment(turnAttachments, expectedSid to userMsg.id, attachment)
     val placeholder = AgentChatUiMessage(
         id = assistantId, role = AgentMessageRole.ASSISTANT, text = "", modelLabel = modelLabel,
         isStreaming = true, isThinkingNow = true, streamingStatus = "正在连接 $modelLabel…", createdAtMs = now
     )
     sessionMutationSeq.incrementAndGet()
-    val curActive = _activeSessionId.value
-    val runSessionId = if (curActive !in deletedSessions && !SelfAgentSessionPersistQueue.isTombstoned(curActive)) {
-        curActive
-    } else UUID.randomUUID().toString().also { _activeSessionId.value = it }
     val seed = _messages.value + listOfNotNull(noticeMsg, userMsg, placeholder)
     _messages.value = seed
-    runSessionId to seed
+    expectedSid to seed
 }
 
 private fun applyTurnDelta(
     runSessionId: String, current: List<AgentChatUiMessage>, id: Long,
     transform: (AgentChatUiMessage) -> AgentChatUiMessage
 ): List<AgentChatUiMessage> = synchronized(confirmLock) {
-    val next = current.map { if (it.id == id) transform(it) else it }
+    val base = if (_activeSessionId.value == runSessionId) _messages.value else current
+    val next = base.map { if (it.id == id) transform(it) else it }
     if (_activeSessionId.value == runSessionId) _messages.value = next
     next
 }
@@ -411,7 +410,13 @@ private fun applyTurnDelta(
 private fun completeSessionTurnState(
     runSessionId: String, current: List<AgentChatUiMessage>, assistantId: Long
 ): PendingSessionPersist? = synchronized(confirmLock) {
-    val finalized = SelfAgentContextOptimizer.finalizeInterruptedList(current, assistantId)
+    val base = when {
+        _activeSessionId.value == runSessionId -> _messages.value
+        detachedTurnMessages?.first == runSessionId -> detachedTurnMessages!!.second
+        else -> current
+    }
+    if (detachedTurnMessages?.first == runSessionId) detachedTurnMessages = null
+    val finalized = SelfAgentContextOptimizer.finalizeInterruptedList(base, assistantId)
     if (_activeSessionId.value == runSessionId) _messages.value = finalized
     activeJob = null; _isBusy.value = false
     if (deletedSessions.contains(runSessionId)) null
@@ -434,7 +439,7 @@ private fun appendTurnError(
 
 private fun resolveTurnTargetHelper(
     context: Context, repository: MinusOneRepository, cleanText: String, attachment: CapturedScreenAttachment?
-): ResolvedTurnTarget? {
+): Triple<com.example.globalminusone.data.ai.AiProviderProfile, String, String>? {
     val saCfg = repository.state.value.advancedConfig.screenAssistantConfig
     val resolved = AiModelPoolStore.resolveCredentialedTarget(context, AiUsageSlot.AGENT, saCfg)
         ?: return null.also { appendTurnError(context, cleanText, attachment, "尚未配置 AI 模型，请先点击底部模型栏完成配置。") }
@@ -443,12 +448,8 @@ private fun resolveTurnTargetHelper(
         appendTurnError(context, cleanText, attachment, "当前模型接口「${target.profile.name}」尚未填写 API Key。")
         return null
     }
-    return ResolvedTurnTarget(target.profile, target.model, apiKey)
+    return Triple(target.profile, target.model, apiKey)
 }
-
-private data class ResolvedTurnTarget(
-    val profile: com.example.globalminusone.data.ai.AiProviderProfile, val model: String, val apiKey: String
-)
 
 private fun recordTurnCrash(
     runSessionId: String, current: List<AgentChatUiMessage>, assistantId: Long, error: Throwable
@@ -466,16 +467,12 @@ private fun recordTurnCrash(
     }
 }
 
-internal fun isLocalHostUrl(raw: String): Boolean = com.example.globalminusone.data.ai.AiModelPoolPolicy.isLocalHostUrl(raw)
-
 private fun beginMessageActionConfirm(
     messageId: Long
 ): Pair<String, List<com.example.globalminusone.data.agent.PendingAgentAction>>? = synchronized(confirmLock) {
     val msg = _messages.value.firstOrNull { it.id == messageId } ?: return@synchronized null
     if (msg.actionsResolved || msg.pendingActions.isEmpty()) return@synchronized null
-    _messages.value = _messages.value.map {
-        if (it.id == messageId) it.copy(actionsResolved = true, actionsConfirmed = true) else it
-    }
+    _messages.value = _messages.value.map { if (it.id == messageId) it.copy(actionsResolved = true, actionsConfirmed = true) else it }
     _activeSessionId.value to msg.pendingActions
 }
 
@@ -492,7 +489,10 @@ private fun finishMessageActionConfirm(
     if (_activeSessionId.value != originId) return@synchronized null to !isDeleted
     val updated = if (res.succeededCount > 0) _messages.value
     else _messages.value.map { if (it.id == messageId) it.copy(actionsConfirmed = false) else it }
-    val next = updated + notice
-    _messages.value = next
+    val next = updated + notice; _messages.value = next
     PendingSessionPersist(originId, next, SelfAgentSessionPersistQueue.nextTicket(originId)) to false
+}
+
+internal fun resetSelfAgentColdStartForTest() = synchronized(confirmLock) {
+    _sessionsReady.value = false; _messages.value = emptyList(); msgIdGen.set(1L)
 }

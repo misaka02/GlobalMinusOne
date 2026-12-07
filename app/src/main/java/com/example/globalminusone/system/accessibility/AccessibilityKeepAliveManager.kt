@@ -1,6 +1,7 @@
 package com.example.globalminusone.system.accessibility
 
 import android.Manifest
+import android.content.ContentResolver
 import android.content.Context
 import android.content.pm.PackageManager
 import android.provider.Settings
@@ -24,6 +25,19 @@ internal enum class KeepAliveCheckResult(val label: String) {
     PULSED_REBIND("已触发无障碍服务重连脉冲"),
     PULSE_COOLDOWN("重连冷却或已达上限，需系统页手动复核"),
     FAILED("写入系统设置失败")
+}
+
+internal interface AccessibilityKeepAliveEnv {
+    val packageName: String
+    val isKeepAliveEnabled: () -> Boolean
+    val hasWriteSecureSettings: () -> Boolean
+    val readEnabledServices: () -> Result<String?>
+    val writeEnabledServices: (String) -> Boolean
+    val lastAutoAttemptMs: () -> Long
+    val consecutivePulseFailures: () -> Int
+    val recordAttempt: (status: String, failureUpdate: FailureCounterUpdate, updateAttemptTimestamp: Boolean, nowMs: Long) -> Unit
+    val resetPulseFailures: () -> Unit
+    val delayPulse: suspend (Long) -> Unit
 }
 
 /**
@@ -61,16 +75,17 @@ internal object AccessibilityKeepAliveManager {
             .filter { it.isNotEmpty() && !it.equals(fullEntry, ignoreCase = true) && !it.equals(shortEntry, ignoreCase = true) }
             .joinToString(":")
 
+    internal fun isEntryPresentInRaw(raw: String?, fullEntry: String, shortEntry: String): Boolean =
+        raw.orEmpty().split(':').any { it.equals(fullEntry, ignoreCase = true) || it.equals(shortEntry, ignoreCase = true) }
+
     fun hasWriteSecureSettings(context: Context): Boolean =
         context.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) == PackageManager.PERMISSION_GRANTED
 
     fun isEnabledInSettings(context: Context): Boolean {
         val raw = runCatching {
             Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
-        }.getOrNull().orEmpty()
-        val full = buildFullComponentEntry(context.packageName)
-        val short = buildShortComponentEntry(context.packageName)
-        return raw.split(':').any { it.equals(full, ignoreCase = true) || it.equals(short, ignoreCase = true) }
+        }.getOrNull() ?: return false
+        return isEntryPresentInRaw(raw, buildFullComponentEntry(context.packageName), buildShortComponentEntry(context.packageName))
     }
 
     fun adbGrantCommand(context: Context): String =
@@ -79,108 +94,178 @@ internal object AccessibilityKeepAliveManager {
     suspend fun ensureAccessibilityAliveIfOptedIn(
         context: Context,
         serviceEnabled: Boolean,
-        isConnected: Boolean,
+        isConnected: () -> Boolean,
         allowZombiePulse: Boolean,
         forceManualPulse: Boolean = false,
         nowMs: Long = System.currentTimeMillis()
+    ): KeepAliveCheckResult {
+        val app = context.applicationContext
+        val env = object : AccessibilityKeepAliveEnv {
+            override val packageName: String = app.packageName
+            override val isKeepAliveEnabled: () -> Boolean = { AccessibilityKeepAliveStore.isEnabled(app) }
+            override val hasWriteSecureSettings: () -> Boolean = { hasWriteSecureSettings(app) }
+            override val readEnabledServices: () -> Result<String?> = {
+                runCatching {
+                    Settings.Secure.getString(app.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
+                }
+            }
+            override val writeEnabledServices: (String) -> Boolean = { value ->
+                runCatching {
+                    Settings.Secure.putString(app.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, value) &&
+                        Settings.Secure.putInt(app.contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, 1)
+                }.getOrDefault(false)
+            }
+            override val lastAutoAttemptMs: () -> Long = { AccessibilityKeepAliveStore.lastAutoAttemptMs(app) }
+            override val consecutivePulseFailures: () -> Int = { AccessibilityKeepAliveStore.consecutivePulseFailures(app) }
+            override val recordAttempt: (String, FailureCounterUpdate, Boolean, Long) -> Unit =
+                { status, failureUpdate, updateAttemptTimestamp, attemptNowMs ->
+                    AccessibilityKeepAliveStore.recordAttempt(app, status, failureUpdate, updateAttemptTimestamp, attemptNowMs)
+                }
+            override val resetPulseFailures: () -> Unit = { AccessibilityKeepAliveStore.resetPulseFailures(app) }
+            override val delayPulse: suspend (Long) -> Unit = { ms -> delay(ms) }
+        }
+        return ensureAccessibilityAliveWithEnv(serviceEnabled, isConnected, allowZombiePulse, forceManualPulse, nowMs, env)
+    }
+
+    internal suspend fun ensureAccessibilityAliveWithEnv(
+        serviceEnabled: Boolean,
+        isConnected: () -> Boolean,
+        allowZombiePulse: Boolean,
+        forceManualPulse: Boolean = false,
+        nowMs: Long = System.currentTimeMillis(),
+        env: AccessibilityKeepAliveEnv
     ): KeepAliveCheckResult = healMutex.withLock {
-        runAliveCheckLocked(
-            app = context.applicationContext,
-            serviceEnabled = serviceEnabled,
-            isConnected = isConnected,
-            allowZombiePulse = allowZombiePulse,
-            forceManualPulse = forceManualPulse,
-            nowMs = nowMs
-        )
+        runAliveCheckLocked(serviceEnabled, isConnected, allowZombiePulse, forceManualPulse, nowMs, env)
     }
 
     private suspend fun runAliveCheckLocked(
-        app: Context,
         serviceEnabled: Boolean,
-        isConnected: Boolean,
+        isConnected: () -> Boolean,
         allowZombiePulse: Boolean,
         forceManualPulse: Boolean,
-        nowMs: Long
+        nowMs: Long,
+        env: AccessibilityKeepAliveEnv
     ): KeepAliveCheckResult {
-        if (!forceManualPulse && (!serviceEnabled || !AccessibilityKeepAliveStore.isEnabled(app))) {
-            return KeepAliveCheckResult.SKIP_DISABLED
+        val earlyResult = when {
+            !forceManualPulse && (!serviceEnabled || !env.isKeepAliveEnabled()) -> KeepAliveCheckResult.SKIP_DISABLED
+            !env.hasWriteSecureSettings() -> {
+                env.recordAttempt("未授予 WRITE_SECURE_SETTINGS", FailureCounterUpdate.KEEP, false, nowMs)
+                KeepAliveCheckResult.SKIP_NO_PERMISSION
+            }
+            else -> null
         }
-        if (!hasWriteSecureSettings(app)) {
-            AccessibilityKeepAliveStore.recordAttempt(app, "未授予 WRITE_SECURE_SETTINGS", incrementFailure = false, nowMs = nowMs)
-            return KeepAliveCheckResult.SKIP_NO_PERMISSION
+        if (earlyResult != null) return earlyResult
+        val full = buildFullComponentEntry(env.packageName)
+        val short = buildShortComponentEntry(env.packageName)
+        val enabledServices = env.readEnabledServices()
+        return when {
+            enabledServices.isFailure -> {
+                env.recordAttempt("读取系统无障碍列表失败，已跳过写入以保护其他服务", FailureCounterUpdate.KEEP, false, nowMs)
+                KeepAliveCheckResult.FAILED
+            }
+            !isEntryPresentInRaw(enabledServices.getOrNull(), full, short) -> restoreMissingEntry(env, full, short, nowMs)
+            isConnected() -> {
+                env.resetPulseFailures()
+                KeepAliveCheckResult.ALREADY_CONNECTED
+            }
+            !allowZombiePulse && !forceManualPulse -> KeepAliveCheckResult.PULSE_COOLDOWN
+            else -> pulseZombieService(env, isConnected, forceManualPulse, nowMs)
         }
-        if (!isEnabledInSettings(app)) return restoreMissingEntry(app, nowMs)
-        if (isConnected) {
-            AccessibilityKeepAliveStore.resetPulseFailures(app)
-            return KeepAliveCheckResult.ALREADY_CONNECTED
-        }
-        if (!allowZombiePulse && !forceManualPulse) return KeepAliveCheckResult.PULSE_COOLDOWN
-        return pulseZombieService(app, forceManualPulse, nowMs)
     }
 
-    private fun restoreMissingEntry(app: Context, nowMs: Long): KeepAliveCheckResult {
-        val cr = app.contentResolver
-        val existing = runCatching { Settings.Secure.getString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) }.getOrNull()
-        val full = buildFullComponentEntry(app.packageName)
-        val short = buildShortComponentEntry(app.packageName)
-        val merged = mergeAccessibilityServiceEntry(existing, full, short)
-        val written = runCatching {
-            Settings.Secure.putString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, merged) &&
-                Settings.Secure.putInt(cr, Settings.Secure.ACCESSIBILITY_ENABLED, 1)
-        }.getOrDefault(false)
-        return if (written) {
+    private fun restoreMissingEntry(
+        env: AccessibilityKeepAliveEnv,
+        full: String,
+        short: String,
+        nowMs: Long
+    ): KeepAliveCheckResult {
+        val existingResult = env.readEnabledServices()
+        if (existingResult.isFailure) {
+            env.recordAttempt("读取系统无障碍列表失败，已跳过恢复以保护其他服务", FailureCounterUpdate.KEEP, false, nowMs)
+            return KeepAliveCheckResult.FAILED
+        }
+        val merged = mergeAccessibilityServiceEntry(existingResult.getOrNull(), full, short)
+        return if (env.writeEnabledServices(merged)) {
             val msg = "检测到重启或更新后无障碍关闭，已自动恢复"
-            AccessibilityKeepAliveStore.recordAttempt(app, msg, incrementFailure = false, nowMs = nowMs)
+            env.recordAttempt(msg, FailureCounterUpdate.KEEP, true, nowMs)
             AppRuntimeLogStore.info(RuntimeLogCategory.OVERLAY, "A11Y_RESTORED", msg)
             KeepAliveCheckResult.RESTORED_MISSING
         } else {
-            AccessibilityKeepAliveStore.recordAttempt(app, "写入无障碍系统设置被拒绝", incrementFailure = true, nowMs = nowMs)
+            env.recordAttempt("写入无障碍系统设置被拒绝", FailureCounterUpdate.INCREMENT, true, nowMs)
             KeepAliveCheckResult.FAILED
         }
     }
 
-    private suspend fun pulseZombieService(app: Context, force: Boolean, nowMs: Long): KeepAliveCheckResult {
-        val lastMs = AccessibilityKeepAliveStore.lastAutoAttemptMs(app)
-        val failures = AccessibilityKeepAliveStore.consecutivePulseFailures(app)
-        if (!force && (failures >= MAX_PULSE_FAILURES || nowMs - lastMs < MIN_PULSE_INTERVAL_MS)) {
-            val msg = if (failures >= MAX_PULSE_FAILURES) {
-                "系统已多次断开无障碍服务，请检查系统电池/自启动/后台锁定策略"
-            } else {
-                "重连脉冲冷却中（20秒内不重复触发）"
+    private suspend fun pulseZombieService(
+        env: AccessibilityKeepAliveEnv,
+        isConnected: () -> Boolean,
+        force: Boolean,
+        nowMs: Long
+    ): KeepAliveCheckResult {
+        val lastMs = env.lastAutoAttemptMs()
+        val failures = env.consecutivePulseFailures()
+        val earlyResult = when {
+            !force && (failures >= MAX_PULSE_FAILURES || nowMs - lastMs < MIN_PULSE_INTERVAL_MS) -> {
+                val msg = if (failures >= MAX_PULSE_FAILURES) {
+                    "系统已多次断开无障碍服务，请检查系统电池/自启动/后台锁定策略"
+                } else {
+                    "重连脉冲冷却中（20秒内不重复触发）"
+                }
+                env.recordAttempt(msg, FailureCounterUpdate.KEEP, false, nowMs)
+                KeepAliveCheckResult.PULSE_COOLDOWN
             }
-            AccessibilityKeepAliveStore.recordAttempt(app, msg, incrementFailure = false, nowMs = nowMs)
-            return KeepAliveCheckResult.PULSE_COOLDOWN
+            isConnected() -> {
+                env.resetPulseFailures()
+                KeepAliveCheckResult.ALREADY_CONNECTED
+            }
+            else -> null
         }
-        val cr = app.contentResolver
-        val full = buildFullComponentEntry(app.packageName)
-        val short = buildShortComponentEntry(app.packageName)
-        val cur = runCatching { Settings.Secure.getString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) }.getOrNull()
-        val stripped = removeAccessibilityServiceEntry(cur, full, short)
-        val step1Ok = runCatching {
-            Settings.Secure.putString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, stripped)
-        }.getOrDefault(false)
-        var step2Ok = false
+        if (earlyResult != null) return earlyResult
+        val curResult = env.readEnabledServices()
+        val preWriteAbort = when {
+            curResult.isFailure -> {
+                env.recordAttempt("读取系统无障碍列表失败，已跳过重绑以保护其他服务", FailureCounterUpdate.KEEP, false, nowMs)
+                KeepAliveCheckResult.FAILED
+            }
+            isConnected() -> {
+                env.resetPulseFailures()
+                KeepAliveCheckResult.ALREADY_CONNECTED
+            }
+            else -> null
+        }
+        return preWriteAbort ?: executePulseRebind(env, curResult.getOrNull(), nowMs)
+    }
+
+    private suspend fun executePulseRebind(
+        env: AccessibilityKeepAliveEnv,
+        currentServicesRaw: String?,
+        nowMs: Long
+    ): KeepAliveCheckResult {
+        val full = buildFullComponentEntry(env.packageName)
+        val short = buildShortComponentEntry(env.packageName)
+        val stripped = removeAccessibilityServiceEntry(currentServicesRaw, full, short)
+        val step1Ok = env.writeEnabledServices(stripped)
+        var step2Ok: Boolean
         try {
-            delay(PULSE_REBIND_DELAY_MS)
+            env.delayPulse(PULSE_REBIND_DELAY_MS)
         } finally {
             step2Ok = withContext(NonCancellable) {
-                val latestCur = runCatching {
-                    Settings.Secure.getString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
-                }.getOrNull() ?: stripped
-                val merged = mergeAccessibilityServiceEntry(latestCur, full, short)
-                runCatching {
-                    Settings.Secure.putString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, merged) &&
-                        Settings.Secure.putInt(cr, Settings.Secure.ACCESSIBILITY_ENABLED, 1)
-                }.getOrDefault(false)
+                val latestResult = env.readEnabledServices()
+                if (latestResult.isSuccess) {
+                    val merged = mergeAccessibilityServiceEntry(latestResult.getOrNull(), full, short)
+                    env.writeEnabledServices(merged)
+                } else {
+                    false
+                }
             }
         }
         return if (step1Ok && step2Ok) {
             val msg = "检测到无障碍假开启断连，已触发系统重绑脉冲"
-            AccessibilityKeepAliveStore.recordAttempt(app, msg, incrementFailure = true, nowMs = nowMs)
+            env.recordAttempt(msg, FailureCounterUpdate.INCREMENT, true, nowMs)
             AppRuntimeLogStore.warn(RuntimeLogCategory.OVERLAY, "A11Y_PULSE_REBIND", msg)
             KeepAliveCheckResult.PULSED_REBIND
         } else {
-            AccessibilityKeepAliveStore.recordAttempt(app, "无障碍重绑写入失败", incrementFailure = true, nowMs = nowMs)
+            env.recordAttempt("无障碍重绑写入失败", FailureCounterUpdate.INCREMENT, true, nowMs)
             KeepAliveCheckResult.FAILED
         }
     }

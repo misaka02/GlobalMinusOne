@@ -118,7 +118,7 @@ internal object WebDavAutoSyncCoordinator {
         context: Context,
         isUnmeteredWifiCheck: (Context) -> Boolean = ::isOnUnmeteredWifi,
         snapshotCapture: (Context, MinusOneRepository) -> DecodedNativeBackup = { ctx, repo ->
-            NativeBackupStore(ctx, repo).capture()
+            NativeBackupStore(ctx, repo).captureStrictForSync()
         },
         uploader: (suspend (
             Context,
@@ -195,6 +195,9 @@ internal object WebDavAutoSyncCoordinator {
     ): String {
         val capturedDigest = try {
             val captured = snapshotCapture(app, repo)
+            findBlockingIncompleteSyncReason(captured)?.let { reason ->
+                throw IllegalStateException("自动同步已中止，快照不完整：$reason")
+            }
             val digest = computeSnapshotSyncDigest(captured)
             val storedDigest = lastSyncedDigest.ifBlank {
                 runCatching { WebDavSyncCredentialsStore.loadLastAutoSyncDigest(app) }.getOrDefault("")
@@ -250,7 +253,9 @@ internal object WebDavAutoSyncCoordinator {
         ioDispatcher: CoroutineDispatcher
     ): String = res.fold(
         onSuccess = { outcome ->
-            if (WebDavSyncCredentialsStore.currentConfigGeneration != startGen) return@fold "STALE_CONFIG"
+            if (WebDavSyncCredentialsStore.currentConfigGeneration != startGen || outcome is WebDavUploadOutcome.StaleConfig) {
+                return@fold "STALE_CONFIG"
+            }
             val noNewWrites = synchronized(lock) {
                 consecutiveFailures = 0
                 followUpDebounceMs == null && requestedSeq == batchSeq
@@ -276,6 +281,7 @@ internal object WebDavAutoSyncCoordinator {
                     )
                     "CONFLICT"
                 }
+                is WebDavUploadOutcome.StaleConfig -> "STALE_CONFIG"
             }
         },
         onFailure = { err ->

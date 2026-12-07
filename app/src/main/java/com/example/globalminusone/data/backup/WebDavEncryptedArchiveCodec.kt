@@ -1,6 +1,9 @@
 package com.example.globalminusone.data.backup
 
+import android.content.Context
+import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.policy.EndpointUrlPolicy
+import java.io.ByteArrayOutputStream
 import java.net.InetAddress
 import java.net.URL
 import java.net.URLEncoder
@@ -175,3 +178,172 @@ internal object WebDavEncryptedArchiveCodec {
     private fun encodePathSegment(segment: String): String =
         URLEncoder.encode(segment, StandardCharsets.UTF_8.name()).replace("+", "%20")
 }
+
+internal fun captureStrictSnapshotBytes(
+    context: Context,
+    repository: MinusOneRepository
+): Pair<NativeBackupPayload, ByteArray> {
+    val strict = NativeBackupStore(context, repository).captureStrictForSync()
+    val baos = ByteArrayOutputStream().also { NativeBackupCodec.write(it, strict) }
+    return strict.payload to baos.toByteArray()
+}
+
+@Suppress("LongParameterList")
+internal fun prepareUploadPrecondition(
+    targetUrl: URL,
+    config: WebDavSyncConfig,
+    forceOverwrite: Boolean,
+    startGen: Long,
+    expectedRemoteEtag: String?,
+    expectedRemoteValidator: String?,
+    standaloneCopyPath: String?,
+    expectedResolvedUrl: String? = null
+): Pair<RemoteProbe, WebDavUploadOutcome?> {
+    if (isConfigGenerationStale(startGen)) {
+        return RemoteProbe(false, "", "", resolvedUrl = targetUrl) to
+            WebDavUploadOutcome.StaleConfig("WebDAV 配置在同步前已变更，已放弃使用旧配置上传")
+    }
+    if (standaloneCopyPath != null) {
+        return RemoteProbe(exists = false, validator = "", etag = "", resolvedUrl = targetUrl) to null
+    }
+    return resolveUploadPrecondition(
+        targetUrl, config, forceOverwrite, startGen, expectedRemoteEtag, expectedRemoteValidator, expectedResolvedUrl
+    )
+}
+
+internal fun captureAndEncryptIfLive(
+    context: Context,
+    repository: MinusOneRepository,
+    passphrase: String,
+    preCapturedSnapshot: Pair<NativeBackupPayload, ByteArray>?,
+    startGen: Long
+): Pair<NativeBackupPayload, ByteArray>? {
+    if (isConfigGenerationStale(startGen)) return null
+    val captured = preCapturedSnapshot ?: captureStrictSnapshotBytes(context, repository)
+    if (isConfigGenerationStale(startGen)) return null
+    val encrypted = WebDavEncryptedArchiveCodec.encryptSnapshot(captured.second, passphrase)
+    return if (isConfigGenerationStale(startGen)) null else captured.first to encrypted
+}
+
+internal fun canonicalWebDavUrlKey(url: URL): String {
+    val port = url.port.takeIf { it > 0 } ?: url.defaultPort
+    val host = url.host.orEmpty().trim().trimStart('[').trimEnd(']').lowercase()
+    val rawPath = (runCatching { url.toURI().rawPath }.getOrNull() ?: url.path).ifEmpty { "/" }
+    return "${url.protocol.lowercase()}://$host:$port$rawPath"
+}
+
+@Suppress("LongParameterList", "ReturnCount", "CyclomaticComplexMethod")
+private fun resolveUploadPrecondition(
+    targetUrl: URL,
+    config: WebDavSyncConfig,
+    forceOverwrite: Boolean,
+    startGen: Long,
+    expectedRemoteEtag: String?,
+    expectedRemoteValidator: String?,
+    expectedResolvedUrl: String? = null
+): Pair<RemoteProbe, WebDavUploadOutcome?> {
+    if (!forceOverwrite) {
+        val probe = WebDavSyncClient.probeRemoteValidator(targetUrl, config)
+        return probe to detectWebDavPreUploadConflict(
+            config.lastRemoteValidator, probe, config.serverUrl, config.remotePath, startGen
+        )
+    }
+    val boundUrl = expectedResolvedUrl?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+        runCatching { URL(raw) }.getOrNull()
+    }
+    if (!expectedRemoteEtag.isNullOrBlank() && isStrongWebDavEtag(expectedRemoteEtag)) {
+        return resolveStrongEtagOverwrite(targetUrl, config, startGen, expectedRemoteEtag, boundUrl)
+    }
+    if (!expectedRemoteValidator.isNullOrBlank()) {
+        return resolveValidatorOverwrite(targetUrl, config, startGen, expectedRemoteValidator, boundUrl)
+    }
+    return RemoteProbe(exists = false, validator = "", etag = "") to null
+}
+
+private fun resolveStrongEtagOverwrite(
+    targetUrl: URL,
+    config: WebDavSyncConfig,
+    startGen: Long,
+    expectedRemoteEtag: String,
+    boundUrl: URL?
+): Pair<RemoteProbe, WebDavUploadOutcome.Conflict?> {
+    if (boundUrl != null) {
+        val probe = WebDavSyncClient.probeRemoteValidator(targetUrl, config)
+        val resolved = probe.resolvedUrl ?: targetUrl
+        if (canonicalWebDavUrlKey(resolved) != canonicalWebDavUrlKey(boundUrl)) {
+            return probe to WebDavUploadOutcome.Conflict(
+                "远端路径已重定向至其他资源，请重新确认后再覆盖", probe.etag,
+                config.serverUrl, config.remotePath, startGen, resolved.toString()
+            )
+        }
+        if (probe.exists && probe.etag.isNotBlank() && probe.etag != expectedRemoteEtag) {
+            return probe to WebDavUploadOutcome.Conflict(
+                probe.validator.ifBlank { "远端快照在确认覆盖期间再次变化" },
+                probe.etag, config.serverUrl, config.remotePath, startGen, resolved.toString()
+            )
+        }
+    }
+    val effective = boundUrl ?: targetUrl
+    return RemoteProbe(true, expectedRemoteEtag, expectedRemoteEtag, resolvedUrl = effective) to null
+}
+
+@Suppress("ReturnCount")
+private fun resolveValidatorOverwrite(
+    targetUrl: URL,
+    config: WebDavSyncConfig,
+    startGen: Long,
+    expectedRemoteValidator: String,
+    boundUrl: URL?
+): Pair<RemoteProbe, WebDavUploadOutcome.Conflict?> {
+    val probe = WebDavSyncClient.probeRemoteValidator(targetUrl, config)
+    val resolvedUrl = probe.resolvedUrl ?: targetUrl
+    val resolvedStr = resolvedUrl.toString()
+    if (boundUrl != null && canonicalWebDavUrlKey(resolvedUrl) != canonicalWebDavUrlKey(boundUrl)) {
+        return probe to WebDavUploadOutcome.Conflict(
+            "远端路径已重定向至其他资源，请重新确认后再覆盖", probe.etag,
+            config.serverUrl, config.remotePath, startGen, resolvedStr
+        )
+    }
+    if (probe.uncertain) {
+        return probe to WebDavUploadOutcome.Conflict(
+            "无法可靠校验远端版本状态，请重新检查或另存独立副本",
+            probe.etag, config.serverUrl, config.remotePath, startGen, resolvedStr
+        )
+    }
+    val validatorMismatch = probe.validator.isNotBlank() && probe.validator != expectedRemoteValidator
+    if (probe.exists && (isStrongWebDavEtag(probe.etag) || validatorMismatch || probe.validator.isBlank())) {
+        return probe to WebDavUploadOutcome.Conflict(
+            probe.validator.ifBlank { "远端快照在确认覆盖期间再次变化" },
+            probe.etag, config.serverUrl, config.remotePath, startGen, resolvedStr
+        )
+    }
+    if (probe.exists && probe.lastModified.isBlank()) {
+        return probe to WebDavUploadOutcome.Conflict(
+            "服务端仅返回弱 ETag 且缺少 Last-Modified，无法在 PUT 阶段加锁防覆盖，请改用「另存独立副本」",
+            probe.etag, config.serverUrl, config.remotePath, startGen, resolvedStr
+        )
+    }
+    return probe to null
+}
+
+internal fun resolveIfNoneMatchFlag(standaloneCopyPath: String?, forceOverwrite: Boolean, probe: RemoteProbe): Boolean =
+    standaloneCopyPath != null || (!probe.exists && (!forceOverwrite || probe.confirmedMissing))
+
+internal fun resolveIfUnmodifiedSinceHeader(
+    standaloneCopyPath: String?,
+    forceOverwrite: Boolean,
+    ifMatch: String?,
+    ifNoneMatch: Boolean,
+    probe: RemoteProbe
+): String? = if (standaloneCopyPath == null && forceOverwrite && ifMatch == null && !ifNoneMatch) {
+    probe.lastModified.takeIf { it.isNotBlank() }
+} else null
+
+internal fun buildCopyRedirectRejector(
+    standaloneCopyPath: String?,
+    primaryCanonicalKey: String?
+): ((URL) -> String?)? = if (standaloneCopyPath != null && primaryCanonicalKey != null) {
+    { next ->
+        if (canonicalWebDavUrlKey(next) == primaryCanonicalKey) "独立副本路径重定向到了主备份位置，已中止写入以保护主备份" else null
+    }
+} else null

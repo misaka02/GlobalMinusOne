@@ -66,7 +66,7 @@ public final class ShizukuPrivilegedService extends Binder {
     private final int ownerUid;
     private final ReentrantLock ocrQueueLock = new ReentrantLock(true);
     private final Object ocrLock = new Object();
-    private final StringBuilder ocrStderrRing = new StringBuilder();
+    private final ShizukuOcrProcessSupport.BoundedTextRing ocrStderrRing = new ShizukuOcrProcessSupport.BoundedTextRing();
     private volatile java.lang.Process ocrDaemon;
     private volatile ExecutorService ocrReadExecutor;
     private BufferedWriter ocrWriter;
@@ -508,9 +508,7 @@ public final class ShizukuPrivilegedService extends Binder {
         File ort = new File(WORK_ROOT, "libonnxruntime.so");
         if (!exec.isFile() || !ort.isFile()) throw new IllegalStateException("Native OCR binaries missing in " + WORK_ROOT);
         exec.setExecutable(true, false);
-        synchronized (ocrStderrRing) {
-            ocrStderrRing.setLength(0);
-        }
+        ocrStderrRing.clear();
         ProcessBuilder pb = new ProcessBuilder(exec.getAbsolutePath());
         pb.directory(new File(WORK_ROOT));
         pb.environment().put("LD_LIBRARY_PATH", WORK_ROOT);

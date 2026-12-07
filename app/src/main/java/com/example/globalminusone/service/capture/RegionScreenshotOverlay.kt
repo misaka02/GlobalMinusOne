@@ -312,6 +312,7 @@ internal class RegionScreenshotOverlay(
     private var feedbackBannerView: TextView? = null
     private var hideFeedbackRunnable: Runnable? = null
     private var frameSnapshot: ScreenAssistantFrameSnapshot? = null
+    private var boundAiRequestId: Long? = null
 
     val isShowing: Boolean
         get() = rootContainer != null
@@ -717,6 +718,7 @@ internal class RegionScreenshotOverlay(
         }
 
         val initialAiRequest = com.example.globalminusone.system.ai.ScreenCaptureAiBridge.peekPendingRequest()
+        boundAiRequestId = initialAiRequest?.requestId?.takeIf { it > 0L }
         fun launchSendToAi() {
             if (savingOrSharing) return
             val snapshot = frameSnapshot ?: return
@@ -727,8 +729,14 @@ internal class RegionScreenshotOverlay(
             }
             savingOrSharing = true
             frameSnapshot = null
+            val reqId = boundAiRequestId
+            boundAiRequestId = null
             dismiss()
-            val pending = com.example.globalminusone.system.ai.ScreenCaptureAiBridge.consumePendingRequest() ?: initialAiRequest
+            val pending = if (reqId != null) {
+                com.example.globalminusone.system.ai.ScreenCaptureAiBridge.consumePendingRequest(expectedRequestId = reqId)
+            } else {
+                null
+            }
             RegionAiLinkageHelper.dispatchCropToAi(context, scope, result.first, result.second, snapshot, pending)
         }
 
@@ -791,7 +799,7 @@ internal class RegionScreenshotOverlay(
             makeActionChip("提图", accentActive = true) { launchRegionAnalysis(ScreenAssistantMode.SUB_IMAGES) }
         } else null
 
-        val aiChipLabel = when (com.example.globalminusone.system.ai.ScreenCaptureAiBridge.peekPendingRequest()?.mode) {
+        val aiChipLabel = when (initialAiRequest?.mode) {
             com.example.globalminusone.system.ai.AiCaptureMode.REGION_IMAGE -> "截屏发图"
             com.example.globalminusone.system.ai.AiCaptureMode.REGION_OCR_TEXT -> "OCR发AI"
             com.example.globalminusone.system.ai.AiCaptureMode.LOCAL_IMAGE,
@@ -1060,6 +1068,13 @@ internal class RegionScreenshotOverlay(
     }
 
     fun dismiss() {
+        boundAiRequestId?.let { id ->
+            boundAiRequestId = null
+            com.example.globalminusone.system.ai.ScreenCaptureAiBridge.consumePendingRequest(
+                expectedRequestId = id,
+                clearPreserveContext = true
+            )
+        }
         frameSnapshot?.enriched?.cancel()
         frameSnapshot = null
         exportJob?.cancel()

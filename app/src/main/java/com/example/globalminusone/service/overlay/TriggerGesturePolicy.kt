@@ -1,7 +1,19 @@
 package com.example.globalminusone.service.overlay
 
+import com.example.globalminusone.data.GestureAction
 import com.example.globalminusone.data.TriggerPosition
+import com.example.globalminusone.data.TriggerWay
 import kotlin.math.abs
+
+internal enum class GestureMode {
+    IDLE,
+    SECOND_SLIDE_PRIMING,
+    CLICK_WAITING,
+    FOLLOW_PANEL_DRAG,
+    SWIPE_ACTION_PENDING,
+    SWIPE_ACTION_TRIGGERED,
+    IGNORED
+}
 
 internal enum class TriggerSwipeDirection { UP, DOWN, LEFT, RIGHT }
 
@@ -207,4 +219,23 @@ internal object TriggerGesturePolicy {
 
     fun isTap(hasMoved: Boolean, distancePx: Float, touchSlopPx: Float): Boolean =
         !hasMoved && distancePx < touchSlopPx
+
+    fun shouldTriggerEdgeLongPress(
+        attached: Boolean,
+        isTouched: Boolean,
+        hasMoved: Boolean,
+        gestureMode: GestureMode,
+        triggerWay: TriggerWay,
+        action: GestureAction
+    ): Boolean = attached &&
+        isTouched &&
+        !hasMoved &&
+        gestureMode == GestureMode.CLICK_WAITING &&
+        triggerWay != TriggerWay.SIDE_PULLDOWN &&
+        action != GestureAction.NONE
+
+    fun shouldCancelGestureDetectorOnActionUp(
+        gestureMode: GestureMode,
+        handledDirectSingleTap: Boolean
+    ): Boolean = handledDirectSingleTap || gestureMode != GestureMode.CLICK_WAITING
 }

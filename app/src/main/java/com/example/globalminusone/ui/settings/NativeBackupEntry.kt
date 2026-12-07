@@ -27,7 +27,10 @@ import com.example.globalminusone.data.backup.BackupExportMode
 import com.example.globalminusone.data.backup.DecodedNativeBackup
 import com.example.globalminusone.data.backup.NativeBackupCodec
 import com.example.globalminusone.data.backup.NativeBackupStore
+import com.example.globalminusone.data.backup.PendingBackupExportSpec
 import com.example.globalminusone.data.backup.RestoreTransactionJournal
+import com.example.globalminusone.data.backup.decodePendingBackupExportSpec
+import com.example.globalminusone.data.backup.encodePendingBackupExportSpec
 import com.example.globalminusone.data.customcard.CustomCardPackageStore
 import com.example.globalminusone.data.customcard.CustomCardStoreRegistry
 import com.example.globalminusone.data.panels.PanelsBackupImporter
@@ -57,10 +60,7 @@ fun NativeBackupEntry(
     var message by remember { mutableStateOf<String?>(null) }
     var pending by remember { mutableStateOf<DecodedNativeBackup?>(null) }
     var showExportDialog by remember { mutableStateOf(false) }
-    var exportMode by remember { mutableStateOf(BackupExportMode.FULL) }
-    var exportSelectedPageIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var exportIncludeCustomCards by remember { mutableStateOf(true) }
-    var exportIncludeCustomCardStorage by remember { mutableStateOf(false) }
+    var pendingExportSpecRaw by rememberSaveable { mutableStateOf<String?>(null) }
     val customCardStore = remember(context) { CustomCardPackageStore.forAppFilesDir(context.filesDir) }
     val customCardRevision by CustomCardStoreRegistry.revision.collectAsState()
     val installedCustomCardCount by produceState(0, customCardRevision) {
@@ -98,22 +98,28 @@ fun NativeBackupEntry(
         }
     }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
-        if (uri != null) work {
-            message = runCatching { withContext(Dispatchers.IO) {
-                val payload = requireNotNull(context.contentResolver.openOutputStream(uri, "wt")) { "不能写入所选文件" }
-                    .use { out ->
-                        store.exportScoped(
-                            output = out,
-                            mode = exportMode,
-                            selectedPageIds = exportSelectedPageIds,
-                            includeCustomCards = exportIncludeCustomCards,
-                            includeCustomCardStorage = exportIncludeCustomCardStorage
-                        )
-                    }
-                val cardPart = if (payload.customCardPackages.isNotEmpty()) "、${payload.customCardPackages.size} 张自定义卡片" else ""
-                "备份已写入：${payload.state.pages.size} 页、${payload.state.profiles.size} 个方案、${payload.assets.size} 个图片引用$cardPart。\n" +
-                    payload.warnings.joinToString("\n")
-            } }.getOrElse { if (it is CancellationException) throw it; "备份失败：${it.message}" }
+        val spec = decodePendingBackupExportSpec(pendingExportSpecRaw)
+        pendingExportSpecRaw = null
+        if (uri != null) {
+            if (spec == null) {
+                message = "导出选项已失效，请重新选择导出范围。"
+            } else work {
+                message = runCatching { withContext(Dispatchers.IO) {
+                    val payload = requireNotNull(context.contentResolver.openOutputStream(uri, "wt")) { "不能写入所选文件" }
+                        .use { out ->
+                            store.exportScoped(
+                                output = out,
+                                mode = spec.mode,
+                                selectedPageIds = spec.selectedPageIds.toSet(),
+                                includeCustomCards = spec.includeCustomCards,
+                                includeCustomCardStorage = spec.includeCustomCardStorage
+                            )
+                        }
+                    val cardPart = if (payload.customCardPackages.isNotEmpty()) "、${payload.customCardPackages.size} 张自定义卡片" else ""
+                    "备份已写入：${payload.state.pages.size} 页、${payload.state.profiles.size} 个方案、${payload.assets.size} 个图片引用$cardPart。\n" +
+                        payload.warnings.joinToString("\n")
+                } }.getOrElse { if (it is CancellationException) throw it; "备份失败：${it.message}" }
+            }
         }
     }
     val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -209,10 +215,9 @@ fun NativeBackupEntry(
             onDismiss = { showExportDialog = false },
             installedCustomCardCount = installedCustomCardCount,
             onConfirm = { mode, pageIds, includeCards, includeStorage ->
-                exportMode = mode
-                exportSelectedPageIds = pageIds
-                exportIncludeCustomCards = includeCards
-                exportIncludeCustomCardStorage = includeStorage
+                pendingExportSpecRaw = encodePendingBackupExportSpec(
+                    PendingBackupExportSpec(mode, pageIds.toList(), includeCards, includeStorage)
+                )
                 showExportDialog = false
                 val fileName = when (mode) {
                     BackupExportMode.FULL -> "GlobalMinusOne-full-backup.zip"

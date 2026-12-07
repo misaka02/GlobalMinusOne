@@ -214,6 +214,9 @@ internal object DeclarativeHostActionExecutor {
         return CustomCardActionOutcome(updatedStorage = updated)
     }
 
+    private fun resolveEffectiveSourceIndex(ctx: DeclarativeEvalContext): Int =
+        if (ctx.sourceIndex >= 0) ctx.sourceIndex else ctx.index
+
     private fun executeStorageListRemove(
         store: CustomCardPackageStore,
         cardId: String,
@@ -224,12 +227,16 @@ internal object DeclarativeHostActionExecutor {
     ): CustomCardActionOutcome {
         require(CustomCardPermission.STORAGE in perms) { "缺少 storage 权限" }
         val key = action.key.trim().ifEmpty { error("storage_list_remove 操作缺少 key") }
-        val target = DeclarativeTemplateEvaluator.renderText(action.value, safeCtx).trim()
         val mode = if (strictIndexOnly) "index" else action.targetMode.trim().lowercase(Locale.ROOT)
+        val evalCtx = if ((mode == "index" || mode.isEmpty()) && safeCtx.sourceIndex >= 0) {
+            safeCtx.copy(index = safeCtx.sourceIndex)
+        } else safeCtx
+        val target = DeclarativeTemplateEvaluator.renderText(action.value, evalCtx).trim()
+        val fallbackIdx = resolveEffectiveSourceIndex(safeCtx)
         var removed = false
         val updated = store.mutateStorage(cardId) { current ->
             val existing = parseJsonList(current[key]).toMutableList()
-            val removeIdx = resolveListRemoveIndex(existing, target, mode, safeCtx.index)
+            val removeIdx = resolveListRemoveIndex(existing, target, mode, fallbackIdx)
             if (removeIdx >= 0) {
                 existing.removeAt(removeIdx)
                 removed = true
@@ -274,9 +281,15 @@ internal object DeclarativeHostActionExecutor {
         require(CustomCardPermission.STORAGE in perms) { "缺少 storage 权限" }
         val key = action.key.trim().ifEmpty { error("storage_list_update 操作缺少 key") }
         val rendered = DeclarativeTemplateEvaluator.renderText(action.value, safeCtx).trim()
+        val effectiveIdx = resolveEffectiveSourceIndex(safeCtx)
+        val explicitIdx = action.delta.toInt()
         val updated = store.mutateStorage(cardId) { current ->
             val existing = parseJsonList(current[key]).toMutableList()
-            val idx = action.delta.toInt().let { if (it in existing.indices) it else safeCtx.index }
+            val idx = when {
+                action.delta < 0.0 || (effectiveIdx >= 0 && action.delta == 1.0) -> effectiveIdx
+                explicitIdx in existing.indices -> explicitIdx
+                else -> effectiveIdx
+            }
             if (idx in existing.indices) {
                 val curElem = existing[idx]
                 val patchObj = runCatching { json.parseToJsonElement(rendered).jsonObject }.getOrNull()

@@ -104,6 +104,9 @@ public final class ShizukuBreenoService extends Binder {
             reply.writeInt(process.exitValue());
             reply.writeString(outBuf.toString("UTF-8"));
             reply.writeString(errBuf.toString("UTF-8"));
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            reply.writeException(new IllegalStateException("Shizuku Breeno operation interrupted", error));
         } catch (Exception error) {
             reply.writeException(new IllegalStateException("Shizuku Breeno operation failed", error));
         } finally {

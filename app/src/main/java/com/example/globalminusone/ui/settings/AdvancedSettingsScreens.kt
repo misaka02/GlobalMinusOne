@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -184,7 +185,7 @@ private fun AppPickerSelectableRow(item: AppItemInfo, checked: Boolean, onToggle
     }
 }
 
-private data class ScenarioRuleDraft(
+internal data class ScenarioRuleDraft(
     val selectedApp: InstalledAppInfo? = null,
     val useAllApps: Boolean = false,
     val volume: Float = 50f,
@@ -282,25 +283,25 @@ private fun resolveScenarioDraftHeader(draft: ScenarioRuleDraft): String = when 
     else -> draft.selectedApp?.let { "已选应用：${it.label}" } ?: "请先点选下方应用（或切为全局条件）："
 }
 
+internal fun selectScenarioDraftApp(
+    draft: ScenarioRuleDraft,
+    app: InstalledAppInfo
+): ScenarioRuleDraft = draft.copy(selectedApp = app, useAllApps = false)
+
 @Composable
-private fun ScenarioRuleAddContent(
-    apps: List<InstalledAppInfo>,
-    loadingApps: Boolean,
+private fun ScenarioRuleDraftControls(
     pageChoices: List<PanelOpenPageChoice>,
     podChoices: List<ScenarioPodChoice>,
     draft: ScenarioRuleDraft,
     onDraftChange: (ScenarioRuleDraft) -> Unit
 ) {
-    val filteredApps = remember(draft.query, apps) {
-        val q = draft.query.trim()
-        if (q.isEmpty()) apps
-        else apps.filter { it.label.contains(q, ignoreCase = true) || it.packageName.contains(q, ignoreCase = true) }
-    }
-    Column(modifier = Modifier.height(410.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(resolveScenarioDraftHeader(draft), fontSize = 13.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary)
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            resolveScenarioDraftHeader(draft), fontSize = 13.sp, fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.primary
+        )
         ScenarioSystemConditionRow(
-            selected = draft.systemCondition,
-            useAllApps = draft.useAllApps,
+            selected = draft.systemCondition, useAllApps = draft.useAllApps,
             onSelectCondition = { onDraftChange(draft.copy(systemCondition = it)) },
             onToggleAllApps = { all -> onDraftChange(draft.copy(useAllApps = all, selectedApp = if (all) null else draft.selectedApp)) }
         )
@@ -325,19 +326,47 @@ private fun ScenarioRuleAddContent(
             } else null,
             modifier = Modifier.fillMaxWidth(), singleLine = true
         )
-        if (loadingApps) {
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Text("正在加载应用列表…", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        } else {
-            LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                items(filteredApps, key = { it.packageName }) { app ->
-                    WorkspaceDialogChoiceRow(
-                        label = app.label, subtitle = app.packageName,
-                        selected = draft.selectedApp?.packageName == app.packageName,
-                        onClick = { onDraftChange(draft.copy(selectedApp = app)) }
-                    )
+    }
+}
+
+@Composable
+private fun ScenarioRuleAddContent(
+    apps: List<InstalledAppInfo>,
+    loadingApps: Boolean,
+    pageChoices: List<PanelOpenPageChoice>,
+    podChoices: List<ScenarioPodChoice>,
+    draft: ScenarioRuleDraft,
+    onDraftChange: (ScenarioRuleDraft) -> Unit
+) {
+    val filteredApps = remember(draft.query, apps) {
+        val q = draft.query.trim()
+        if (q.isEmpty()) apps
+        else apps.filter { it.label.contains(q, ignoreCase = true) || it.packageName.contains(q, ignoreCase = true) }
+    }
+    LazyColumn(
+        modifier = Modifier.fillMaxWidth().heightIn(max = 520.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        item(key = "scenario_draft_controls") {
+            ScenarioRuleDraftControls(pageChoices, podChoices, draft, onDraftChange)
+        }
+        when {
+            loadingApps -> item(key = "apps_loading") {
+                Box(Modifier.fillMaxWidth().padding(vertical = 20.dp), contentAlignment = Alignment.Center) {
+                    Text("正在加载应用列表…", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+            }
+            filteredApps.isEmpty() -> item(key = "apps_empty") {
+                Box(Modifier.fillMaxWidth().padding(vertical = 16.dp), contentAlignment = Alignment.Center) {
+                    Text("未找到匹配应用", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            else -> items(filteredApps, key = { it.packageName }) { app ->
+                WorkspaceDialogChoiceRow(
+                    label = app.label, subtitle = app.packageName,
+                    selected = draft.selectedApp?.packageName == app.packageName,
+                    onClick = { onDraftChange(selectScenarioDraftApp(draft, app)) }
+                )
             }
         }
     }

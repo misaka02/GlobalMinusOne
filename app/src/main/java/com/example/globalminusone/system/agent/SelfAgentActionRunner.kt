@@ -83,6 +83,12 @@ internal object SelfAgentActionRunner {
         if (stashCapture.skippedBinaryCount > 0 && exec.okCount > 0) {
             exec.logs += "（注：有 ${stashCapture.skippedBinaryCount} 个大文件超出 16 MiB 撤销缓存上限，二进制附件不可撤销）"
         }
+        val postStashHash = if (stashCapture.encodedItemsJson != null) {
+            runCatching {
+                TransferStashStore.ensureLoaded(context)
+                sha256Hex(TransferStashOperations.encode(TransferStashStore.items.value))
+            }.getOrDefault("")
+        } else ""
         val undo = if (exec.localMutatedCount > 0 && preSnapshot.isNotBlank()) {
             AgentUndoSnapshot(
                 description = exec.logs.firstOrNull().orEmpty(),
@@ -97,7 +103,8 @@ internal object SelfAgentActionRunner {
                 preAccessibilityKeepAlive = preKeepAlive.takeIf {
                     actions.any { it.toolName == AgentToolRegistry.TOOL_UPDATE_SETTINGS }
                 },
-                operationId = operationId
+                operationId = operationId,
+                postMutationStashHash = postStashHash
             )
         } else {
             if (stashCapture.backupFilePaths.isNotEmpty()) clearUndoStashCache(context, operationId)
@@ -109,17 +116,17 @@ internal object SelfAgentActionRunner {
     }
 
     fun undoSnapshot(context: Context, repository: MinusOneRepository, snapshot: AgentUndoSnapshot): Result<String> {
-        if (snapshot.postMutationConfigHash.isNotBlank() &&
-            sha256Hex(repository.exportConfigCode()) != snapshot.postMutationConfigHash
-        ) {
-            return Result.failure(IllegalStateException("检测到执行后有新的面板或设置修改，已取消撤销以避免覆盖最新配置"))
+        verifyUndoPreconditions(context, repository, snapshot)?.let { reason ->
+            return Result.failure(IllegalStateException(reason))
         }
-        val hadLock = repository.state.value.advancedConfig.layoutLocked
-        if (hadLock) repository.setLayoutLocked(false)
-        val res = repository.importConfigCodeResult(snapshot.preMutationConfigJson)
-        if (snapshot.hadPreviousLayoutLock && res.isSuccess) repository.setLayoutLocked(true)
-        if (!res.isSuccess) {
-            return Result.failure(res.exceptionOrNull() ?: IllegalStateException("撤销恢复失败"))
+        if (!snapshot.primaryConfigRestored) {
+            val hadLock = repository.state.value.advancedConfig.layoutLocked
+            if (hadLock) repository.setLayoutLocked(false)
+            val res = repository.importConfigCodeResult(snapshot.preMutationConfigJson)
+            if (snapshot.hadPreviousLayoutLock && res.isSuccess) repository.setLayoutLocked(true)
+            if (!res.isSuccess) {
+                return Result.failure(res.exceptionOrNull() ?: IllegalStateException("撤销恢复失败"))
+            }
         }
         val secondary = SelfAgentUndoAndApprovalSupport.restoreSecondaryUndoState(context, snapshot)
         val skipNote = if (snapshot.stashBinarySkippedCount > 0) "（另有 ${snapshot.stashBinarySkippedCount} 个超大附件未在缓存内）" else ""
@@ -129,8 +136,29 @@ internal object SelfAgentActionRunner {
         } else {
             val detail = secondary.failedItems.joinToString("、")
             AppRuntimeLogStore.warn(RuntimeLogCategory.AI_AGENT, "UNDO_PARTIAL", "部分恢复失败：$detail")
-            Result.success("已部分恢复面板与设置快照，但以下对象未恢复：$detail$skipNote")
+            val retrySnap = secondary.retrySnapshot ?: snapshot.copy(primaryConfigRestored = true)
+            Result.failure(
+                AgentUndoPartialException("已部分恢复面板与设置快照，但以下对象未恢复（可重试撤销）：$detail$skipNote", retrySnap)
+            )
         }
+    }
+
+    private fun verifyUndoPreconditions(
+        context: Context, repository: MinusOneRepository, snapshot: AgentUndoSnapshot
+    ): String? {
+        if (!snapshot.primaryConfigRestored && snapshot.postMutationConfigHash.isNotBlank() &&
+            sha256Hex(repository.exportConfigCode()) != snapshot.postMutationConfigHash
+        ) {
+            return "检测到执行后有新的面板或设置修改，已取消撤销以避免覆盖最新配置"
+        }
+        if (snapshot.preTransferStashJson != null && snapshot.postMutationStashHash.isNotBlank()) {
+            TransferStashStore.ensureLoaded(context)
+            val curStashHash = sha256Hex(TransferStashOperations.encode(TransferStashStore.items.value))
+            if (curStashHash != snapshot.postMutationStashHash) {
+                return "检测到执行后中转站已有新变更，已取消撤销以避免覆盖最新内容"
+            }
+        }
+        return null
     }
 
     private suspend fun applySingleAction(

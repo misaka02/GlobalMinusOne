@@ -9,6 +9,7 @@ internal data class PanelEditSnapshot(private val saved: GlobalMinusOneState) {
         pages = saved.pages, themeConfig = saved.themeConfig, advancedConfig = saved.advancedConfig,
         appearanceConfig = saved.appearanceConfig, appAppearanceOverrides = saved.appAppearanceOverrides,
         triggerConfig = saved.triggerConfig, suspensionBallConfig = saved.suspensionBallConfig,
+        subPanels = saved.subPanels, subPanelLibrary = saved.subPanelLibrary,
         cards = saved.cards, quickActions = saved.quickActions, boundWidgets = saved.boundWidgets,
         currentPageIndex = current.currentPageIndex.coerceIn(saved.pages.indices)
     )

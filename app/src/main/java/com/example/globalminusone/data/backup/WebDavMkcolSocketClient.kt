@@ -3,17 +3,21 @@ package com.example.globalminusone.data.backup
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.ProxySelector
 import java.net.Socket
 import java.net.URI
 import java.net.URL
+import java.util.Base64
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLPeerUnverifiedException
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 
+internal const val WEBDAV_CONNECT_TIMEOUT_MS = 10_000
+internal const val WEBDAV_READ_TIMEOUT_MS = 25_000
 private const val MAX_PROXY_HEADER_LINE_BYTES = 8192
 private const val MAX_PROXY_HEADER_LINES = 64
 private const val MAX_MKCOL_REDIRECTS = 3
@@ -276,5 +280,137 @@ internal object WebDavMkcolSocketClient {
             throw IOException("非法 HTTP 状态行: $statusLine")
         }
         return parts[1].toIntOrNull() ?: throw IOException("无法解析 HTTP 状态码: $statusLine")
+    }
+}
+
+internal data class UploadAttempt(val code: Int, val validator: String, val finalUrl: URL)
+
+@Suppress("LongParameterList")
+internal fun uploadBytesWithFinalUrl(
+    targetUrl: URL,
+    bytes: ByteArray,
+    config: WebDavSyncConfig,
+    ifMatchEtag: String? = null,
+    ifNoneMatchAny: Boolean = false,
+    ifUnmodifiedSince: String? = null,
+    maxRedirectHops: Int = 2,
+    rejectRedirectTarget: ((URL) -> String?)? = null
+): UploadAttempt = executeWithSameOriginRedirects(
+    targetUrl,
+    "PUT",
+    config,
+    maxHops = maxRedirectHops,
+    rejectRedirectTarget = rejectRedirectTarget,
+    configure = {
+        doOutput = true
+        setFixedLengthStreamingMode(bytes.size)
+        setRequestProperty("Content-Type", "application/octet-stream")
+        if (!ifMatchEtag.isNullOrBlank()) {
+            setRequestProperty("If-Match", ifMatchEtag)
+        } else if (ifNoneMatchAny) {
+            setRequestProperty("If-None-Match", "*")
+        } else if (!ifUnmodifiedSince.isNullOrBlank()) {
+            setRequestProperty("If-Unmodified-Since", ifUnmodifiedSince)
+        }
+    },
+    writeBody = { it.outputStream.use { out -> out.write(bytes) } }
+) { conn, code, finalUrl ->
+    val etag = conn.getHeaderField("ETag")?.trim().orEmpty()
+    val validator = etag.ifBlank { conn.getHeaderField("Last-Modified")?.trim().orEmpty() }
+    UploadAttempt(code, validator, finalUrl)
+}
+
+internal fun resolveEffectiveBaseUrlForDirs(baseUrl: URL, targetUrl: URL, finalTargetUrl: URL): URL {
+    val basePath = (baseUrl.toURI().rawPath ?: baseUrl.path).trimEnd('/')
+    val finalDir = (finalTargetUrl.toURI().rawPath ?: finalTargetUrl.path).substringBeforeLast('/', "").trimEnd('/')
+    if (finalDir.startsWith(basePath) &&
+        (finalDir.length == basePath.length || finalDir.getOrNull(basePath.length) == '/')
+    ) {
+        return baseUrl
+    }
+    val origRelCount = WebDavSyncClient.computeWebDavParentDirs(baseUrl, targetUrl).size
+    val finalSegments = finalDir.split('/').filter { it.isNotEmpty() }
+    val prefixCount = (finalSegments.size - origRelCount).coerceAtLeast(0)
+    val newBasePath = if (prefixCount == 0) "" else "/" + finalSegments.take(prefixCount).joinToString("/")
+    val portPart = if (finalTargetUrl.port > 0) ":${finalTargetUrl.port}" else ""
+    val hostPart = if (':' in finalTargetUrl.host && !finalTargetUrl.host.startsWith("[")) {
+        "[${finalTargetUrl.host}]"
+    } else finalTargetUrl.host
+    return URL("${finalTargetUrl.protocol}://$hostPart$portPart$newBasePath")
+}
+
+internal fun buildBasicAuthHeader(config: WebDavSyncConfig): String? {
+    if (config.username.isBlank() && config.password.isEmpty()) return null
+    val token = Base64.getEncoder()
+        .encodeToString("${config.username}:${config.password}".toByteArray(Charsets.UTF_8))
+    return "Basic $token"
+}
+
+internal fun ensureTrailingSlashUrl(url: URL): URL {
+    val rawPath = url.toURI().rawPath ?: url.path
+    if (rawPath.endsWith('/')) return url
+    val portPart = if (url.port > 0) ":${url.port}" else ""
+    val hostPart = if (':' in url.host && !url.host.startsWith("[")) "[${url.host}]" else url.host
+    return URL("${url.protocol}://$hostPart$portPart$rawPath/")
+}
+
+@Suppress("LongParameterList")
+internal fun <T> executeWithSameOriginRedirects(
+    startUrl: URL,
+    method: String,
+    config: WebDavSyncConfig,
+    maxHops: Int = 2,
+    rejectRedirectTarget: ((URL) -> String?)? = null,
+    configure: HttpURLConnection.() -> Unit = {},
+    writeBody: ((HttpURLConnection) -> Unit)? = null,
+    onFinalResponse: (HttpURLConnection, Int, URL) -> T
+): T {
+    var current = startUrl
+    for (hop in 0..maxHops) {
+        val conn = openAuthedConnection(current, method, config).apply(configure)
+        try {
+            writeBody?.invoke(conn)
+            val code = conn.responseCode
+            if (code !in setOf(301, 302, 307, 308)) {
+                return onFinalResponse(conn, code, current)
+            }
+            if (hop == maxHops) throw IllegalStateException("WebDAV 服务重定向次数过多（HTTP $code）")
+            val location = conn.getHeaderField("Location")?.trim().orEmpty()
+            require(location.isNotEmpty()) { "WebDAV 重定向缺少 Location 头（HTTP $code）" }
+            val next = URL(current, location)
+            WebDavEncryptedArchiveCodec.verifySameOriginRedirect(current, next).getOrThrow()
+            val blockedMsg = rejectRedirectTarget?.invoke(next)
+            check(blockedMsg == null) { blockedMsg.orEmpty() }
+            current = next
+        } finally {
+            conn.disconnect()
+        }
+    }
+    throw IllegalStateException("WebDAV 请求重定向超出限制")
+}
+
+private fun openAuthedConnection(url: URL, method: String, config: WebDavSyncConfig): HttpURLConnection =
+    (url.openConnection() as HttpURLConnection).apply {
+        requestMethod = method
+        instanceFollowRedirects = false
+        connectTimeout = WEBDAV_CONNECT_TIMEOUT_MS
+        readTimeout = WEBDAV_READ_TIMEOUT_MS
+        buildBasicAuthHeader(config)?.let { setRequestProperty("Authorization", it) }
+    }
+
+internal fun classifyOptionsStatus(code: Int): String = when {
+    code in 200..299 -> "连接成功（HTTP $code）"
+    code == 401 || code == 403 -> throw IllegalStateException("WebDAV 账号或应用密码认证失败（HTTP $code）")
+    else -> throw IllegalStateException("服务器响应异常（HTTP $code）")
+}
+
+internal fun extractUncompressedPositiveLength(conn: HttpURLConnection): Long? =
+    parseUncompressedPositiveLength(conn.getHeaderField("Content-Encoding"), conn.contentLengthLong)
+
+internal fun computeWebDavDirsAndMkcol(baseUrl: URL, targetUrl: URL, config: WebDavSyncConfig) {
+    val authHeader = buildBasicAuthHeader(config)
+    WebDavSyncClient.computeWebDavParentDirs(baseUrl, targetUrl).forEach { dirUrl ->
+        val code = WebDavMkcolSocketClient.mkcol(dirUrl, authHeader, WEBDAV_CONNECT_TIMEOUT_MS, WEBDAV_READ_TIMEOUT_MS)
+        check(WebDavSyncClient.isAcceptableMkcolStatus(code)) { formatHttpError("创建远端目录失败", code) }
     }
 }

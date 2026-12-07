@@ -88,10 +88,10 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         if (!::repository.isInitialized) return
         val enabled = repository.state.value.triggerConfig.serviceEnabled
-        val connected = com.example.globalminusone.service.GlobalAccessibilityService.instance != null
         lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             com.example.globalminusone.system.accessibility.AccessibilityKeepAliveManager.ensureAccessibilityAliveIfOptedIn(
-                this@MainActivity, enabled, connected, allowZombiePulse = true
+                this@MainActivity, enabled, { com.example.globalminusone.service.GlobalAccessibilityService.instance != null },
+                allowZombiePulse = true
             )
         }
     }

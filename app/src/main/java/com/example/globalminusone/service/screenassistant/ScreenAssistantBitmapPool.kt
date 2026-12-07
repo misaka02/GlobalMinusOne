@@ -61,6 +61,8 @@ internal class ManagedBitmapLease<T>(
     }
 }
 
+internal class MidPixelSample(val pixels: IntArray, val width: Int, val height: Int)
+
 internal class ScreenAssistantBitmapTracker(source: Bitmap) {
     val sourceLease: ManagedBitmapLease<Bitmap> = ManagedBitmapLease(source) { bmp ->
         if (!bmp.isRecycled) bmp.recycle()
@@ -93,6 +95,21 @@ internal class ScreenAssistantBitmapTracker(source: Bitmap) {
 
     fun leaseFor(bitmap: Bitmap): ManagedBitmapLease<Bitmap>? =
         if (bitmap === sourceLease.value) sourceLease else synchronized(lock) { subImageLeases[bitmap] }
+
+    fun sampleSourceMidPixels(maxW: Int = 360): MidPixelSample? = sourceLease.useIfAlive { src ->
+        if (src.isRecycled || src.width < 16 || src.height < 16) return@useIfAlive null
+        val bw = src.width
+        val bh = src.height
+        val mw = minOf(maxW, bw)
+        val mh = ((bh.toFloat() / bw) * mw).toInt().coerceIn(36, 960)
+        val scaled = if (bw == mw && bh == mh) src else Bitmap.createScaledBitmap(src, mw, mh, true)
+        try {
+            if (scaled.isRecycled) null
+            else MidPixelSample(IntArray(mw * mh).also { scaled.getPixels(it, 0, mw, 0, 0, mw, mh) }, mw, mh)
+        } finally {
+            if (scaled !== src && !scaled.isRecycled) scaled.recycle()
+        }
+    }
 
     fun recycleDetachedBitmap(bmp: Bitmap?) {
         if (bmp != null && bmp !== sourceLease.value && !bmp.isRecycled) {

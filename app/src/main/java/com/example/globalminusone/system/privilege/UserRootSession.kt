@@ -165,7 +165,9 @@ object UserRootSession {
             return RootCommandResult(RootStatus.Unavailable, null, "", "", "未找到su；设备未提供root能力")
         }
         synchronized(processLock) { if (epoch == generation.get()) executable = su }
-        val raw = perform(su, "id -u", null, 4096, 30_000, epoch = epoch)
+        val raw = ExternalAuthorizationGate.runWithPrompt(needsPrompt = true) {
+            perform(su, "id -u", null, 4096, 30_000, epoch = epoch)
+        }
         if (epoch != generation.get()) return RootCommandResult(status.value, null, "", raw.diagnostic, raw.diagnostic.ifBlank { "Root请求已取消或会话已结束" })
         val next = when {
             raw.timedOut -> RootStatus.TimedOut

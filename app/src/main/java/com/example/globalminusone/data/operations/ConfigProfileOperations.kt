@@ -6,6 +6,30 @@ import com.example.globalminusone.data.GlobalMinusOneState
 
 /** Snapshot content only; lock checks and write acceptance remain repository responsibilities. */
 internal object ConfigProfileOperations {
+    private val widgetIdJsonRegex = Regex(""""widgetId"\s*:\s*(\d+)""")
+    private val profileWidgetCache = object : LinkedHashMap<String, Set<Int>>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Set<Int>>?): Boolean = size > 32
+    }
+
+    fun profileWidgetIds(profiles: List<ConfigProfile>): Set<Int> {
+        if (profiles.isEmpty()) return emptySet()
+        val ids = LinkedHashSet<Int>()
+        profiles.forEach { profile ->
+            val raw = profile.stateJson
+            if (raw.isBlank()) return@forEach
+            val cached = synchronized(profileWidgetCache) { profileWidgetCache[raw] }
+            val resolved = cached ?: runCatching {
+                ConfigurationCodec.decodeValidatedState(raw).directSavedWidgetIds()
+            }.getOrElse {
+                widgetIdJsonRegex.findAll(raw)
+                    .mapNotNull { m -> m.groupValues[1].toIntOrNull()?.takeIf { it >= 0 } }
+                    .toSet()
+            }.also { computed -> synchronized(profileWidgetCache) { profileWidgetCache[raw] = computed } }
+            ids.addAll(resolved)
+        }
+        return ids
+    }
+
     fun createSnapshot(
         current: GlobalMinusOneState, id: String, name: String, author: String, description: String, updatedAt: Long,
     ): ConfigProfile = ConfigProfile(

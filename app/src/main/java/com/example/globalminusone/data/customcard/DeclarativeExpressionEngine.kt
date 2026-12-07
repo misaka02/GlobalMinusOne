@@ -392,6 +392,7 @@ private fun resolveScalarContextRoot(root: String, ctx: DeclarativeEvalContext):
     "input", "value" -> ctx.inputValue
     "index" -> if (ctx.index >= 0) ctx.index.toString() else "0"
     "index1" -> if (ctx.index >= 0) (ctx.index + 1).toString() else "1"
+    "sourceIndex" -> (if (ctx.sourceIndex >= 0) ctx.sourceIndex else ctx.index).coerceAtLeast(0).toString()
     "props", "storage", "host", "data", "item" -> ""
     else -> root
 }
