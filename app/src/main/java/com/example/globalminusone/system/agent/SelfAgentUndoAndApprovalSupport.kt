@@ -18,6 +18,8 @@ internal const val ARG_RESOLVED_PAGE_ID = "resolvedPageId"
 internal const val ARG_RESOLVED_TARGET_PAGE_ID = "resolvedTargetPageId"
 internal const val ARG_STAGED_LAYOUT_REV = "stagedLayoutRev"
 
+internal class PartialBatchMutationException(message: String) : IllegalStateException(message)
+
 internal class AgentUndoPartialException(
     message: String,
     val retrySnapshot: AgentUndoSnapshot

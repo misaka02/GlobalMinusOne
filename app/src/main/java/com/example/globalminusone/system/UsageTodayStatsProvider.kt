@@ -28,8 +28,29 @@ internal data class TodayAppUsageSummary(
 internal data class TodayUsageSnapshot(
     val granted: Boolean = false,
     val totalMinutes: Int = 0,
-    val topApps: List<TodayAppUsageSummary> = emptyList()
+    val topApps: List<TodayAppUsageSummary> = emptyList(),
+    val queryFailed: Boolean = false,
+    val errorMessage: String? = null
 )
+
+internal fun mergeIntervalUnionMillis(intervals: List<Pair<Long, Long>>): Long {
+    if (intervals.isEmpty()) return 0L
+    val sorted = intervals.asSequence().filter { it.second > it.first }.sortedBy { it.first }.toList()
+    if (sorted.isEmpty()) return 0L
+    var total = 0L
+    var curStart = sorted[0].first
+    var curEnd = sorted[0].second
+    for (i in 1 until sorted.size) {
+        val (s, e) = sorted[i]
+        if (s <= curEnd) {
+            if (e > curEnd) curEnd = e
+        } else {
+            total += curEnd - curStart
+            curStart = s; curEnd = e
+        }
+    }
+    return total + (curEnd - curStart)
+}
 
 internal object UsageTodayStatsProvider {
     private val cacheMutex = Mutex()
@@ -66,10 +87,12 @@ internal object UsageTodayStatsProvider {
                 return@withContext prev
             }
             val fresh = computeSnapshot(context, granted)
-            cached = fresh
-            cachedPerm = granted
-            cachedDayKey = todayKey
-            cachedAtMs = SystemClock.elapsedRealtime()
+            if (!fresh.queryFailed) {
+                cached = fresh
+                cachedPerm = granted
+                cachedDayKey = todayKey
+                cachedAtMs = SystemClock.elapsedRealtime()
+            }
             fresh
         }
     }
@@ -77,14 +100,18 @@ internal object UsageTodayStatsProvider {
     private fun computeSnapshot(context: Context, granted: Boolean): TodayUsageSnapshot {
         if (!granted) return TodayUsageSnapshot(granted = false)
         val manager = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
-            ?: return TodayUsageSnapshot(granted = true)
+            ?: return TodayUsageSnapshot(granted = true, queryFailed = true, errorMessage = "系统使用统计服务不可用")
         val now = System.currentTimeMillis()
         val midnight = Calendar.getInstance().apply {
             set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0)
             set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
         }.timeInMillis
-        val query = runCatching { manager.queryEvents(midnight - 48L * 3_600_000L, now) }.getOrNull()
-            ?: return TodayUsageSnapshot(granted = true)
+        val queryResult = runCatching { manager.queryEvents(midnight - 48L * 3_600_000L, now) }
+        val query = queryResult.getOrNull() ?: return TodayUsageSnapshot(
+            granted = true,
+            queryFailed = true,
+            errorMessage = queryResult.exceptionOrNull()?.message ?: "使用统计事件流为空"
+        )
         val event = UsageEvents.Event()
         val transitions = mutableListOf<TodayUsageTransition>()
         while (query.hasNextEvent()) {
@@ -108,13 +135,15 @@ internal object UsageTodayStatsProvider {
         val activeClasses = mutableMapOf<String, MutableSet<String>>()
         val activeStartedAt = mutableMapOf<String, Long>()
         val totals = mutableMapOf<String, Long>()
-        var totalMs = 0L
+        val foregroundIntervals = mutableListOf<Pair<Long, Long>>()
 
         fun record(pkg: String, from: Long, to: Long) {
-            val delta = (minOf(to, endMs) - maxOf(from, startMs)).coerceAtLeast(0L)
+            val clampedFrom = maxOf(from, startMs)
+            val clampedTo = minOf(to, endMs)
+            val delta = (clampedTo - clampedFrom).coerceAtLeast(0L)
             if (delta > 0L) {
                 totals[pkg] = (totals[pkg] ?: 0L) + delta
-                totalMs += delta
+                foregroundIntervals += clampedFrom to clampedTo
             }
         }
 
@@ -145,6 +174,7 @@ internal object UsageTodayStatsProvider {
             }
         }
         activeStartedAt.forEach { (p, from) -> record(p, from, endMs) }
+        val totalMs = mergeIntervalUnionMillis(foregroundIntervals)
         val sorted = totals.entries.filter { it.value > 0L }
             .sortedByDescending { it.value }
             .map { TodayAppUsageSummary(it.key, it.value) }

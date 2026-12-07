@@ -111,7 +111,11 @@ internal object ScreenOcrCoordinator {
         val rawResult = try {
             when {
                 config.ocrEngine.isInstallFreeEngine() -> {
-                    runPrivilegedNativeOcr(context, bitmap, snapshot, config, allowRootNativeOcr, loadFallbackSnapshot)
+                    fallbackToHierarchyOnFailure(
+                        runPrivilegedNativeOcr(context, bitmap, snapshot, config, allowRootNativeOcr, loadFallbackSnapshot),
+                        snapshot,
+                        loadFallbackSnapshot
+                    )
                 }
                 config.ocrEngine == ScreenOcrEngine.ACCESSIBILITY_TREE -> {
                     if (snapshot.textNodes.isNotEmpty()) {
@@ -176,6 +180,21 @@ internal object ScreenOcrCoordinator {
                     ?: store.firstReadyModelId()
             }.getOrNull()
         }
+
+    internal suspend fun fallbackToHierarchyOnFailure(
+        result: OcrRecognitionResult,
+        snapshot: AccessibilityScreenSnapshot,
+        loadFallbackSnapshot: (suspend () -> AccessibilityScreenSnapshot)? = null
+    ): OcrRecognitionResult {
+        if (result.blocks.isNotEmpty() || result.note.isBlank()) return result
+        val fallback = snapshot.textNodes.ifEmpty { loadFallbackSnapshot?.invoke()?.textNodes.orEmpty() }
+        if (fallback.isEmpty()) return result
+        return OcrRecognitionResult(
+            ScreenTextSelectionPolicy.inReadingOrder(fallback),
+            "${result.engineUsed}（界面树兜底）",
+            "⚠ ${result.note.take(120)}，已保留屏幕原生文本"
+        )
+    }
 
     private suspend fun runPrivilegedNativeOcr(
         context: Context,

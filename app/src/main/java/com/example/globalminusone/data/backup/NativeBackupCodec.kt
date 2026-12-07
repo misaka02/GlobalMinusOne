@@ -225,6 +225,9 @@ object NativeBackupCodec {
         val raw = decodeStrictUtf8(bytes, start, bytes.size - start)
         checkConfigurationJsonEnvelope(raw)
         val rootObj = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull()
+        require(rootObj != null && hasRecognizedLegacyStateFields(rootObj)) {
+            "配置码缺少有效配置字段，未识别为负一屏配置"
+        }
         val schemaVersion = ConfigurationCodec.validateStateSchemaVersion(rootObj)
         val state = ConfigurationCodec.migrateLegacyStateTree(
             json.decodeFromString<GlobalMinusOneState>(raw),
@@ -234,6 +237,19 @@ object NativeBackupCodec {
             warnings = listOf("旧格式仅配置，现有书签/历史/浏览器偏好保留；图片仅保留原引用，不包含图片文件。", "系统授权与小部件绑定不随旧配置文件迁移。"), configurationOnly = true)
         validatePayload(payload)
         return DecodedNativeBackup(payload, emptyMap())
+    }
+
+    fun hasRecognizedLegacyStateFields(rootObj: JsonObject): Boolean {
+        val pages = rootObj["pages"]
+        if (pages != null && pages !is JsonArray) return false
+        val cards = rootObj["cards"]
+        if (cards != null && cards !is JsonArray) return false
+        val hasArray = pages is JsonArray || cards is JsonArray
+        val objectKeys = listOf(
+            "themeConfig", "triggerConfig", "advancedConfig",
+            "suspensionBallConfig", "fileBrowserConfig", "screenAssistantConfig"
+        )
+        return hasArray || objectKeys.any { key -> rootObj[key] is JsonObject }
     }
 
     fun validateState(state: GlobalMinusOneState, snapshot: Boolean = false) {

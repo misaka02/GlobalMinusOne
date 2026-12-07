@@ -69,7 +69,8 @@ internal enum class MountLifecycleState {
     UNSTARTED,
     RUNNING,
     COMPLETED,
-    CANCELLED
+    CANCELLED,
+    FAILED
 }
 
 @Stable
@@ -79,6 +80,7 @@ internal class CustomCardSlotState(initialStorage: Map<String, String>) {
     var localBindingsReady by mutableStateOf(false)
     var initialDataReady by mutableStateOf(false)
     var mountState: MountLifecycleState = MountLifecycleState.UNSTARTED
+    var mountCompletedCount: Int = 0
     val mountedExecuted: Boolean
         get() = mountState == MountLifecycleState.COMPLETED
     var lastPanelActive: Boolean = false
@@ -129,29 +131,66 @@ internal object DeclarativeLifecycleCoordinator {
         slotState: CustomCardSlotState,
         runActions: suspend (List<DeclarativeAction>) -> Unit
     ) {
+        runOrderedLifecycleStepChecked(
+            panelActive = panelActive,
+            initialDataReady = initialDataReady,
+            onMountActions = onMountActions,
+            onPanelOpenActions = onPanelOpenActions,
+            slotState = slotState
+        ) { stepActions ->
+            runActions(stepActions)
+            true
+        }
+    }
+
+    @Suppress("LongParameterList")
+    suspend fun runOrderedLifecycleStepChecked(
+        panelActive: Boolean,
+        initialDataReady: Boolean,
+        onMountActions: List<DeclarativeAction>,
+        onPanelOpenActions: List<DeclarativeAction>,
+        slotState: CustomCardSlotState,
+        runStep: suspend (List<DeclarativeAction>) -> Boolean
+    ) {
         if (!panelActive) {
             slotState.lastPanelActive = false
             return
         }
         if (!initialDataReady) return
-        if (slotState.mountState != MountLifecycleState.COMPLETED) {
-            slotState.mountState = MountLifecycleState.RUNNING
-            try {
-                if (onMountActions.isNotEmpty()) runActions(onMountActions)
-                slotState.mountState = MountLifecycleState.COMPLETED
-            } catch (c: CancellationException) {
-                slotState.mountState = MountLifecycleState.CANCELLED
-                throw c
-            }
-        }
+        if (slotState.mountState != MountLifecycleState.COMPLETED &&
+            !runMountSteps(onMountActions, slotState, runStep)
+        ) return
         if (!slotState.lastPanelActive) {
             try {
-                if (onPanelOpenActions.isNotEmpty()) runActions(onPanelOpenActions)
-                slotState.lastPanelActive = true
+                val ok = if (onPanelOpenActions.isEmpty()) true else runStep(onPanelOpenActions)
+                slotState.lastPanelActive = ok
             } catch (c: CancellationException) {
                 slotState.lastPanelActive = false
                 throw c
             }
+        }
+    }
+
+    private suspend fun runMountSteps(
+        onMountActions: List<DeclarativeAction>,
+        slotState: CustomCardSlotState,
+        runStep: suspend (List<DeclarativeAction>) -> Boolean
+    ): Boolean {
+        slotState.mountState = MountLifecycleState.RUNNING
+        try {
+            val startIdx = slotState.mountCompletedCount.coerceIn(0, onMountActions.size)
+            for (idx in startIdx until onMountActions.size) {
+                if (!runStep(listOf(onMountActions[idx]))) {
+                    slotState.mountState = MountLifecycleState.FAILED
+                    return false
+                }
+                slotState.mountCompletedCount = idx + 1
+            }
+            slotState.mountState = MountLifecycleState.COMPLETED
+            return true
+        } catch (c: CancellationException) {
+            slotState.mountState = MountLifecycleState.CANCELLED
+            throw c
         }
     }
 }
@@ -240,17 +279,18 @@ internal suspend fun handleDeclarativeCardActionChain(
     onRequestRefresh: () -> Unit,
     onRequestExpandPod: () -> Unit,
     onRequestHaptic: () -> Unit,
+    onRequestClosePanel: () -> Unit = {},
     ioDispatcher: CoroutineDispatcher = Dispatchers.IO
-) {
-    if (actions.isEmpty()) return
-    slotState.actionMutex.withLock {
+): Boolean {
+    if (actions.isEmpty()) return true
+    return slotState.actionMutex.withLock {
         val liveCard = resolveLiveCardForRevision(store, card, cardId, cardRevision, ioDispatcher).getOrElse { err ->
             Toast.makeText(context, err.message ?: "卡片已停用或已卸载", Toast.LENGTH_SHORT).show()
-            return@withLock
+            return@withLock false
         }
         val hasStoragePerm = CustomCardPermission.STORAGE in liveCard.record.effectivePermissions()
         val latestCtx = evalCtx.copy(storage = if (hasStoragePerm) slotState.viewState.storageValues else emptyMap())
-        CustomCardHostGateway.executeActionChain(
+        val result = CustomCardHostGateway.executeActionChain(
             context = context, store = store, manifest = liveCard.record.effectiveManifest(),
             actions = actions, evalCtx = latestCtx, hostCallbacks = buildDeclarativeHostCallbacks(repository),
             ioDispatcher = ioDispatcher,
@@ -259,18 +299,20 @@ internal suspend fun handleDeclarativeCardActionChain(
                     .record.effectiveManifest()
             }
         )
+        result
             .onSuccess { out ->
                 applyDeclarativeActionOutcome(
                     context = context, out = out, actions = actions, cardId = cardId,
                     cardRevision = cardRevision, liveCard = liveCard, slotState = slotState,
                     onRequestRefresh = onRequestRefresh, onRequestExpandPod = onRequestExpandPod,
-                    onRequestHaptic = onRequestHaptic
+                    onRequestHaptic = onRequestHaptic, onRequestClosePanel = onRequestClosePanel
                 )
             }
             .onFailure {
                 if (it is CancellationException) throw it
                 Toast.makeText(context, it.message ?: "动作执行失败", Toast.LENGTH_SHORT).show()
             }
+        result.isSuccess
     }
 }
 
@@ -303,7 +345,8 @@ private fun applyDeclarativeActionOutcome(
     slotState: CustomCardSlotState,
     onRequestRefresh: () -> Unit,
     onRequestExpandPod: () -> Unit,
-    onRequestHaptic: () -> Unit
+    onRequestHaptic: () -> Unit,
+    onRequestClosePanel: () -> Unit = {}
 ) {
     val isStash = actions.any { it.type.trim().equals("stash", ignoreCase = true) }
     val toastMsg = if (isStash && out.message.isNotEmpty()) "已存入临时中转站" else out.message
@@ -315,6 +358,7 @@ private fun applyDeclarativeActionOutcome(
     if (out.requestHaptic) onRequestHaptic()
     if (out.requestRefresh) onRequestRefresh()
     if (out.requestExpandPod) onRequestExpandPod()
+    if (out.requestClosePanel) onRequestClosePanel()
 }
 
 @Suppress("LongParameterList")

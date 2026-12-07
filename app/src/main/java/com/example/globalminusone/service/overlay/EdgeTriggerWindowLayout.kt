@@ -29,6 +29,15 @@ internal fun queryWindowMetricsImeBottomPx(windowManager: WindowManager?): Int {
     }.getOrDefault(0)
 }
 
+internal fun shouldMonitorEdgeTriggerImeInsets(
+    config: TriggerConfig,
+    position: TriggerPosition
+): Boolean = (config.triggerWay == TriggerWay.SIDE_PULLDOWN && SidePullTriggerPolicy.supports(position)) ||
+    (config.avoidInputMethod &&
+        (position == TriggerPosition.LEFT ||
+            position == TriggerPosition.RIGHT ||
+            position == TriggerPosition.BOTTOM))
+
 internal fun refreshEdgeTriggerImeLayout(
     view: EdgeTriggerView,
     host: EdgeTriggerHost,
@@ -36,10 +45,7 @@ internal fun refreshEdgeTriggerImeLayout(
 ) {
     val config = host.triggerConfig
     val position = view.position
-    val needsInsetUpdate = (config.triggerWay == TriggerWay.SIDE_PULLDOWN &&
-        SidePullTriggerPolicy.supports(position)) ||
-        (config.avoidInputMethod && (position == TriggerPosition.LEFT || position == TriggerPosition.RIGHT))
-    if (!needsInsetUpdate) return
+    if (!shouldMonitorEdgeTriggerImeInsets(config, position)) return
     val (screenWidth, screenHeight) = host.getScreenSize()
     val target = host.getTriggerLayoutParams(position, screenWidth, screenHeight, config, callbackInsets)
     val currentLp = view.layoutParams as? WindowManager.LayoutParams
@@ -95,7 +101,12 @@ internal fun calculateEdgeTriggerWindowLayout(
             val heightPx = (screenHeight * (widthPercent / 100f)).roundToInt()
                 .coerceAtLeast((10 * density).roundToInt())
             val xPos = ((screenWidth - widthPx) * (config.touchOffsetPercent.coerceIn(0, 100) / 100f)).roundToInt()
-            EdgeTriggerWindowLayout(widthPx, heightPx, xPos, 0)
+            val yPos = if (position == TriggerPosition.BOTTOM && imeBottomPx > 0) {
+                imeBottomPx.coerceAtMost((screenHeight - heightPx).coerceAtLeast(0))
+            } else {
+                0
+            }
+            EdgeTriggerWindowLayout(widthPx, heightPx, xPos, yPos)
         }
         TriggerPosition.BOTH -> {
             throw IllegalArgumentException("BOTH is handled as separate LEFT and RIGHT triggers")

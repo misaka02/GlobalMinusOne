@@ -213,7 +213,9 @@ class ShareToStashActivity : ComponentActivity() {
             false
         }
         if (!persisted) return UriIngestStatus.FAILED
-        val outcome = addUriToStashWithResult(this, uri.toString(), displayName, mime)
+        val outcome = addUriToStashWithResult(
+            this, uri.toString(), displayName, mime, ownsPersistableUriGrant = !alreadyPersisted
+        )
         if (outcome != StashWriteOutcome.SAVED && !alreadyPersisted) {
             runCatching { contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
         }

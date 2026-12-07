@@ -28,6 +28,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
@@ -36,6 +37,8 @@ import java.util.Locale
 
 internal object RegionAiLinkageHelper {
     private const val TAG = "RegionAiLinkage"
+    internal const val REGION_IMAGE_ENRICH_TIMEOUT_MS = 250L
+    internal const val REGION_OCR_ENRICH_TIMEOUT_MS = 450L
 
     private fun timestampToken(): String =
         SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
@@ -125,7 +128,12 @@ internal object RegionAiLinkageHelper {
                 val w = bitmap.width
                 val h = bitmap.height
                 val b64 = ScreenCaptureAiBridge.encodePreviewJpegBase64(bitmap)
-                val projected = resolveProjectedSnapshot(snapshot, cropRect)
+                val timeoutMs = if (mode == AiCaptureMode.REGION_IMAGE) {
+                    REGION_IMAGE_ENRICH_TIMEOUT_MS
+                } else {
+                    REGION_OCR_ENRICH_TIMEOUT_MS
+                }
+                val projected = resolveProjectedSnapshot(snapshot, cropRect, timeoutMs)
                 val ocrText: String
                 val engineUsed: String
                 if (mode == AiCaptureMode.REGION_OCR_TEXT) {
@@ -171,10 +179,24 @@ internal object RegionAiLinkageHelper {
         }
     }
 
-    private suspend fun resolveProjectedSnapshot(snapshot: ScreenAssistantFrameSnapshot, cropRect: Rect): AccessibilityScreenSnapshot {
-        val resolved = runCatchingCancellable { snapshot.enriched?.await() }.getOrNull() ?: snapshot.initial
-        return ScreenCaptureHub.projectSnapshotToCrop(resolved, cropRect)
+    internal suspend fun resolveEnrichedSnapshot(
+        snapshot: ScreenAssistantFrameSnapshot,
+        enrichTimeoutMs: Long = REGION_OCR_ENRICH_TIMEOUT_MS
+    ): AccessibilityScreenSnapshot {
+        val deferred = snapshot.enriched ?: return snapshot.initial
+        val enriched = withTimeoutOrNull(enrichTimeoutMs.coerceAtLeast(1L)) {
+            runCatchingCancellable { deferred.await() }.getOrNull()
+        }
+        if (enriched == null) deferred.cancel()
+        return enriched ?: snapshot.initial
     }
+
+    internal suspend fun resolveProjectedSnapshot(
+        snapshot: ScreenAssistantFrameSnapshot,
+        cropRect: Rect,
+        enrichTimeoutMs: Long = REGION_OCR_ENRICH_TIMEOUT_MS
+    ): AccessibilityScreenSnapshot =
+        ScreenCaptureHub.projectSnapshotToCrop(resolveEnrichedSnapshot(snapshot, enrichTimeoutMs), cropRect)
 
     private fun reopenAiHost(context: Context, target: AiCaptureReturnTarget, mode: AiCaptureMode) {
         val hint = if (mode == AiCaptureMode.REGION_IMAGE) "截图已附加到 AI 对话" else "截屏文字已提取并附加到 AI 对话"

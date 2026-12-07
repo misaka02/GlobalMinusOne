@@ -4,88 +4,207 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.content.res.Resources
+import android.content.res.XmlResourceParser
 import android.os.Build
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.xmlpull.v1.XmlPullParser
+import java.io.IOException
+import java.util.Locale
+
+internal sealed class EmbeddedAppResolution {
+    data class Supported(val component: ComponentName) : EmbeddedAppResolution()
+    data class Unsupported(val reason: String) : EmbeddedAppResolution()
+}
+
+private sealed class CookieOpenResult {
+    data class Opened(val parser: XmlResourceParser) : CookieOpenResult()
+    data object Skip : CookieOpenResult()
+    data object EndOfAssets : CookieOpenResult()
+}
+
+private data class ManifestResizeScan(
+    var appResize: Boolean? = null,
+    var activityResize: Boolean? = null,
+    var found: Boolean = false,
+    var baseSeen: Boolean = false
+)
 
 /** Public PackageManager + manifest preflight for menu visibility. The privileged engine checks again. */
 object EmbeddedAppTargets {
     private val chrome = setOf("com.android.chrome", "com.chrome.beta", "com.chrome.dev", "com.chrome.canary")
     private const val CHROME_TABBED = "org.chromium.chrome.browser.ChromeTabbedActivity"
     private const val ANDROID = "http://schemas.android.com/apk/res/android"
+    private const val MAX_ASSET_COOKIES = 512
 
     /** All Chrome launcher aliases share one app-window identity and safe native route. */
     fun canonical(component: ComponentName): ComponentName =
         if (component.packageName in chrome) ComponentName(component.packageName, CHROME_TABBED) else component
 
-    /** Performs package/resource I/O off the UI thread; null means no supported in-panel route. */
-    suspend fun resolve(context: Context, component: ComponentName): ComponentName? = withContext(Dispatchers.IO) {
-        runCatching {
-            val pm = context.packageManager
-            val target = canonical(component)
-            val info = pm.getActivityInfo(target, 0)
-            check(info.enabled && info.applicationInfo.enabled && info.exported)
-            check(pm.getComponentEnabledSetting(target) in listOf(PackageManager.COMPONENT_ENABLED_STATE_DEFAULT, PackageManager.COMPONENT_ENABLED_STATE_ENABLED))
-            check(pm.getApplicationEnabledSetting(target.packageName) in listOf(PackageManager.COMPONENT_ENABLED_STATE_DEFAULT, PackageManager.COMPONENT_ENABLED_STATE_ENABLED))
-            val resizable = manifestResizable(pm, info)
-            if (component.packageName in chrome) {
-                val major = EmbeddedBrowserVersion.major(pm.getPackageInfo(target.packageName, 0).versionName)
-                ChromeLaunchPlan.requireBrowser(Build.VERSION.SDK_INT, major, info.launchMode, true, resizable)
-            } else EmbeddedAppLaunchPlan.flags(Build.VERSION.SDK_INT, info.launchMode, info.documentLaunchMode, true, resizable)
-            target
-        }.getOrElse { failure ->
-            if (failure is kotlinx.coroutines.CancellationException) throw failure
-            null
+    /** Performs package/resource I/O off the UI thread; returns [EmbeddedAppResolution] with reason on rejection. */
+    internal suspend fun resolveWithReason(context: Context, component: ComponentName): EmbeddedAppResolution =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val pm = context.packageManager
+                val target = canonical(component)
+                val info = pm.getActivityInfo(target, 0)
+                validateComponentEnabled(pm, target, info)
+                val resizable = manifestResizable(pm, info)
+                if (component.packageName in chrome) {
+                    val major = EmbeddedBrowserVersion.major(pm.getPackageInfo(target.packageName, 0).versionName)
+                    ChromeLaunchPlan.requireBrowser(Build.VERSION.SDK_INT, major, info.launchMode, true, resizable)
+                } else {
+                    validateAppLaunchCompatibility(info, resizable)
+                }
+                EmbeddedAppResolution.Supported(target)
+            }.getOrElse { failure ->
+                if (failure is CancellationException) throw failure
+                EmbeddedAppResolution.Unsupported(failure.message?.takeIf { it.isNotBlank() } ?: "此应用暂不支持面板小窗")
+            }
         }
+
+    /** Performs package/resource I/O off the UI thread; null means no supported in-panel route. */
+    suspend fun resolve(context: Context, component: ComponentName): ComponentName? =
+        when (val resolution = resolveWithReason(context, component)) {
+            is EmbeddedAppResolution.Supported -> resolution.component
+            is EmbeddedAppResolution.Unsupported -> null
+        }
+
+    private fun validateComponentEnabled(pm: PackageManager, target: ComponentName, info: ActivityInfo) {
+        check(info.enabled && info.applicationInfo.enabled && info.exported) {
+            "应用入口未导出或已停用，无法以小窗启动"
+        }
+        val validStates = setOf(
+            PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
+            PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+        )
+        check(pm.getComponentEnabledSetting(target) in validStates &&
+            pm.getApplicationEnabledSetting(target.packageName) in validStates) {
+            "应用或入口组件当前已被禁用"
+        }
+    }
+
+    private fun validateAppLaunchCompatibility(info: ActivityInfo, resizable: Boolean) {
+        val sdk = Build.VERSION.SDK_INT
+        check(sdk in 31..36) { "需 Android 12–16 系统" }
+        check(resizable) { "应用声明不支持调整窗口大小" }
+        check(info.launchMode in setOf(0, 1, 4)) {
+            "应用主界面为 singleTask/singleInstance 模式，不支持独立小窗任务"
+        }
+        check(info.documentLaunchMode == 0) { "应用启用了文档多开限制，暂不支持独立小窗任务" }
+        EmbeddedAppLaunchPlan.flags(sdk, info.launchMode, info.documentLaunchMode, true, true)
     }
 
     // ActivityInfo.resizeMode is hidden. Read the installed manifest through public Resources APIs
     // rather than granting hidden-API exemptions to the unprivileged application process.
     private fun manifestResizable(pm: PackageManager, info: ActivityInfo): Boolean {
         val resources = pm.getResourcesForApplication(info.applicationInfo)
-        val actualActivity = info.targetActivity ?: info.name
-        fun fullName(name: String) = when {
-            name.startsWith('.') -> info.packageName + name
-            '.' !in name -> "${info.packageName}.$name"
-            else -> name
-        }
-        var appResize: Boolean? = null
-        var activityResize: Boolean? = null
-        var found = false
-        var baseSeen = false
-        // The public cookie overload avoids accidentally reading only the last config split's
-        // manifest. Android's resource path order puts the base before its activity splits.
-        for (cookie in 1..64) {
-            val parser = try { resources.assets.openXmlResourceParser(cookie, "AndroidManifest.xml") }
-                catch (_: java.io.IOException) { continue }
-            parser.use {
-                var matching = false
-                var base = false
-                fun resizeAttribute(): Boolean? {
-                    val raw = parser.getAttributeValue(ANDROID, "resizeableActivity") ?: return null
-                    val resource = parser.getAttributeResourceValue(ANDROID, "resizeableActivity", 0)
-                    return if (resource != 0) resources.getBoolean(resource) else raw.toBooleanStrict()
-                }
-                while (parser.eventType != XmlPullParser.END_DOCUMENT) {
-                    if (parser.eventType == XmlPullParser.START_TAG) when (parser.name) {
-                        "manifest" -> {
-                            matching = parser.getAttributeValue(null, "package") == info.packageName
-                            base = parser.getAttributeValue(null, "split").isNullOrBlank()
-                            if (matching && base) baseSeen = true
-                        }
-                        "application" -> if (matching && base) appResize = resizeAttribute()
-                        "activity" -> if (matching && parser.getAttributeValue(ANDROID, "name")?.let(::fullName) == fullName(actualActivity)) {
-                            found = true; activityResize = resizeAttribute()
-                        }
-                    }
-                    parser.next()
-                }
+        val expectedActivity = fullActivityName(info.packageName, info.targetActivity ?: info.name)
+        val scan = ManifestResizeScan()
+        var cookie = 1
+        var hasMoreAssets = true
+        while (cookie <= MAX_ASSET_COOKIES && hasMoreAssets && !(scan.baseSeen && scan.found)) {
+            when (val opened = openManifestCookie(resources, cookie++)) {
+                is CookieOpenResult.Opened ->
+                    parseManifestXml(opened.parser, resources, info.packageName, expectedActivity, scan)
+                CookieOpenResult.Skip -> Unit
+                CookieOpenResult.EndOfAssets -> hasMoreAssets = false
             }
-            if (baseSeen && found) return EmbeddedResizePolicy.resizable(info.applicationInfo.targetSdkVersion, appResize, activityResize)
         }
-        error("Cannot identify the installed activity manifest")
+        if (!(scan.baseSeen && scan.found)) {
+            runCatching { resources.assets.openXmlResourceParser("AndroidManifest.xml") }.getOrNull()?.let { parser ->
+                parseManifestXml(parser, resources, info.packageName, expectedActivity, scan)
+            }
+        }
+        check(scan.baseSeen || scan.found) { "未能解析应用清单窗口尺寸声明" }
+        return EmbeddedResizePolicy.resizable(
+            info.applicationInfo.targetSdkVersion, scan.appResize, scan.activityResize
+        )
     }
+
+    private fun openManifestCookie(resources: Resources, cookie: Int): CookieOpenResult = try {
+        CookieOpenResult.Opened(resources.assets.openXmlResourceParser(cookie, "AndroidManifest.xml"))
+    } catch (_: IOException) {
+        CookieOpenResult.Skip
+    } catch (_: IndexOutOfBoundsException) {
+        CookieOpenResult.EndOfAssets
+    } catch (_: IllegalArgumentException) {
+        CookieOpenResult.EndOfAssets
+    }
+
+    private fun parseManifestXml(
+        parser: XmlResourceParser,
+        resources: Resources,
+        packageName: String,
+        expectedActivity: String,
+        scan: ManifestResizeScan
+    ) {
+        parser.use {
+            var matching = false
+            var base = false
+            while (it.eventType != XmlPullParser.END_DOCUMENT) {
+                if (it.eventType == XmlPullParser.START_TAG) {
+                    val scope = handleManifestStartTag(
+                        it, resources, packageName, expectedActivity, scan, matching, base
+                    )
+                    matching = scope.first
+                    base = scope.second
+                }
+                it.next()
+            }
+        }
+    }
+
+    @Suppress("LongParameterList")
+    private fun handleManifestStartTag(
+        parser: XmlResourceParser,
+        resources: Resources,
+        packageName: String,
+        expectedActivity: String,
+        scan: ManifestResizeScan,
+        matching: Boolean,
+        base: Boolean
+    ): Pair<Boolean, Boolean> = when (parser.name) {
+        "manifest" -> {
+            val nextMatch = parser.getAttributeValue(null, "package") == packageName
+            val nextBase = parser.getAttributeValue(null, "split").isNullOrBlank()
+            if (nextMatch && nextBase) scan.baseSeen = true
+            nextMatch to nextBase
+        }
+        "application" -> {
+            if (matching && base) scan.appResize = readResizeAttribute(parser, resources) ?: scan.appResize
+            matching to base
+        }
+        "activity" -> {
+            val rawName = parser.getAttributeValue(ANDROID, "name")
+            if (matching && rawName != null && fullActivityName(packageName, rawName) == expectedActivity) {
+                scan.found = true
+                scan.activityResize = readResizeAttribute(parser, resources) ?: scan.activityResize
+            }
+            matching to base
+        }
+        else -> matching to base
+    }
+
+    private fun readResizeAttribute(parser: XmlResourceParser, resources: Resources): Boolean? {
+        val raw = parser.getAttributeValue(ANDROID, "resizeableActivity") ?: return null
+        val resource = parser.getAttributeResourceValue(ANDROID, "resizeableActivity", 0)
+        return if (resource != 0) resources.getBoolean(resource) else parseManifestBoolean(raw)
+    }
+
+    private fun fullActivityName(packageName: String, name: String): String = when {
+        name.startsWith('.') -> packageName + name
+        '.' !in name -> "$packageName.$name"
+        else -> name
+    }
+}
+
+internal fun parseManifestBoolean(raw: String): Boolean? = when (raw.trim().lowercase(Locale.ROOT)) {
+    "true", "-1" -> true
+    "false", "0" -> false
+    else -> null
 }
 
 internal object EmbeddedResizePolicy {

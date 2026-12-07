@@ -58,6 +58,7 @@ import com.example.globalminusone.data.customcard.DeclarativeTemplateEvaluator
 import com.example.globalminusone.data.customcard.LoadedCustomCard
 import com.example.globalminusone.system.customcard.CustomCardWebSecurity
 import com.example.globalminusone.system.customcard.WebCardThemeTokens
+import com.example.globalminusone.ui.panel.LocalPanelActions
 import com.example.globalminusone.ui.panel.LocalPanelPalette
 import com.example.globalminusone.ui.panel.cards.LocalCardColors
 import java.io.File
@@ -119,7 +120,10 @@ internal fun WebCustomCardSurface(
                     DeclarativeTemplateEvaluator.mergeProps(manifest, item.customCardPropsJson)
                 }
                 val meta = loaded.record.meta
-                key(item.id, manifest.id, meta.installedAtMs, meta.revokedPermissions, reloadTrigger, crashCounter, isPodView) {
+                key(
+                    item.id, manifest.id, item.customCardPropsJson,
+                    meta.installedAtMs, meta.revokedPermissions, reloadTrigger, crashCounter, isPodView
+                ) {
                     SandboxedWebViewHost(
                         cardDir = cardDir, loaded = loaded, props = props, active = webActive,
                         isPodView = isPodView, store = store, repository = repository,
@@ -166,6 +170,8 @@ private fun SandboxedWebViewHost(
     val latestExpand by rememberUpdatedState(onExpandPod)
     val latestCrash by rememberUpdatedState(onCrash)
     val latestDiag by rememberUpdatedState(onDiagnostic)
+    val latestProps by rememberUpdatedState(props)
+    val latestClosePanel by rememberUpdatedState(LocalPanelActions.current.closePanelForExternalApp)
     val holder = remember { WebCardViewHolder() }
     val manifest = loaded.record.effectiveManifest()
     var firstFrameReady by remember { mutableStateOf(false) }
@@ -199,7 +205,9 @@ private fun SandboxedWebViewHost(
                         )
                     }
                 },
-                mountedRevision = com.example.globalminusone.data.customcard.CustomCardStoreRegistry.currentCardRevision(manifest.id)
+                mountedRevision = com.example.globalminusone.data.customcard.CustomCardStoreRegistry.currentCardRevision(manifest.id),
+                propsProvider = { latestProps },
+                onClosePanelForExternal = { latestClosePanel?.invoke() }
             )
             mountWebCardIntoHolder(viewCtx, context.applicationContext, mountConfig, holder, active)
         }

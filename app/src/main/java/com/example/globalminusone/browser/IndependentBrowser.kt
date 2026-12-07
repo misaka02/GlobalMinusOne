@@ -209,9 +209,11 @@ internal fun IndependentBrowser(
         }
         if (progress < 100) { readerLoading = true; return }
         readerLoading = true
+        val pToken = tab.callbacks.currentPageToken()
+        val vToken = (targetView.tag as? Long) ?: -1L
         runCatching {
             targetView.evaluateJavascript(BrowserDomStyles.extractReaderArticleScript()) { raw ->
-                if (native === targetView) {
+                if (native === targetView && tab.callbacks.acceptsPage(vToken, pToken)) {
                     readerArticle = parseReaderArticleJson(raw, tab.title) ?: ReaderArticle(tab.title, "", emptyList())
                     readerLoading = false
                 }
@@ -264,10 +266,12 @@ internal fun IndependentBrowser(
             readerArticle = null
         }
         if (native != null && !tab.renderFailed) {
+            tab.callbacks.advancePage()
             tab.url = target
             syncNightMode(native, nativeFrame, nativeNightContext, syncDom = false)
             native?.loadUrl(target)
         } else {
+            tab.callbacks.advancePage()
             tab.state = null
             tab.url = target
             tab.renderFailed = false
@@ -558,6 +562,7 @@ internal fun IndependentBrowser(
 
                                                     override fun onPageStarted(web: WebView, url: String, icon: Bitmap?) {
                                                         if (!tab.callbacks.accepts(token)) return
+                                                        val pageToken = tab.callbacks.advancePage()
                                                         blockedCounter.set(0)
                                                         nightStageSynced.set(0)
                                                         tab.blockedCount = 0
@@ -570,7 +575,7 @@ internal fun IndependentBrowser(
                                                         BrowserWebViewDarkController.applyNativeWebViewDarkSettings(web, hostFrame, nightCtx, session.nightMode)
                                                         if (session.nightMode && tab.javascriptEnabled && url != "about:blank") {
                                                             web.postDelayed({
-                                                                if (tab.callbacks.accepts(token)) {
+                                                                if (tab.callbacks.acceptsPage(token, pageToken)) {
                                                                     syncNightMode(web, hostFrame, nightCtx, syncDom = true)
                                                                 }
                                                             }, 90L)
@@ -579,6 +584,7 @@ internal fun IndependentBrowser(
 
                                                     override fun onPageFinished(web: WebView, url: String) {
                                                         if (!tab.callbacks.accepts(token)) return
+                                                        val pageToken = tab.callbacks.currentPageToken()
                                                         tab.url = web.url ?: url
                                                         tab.blockedCount = blockedCounter.get()
                                                         progress = 100
@@ -594,7 +600,7 @@ internal fun IndependentBrowser(
                                                         syncNightMode(web, hostFrame, nightCtx, syncDom = true)
                                                         if (tab.url != "about:blank") {
                                                             web.postDelayed({
-                                                                if (tab.callbacks.accepts(token)) {
+                                                                if (tab.callbacks.acceptsPage(token, pageToken)) {
                                                                     syncNightMode(web, hostFrame, nightCtx, syncDom = true)
                                                                 }
                                                             }, 300L)
@@ -603,7 +609,7 @@ internal fun IndependentBrowser(
                                                             val targetY = pendingRestoreScrollY
                                                             pendingRestoreScrollY = 0
                                                             web.postDelayed({
-                                                                if (tab.callbacks.accepts(token)) web.scrollTo(0, targetY)
+                                                                if (tab.callbacks.acceptsPage(token, pageToken)) web.scrollTo(0, targetY)
                                                             }, 80L)
                                                         }
                                                         if (tab.readerMode && tab.url != "about:blank") {
@@ -1065,6 +1071,7 @@ internal fun IndependentBrowser(
                                 clearFormDataAction = { viewSnapshot?.clearFormData() },
                                 removeCookiesAsync = { cb -> CookieManager.getInstance().removeAllCookies { cb(it) } },
                                 flushCookies = { CookieManager.getInstance().flush() },
+                                clearWebStorageAction = { android.webkit.WebStorage.getInstance().deleteAllData() },
                                 onResult = { receipt -> Toast.makeText(context, receipt.detailMessage, Toast.LENGTH_SHORT).show() }
                             )
                         }

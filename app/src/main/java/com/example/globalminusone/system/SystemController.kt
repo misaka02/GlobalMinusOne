@@ -118,7 +118,7 @@ class SystemController(private val context: Context) {
     val isTorchOn: StateFlow<Boolean> = _isTorchOn.asStateFlow()
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val brightnessScaleGuard = PublicBrightnessScaleGuard()
+    private val brightnessScaleGuard = com.example.globalminusone.system.media.SharedBrightnessScaleGuard.instance
     private val brightnessOverrideController = ForegroundBrightnessOverrideController()
     private val brightnessWriter = AsyncBrightnessWriter(rootControlScope, writePercent = ::setBrightnessPercent)
     private val overlayBrightnessOverrideMutable = MutableStateFlow(WINDOW_BRIGHTNESS_OVERRIDE_NONE)
@@ -174,7 +174,11 @@ class SystemController(private val context: Context) {
     /**
      * 统一手势动作执行器
      */
-    fun executeGestureAction(action: GestureAction, onOpenPanelSide: (TriggerSide) -> Unit): Boolean {
+    fun executeGestureAction(
+        action: GestureAction,
+        defaultPanelSide: TriggerSide = TriggerSide.RIGHT,
+        onOpenPanelSide: (TriggerSide) -> Unit
+    ): Boolean {
         return when (action) {
             GestureAction.NONE -> false
             GestureAction.LEFT_OPEN_NOS -> { onOpenPanelSide(TriggerSide.LEFT); true }
@@ -199,13 +203,16 @@ class SystemController(private val context: Context) {
             GestureAction.REGION_SCREENSHOT -> takeRegionScreenshot()
             GestureAction.SCREEN_ASSISTANT -> launchScreenAssistant()
             GestureAction.BREENO_TOUCH -> launchBreenoTouch()
-            GestureAction.AI_AGENT -> openAiWindowFromGesture(onOpenPanelSide)
+            GestureAction.AI_AGENT -> openAiWindowFromGesture(defaultPanelSide, onOpenPanelSide)
         }
     }
 
-    private fun openAiWindowFromGesture(onOpenPanelSide: (TriggerSide) -> Unit): Boolean {
+    private fun openAiWindowFromGesture(
+        defaultPanelSide: TriggerSide,
+        onOpenPanelSide: (TriggerSide) -> Unit
+    ): Boolean {
         com.example.globalminusone.system.ai.ScreenCaptureAiBridge.openPanelAiWindow()
-        onOpenPanelSide(TriggerSide.RIGHT)
+        onOpenPanelSide(defaultPanelSide)
         return true
     }
 

@@ -25,7 +25,8 @@ data class TransferStashItem(
     val mimeType: String = "",
     val createdAtMs: Long = 0L,
     val pinned: Boolean = false,
-    val localCachePath: String = ""
+    val localCachePath: String = "",
+    val ownsPersistableUriGrant: Boolean = false
 )
 
 internal object TransferStashOperations {
@@ -78,13 +79,15 @@ internal object TransferStashOperations {
         mimeType: String = "",
         nowMs: Long = System.currentTimeMillis(),
         id: String = UUID.randomUUID().toString(),
-        localCachePath: String = ""
+        localCachePath: String = "",
+        ownsPersistableUriGrant: Boolean = false
     ): TransferStashAddResult {
         if (uriString.trim().isEmpty()) return TransferStashAddResult(list, accepted = false)
-        val next = addUri(list, uriString, title, mimeType, nowMs, id, localCachePath)
+        val next = addUri(list, uriString, title, mimeType, nowMs, id, localCachePath, ownsPersistableUriGrant)
         return TransferStashAddResult(next, accepted = next.any { it.id == id })
     }
 
+    @Suppress("LongParameterList")
     fun addUri(
         list: List<TransferStashItem>,
         uriString: String,
@@ -92,11 +95,15 @@ internal object TransferStashOperations {
         mimeType: String = "",
         nowMs: Long = System.currentTimeMillis(),
         id: String = UUID.randomUUID().toString(),
-        localCachePath: String = ""
+        localCachePath: String = "",
+        ownsPersistableUriGrant: Boolean = false
     ): List<TransferStashItem> {
         val cleanUri = uriString.trim()
         if (cleanUri.isEmpty()) return list
         val existingPinned = list.any { it.kind == TransferStashKind.URI && it.uriString == cleanUri && it.pinned }
+        val existingOwns = list.any {
+            it.kind == TransferStashKind.URI && it.uriString == cleanUri && it.ownsPersistableUriGrant
+        }
         val filtered = list.filterNot { it.kind == TransferStashKind.URI && it.uriString == cleanUri }
         val entry = TransferStashItem(
             id = id,
@@ -106,7 +113,8 @@ internal object TransferStashOperations {
             mimeType = mimeType.trim(),
             createdAtMs = nowMs,
             pinned = existingPinned,
-            localCachePath = localCachePath
+            localCachePath = localCachePath,
+            ownsPersistableUriGrant = existingOwns || ownsPersistableUriGrant
         )
         return trimToLimit(listOf(entry) + filtered)
     }

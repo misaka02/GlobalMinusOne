@@ -374,7 +374,7 @@ class FileManagerIo(context: Context, private val browser: FileBrowserIo) {
                         }
                         digest.digest().joinToString("") { "%02x".format(Locale.ROOT, it) }
                     }
-                }.getOrNull() ?: continue
+                }.onFailure { if (it is CancellationException) throw it }.getOrNull() ?: continue
                 byHash.getOrPut(sha256) { ArrayList() }.add(entry)
             }
             for ((hash, matches) in byHash) {
@@ -385,6 +385,7 @@ class FileManagerIo(context: Context, private val browser: FileBrowserIo) {
                 }
             }
         }
+        ctx.ensureActive()
         val sorted = duplicateGroups.sortedByDescending { it.wastedBytes }
         synchronized(duplicates) {
             duplicates[location.key] = DuplicateCache(permissions, sorted)

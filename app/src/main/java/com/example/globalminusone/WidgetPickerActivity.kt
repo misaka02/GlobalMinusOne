@@ -19,6 +19,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.lifecycle.lifecycleScope
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -98,6 +99,7 @@ class WidgetPickerActivity : ComponentActivity() {
     private var pendingProviderInfo: AppWidgetProviderInfo? = null
     private var systemPickerAllocatedId: Int? = null
     private var isReconfigureMode: Boolean = false
+    private var committingWidgetSave: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -384,10 +386,19 @@ class WidgetPickerActivity : ComponentActivity() {
             Toast.makeText(this, "布局已锁定或目标容器已删除，未添加小部件", Toast.LENGTH_SHORT).show()
             finishAndRemoveTask(); return
         }
-        repository.flushPendingPersistenceAsync()
-        WidgetAuthorizationGuard.unmarkAuthorizing(this, appWidgetId)
-        Toast.makeText(this, "已添加小部件", Toast.LENGTH_SHORT).show()
-        pendingAppWidgetId = null; pendingProviderInfo = null; finishAndRemoveTask()
+        if (committingWidgetSave) return
+        committingWidgetSave = true
+        lifecycleScope.launch {
+            val flushed = withContext(Dispatchers.IO) { repository.flushPendingPersistence() }
+            if (flushed) {
+                WidgetAuthorizationGuard.unmarkAuthorizing(this@WidgetPickerActivity, appWidgetId)
+                Toast.makeText(this@WidgetPickerActivity, "已添加小部件", Toast.LENGTH_SHORT).show()
+                pendingAppWidgetId = null; pendingProviderInfo = null; finishAndRemoveTask()
+            } else {
+                committingWidgetSave = false
+                Toast.makeText(this@WidgetPickerActivity, "小部件配置落盘失败，请检查存储空间后重试", Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     private fun launchSystemWidgetPicker() {

@@ -16,7 +16,9 @@ import com.example.globalminusone.data.PageConfig
 import com.example.globalminusone.data.agent.AgentChatUiMessage
 import com.example.globalminusone.data.agent.AgentMessageRole
 import com.example.globalminusone.data.agent.AgentSessionSummary
+import com.example.globalminusone.data.backup.BackupManifest
 import com.example.globalminusone.data.backup.BackupRecoveryCleanup
+import com.example.globalminusone.data.backup.NativeBackupCodec
 import com.example.globalminusone.data.backup.NativeBackupPayload
 import com.example.globalminusone.data.backup.WebDavAutoSyncCoordinator
 import com.example.globalminusone.data.backup.WebDavHttpException
@@ -410,9 +412,17 @@ class V2300ScreenAssistantStabilityAndAuditFixTest {
         try {
             val recoveryDir = File(filesDir, "native-backup-recovery").apply { mkdirs() }
             val validZip = File(recoveryDir, "before-001.zip")
+            val cfgBytes = "{\"state\":{}}".toByteArray(Charsets.UTF_8)
+            val manifestBytes = NativeBackupCodec.json.encodeToString(
+                BackupManifest.serializer(),
+                BackupManifest(hashes = mapOf("configuration.json" to NativeBackupCodec.sha256(cfgBytes)))
+            ).toByteArray(Charsets.UTF_8)
             ZipOutputStream(validZip.outputStream()).use { zos ->
+                zos.putNextEntry(ZipEntry("manifest.json"))
+                zos.write(manifestBytes)
+                zos.closeEntry()
                 zos.putNextEntry(ZipEntry("configuration.json"))
-                zos.write("{\"state\":{}}".toByteArray(Charsets.UTF_8))
+                zos.write(cfgBytes)
                 zos.closeEntry()
             }
             validZip.setLastModified(1_700_000_001_000L)

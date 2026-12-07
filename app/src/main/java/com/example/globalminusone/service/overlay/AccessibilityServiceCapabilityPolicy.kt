@@ -12,6 +12,8 @@ import com.example.globalminusone.screenassistant.AccessibilityScreenSnapshot
 import com.example.globalminusone.screenassistant.ExtractedSubImageCandidate
 import com.example.globalminusone.screenassistant.ScreenCaptureHub
 import kotlinx.coroutines.delay
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 internal data class AccessibilityCapabilityRequirements(
     val listenNotifications: Boolean,
@@ -230,4 +232,136 @@ private fun recycleNodesQuietly(activeRoot: AccessibilityNodeInfo?, extraRoots: 
 private fun recycleNode(node: AccessibilityNodeInfo?) {
     @Suppress("DEPRECATION")
     runCatching { node?.recycle() }
+}
+
+/** Tracks generation and pending delayed retry handles for rate-limited silent screenshots. */
+internal class SilentScreenshotRetryCoordinator(
+    private val postDelayed: (Runnable, Long) -> Unit,
+    private val removeCallbacks: (Runnable) -> Unit
+) {
+    private val generation = AtomicLong(0L)
+    private val lock = Any()
+    private var pendingRetry: Pair<Long, Runnable>? = null
+
+    inner class RequestToken(val id: Long) {
+        private val cancelled = AtomicBoolean(false)
+        fun isActive(): Boolean = !cancelled.get() && generation.get() == id
+        fun cancel() {
+            cancelled.set(true)
+            synchronized(lock) {
+                val cur = pendingRetry
+                if (cur != null && cur.first == id) {
+                    removeCallbacks(cur.second)
+                    pendingRetry = null
+                }
+            }
+        }
+    }
+
+    fun beginRequest(): RequestToken {
+        val nextId = generation.incrementAndGet()
+        synchronized(lock) {
+            pendingRetry?.second?.let(removeCallbacks)
+            pendingRetry = null
+        }
+        return RequestToken(nextId)
+    }
+
+    fun scheduleRetry(token: RequestToken, delayMs: Long, action: () -> Unit): Boolean {
+        val runnable = synchronized(lock) {
+            if (!token.isActive()) return false
+            pendingRetry?.second?.let(removeCallbacks)
+            lateinit var r: Runnable
+            r = Runnable {
+                synchronized(lock) {
+                    if (pendingRetry?.second === r) pendingRetry = null
+                }
+                if (token.isActive()) action()
+            }
+            pendingRetry = token.id to r
+            r
+        }
+        postDelayed(runnable, delayMs)
+        return true
+    }
+
+    fun cancelAll() {
+        generation.incrementAndGet()
+        synchronized(lock) {
+            pendingRetry?.second?.let(removeCallbacks)
+            pendingRetry = null
+        }
+    }
+}
+
+internal fun executeSilentScreenshotPass(
+    service: AccessibilityService,
+    executor: java.util.concurrent.Executor,
+    mainHandler: android.os.Handler,
+    coordinator: SilentScreenshotRetryCoordinator,
+    token: SilentScreenshotRetryCoordinator.RequestToken,
+    retryOnRateLimit: Boolean,
+    tag: String,
+    isServiceConnected: () -> Boolean,
+    onResult: (android.graphics.Bitmap?, Int) -> Unit
+) {
+    if (!token.isActive() || android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R) return
+    try {
+        service.takeScreenshot(
+            android.view.Display.DEFAULT_DISPLAY,
+            executor,
+            object : AccessibilityService.TakeScreenshotCallback {
+                override fun onSuccess(screenshot: AccessibilityService.ScreenshotResult) {
+                    var hwBitmap: android.graphics.Bitmap? = null
+                    val hwBuffer = screenshot.hardwareBuffer
+                    try {
+                        if (!token.isActive()) return
+                        hwBitmap = android.graphics.Bitmap.wrapHardwareBuffer(hwBuffer, screenshot.colorSpace)
+                        val swBitmap = hwBitmap?.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
+                        val code = if (swBitmap != null) 0 else AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERNAL_ERROR
+                        mainHandler.post {
+                            if (token.isActive()) onResult(swBitmap, code) else runCatching { swBitmap?.recycle() }
+                        }
+                    } catch (e: IllegalArgumentException) {
+                        Log.e(tag, "Invalid screenshot hardware buffer", e)
+                        mainHandler.post { if (token.isActive()) onResult(null, AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERNAL_ERROR) }
+                    } catch (e: IllegalStateException) {
+                        Log.e(tag, "Screenshot buffer unavailable", e)
+                        mainHandler.post { if (token.isActive()) onResult(null, AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERNAL_ERROR) }
+                    } catch (e: OutOfMemoryError) {
+                        Log.e(tag, "Out of memory converting screenshot bitmap", e)
+                        mainHandler.post { if (token.isActive()) onResult(null, AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERNAL_ERROR) }
+                    } finally {
+                        runCatching { hwBuffer.close() }
+                        runCatching { hwBitmap?.recycle() }
+                    }
+                }
+                override fun onFailure(errorCode: Int) {
+                    if (!token.isActive()) return
+                    if (retryOnRateLimit && errorCode == AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
+                        coordinator.scheduleRetry(token, 1050L) {
+                            if (isServiceConnected() && token.isActive()) {
+                                executeSilentScreenshotPass(
+                                    service, executor, mainHandler, coordinator, token,
+                                    false, tag, isServiceConnected, onResult
+                                )
+                            }
+                        }
+                        return
+                    }
+                    Log.w(tag, "takeScreenshot failed with errorCode=$errorCode")
+                    mainHandler.post { if (token.isActive()) onResult(null, errorCode) }
+                }
+            }
+        )
+    } catch (e: SecurityException) {
+        Log.e(tag, "takeScreenshot denied by system", e)
+        if (token.isActive()) onResult(null, -2)
+    } catch (e: IllegalStateException) {
+        Log.e(tag, "takeScreenshot rejected in current state", e)
+        if (token.isActive()) onResult(null, -2)
+    } catch (e: IllegalArgumentException) {
+        Log.e(tag, "takeScreenshot called with invalid display", e)
+        if (token.isActive()) onResult(null, -2)
+    }
 }

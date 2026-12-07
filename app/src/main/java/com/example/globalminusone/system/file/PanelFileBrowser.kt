@@ -141,6 +141,7 @@ object PanelFileBrowser {
     fun requestComponentIcon(context: Context, pageId: String, componentId: String) = requestIcon(context, pageId, componentId, null)
     fun requestAppIcon(context: Context, packageName: String) = requestIcon(context, null, null, packageName)
     private fun requestIcon(context: Context, pageId: String?, componentId: String?, packageName: String?) {
+        if (!canLaunchFileAccessPicker()) return
         try {
             context.startActivity(Intent(context, FileAccessActivity::class.java).apply {
                 action = if (packageName == null) FileAccessActivity.ACTION_PICK_COMPONENT_ICON else FileAccessActivity.ACTION_PICK_APP_ICON
@@ -159,6 +160,7 @@ object PanelFileBrowser {
         requestDocument(context, pageId, componentId, true, targetContainerId, beforeId, targetGridCell)
 
     private fun requestDocument(context: Context, pageId: String, componentId: String?, image: Boolean, targetContainerId: String? = null, beforeId: String? = null, targetGridCell: Pair<Int, Int>? = null) {
+        if (!canLaunchFileAccessPicker()) return
         try {
             context.startActivity(Intent(context, FileAccessActivity::class.java).apply {
                 action = if (image) FileAccessActivity.ACTION_PICK_IMAGE else FileAccessActivity.ACTION_PICK_FILE
@@ -181,6 +183,7 @@ object PanelFileBrowser {
     fun requestAllFiles(context: Context) = launchAccess(context, FileAccessActivity.ACTION_ALL_FILES, null)
 
     private fun launchAccess(context: Context, action: String, replaceUri: String?) {
+        if (!canLaunchFileAccessPicker()) return
         try {
             context.startActivity(Intent(context, FileAccessActivity::class.java).apply {
                 this.action = action
@@ -483,19 +486,20 @@ class FileBrowserIo(context: Context) {
 
     suspend fun renderPdfPage(preview: BrowserPreview.Pdf, index: Int): Bitmap = withContext(Dispatchers.IO) {
         currentCoroutineContext().ensureActive()
-        run {
-            val file = preview.cacheFile
-            android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
-                android.graphics.pdf.PdfRenderer(descriptor).use { renderer ->
-                    renderer.openPage(index).use { page ->
-                        val scale = minOf(1.5, 1600.0 / maxOf(page.width, page.height),
-                            kotlin.math.sqrt(2_000_000.0 / (page.width.toDouble() * page.height)))
-                        val bitmap = Bitmap.createBitmap(maxOf(1, (page.width * scale).toInt()), maxOf(1, (page.height * scale).toInt()), Bitmap.Config.ARGB_8888)
-                        bitmap.eraseColor(android.graphics.Color.WHITE)
-                        try { page.render(bitmap, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY) }
-                        catch (e: Exception) { bitmap.recycle(); throw e }
-                        bitmap
-                    }
+        val file = preview.cacheFile
+        android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
+            android.graphics.pdf.PdfRenderer(descriptor).use { renderer ->
+                renderer.openPage(index).use { page ->
+                    val scale = minOf(1.5, 1600.0 / maxOf(page.width, page.height),
+                        kotlin.math.sqrt(2_000_000.0 / (page.width.toDouble() * page.height)))
+                    val bitmap = Bitmap.createBitmap(maxOf(1, (page.width * scale).toInt()), maxOf(1, (page.height * scale).toInt()), Bitmap.Config.ARGB_8888)
+                    bitmap.eraseColor(android.graphics.Color.WHITE)
+        try { page.render(bitmap, null, null,
+            android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+            currentCoroutineContext().ensureActive() }
+        catch (e: CancellationException) { bitmap.recycle(); throw e }
+        catch (e: Exception) { bitmap.recycle(); throw e }
+                    bitmap
                 }
             }
         }
@@ -524,14 +528,10 @@ class FileBrowserIo(context: Context) {
                 }
             }
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            withContext(Dispatchers.Main) {
-                appContext.panelVisibilityRequests().close(appContext)
-                appContext.startActivity(intent)
-            }
+            withContext(Dispatchers.Main) { appContext.panelVisibilityRequests().close(appContext); appContext.startActivity(intent) }
             null
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) {
             withContext(Dispatchers.Main) { appContext.panelVisibilityRequests().open(appContext) }
             if (e is android.content.ActivityNotFoundException) "没有可打开此文件的应用" else e.message ?: "无法打开文件"
         }

@@ -36,7 +36,11 @@ internal interface EdgeTriggerHost {
     fun animateOpenPanel(side: TriggerSide, initialVelocity: Float = 0f)
     fun animateClosePanel(initialVelocity: Float = 0f)
     fun performTickHaptic(useSystemVibrate: Boolean = false)
-    fun executeGestureAction(action: GestureAction, onOpenPanelSide: (TriggerSide) -> Unit): Boolean
+    fun executeGestureAction(
+        action: GestureAction,
+        defaultPanelSide: TriggerSide = TriggerSide.RIGHT,
+        onOpenPanelSide: (TriggerSide) -> Unit
+    ): Boolean
     fun getTriggerLayoutParams(
         position: TriggerPosition,
         screenWidth: Int,
@@ -90,6 +94,11 @@ internal class EdgeTriggerView(
         if (isSecondSlideHighlighted) { isSecondSlideHighlighted = false; invalidate() }
     }
 
+    private fun executeEdgeGesture(action: GestureAction) {
+        val defaultSide = host.resolveTriggerOpenSide(position, action)
+        host.executeGestureAction(action, defaultSide) { side -> host.animateOpenPanel(side) }
+    }
+
     private val gestureDetector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
             if (hasMoved || (gestureMode != GestureMode.IDLE && gestureMode != GestureMode.CLICK_WAITING)) return false
@@ -98,7 +107,7 @@ internal class EdgeTriggerView(
             val act = config.singleTapAction
             if (act != GestureAction.NONE) {
                 if (config.vibrate) host.performTickHaptic(config.useSystemVibrate)
-                host.executeGestureAction(act) { side -> host.animateOpenPanel(side) }
+                executeEdgeGesture(act)
                 return true
             }
             return false
@@ -111,7 +120,7 @@ internal class EdgeTriggerView(
             val act = config.doubleTapAction
             if (act != GestureAction.NONE) {
                 if (config.vibrate) host.performTickHaptic(config.useSystemVibrate)
-                host.executeGestureAction(act) { side -> host.animateOpenPanel(side) }
+                executeEdgeGesture(act)
                 return true
             }
             return false
@@ -128,7 +137,7 @@ internal class EdgeTriggerView(
             }
             gestureMode = GestureMode.IGNORED
             if (config.vibrate) host.performTickHaptic(config.useSystemVibrate)
-            host.executeGestureAction(act) { side -> host.animateOpenPanel(side) }
+            executeEdgeGesture(act)
         }
     })
 
@@ -361,9 +370,7 @@ internal class EdgeTriggerView(
                             if (config.vibrate) {
                                 host.performTickHaptic(config.useSystemVibrate)
                             }
-                            host.executeGestureAction(pendingSwipeAction) { side ->
-                                host.animateOpenPanel(side)
-                            }
+                            executeEdgeGesture(pendingSwipeAction)
                         }
                     }
                     else -> {}
@@ -447,7 +454,7 @@ internal class EdgeTriggerView(
                         if (directTap) {
                             cancelGestureDetector()
                             if (config.vibrate) host.performTickHaptic(config.useSystemVibrate)
-                            host.executeGestureAction(config.singleTapAction) { side -> host.animateOpenPanel(side) }
+                            executeEdgeGesture(config.singleTapAction)
                         } else {
                             gestureDetector.onTouchEvent(event)
                         }

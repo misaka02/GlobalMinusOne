@@ -37,7 +37,11 @@ internal interface SuspensionBallHost {
     fun savePosition(xPercent: Float, yPercent: Float)
     fun getScreenSize(): Pair<Int, Int>
     fun performTickHaptic(useSystemVibrate: Boolean = false)
-    fun executeGestureAction(action: GestureAction, onOpenPanelSide: (TriggerSide) -> Unit): Boolean
+    fun executeGestureAction(
+        action: GestureAction,
+        defaultPanelSide: TriggerSide = TriggerSide.RIGHT,
+        onOpenPanelSide: (TriggerSide) -> Unit
+    ): Boolean
     fun animateOpenPanel(side: TriggerSide)
     fun updateBallLayout(view: View, params: WindowManager.LayoutParams)
 }
@@ -98,13 +102,14 @@ internal class SuspensionBallView(context: Context, private val host: Suspension
     private fun executeBallGesture(action: GestureAction) {
         feedback.triggerPulse()
         val sb = host.suspensionBallConfig
+        val resolvedSide = TriggerModeProfilePolicy.resolveBallOpenSide(sb)
         if ((action == GestureAction.LEFT_OPEN_NOS || action == GestureAction.RIGHT_OPEN_NOS) &&
             (sb.interactionMode == SuspensionBallInteractionMode.SIMPLE_TAP || sb.defaultShowSide != ShowSideMode.FOLLOW_TRIGGER)
         ) {
-            host.animateOpenPanel(TriggerModeProfilePolicy.resolveBallOpenSide(sb))
+            host.animateOpenPanel(resolvedSide)
             return
         }
-        host.executeGestureAction(action) { side -> host.animateOpenPanel(side) }
+        host.executeGestureAction(action, resolvedSide) { side -> host.animateOpenPanel(side) }
     }
 
     private fun shouldIgnoreTapGesture(): Boolean =

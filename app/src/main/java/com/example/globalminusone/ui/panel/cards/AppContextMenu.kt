@@ -28,6 +28,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onLongClick
 import com.example.globalminusone.data.*
 import com.example.globalminusone.system.file.PanelFileBrowser
+import com.example.globalminusone.browser.EmbeddedAppResolution
 import com.example.globalminusone.browser.EmbeddedAppTargets
 import com.example.globalminusone.ui.collectStateSlice
 import kotlinx.coroutines.Dispatchers
@@ -61,8 +62,13 @@ import com.example.globalminusone.ui.panel.editor.cardLongPressToEdit
 
 internal val LocalAppEditAction = staticCompositionLocalOf<(() -> Unit)?> { null }
 internal val LocalAppEditLabel = staticCompositionLocalOf { "编辑应用卡片" }
-private data class AppMenuTargets(val launch: ComponentName? = null, val embedded: ComponentName? = null,
-    val info: ApplicationInfo? = null)
+private data class AppMenuTargets(
+    val launch: ComponentName? = null,
+    val embedded: ComponentName? = null,
+    val embeddedReason: String? = null,
+    val resolving: Boolean = false,
+    val info: ApplicationInfo? = null
+)
 
 internal fun resolveAppContextRestoreVisibility(
     card: ComponentItem?,
@@ -153,13 +159,24 @@ internal fun AppContextMenuTarget(
     )
     val targets by produceState(AppMenuTargets(), context, packageName, expanded, dialog == "uninstall", openEmbedded != null) {
         value = AppMenuTargets()
-        if ((expanded || dialog == "uninstall") && packageName.isNotBlank()) value = withContext(Dispatchers.IO) {
-            val pm = context.packageManager
-            val launch = runCatching { pm.getLaunchIntentForPackage(packageName)?.component }.getOrNull()
-            val info = runCatching { pm.getApplicationInfo(packageName, 0) }.getOrNull()
-            val embedded = if (expanded && openEmbedded != null && launch != null)
-                EmbeddedAppTargets.resolve(context, launch) else null
-            AppMenuTargets(launch, embedded, info)
+        if ((expanded || dialog == "uninstall") && packageName.isNotBlank()) {
+            value = AppMenuTargets(resolving = true)
+            value = withContext(Dispatchers.IO) {
+                val pm = context.packageManager
+                val launch = runCatching { pm.getLaunchIntentForPackage(packageName)?.component }.getOrNull()
+                val info = runCatching { pm.getApplicationInfo(packageName, 0) }.getOrNull()
+                val resolution = if (expanded && openEmbedded != null) {
+                    if (launch != null) EmbeddedAppTargets.resolveWithReason(context, launch)
+                    else EmbeddedAppResolution.Unsupported("应用没有可启动的桌面入口")
+                } else null
+                AppMenuTargets(
+                    launch = launch,
+                    embedded = (resolution as? EmbeddedAppResolution.Supported)?.component,
+                    embeddedReason = (resolution as? EmbeddedAppResolution.Unsupported)?.reason,
+                    resolving = false,
+                    info = info
+                )
+            }
         }
     }
     val embeddedComponent = targets.embedded
@@ -206,10 +223,18 @@ internal fun AppContextMenuTarget(
             } else null
         )
         val secondaryActions = buildList {
-            if (embeddedComponent != null && openEmbedded != null) {
-                add(AppContextSheetAction("面板小窗", Icons.Rounded.OpenInNew) {
-                    expanded = false; openEmbedded(EmbeddedApplicationTarget(embeddedComponent, label))
-                })
+            if (openEmbedded != null && packageName.isNotBlank()) {
+                if (embeddedComponent != null) {
+                    add(AppContextSheetAction("面板小窗", Icons.Rounded.OpenInNew) {
+                        expanded = false; openEmbedded(EmbeddedApplicationTarget(embeddedComponent, label))
+                    })
+                } else if (!targets.resolving) {
+                    add(AppContextSheetAction("面板小窗", Icons.Rounded.OpenInNew) {
+                        expanded = false
+                        val reason = targets.embeddedReason ?: "此应用暂不支持面板小窗"
+                        Toast.makeText(context, "无法以小窗打开：$reason", Toast.LENGTH_LONG).show()
+                    })
+                }
             }
             if (actions != null) {
                 if (card != null && card.type in POPOUT_CAPABLE_CARD_TYPES) {

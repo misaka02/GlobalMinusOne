@@ -12,6 +12,13 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.example.globalminusone.MainActivity
 import com.example.globalminusone.R
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Explicit result returned when launching or toggling the overlay service from an external entry point. */
 internal enum class OverlayStartReceipt {
@@ -59,8 +66,47 @@ internal fun resolveTileCollapseStrategy(
     TileCollapseStrategy.TRAMPOLINE_ACTIVITY
 }
 
-internal fun shouldFinishSettingsOnReturn(canOpen: Boolean, receipt: OverlayStartReceipt?): Boolean =
-    canOpen && receipt?.accepted == true
+internal const val EXTRA_FORCE_SETTINGS = "force_settings"
+
+internal fun buildForceSettingsIntent(context: Context): Intent =
+    Intent(context, MainActivity::class.java).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        putExtra(EXTRA_FORCE_SETTINGS, true)
+    }
+
+internal fun shouldFinishSettingsOnReturn(
+    canOpen: Boolean,
+    receipt: OverlayStartReceipt?,
+    windowsReady: Boolean = true
+): Boolean = canOpen && receipt?.accepted == true && windowsReady
+
+internal data class OverlayCommandOutcome(val sequence: Long = 0L, val ready: Boolean = false)
+
+internal object OverlayStartOutcomeBus {
+    private val sequence = AtomicLong(0L)
+    private val _outcome = MutableStateFlow(OverlayCommandOutcome())
+    val outcome: StateFlow<OverlayCommandOutcome> = _outcome.asStateFlow()
+
+    fun currentSequence(): Long = sequence.get()
+
+    fun publish(ready: Boolean) {
+        _outcome.value = OverlayCommandOutcome(sequence.incrementAndGet(), ready)
+    }
+}
+
+internal suspend fun awaitOverlayStartReady(
+    receipt: OverlayStartReceipt,
+    baselineSequence: Long,
+    isAlreadyReady: () -> Boolean,
+    outcomeFlow: Flow<OverlayCommandOutcome>,
+    timeoutMs: Long = 2_000L
+): Boolean {
+    if (receipt == OverlayStartReceipt.ALREADY_SHOWN) return true
+    if (receipt != OverlayStartReceipt.REQUEST_ACCEPTED) return false
+    return withTimeoutOrNull(timeoutMs) {
+        outcomeFlow.first { it.sequence > baselineSequence }.ready
+    } ?: isAlreadyReady()
+}
 
 /** A delivered foreground start must be acknowledged even when it only requests a stop. */
 internal fun handleOverlayStart(
@@ -101,10 +147,7 @@ internal fun buildOverlayForegroundNotification(
     channelId: String,
     toggleAction: String
 ): Notification {
-    val mainIntent = Intent(context, MainActivity::class.java).apply {
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        putExtra("force_settings", true)
-    }
+    val mainIntent = buildForceSettingsIntent(context)
     val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
     val mainPi = PendingIntent.getActivity(context, 0, mainIntent, flags)
     val togglePi = PendingIntent.getService(context, 1, Intent(context, serviceClass).setAction(toggleAction), flags)

@@ -52,6 +52,10 @@ internal class PublicBrightnessScaleGuard {
     }
 }
 
+internal object SharedBrightnessScaleGuard {
+    val instance = PublicBrightnessScaleGuard()
+}
+
 data class BrightnessState(val percent: Int?, val mode: BrightnessMode, val permitted: Boolean) {
     val automatic: Boolean get() = mode == BrightnessMode.AUTOMATIC
     val modeKnown: Boolean get() = mode != BrightnessMode.UNKNOWN

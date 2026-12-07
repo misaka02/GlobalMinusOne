@@ -25,6 +25,7 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.function.Consumer
 
@@ -99,6 +100,8 @@ class ChromeSurfaceView @JvmOverloads constructor(context: Context, attrs: Attri
     private var lastTouch: MotionEvent? = null
     private var status = "未启动Chrome容器"
     private var externalOverlayNotice: String? = null
+    private var resizeFailureNotice: String? = null
+    private val statusInFlight = AtomicBoolean(false)
     @Volatile private var activeSurfaceTexture: SurfaceTexture? = null
     private var currentOutputSurface: Surface? = null
 
@@ -245,9 +248,13 @@ class ChromeSurfaceView @JvmOverloads constructor(context: Context, attrs: Attri
                 if (token != generation || revision != presentation.revision) return@execute
                 if (!leaseValid(token)) { fail(token, SecurityException("授权已失效")); return@execute }
                 runCatching { remote.outputSurface(target, w, h, dpi) }.onSuccess { result -> ui {
-                    if (token == generation && !consumeClosed(token, result) && presentation.confirmAttached(revision)) {
-                        attachingRevision = -1; updateCanvasScale(); updateStatus(result); hostInputListener?.accept(effectiveHostInput())
-                        requestViewportResize()
+                    if (token == generation && !consumeClosed(token, result)) {
+                        attachingRevision = -1
+                        if (result.startsWith("output_unavailable:")) { loseOutput(); updateStatus(result) }
+                        else if (presentation.confirmAttached(revision)) {
+                            updateCanvasScale(); updateStatus(result); hostInputListener?.accept(effectiveHostInput())
+                            requestViewportResize()
+                        }
                     }
                 } }.onFailure { error -> ui {
                     if (revision == presentation.revision) { attachingRevision = -1; operationFailed(token, error) }
@@ -309,10 +316,12 @@ class ChromeSurfaceView @JvmOverloads constructor(context: Context, attrs: Attri
         val target = if (contentReflowEnabled) EmbeddedAppViewportPolicy.reflow(width, height, resources.displayMetrics.densityDpi)
             else appViewport ?: return
         val changed = resizeQueue.offer(target)
-        if (!changed && target == EmbeddedAppViewportPolicy.Viewport(displayWidth, displayHeight, displayDensityDpi)) return
+        val cur = EmbeddedAppViewportPolicy.Viewport(displayWidth, displayHeight, displayDensityDpi)
+        if (!changed && target == cur) {
+            resizeFailureNotice = null
+            return
+        }
         main.removeCallbacks(resizeDrain)
-        // The final gesture layout selects one geometry. Other hosts without an
-        // explicit resize gesture retain the brief debounce/single-flight queue.
         if (!resizeQueue.hostGestureActive) main.postDelayed(resizeDrain, 100)
     }
     private fun drainViewportResize() {
@@ -320,7 +329,11 @@ class ChromeSurfaceView @JvmOverloads constructor(context: Context, attrs: Attri
         if (!opened || presentation.suspended || !isShown || !isOutputTextureReady() ||
             !presentation.attached || attachingRevision != -1L) return
         val committed = EmbeddedAppViewportPolicy.Viewport(displayWidth, displayHeight, displayDensityDpi)
-        val next = resizeQueue.take(committed) ?: return
+        val next = resizeQueue.take(committed)
+        if (next == null) {
+            if (!resizeQueue.hasFailed) resizeFailureNotice = null
+            return
+        }
         val token = generation
         setContentPanMode(false)
         cancelApplicationGesture()
@@ -341,6 +354,7 @@ class ChromeSurfaceView @JvmOverloads constructor(context: Context, attrs: Attri
                 if (token != generation) return@ui
                 resizeQueue.complete(next, result.isSuccess)
                 result.onSuccess { status ->
+                    resizeFailureNotice = null
                     displayWidth = next.width; displayHeight = next.height; displayDensityDpi = next.densityDpi
                     runCatching { restoreRemoteBufferSize() }
                     updateCanvasScale()
@@ -353,6 +367,7 @@ class ChromeSurfaceView @JvmOverloads constructor(context: Context, attrs: Attri
                     // until the same-session output recovery succeeds.
                     loseOutput()
                     operationFailed(token, failure)
+                    resizeFailureNotice = status.takeIf { it.startsWith("操作未完成") }
                 }
                 attachOutputIfReady()
                 notifyOutputChanged()
@@ -365,23 +380,15 @@ class ChromeSurfaceView @JvmOverloads constructor(context: Context, attrs: Attri
         contentViewportListener = listener
     }
     internal fun setContentViewport(viewport: EmbeddedContentViewport) = ui {
-        val next = viewport.sanitized()
-        if (next == contentViewport) return@ui
-        cancelApplicationGesture()
-        finishContentPan(commit = false)
-        contentViewport = next
-        updateCanvasScale()
+        val next = viewport.sanitized(); if (next == contentViewport) return@ui
+        cancelApplicationGesture(); finishContentPan(commit = false); contentViewport = next; updateCanvasScale()
     }
     internal fun setContentPanModeListener(listener: ((Boolean) -> Unit)?) = ui {
-        contentPanModeListener = listener
-        listener?.invoke(contentPanMode)
+        contentPanModeListener = listener; listener?.invoke(contentPanMode)
     }
     internal fun setContentPanMode(enabled: Boolean) = ui {
         if (contentPanMode == enabled) return@ui
-        cancelApplicationGesture()
-        finishContentPan(commit = true)
-        contentPanMode = enabled
-        contentPanModeListener?.invoke(enabled)
+        cancelApplicationGesture(); finishContentPan(commit = true); contentPanMode = enabled; contentPanModeListener?.invoke(enabled)
     }
     private fun cancelApplicationGesture() {
         lastTouch?.let { old -> client?.let { remote ->
@@ -503,17 +510,20 @@ class ChromeSurfaceView @JvmOverloads constructor(context: Context, attrs: Attri
     fun command(command: ChromeCommand) = ui {
         client?.takeIf { opened && !presentation.suspended }?.let { hostInput(false); call(it, generation) { remote -> remote.command(command) } }
     }
-    fun refreshStatus() = ui { client?.takeIf { opened }?.let { call(it, generation) { remote -> remote.status() } } }
+    fun refreshStatus() = ui {
+        val remote = client?.takeIf { opened } ?: return@ui
+        if (!statusInFlight.compareAndSet(false, true)) return@ui
+        call(remote, generation, onComplete = { statusInFlight.set(false) }) { it.status() }
+    }
     fun stop() = ui { stopInternal(); updateStatus("Chrome容器已停止") }
     /** Final owner disposal, unlike a transient native View detach. */
     fun release() = ui {
         if (released) return@ui
         stopInternal(); releaseLocalOutputSurface(); activeSurfaceTexture = null; released = true; presentation.disposed()
-        // Shut down only after queued transfers/close have returned. TextureView may
-        // deliver its destroy callback while those operations are still draining.
-        EmbeddedSerialCleanup.finish(io)
+        io?.let { EmbeddedSerialCleanup.finish(it); io = null }
     }
     fun retryPresentation() = ui {
+        resizeFailureNotice = null
         resizeQueue.retry()
         if (opened && resizeQueue.inFlight == null) { loseOutput(); attachOutputIfReady(); requestViewportResize() }
     }
@@ -523,7 +533,8 @@ class ChromeSurfaceView @JvmOverloads constructor(context: Context, attrs: Attri
     private fun updateStatus(value: String) {
         if (value.startsWith("external_overlay:")) externalOverlayNotice = value.substringAfter(':').trim()
         else if (value.startsWith("display=") || value.startsWith("closed") || value.startsWith("不可用：")) externalOverlayNotice = null
-        status = (if (value.startsWith("external_overlay:") || value == "accepted") externalOverlayNotice ?: value else value).take(1000)
+        val stickyNotice = if (value.startsWith("display=") || value == "accepted") (externalOverlayNotice ?: resizeFailureNotice) else null
+        status = (stickyNotice ?: value).take(1000)
         statusListener?.onStatus(status)
     }
     private fun validUrl(url: String): Boolean = url.length <= 8192 && url.none { it.code < 32 || it.code == 127 } &&
@@ -555,15 +566,19 @@ class ChromeSurfaceView @JvmOverloads constructor(context: Context, attrs: Attri
             fail(token, error)
         else updateStatus("操作未完成，连接仍保留：${error.message ?: error.javaClass.simpleName}")
     }
-    private fun call(remote: ChromeBridge.Client, token: Long, work: (ChromeBridge.Client) -> String) {
+    private fun call(remote: ChromeBridge.Client, token: Long, onComplete: (() -> Unit)? = null, work: (ChromeBridge.Client) -> String) {
         executor().execute {
-            if (!leaseValid(token)) { fail(token, IllegalStateException("授权已结束或会话已关闭")); return@execute }
-            runCatching { work(remote) }.onSuccess { result -> ui { if (token == generation) {
-                if (result.startsWith("closed")) fail(token, IllegalStateException(result)) else {
-                    if (result.startsWith("output_unavailable:")) loseOutput()
-                    updateStatus(result)
-                }
-            } } }.onFailure { operationFailed(token, it) }
+            try {
+                if (!leaseValid(token)) { fail(token, IllegalStateException("授权已结束或会话已关闭")); return@execute }
+                runCatching { work(remote) }.onSuccess { result -> ui { if (token == generation) {
+                    if (result.startsWith("closed")) {
+                        fail(token, IllegalStateException(result))
+                    } else {
+                        if (result.startsWith("output_unavailable:")) loseOutput()
+                        updateStatus(result)
+                    }
+                } } }.onFailure { operationFailed(token, it) }
+            } finally { onComplete?.invoke() }
         }
     }
 
@@ -768,9 +783,10 @@ class ChromeSurfaceView @JvmOverloads constructor(context: Context, attrs: Attri
                 runCatching { if (component == null) remote.open(target, w, h, dpi, pkg, url) else remote.openApp(target, w, h, dpi, component) }.onSuccess { result -> ui {
                     if (token != generation || consumeClosed(token, result)) return@ui
                     updateConnectionState(true); opening = false
-                    if (isOutputTextureReady()) presentation.confirmAttached(outputRevision)
+                    val unavailable = result.startsWith("output_unavailable:")
+                    if (unavailable) loseOutput() else if (isOutputTextureReady()) presentation.confirmAttached(outputRevision)
                     updateStatus(result)
-                    if (!presentation.attached) { detachOutput(); attachOutputIfReady() }
+                    if (!presentation.attached && !unavailable) { detachOutput(); attachOutputIfReady() }
                     hostInput(false)
                     fitCanvasToHost()
                     requestViewportResize()
@@ -810,7 +826,7 @@ class ChromeSurfaceView @JvmOverloads constructor(context: Context, attrs: Attri
         releaseLocalOutputSurface()
         // Retain the texture until queued Binder marshalling and detach have finished.
         // Returning false transfers release responsibility from TextureView to us.
-        EmbeddedSerialCleanup.release(io) { runCatching { surface.release() } }
+        EmbeddedSerialCleanup.releaseBounded(io, { runCatching { surface.release() } }, 1_500L)
         return false
     }
 
@@ -895,21 +911,14 @@ class ChromeSurfaceView @JvmOverloads constructor(context: Context, attrs: Attri
         if (resizeQueue.inFlight != null) return true
         val remote = client ?: return false
         if (!opened || width < 1 || height < 1) return false
-        if (event.pointerCount !in 1..5) {
-            cancelApplicationGesture()
-            finishContentPan(commit = false)
-            return true
-        }
+        if (event.pointerCount !in 1..5) { cancelApplicationGesture(); finishContentPan(commit = false); return true }
         val action = event.actionMasked
         if (action !in intArrayOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP,
                 MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL)) return false
         val fit = EmbeddedCanvasTransform.fit(width, height, displayWidth, displayHeight, contentViewport)
         if (contentPanMode) return handleContentPan(event)
-        if (action == MotionEvent.ACTION_POINTER_DOWN &&
-            !fit.contains(event.getX(event.actionIndex), event.getY(event.actionIndex), width, height)) {
-            // A new finger in letterbox padding is not a remote edge tap/pinch.
-            cancelApplicationGesture()
-            return true
+        if (action == MotionEvent.ACTION_POINTER_DOWN && !fit.contains(event.getX(event.actionIndex), event.getY(event.actionIndex), width, height)) {
+            cancelApplicationGesture(); return true
         }
         if (action == MotionEvent.ACTION_DOWN) {
             if (!fit.contains(event.x, event.y, width, height)) return false
@@ -1001,29 +1010,35 @@ class ChromeSurfaceView @JvmOverloads constructor(context: Context, attrs: Attri
         runCatching { rootRevocation?.close() }; rootRevocation = null; rootEpoch = null
         rootBindTask?.let { RootService.cancelBindTask(it) }; rootBindTask = null
         updateConnectionState(false); opening = false; connecting = false
+        statusInFlight.set(false); resizeFailureNotice = null
         externalAuthorization(false)
         hostInput(true)
         gestureActive = false; lastTouch?.recycle(); lastTouch = null
         parent?.requestDisallowInterceptTouchEvent(false)
-        val cleanupGeneration = generation
-        if (remote != null) executor().execute {
-            try {
-                runCatching { remote.close() }.onSuccess { result ->
-                    if (result.startsWith("closed:")) ui {
-                        if (generation == cleanupGeneration && selected == null) updateStatus(result.removePrefix("closed:").trim())
+        val cleanupGeneration = generation; val oldIo = io; io = null
+        val closeWork = remote?.let {
+            Runnable {
+                runCatching { it.close() }
+                    .onSuccess { res ->
+                        if (res.startsWith("closed:")) ui {
+                            if (generation == cleanupGeneration && selected == null) {
+                                updateStatus(res.removePrefix("closed:").trim())
+                            }
+                        }
                     }
-                }.onFailure { error -> ui {
-                    if (generation == cleanupGeneration && selected == null) updateStatus("Chrome 回收未确认：${error.message.orEmpty()}")
-                } }
+                    .onFailure { err ->
+                        ui {
+                            if (generation == cleanupGeneration && selected == null) {
+                                updateStatus("Chrome 回收未确认：${err.message.orEmpty()}")
+                            }
+                        }
+                    }
             }
-            finally {
-                if (oldLocalSurface != null) runCatching { oldLocalSurface.release() }
-                main.post { if (retained != null) EmbeddedBackendPool.release(retained) else unbind(oldMode, oldConnection, oldArgs) }
-            }
-        } else {
-            if (oldLocalSurface != null) EmbeddedSerialCleanup.release(io) { runCatching { oldLocalSurface.release() } }
-            if (retained != null) EmbeddedBackendPool.release(retained) else unbind(oldMode, oldConnection, oldArgs)
         }
+        EmbeddedSerialCleanup.closeAndFinish(oldIo, closeWork, {
+            if (oldLocalSurface != null) runCatching { oldLocalSurface.release() }
+            main.post { if (retained != null) EmbeddedBackendPool.release(retained) else unbind(oldMode, oldConnection, oldArgs) }
+        }, 1_500L)
     }
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
@@ -1039,28 +1054,4 @@ class ChromeSurfaceView @JvmOverloads constructor(context: Context, attrs: Attri
     companion object {
         private val permissionCodes = AtomicInteger(20400)
     }
-}
-
-/** Actual presentation revision state: stale attach acknowledgements cannot revive a minimized view. */
-internal class EmbeddedPresentationState {
-    var hostVisible = true
-    var panelSuspended = false
-    val requestedSuspension: Boolean get() = panelSuspended || !hostVisible
-    @Volatile var suspended = false
-        private set
-    @Volatile var revision = 0L
-        private set
-    var attached = false
-        private set
-    fun change(suspended: Boolean) { this.suspended = suspended; attached = false; revision++ }
-    fun initialOutput() { attached = !suspended }
-    fun outputLost() { attached = false; revision++ }
-    fun confirmAttached(expected: Long): Boolean {
-        if (expected != revision || suspended) return false
-        attached = true; return true
-    }
-    fun closed() { attached = false; revision++ }
-    fun disposed() { suspended = false; closed() }
-    fun shouldHeartbeat(opened: Boolean, shown: Boolean) = opened && shown && !suspended
-    fun keepOnHostLoss(awaitingAuthorization: Boolean) = suspended || awaitingAuthorization
 }

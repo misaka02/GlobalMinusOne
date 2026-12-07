@@ -1,8 +1,26 @@
 package com.example.globalminusone.system.agent
 
 import android.content.Context
+import com.example.globalminusone.data.MinusOneRepository
+import com.example.globalminusone.data.ScenarioModeItem
 import com.example.globalminusone.data.agent.AgentChatUiMessage
 import com.example.globalminusone.data.agent.AgentMessageRole
+import com.example.globalminusone.data.agent.AgentPrivacySettings
+import com.example.globalminusone.data.ai.AiProviderProfile
+import com.example.globalminusone.data.ai.AiUsageSlot
+import com.example.globalminusone.data.diagnostics.AgentLogRedactor
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
+import com.example.globalminusone.data.policy.ScenarioSystemCondition
+import com.example.globalminusone.system.AppAndIntentLauncher
+import com.example.globalminusone.system.PanelVisibilityRequestsOwner
+import com.example.globalminusone.system.ai.AiModelPoolStore
+import com.example.globalminusone.system.ai.ScreenCaptureAiBridge
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import java.net.URI
 import java.security.MessageDigest
 import java.util.Locale
@@ -143,3 +161,90 @@ internal fun resolveTurnGuardState(
 }
 
 internal fun isLocalHostUrl(raw: String): Boolean = com.example.globalminusone.data.ai.AiModelPoolPolicy.isLocalHostUrl(raw)
+
+internal fun resolveAgentTurnCredential(
+    context: Context,
+    repository: MinusOneRepository
+): Result<Triple<AiProviderProfile, String, String>> {
+    val saCfg = repository.state.value.advancedConfig.screenAssistantConfig
+    val resolved = AiModelPoolStore.resolveCredentialedTarget(context, AiUsageSlot.AGENT, saCfg)
+        ?: return Result.failure(IllegalStateException("尚未配置 AI 模型，请先点击底部模型栏完成配置。"))
+    val (target, apiKey) = resolved
+    if (apiKey.isBlank() && !isLocalHostUrl(target.profile.baseUrl)) {
+        return Result.failure(IllegalStateException("当前模型接口「${target.profile.name}」尚未填写 API Key。"))
+    }
+    return Result.success(Triple(target.profile, target.model, apiKey))
+}
+
+internal fun loadAgentPrivacyPrefs(context: Context, prefsName: String): AgentPrivacySettings {
+    val p = context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+    return AgentPrivacySettings(
+        p.getBoolean("allow_notes", false), p.getBoolean("allow_clipboard", false),
+        p.getBoolean("allow_todos", false), p.getBoolean("allow_stash", false)
+    )
+}
+
+internal fun saveAgentPrivacyPrefs(context: Context, prefsName: String, next: AgentPrivacySettings) {
+    context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE).edit()
+        .putBoolean("allow_notes", next.allowReadNotes).putBoolean("allow_clipboard", next.allowReadClipboard)
+        .putBoolean("allow_todos", next.allowReadTodos).putBoolean("allow_stash", next.allowReadStash).apply()
+}
+
+internal fun logAndBuildCrashBubble(cur: AgentChatUiMessage, error: Throwable): AgentChatUiMessage {
+    val safeErr = AgentLogRedactor.redact(error.message ?: "执行异常", 220)
+    AppRuntimeLogStore.error(RuntimeLogCategory.AI_AGENT, "AGENT_TURN_CRASH", safeErr)
+    val keepActions = cur.pendingActions.isNotEmpty()
+    return cur.copy(
+        text = if (keepActions) "后续处理异常（$safeErr），已保留已生成的待确认方案：" else "执行异常：$safeErr",
+        isStreaming = false, isThinkingNow = false, streamingStatus = "", isError = !keepActions
+    )
+}
+
+internal fun buildUpsertedScenarioItem(
+    existing: ScenarioModeItem?,
+    pkg: String,
+    cond: ScenarioSystemCondition,
+    currentPageId: String,
+    args: JsonObject
+): ScenarioModeItem {
+    val hasTargetPageKey = args.containsKey("resolvedPageId") || args.containsKey("targetPageId")
+    val rawPage = (args["resolvedPageId"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty())
+        .ifBlank { args["targetPageId"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty() }
+    val resolvedPage = when {
+        rawPage == "current" -> currentPageId
+        rawPage.isNotBlank() -> rawPage
+        hasTargetPageKey -> ""
+        else -> existing?.targetPageId.orEmpty()
+    }
+    val explicitLabel = args["appLabel"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+    val resolvedLabel = explicitLabel.ifBlank {
+        existing?.appLabel?.takeIf { it.isNotBlank() } ?: if (pkg == "*") cond.label else pkg
+    }
+    val vol = (args["volumePercent"]?.jsonPrimitive?.intOrNull ?: existing?.volumePercent ?: -1).coerceIn(-1, 100)
+    val bri = (args["brightnessPercent"]?.jsonPrimitive?.intOrNull ?: existing?.brightnessPercent ?: -1)
+        .coerceIn(-1, 100)
+    val enabled = args["enabled"]?.jsonPrimitive?.booleanOrNull ?: existing?.enabled ?: true
+    return (existing ?: ScenarioModeItem(packageName = pkg, appLabel = resolvedLabel, systemCondition = cond)).copy(
+        packageName = pkg,
+        appLabel = resolvedLabel,
+        volumePercent = vol,
+        brightnessPercent = bri,
+        enabled = enabled,
+        targetPageId = resolvedPage,
+        systemCondition = cond
+    )
+}
+
+internal fun execOpenSettingsAction(
+    context: Context,
+    args: JsonObject,
+    onDismissAiWindow: () -> Unit = ScreenCaptureAiBridge::closePanelAiWindow,
+    launchSettings: (Context, String) -> Boolean = AppAndIntentLauncher::launchMainSettings
+): String {
+    onDismissAiWindow()
+    (context.applicationContext as? PanelVisibilityRequestsOwner)?.panelVisibilityRequests?.close(context)
+    val screen = args["settingsScreen"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().ifBlank { "OVERVIEW" }
+    val launched = launchSettings(context, screen)
+    check(launched) { "拉起设置页面失败，请从桌面长按应用图标进入设置" }
+    return "已关闭悬浮面板并跳转目标设置页面"
+}

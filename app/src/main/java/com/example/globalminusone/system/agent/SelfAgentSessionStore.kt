@@ -40,7 +40,9 @@ internal object SelfAgentSessionStore {
     }
 
     fun toPersistedMessages(messages: List<AgentChatUiMessage>): List<PersistedAgentMessage> =
-        messages.filter { !it.isStreaming && (it.text.isNotBlank() || it.reasoning.isNotBlank() || it.traces.isNotEmpty()) }
+        messages.filter {
+            !it.isStreaming && (it.text.isNotBlank() || it.attachment != null || it.reasoning.isNotBlank() || it.traces.isNotEmpty())
+        }
             .takeLast(MAX_MESSAGES_PER_SESSION)
             .map { msg ->
                 PersistedAgentMessage(
@@ -59,7 +61,10 @@ internal object SelfAgentSessionStore {
                     costUnknown = msg.costUnknown,
                     actionsConfirmed = msg.actionsConfirmed,
                     costSource = msg.costSource,
-                    createdAtMs = msg.createdAtMs
+                    createdAtMs = msg.createdAtMs,
+                    attachment = msg.attachment?.let { att ->
+                        att.copy(sourceLabel = att.sourceLabel.take(64), ocrPreview = att.ocrPreview.take(120))
+                    }
                 )
             }
 
@@ -75,6 +80,7 @@ internal object SelfAgentSessionStore {
                 role = pm.role,
                 text = pm.text,
                 modelLabel = pm.modelLabel,
+                attachment = pm.attachment,
                 traces = traces,
                 isError = pm.isError,
                 reasoning = pm.reasoning,
@@ -93,7 +99,10 @@ internal object SelfAgentSessionStore {
     fun deriveTitle(messages: List<AgentChatUiMessage>): String =
         messages.firstOrNull { it.role == AgentMessageRole.USER && it.text.isNotBlank() }
             ?.text?.lineSequence()?.firstOrNull()?.trim()?.take(24)
-            ?.ifBlank { "新对话" }
+            ?.ifBlank { null }
+            ?: messages.firstOrNull { it.role == AgentMessageRole.USER && it.attachment != null }
+                ?.attachment?.sourceLabel?.trim()?.takeIf { it.isNotEmpty() }
+                ?.let { "[图片] $it".take(24) }
             ?: "新对话"
 
     fun toSummaries(sessions: List<PersistedAgentSession>): List<AgentSessionSummary> =

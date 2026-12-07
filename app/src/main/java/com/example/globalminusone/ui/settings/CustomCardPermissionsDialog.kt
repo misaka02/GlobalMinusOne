@@ -36,7 +36,8 @@ import kotlinx.coroutines.withContext
 internal fun CustomCardPermissionsDialog(
     record: CustomCardInstallRecord,
     onTogglePermission: (permissionKey: String, revoked: Boolean) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    busy: Boolean = false
 ) {
     val declared = record.manifest.parsedPermissions().toList()
     val revoked = record.revokedPermissionSet()
@@ -67,6 +68,7 @@ internal fun CustomCardPermissionsDialog(
                                 perm = perm,
                                 granted = perm !in revoked,
                                 domains = if (perm == CustomCardPermission.NETWORK) domains else emptySet(),
+                                enabled = !busy,
                                 onCheckedChange = { granted -> onTogglePermission(perm.key, !granted) }
                             )
                         }
@@ -85,7 +87,8 @@ private fun PermissionToggleCard(
     perm: CustomCardPermission,
     granted: Boolean,
     domains: Set<String>,
-    onCheckedChange: (Boolean) -> Unit
+    onCheckedChange: (Boolean) -> Unit,
+    enabled: Boolean = true
 ) {
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -120,7 +123,7 @@ private fun PermissionToggleCard(
                     )
                 }
             }
-            Switch(checked = granted, onCheckedChange = onCheckedChange)
+            Switch(checked = granted, enabled = enabled, onCheckedChange = onCheckedChange)
         }
     }
 }

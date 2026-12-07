@@ -20,9 +20,12 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executor
-import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 
 internal data class OverlayCaptureConfig(val usePrivilegedCapture: Boolean, val rootModeEnabled: Boolean)
@@ -66,6 +69,10 @@ internal interface OverlayCaptureBackend<F : Any, A : Any> {
         preferNativePixelsWithPrivilegedHierarchy: Boolean
     ): CapturedFrame<F>? = capturePrivileged(baseSnapshot, extraObstructions, allowRootPrompt)
     fun captureNative(source: A, reply: (F?, Int) -> Unit)
+    fun captureNativeCancellable(source: A, reply: (F?, Int) -> Unit): () -> Unit {
+        captureNative(source, reply)
+        return {}
+    }
     fun isRecycled(frame: F): Boolean
     fun recycle(frame: F)
     suspend fun launchBreeno(allowPrivilegedShell: Boolean): BreenoLaunchOutcome
@@ -85,13 +92,13 @@ internal interface OverlayCaptureUi {
 
 private val snapshotWorkerExecutor: Executor by lazy {
     ThreadPoolExecutor(
-        0,
-        4,
+        8,
+        12,
         30L,
         TimeUnit.SECONDS,
-        SynchronousQueue(),
+        LinkedBlockingQueue(8),
         { runnable -> Thread(runnable, "gmo-a11y-snapshot").apply { isDaemon = true } }
-    )
+    ).apply { allowCoreThreadTimeOut(true) }
 }
 
 /**
@@ -102,20 +109,40 @@ internal suspend fun <T> runBoundedBlockingWork(
     timeoutMs: Long,
     executor: Executor = snapshotWorkerExecutor,
     block: () -> T
-): T? {
-    val future = try {
-        CompletableFuture.supplyAsync({ block() }, executor)
-    } catch (_: Throwable) {
-        return null
-    }
-    return withTimeoutOrNull(timeoutMs) {
-        suspendCancellableCoroutine<T?> { continuation ->
-            future.whenComplete { value, error ->
-                if (!continuation.isActive) return@whenComplete
-                if (error != null) continuation.resume(null) else continuation.resume(value)
+): T? = withTimeoutOrNull(timeoutMs) {
+    suspendCancellableCoroutine<T?> { continuation ->
+        val abandoned = AtomicBoolean(false)
+        val resumed = AtomicBoolean(false)
+        val resumeOnce: (T?) -> Unit = { value ->
+            if (!abandoned.get() && resumed.compareAndSet(false, true) && continuation.isActive) {
+                continuation.resume(value)
             }
         }
+        val onCancel = dispatchBoundedWork(executor, abandoned, block, resumeOnce)
+        if (onCancel == null) resumeOnce(null) else continuation.invokeOnCancellation { abandoned.set(true); onCancel() }
     }
+}
+
+private fun <T> dispatchBoundedWork(
+    executor: Executor,
+    abandoned: AtomicBoolean,
+    block: () -> T,
+    resumeOnce: (T?) -> Unit
+): (() -> Unit)? = try {
+    if (executor is ExecutorService) {
+        val future = executor.submit(Runnable {
+            if (!abandoned.get()) resumeOnce(runCatching { block() }.getOrNull())
+        })
+        val cancel: () -> Unit = { future.cancel(true); if (executor is ThreadPoolExecutor) executor.purge() }
+        cancel
+    } else {
+        val future = CompletableFuture.supplyAsync({ if (abandoned.get()) null else block() }, executor)
+        future.whenComplete { value, error -> resumeOnce(if (error != null) null else value) }
+        val noop: () -> Unit = {}
+        noop
+    }
+} catch (_: RejectedExecutionException) {
+    null
 }
 
 /** Scheduling uses the service's existing scope and session; frames transfer only on successful delivery. */
@@ -176,7 +203,8 @@ internal class OverlayScreenCapturePipeline<F : Any, A : Any>(
                         textNodes = emptyList(),
                         mediaNodes = emptyList(),
                         foregroundPackage = trackedPkg,
-                        overlayObstructions = orbObstructions
+                        overlayObstructions = orbObstructions,
+                        captureGeneration = generation
                     )
                     // Start view-tree collection BEFORE overlay mounting while target app is still foreground & visible.
                     val enrichmentDeferred = CompletableDeferred<AccessibilityScreenSnapshot>()
@@ -184,6 +212,7 @@ internal class OverlayScreenCapturePipeline<F : Any, A : Any>(
                         try {
                             val snap = try {
                                 backend.collectEnrichedSnapshot(serviceNow, trackedPkg, orbObstructions, config)
+                                    .copy(captureGeneration = generation)
                             } catch (cancelled: CancellationException) {
                                 enrichmentDeferred.cancel(cancelled)
                                 throw cancelled
@@ -192,7 +221,8 @@ internal class OverlayScreenCapturePipeline<F : Any, A : Any>(
                                     textNodes = emptyList(),
                                     mediaNodes = emptyList(),
                                     foregroundPackage = trackedPkg,
-                                    overlayObstructions = orbObstructions
+                                    overlayObstructions = orbObstructions,
+                                    captureGeneration = generation
                                 )
                             }
                             currentCoroutineContext().ensureActive()
@@ -243,7 +273,7 @@ internal class OverlayScreenCapturePipeline<F : Any, A : Any>(
                         ) awaitPreferredPixels(::capturePreferred) else capturePreferred()
                         if (privOutcome != null) {
                             capturedFrame = privOutcome.frame
-                            capturedSnap = privOutcome.snapshot
+                            capturedSnap = privOutcome.snapshot.copy(captureGeneration = generation)
                         }
                     }
                     if (capturedFrame == null && config.usePrivilegedCapture &&
@@ -264,10 +294,19 @@ internal class OverlayScreenCapturePipeline<F : Any, A : Any>(
                                 null
                             }
                             val initialSnap = if (readyEnriched != null) {
+                                val currentPkg = settings.trackedForegroundPackage()
+                                val anchorPkg = capturedSnap.foregroundPackage
+                                    .takeIf(ScreenCaptureHub::isSafeInspectablePackage)
+                                    ?: trackedPkg.takeIf(ScreenCaptureHub::isSafeInspectablePackage).orEmpty()
+                                val switched = anchorPkg.isNotEmpty() &&
+                                    ScreenCaptureHub.isSafeInspectablePackage(currentPkg) &&
+                                    currentPkg != anchorPkg
                                 ScreenCaptureHub.mergeSnapshots(
                                     primary = readyEnriched,
                                     uiDump = capturedSnap,
-                                    extraObstructions = orbObstructions
+                                    extraObstructions = orbObstructions,
+                                    expectedForegroundPackage = anchorPkg,
+                                    strictExpectedPackage = switched
                                 )
                             } else capturedSnap
                             currentCoroutineContext().ensureActive()
@@ -358,12 +397,19 @@ internal class OverlayScreenCapturePipeline<F : Any, A : Any>(
                     uiDump = AccessibilityScreenSnapshot(emptyList(), emptyList()),
                     extraObstructions = orbObstructions
                 )
-                val result = withTimeoutOrNull(5_000L) {
-                    awaitScreenCaptureResult<Pair<F?, Int>>(
-                        discard = { it.first?.let { frame -> backend.recycle(frame) } }
-                    ) { reply ->
-                        backend.captureNative(serviceNow) { bitmap, error -> reply(bitmap to error) }
+                var cancelNative: (() -> Unit)? = null
+                val result = try {
+                    withTimeoutOrNull(5_000L) {
+                        awaitScreenCaptureResult<Pair<F?, Int>>(
+                            discard = { it.first?.let { frame -> backend.recycle(frame) } }
+                        ) { reply ->
+                            cancelNative = backend.captureNativeCancellable(serviceNow) { bitmap, error ->
+                                reply(bitmap to error)
+                            }
+                        }
                     }
+                } finally {
+                    cancelNative?.invoke()
                 }
                 if (ui.destroying || !captureSession.isCurrentGeneration(generation)) {
                     result?.first?.let { backend.recycle(it) }

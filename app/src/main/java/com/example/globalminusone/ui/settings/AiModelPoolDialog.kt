@@ -124,22 +124,24 @@ internal fun AiModelQuickSwitcherBar(
 internal fun AiModelPoolDialog(
     fallbackSaConfig: ScreenAssistantConfig?,
     onDismiss: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    targetSlot: AiUsageSlot = AiUsageSlot.AGENT
 ) {
     WorkspaceDialogFrame(
         title = "共享 AI 模型与接口池",
-        subtitle = "AI 管家、识屏翻译、视觉 OCR 共用模型池，按需随时切换",
+        subtitle = "AI 管家、识屏翻译、视觉 OCR 共用模型池（当前启用目标：${targetSlot.label}）",
         onDismiss = onDismiss,
         confirmButton = { TextButton(onClick = onDismiss) { Text("完成") } }
     ) {
-        AiModelPoolEditorBody(fallbackSaConfig = fallbackSaConfig, modifier = modifier)
+        AiModelPoolEditorBody(fallbackSaConfig = fallbackSaConfig, modifier = modifier, targetSlot = targetSlot)
     }
 }
 
 @Composable
 internal fun AiModelPoolEditorBody(
     fallbackSaConfig: ScreenAssistantConfig?,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    targetSlot: AiUsageSlot = AiUsageSlot.AGENT
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -149,88 +151,112 @@ internal fun AiModelPoolEditorBody(
         withContext(Dispatchers.IO) { AiModelPoolStore.ensureLoaded(context, fallbackSaConfig) }
     }
 
-    var draft by remember { mutableStateOf(AiProfileDraft()) }
+    var draft by remember(targetSlot) {
+        mutableStateOf(AiProfileDraft(supportsVision = targetSlot == AiUsageSlot.VISION_OCR))
+    }
     var busy by remember { mutableStateOf(false) }
     var statusBanner by remember { mutableStateOf("") }
     fun runAsync(block: suspend () -> Unit) {
+        if (busy) return
+        busy = true
         scope.launch {
-            busy = true
             try { block() } finally { busy = false }
         }
     }
 
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        LazyColumn(
+        AiModelPoolEditorList(
+            context = context,
+            pool = pool,
+            targetSlot = targetSlot,
+            draft = draft,
+            busy = busy,
+            onDraftChange = { draft = it },
+            onStatus = { statusBanner = it },
             modifier = Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 400.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            item {
-                PoolSavedProfilesSection(
-                    profiles = pool.profiles,
-                    activeId = pool.activeAgentProfileId,
-                    onEdit = { p -> draft = profileToDraft(p); statusBanner = "正在编辑：${p.name}" },
-                    runPoolAction = { status, block ->
-                        runAsync { withContext(Dispatchers.IO) { block() }; statusBanner = status }
-                    },
-                    onEnableModel = { p, m -> AiModelPoolStore.selectActiveModel(context, AiUsageSlot.AGENT, p.id, m) },
-                    onDeleteProfile = { p -> AiModelPoolStore.deleteProfile(context, p.id) }
-                )
-            }
-            item { HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant) }
-            item { AiProfileDraftFields(draft, onDraftChange = { draft = it }) }
-            item {
-                AiProfileEditorActions(
-                    busy = busy,
-                    onFetch = {
-                        runAsync {
-                            applyFetchModelsForDraft(context, draft).let { draft = it.first ?: draft; statusBanner = it.second }
-                        }
-                    },
-                    onTest = {
-                        runAsync {
-                            val key = draft.apiKey.ifBlank {
-                                withContext(Dispatchers.IO) { AiModelPoolStore.getApiKey(context, draft.editingId) }
-                            }
-                            statusBanner = testAiEndpointConnectivity(draft.baseUrl, key, resolveDraftTargetModel(draft))
-                        }
-                    },
-                    onSave = {
-                        runAsync {
-                            saveDraftProfileAction(context, draft).let { draft = it.first ?: draft; statusBanner = it.second }
-                        }
-                    }
-                )
-            }
-        }
+            runAsync = ::runAsync
+        )
         if (statusBanner.isNotBlank()) AiPoolStatusBanner(statusBanner)
     }
 }
 
+@Suppress("LongParameterList")
 @Composable
-private fun PoolSavedProfilesSection(
-    profiles: List<AiProviderProfile>,
-    activeId: String,
-    onEdit: (AiProviderProfile) -> Unit,
-    runPoolAction: (String, () -> Unit) -> Unit,
-    onEnableModel: (AiProviderProfile, String) -> Unit,
-    onDeleteProfile: (AiProviderProfile) -> Unit
+private fun AiModelPoolEditorList(
+    context: android.content.Context,
+    pool: com.example.globalminusone.data.ai.AiModelPoolConfig,
+    targetSlot: AiUsageSlot,
+    draft: AiProfileDraft,
+    busy: Boolean,
+    onDraftChange: (AiProfileDraft) -> Unit,
+    onStatus: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    runAsync: (suspend () -> Unit) -> Unit
 ) {
-    SavedProfilesList(
-        profiles = profiles,
-        activeId = activeId,
-        onEdit = onEdit,
-        onEnable = { p ->
-            val m = p.selectedModel.ifBlank { p.models.firstOrNull().orEmpty() }
-            runPoolAction("已切换当前 AI 管家为 ${p.name} · $m") { onEnableModel(p, m) }
-        },
-        onDelete = { p -> runPoolAction("已删除：${p.name}") { onDeleteProfile(p) } }
-    )
+    LazyColumn(modifier = modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item {
+            SavedProfilesList(
+                profiles = pool.profiles,
+                activeId = resolvePoolActiveProfileId(pool, targetSlot),
+                busy = busy,
+                onEdit = { p -> if (!busy) { onDraftChange(profileToDraft(p)); onStatus("正在编辑：${p.name}") } },
+                onEnable = { p ->
+                    if (targetSlot == AiUsageSlot.VISION_OCR && !p.supportsVision) {
+                        onStatus("「${p.name}」未开启多模态识图，请先编辑并启用识图后再设为${targetSlot.label}")
+                    } else {
+                        val m = p.selectedModel.ifBlank { p.models.firstOrNull().orEmpty() }
+                        runAsync {
+                            withContext(Dispatchers.IO) { AiModelPoolStore.selectActiveModel(context, targetSlot, p.id, m) }
+                            onStatus("已切换当前${targetSlot.label}为 ${p.name} · $m")
+                        }
+                    }
+                },
+                onDelete = { p ->
+                    runAsync {
+                        withContext(Dispatchers.IO) { AiModelPoolStore.deleteProfile(context, p.id) }
+                        onDraftChange(resetDraftIfEditingDeleted(draft, p.id, targetSlot))
+                        onStatus("已删除：${p.name}")
+                    }
+                }
+            )
+        }
+        item { HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant) }
+        item { AiProfileDraftFields(draft, onDraftChange = onDraftChange) }
+        item {
+            AiProfileEditorActions(
+                busy = busy,
+                onFetch = {
+                    runAsync {
+                        applyFetchModelsForDraft(context, draft).let { onDraftChange(it.first ?: draft); onStatus(it.second) }
+                    }
+                },
+                onTest = {
+                    runAsync {
+                        val key = draft.apiKey.ifBlank {
+                            withContext(Dispatchers.IO) { AiModelPoolStore.getApiKey(context, draft.editingId) }
+                        }
+                        onStatus(testAiEndpointConnectivity(draft.baseUrl, key, resolveDraftTargetModel(draft)))
+                    }
+                },
+                onSave = {
+                    runAsync {
+                        saveDraftProfileAction(context, draft, targetSlot).let {
+                            onDraftChange(it.first ?: draft)
+                            onStatus(it.second)
+                        }
+                    }
+                }
+            )
+        }
+    }
 }
 
+@Suppress("LongParameterList")
 @Composable
 private fun SavedProfilesList(
     profiles: List<AiProviderProfile>,
     activeId: String,
+    busy: Boolean,
     onEdit: (AiProviderProfile) -> Unit,
     onEnable: (AiProviderProfile) -> Unit,
     onDelete: (AiProviderProfile) -> Unit
@@ -239,7 +265,7 @@ private fun SavedProfilesList(
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("已保存接口 (${profiles.size})", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         profiles.forEach { p ->
-            SavedProfileCard(p, p.id == activeId, { onEdit(p) }, { onEnable(p) }, { onDelete(p) })
+            SavedProfileCard(p, p.id == activeId, busy, { onEdit(p) }, { onEnable(p) }, { onDelete(p) })
         }
     }
 }
@@ -385,10 +411,12 @@ private fun AiProfileCapabilityToggles(draft: AiProfileDraft, onDraftChange: (Ai
     }
 }
 
+@Suppress("LongParameterList")
 @Composable
 private fun SavedProfileCard(
     profile: AiProviderProfile,
     isAgentActive: Boolean,
+    busy: Boolean,
     onEdit: () -> Unit,
     onUseForAgent: () -> Unit,
     onDelete: () -> Unit
@@ -424,13 +452,14 @@ private fun SavedProfileCard(
                 }
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                FilledTonalButton(onClick = onUseForAgent, modifier = Modifier.weight(1f)) {
+                FilledTonalButton(enabled = !busy, onClick = onUseForAgent, modifier = Modifier.weight(1f)) {
                     Text("设为当前", fontSize = 11.sp)
                 }
-                OutlinedButton(onClick = onEdit, modifier = Modifier.weight(1f)) {
+                OutlinedButton(enabled = !busy, onClick = onEdit, modifier = Modifier.weight(1f)) {
                     Text("编辑", fontSize = 11.sp)
                 }
                 OutlinedButton(
+                    enabled = !busy,
                     onClick = onDelete,
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
                     modifier = Modifier.weight(0.9f)

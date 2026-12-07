@@ -104,6 +104,8 @@ internal fun RenderSpacerNode(node: DeclarativeNode, modifier: Modifier = Modifi
     Spacer(modifier = m)
 }
 
+internal val LocalCustomCardImageRefreshNonce = androidx.compose.runtime.compositionLocalOf { 0 }
+
 @Composable
 internal fun RenderImageNode(
     node: DeclarativeNode,
@@ -115,8 +117,11 @@ internal fun RenderImageNode(
 ) {
     val rawSrc = DeclarativeTemplateEvaluator.renderText(node.value.ifBlank { node.items }, ctx).trim()
     val permKey = manifest?.let { Triple(it.id, it.parsedPermissions(), it.normalizedDomains()) }
-    val bmp by produceState<Bitmap?>(initialValue = null, key1 = rawSrc, key2 = cardDir, key3 = permKey) {
-        value = if (rawSrc.isEmpty()) null else CustomCardImageLoader.loadCardImage(rawSrc, cardDir, manifest)
+    val refreshNonce = LocalCustomCardImageRefreshNonce.current
+    val bmp by produceState<Bitmap?>(initialValue = null, key1 = rawSrc, key2 = cardDir to refreshNonce, key3 = permKey) {
+        value = if (rawSrc.isEmpty()) null else CustomCardImageLoader.loadCardImage(
+            rawSrc, cardDir, manifest, forceRefresh = refreshNonce > 0
+        )
     }
     val radius = (if (node.cornerRadius >= 0) node.cornerRadius else 8).coerceIn(0, 32).dp
     val boxMod = modifier

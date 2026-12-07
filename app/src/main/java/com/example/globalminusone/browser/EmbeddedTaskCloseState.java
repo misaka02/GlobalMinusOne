@@ -87,8 +87,9 @@ public final class EmbeddedTaskCloseState {
         }
         for (int id : new HashSet<>(outcomes.keySet())) {
             Outcome old = outcomes.get(id);
-            if (old == Outcome.REMOVED || old == Outcome.ABSENT) continue;
             Evidence current = snapshot.tasks.get(id);
+            if (old == Outcome.REMOVED) continue;
+            if (old == Outcome.ABSENT && (current == null || !owned(id, current))) continue;
             if (current == null) {
                 if (snapshot.complete) outcomes.put(id, Outcome.ABSENT);
             } else if (!owned(id, current)) {

@@ -237,11 +237,13 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
             commitRestoreTransaction(
                 state, baselineRevision, backup, safeSelection, restoreBrowser, stagedCustomCards, priorCustomCards
             )
-            RestoreTransactionJournal.completeAndClear(context.filesDir, journalEntry.txId)
-            runCatching {
-                BackupRecoveryCleanup.pruneOldRecoveryArtifacts(
-                    context.filesDir, repository.state.value, protectedAssetDirs = setOf(assetDir.name)
-                )
+            val cleared = RestoreTransactionJournal.completeAndClear(context.filesDir, journalEntry.txId)
+            if (cleared) {
+                runCatching {
+                    BackupRecoveryCleanup.pruneOldRecoveryArtifacts(
+                        context.filesDir, repository.state.value, protectedAssetDirs = setOf(assetDir.name)
+                    )
+                }
             }
             return@synchronized recovery
         } catch (failure: Exception) {

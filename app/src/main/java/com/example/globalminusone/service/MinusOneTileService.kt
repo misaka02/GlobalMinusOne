@@ -9,16 +9,19 @@ import android.provider.Settings
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import android.widget.Toast
-import com.example.globalminusone.MainActivity
 import com.example.globalminusone.R
 import com.example.globalminusone.data.MinusOneRepository
+import com.example.globalminusone.service.overlay.OverlayStartOutcomeBus
 import com.example.globalminusone.service.overlay.OverlayStartReceipt
 import com.example.globalminusone.service.overlay.OverlayTileSnapshot
 import com.example.globalminusone.service.overlay.TileCollapseStrategy
+import com.example.globalminusone.service.overlay.awaitOverlayStartReady
+import com.example.globalminusone.service.overlay.buildForceSettingsIntent
 import com.example.globalminusone.service.overlay.resolveOverlayTileSnapshot
 import com.example.globalminusone.service.overlay.resolveTileCollapseStrategy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
@@ -34,6 +37,8 @@ import kotlinx.coroutines.launch
 class MinusOneTileService : TileService() {
 
     private var listeningScope: CoroutineScope? = null
+    private val tileScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var pendingClickJob: Job? = null
     private var lastSnapshot: OverlayTileSnapshot? = null
 
     override fun onStartListening() {
@@ -72,6 +77,7 @@ class MinusOneTileService : TileService() {
     override fun onDestroy() {
         listeningScope?.cancel()
         listeningScope = null
+        tileScope.cancel()
         super.onDestroy()
     }
 
@@ -96,9 +102,34 @@ class MinusOneTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
+        pendingClickJob?.cancel()
+        val baselineSeq = OverlayStartOutcomeBus.currentSequence()
         val receipt = OverlayService.dispatch(this, OverlayService.ACTION_TOGGLE_PANEL)
-        if (receipt.accepted) {
+        if (receipt == OverlayStartReceipt.ALREADY_SHOWN) {
             collapseNotificationShade()
+            return
+        }
+        if (receipt == OverlayStartReceipt.REQUEST_ACCEPTED) {
+            pendingClickJob = tileScope.launch {
+                val repo = MinusOneRepository.getInstance(this@MinusOneTileService)
+                val ready = awaitOverlayStartReady(
+                    receipt = receipt,
+                    baselineSequence = baselineSeq,
+                    isAlreadyReady = { repo.isOverlayServiceRunning.value },
+                    outcomeFlow = OverlayStartOutcomeBus.outcome,
+                    timeoutMs = 1_500L
+                )
+                if (ready) {
+                    collapseNotificationShade()
+                } else {
+                    Toast.makeText(
+                        this@MinusOneTileService,
+                        "悬浮服务未能就绪，请回到设置重试",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    openMainSettingsAndCollapse()
+                }
+            }
             return
         }
         val hint = when (receipt) {
@@ -126,10 +157,7 @@ class MinusOneTileService : TileService() {
     }
 
     private fun openMainSettingsAndCollapse() {
-        val intent = Intent(this, MainActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        }
-        launchActivityAndCollapse(intent, requestCode = 0)
+        launchActivityAndCollapse(buildForceSettingsIntent(this), requestCode = 0)
     }
 
     private fun launchActivityAndCollapse(intent: Intent, requestCode: Int) {

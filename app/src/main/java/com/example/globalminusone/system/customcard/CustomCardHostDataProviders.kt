@@ -103,6 +103,7 @@ internal object CustomCardHostDataProviders {
         if (!snapshot.granted) {
             return buildJsonObject {
                 put("granted", false)
+                put("queryFailed", false)
                 put("totalMinutes", 0)
                 put("topApps", JsonArray(emptyList()))
             }
@@ -120,6 +121,10 @@ internal object CustomCardHostDataProviders {
         }
         return buildJsonObject {
             put("granted", true)
+            put("queryFailed", snapshot.queryFailed)
+            if (snapshot.queryFailed) {
+                put("error", snapshot.errorMessage ?: "使用统计查询失败")
+            }
             put("totalMinutes", snapshot.totalMinutes)
             put("topApps", topArr)
         }

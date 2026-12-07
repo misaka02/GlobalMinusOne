@@ -1,6 +1,7 @@
 package com.example.globalminusone.system.agent
 
 import com.example.globalminusone.data.agent.AgentChatUiMessage
+import com.example.globalminusone.data.agent.AgentMessageRole
 import com.example.globalminusone.data.agent.AgentPrivacySettings
 import com.example.globalminusone.data.agent.AgentPromptBuilder
 import com.example.globalminusone.data.agent.AgentToolRegistry
@@ -81,5 +82,30 @@ internal object SelfAgentContextOptimizer {
             val suffix = if (cur.text.isBlank()) "（已停止生成）" else "${cur.text.trimEnd()}\n\n（已停止生成）"
             cur.copy(text = suffix, isStreaming = false, isThinkingNow = false, streamingStatus = "")
         }
+    }
+
+    fun formatHistoryTurnMessage(
+        m: AgentChatUiMessage,
+        isLastUser: Boolean,
+        truncateOlder: Boolean,
+        latestAttachment: CapturedScreenAttachment?,
+        supportsVision: Boolean
+    ): AiChatMessage {
+        if (isLastUser && latestAttachment != null) {
+            val prefix = AgentPromptBuilder.buildAttachmentContextPrefix(
+                latestAttachment.sourceLabel, latestAttachment.width, latestAttachment.height, latestAttachment.ocrText
+            )
+            val fullText = listOf(prefix, m.text).filter { it.isNotBlank() }.joinToString("\n\n")
+            val img = latestAttachment.imageBase64Jpeg.takeIf { supportsVision && it.isNotBlank() }
+            return AiChatMessage("user", fullText, imageBase64Jpeg = img)
+        }
+        val raw = if (m.text.isBlank() && m.attachment != null) {
+            val preview = m.attachment.ocrPreview.takeIf { it.isNotBlank() }?.let { "：$it" }.orEmpty()
+            "[已附带${m.attachment.sourceLabel}$preview]"
+        } else {
+            m.text
+        }
+        val bodyText = if (truncateOlder) truncateOlderHistoryText(raw) else raw
+        return AiChatMessage(if (m.role == AgentMessageRole.USER) "user" else "assistant", bodyText)
     }
 }

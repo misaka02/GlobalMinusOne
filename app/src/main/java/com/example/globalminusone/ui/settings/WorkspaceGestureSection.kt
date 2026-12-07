@@ -250,7 +250,12 @@ private fun TriggerFeedbackCard(cfg: TriggerConfig, repository: MinusOneReposito
         WorkspaceSwitchRow("触发震动", cfg.vibrate, { v -> updateEdgeMode(repository) { it.copy(vibrate = v, vibrateOnTrigger = v) } })
         WorkspaceSwitchRow("使用系统震动", cfg.useSystemVibrate, { v -> updateEdgeMode(repository) { it.copy(useSystemVibrate = v) } },
             subtitle = "部分机型系统震动兼容性较差，按需开启")
-        WorkspaceSwitchRow("避让输入法", cfg.avoidInputMethod, { v -> updateEdgeMode(repository) { it.copy(avoidInputMethod = v) } })
+        WorkspaceSwitchRow(
+            "避让输入法",
+            cfg.avoidInputMethod,
+            { v -> updateEdgeMode(repository) { it.copy(avoidInputMethod = v) } },
+            subtitle = if (cfg.triggerPosition == TriggerPosition.TOP) "顶部触发条不受底部输入法影响" else ""
+        )
     }
 }
 

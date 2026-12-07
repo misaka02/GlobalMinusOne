@@ -114,6 +114,7 @@ import com.example.globalminusone.service.overlay.calculateEdgeTriggerWindowLayo
 import com.example.globalminusone.service.overlay.queryWindowMetricsImeBottomPx
 import com.example.globalminusone.service.overlay.resolveEffectiveImeBottomPx
 import com.example.globalminusone.service.embedded.embeddedHostFocusFlags
+import com.example.globalminusone.service.overlay.OverlayStartOutcomeBus
 import com.example.globalminusone.service.overlay.ensureOverlayWindowRegistered
 import com.example.globalminusone.service.overlay.handleOverlayStart
 import com.example.globalminusone.service.overlay.overlayUpdates
@@ -255,10 +256,7 @@ class OverlayService : Service() {
         }
         if (scenarioConditionMonitor == null) {
             scenarioConditionMonitor = ScenarioConditionMonitor(this, serviceScope) {
-                if (initialized && !windowCoordination.destroying) {
-                    updateTriggerViews()
-                    GlobalAccessibilityService.instance?.reevaluateActiveScenario()
-                }
+                if (initialized && !windowCoordination.destroying) updateTriggerViews()
             }
         }
         if (!::applicationWindows.isInitialized) applicationWindows = EmbeddedApplicationWindowHost(this, repository, serviceScope) { pending ->
@@ -357,7 +355,7 @@ class OverlayService : Service() {
         }
         serviceScope.launch {
             GlobalAccessibilityService.connectedState.collect { connected ->
-                if (!connected) accessibilityMouse?.exit()
+                if (!connected) { accessibilityMouse?.exit(); repository.updateForegroundPackage("") }
                 resetAccessibilityLayerFailures()
                 if (initialized && panelWindowBinding.hasParams &&
                     (repository.state.value.advancedConfig.highestOverlayLevel ||
@@ -427,6 +425,7 @@ class OverlayService : Service() {
             stopById = ::stopSelfResult,
             onFailure = { failure -> Log.e(TAG, "Cannot start overlay windows", failure) }
         )
+        OverlayStartOutcomeBus.publish(accepted)
         if (!accepted) return START_NOT_STICKY
         when (action) {
             ACTION_OPEN_PANEL -> animateOpenPanel()
@@ -1584,8 +1583,9 @@ class OverlayService : Service() {
             this@OverlayService.animateOpenPanel(side, initialVelocity)
         override fun animateClosePanel(initialVelocity: Float) = this@OverlayService.animateClosePanel(initialVelocity)
         override fun performTickHaptic(useSystemVibrate: Boolean) = systemController.performTickHaptic(useSystemVibrate)
-        override fun executeGestureAction(action: GestureAction, onOpenPanelSide: (TriggerSide) -> Unit): Boolean =
-            systemController.executeGestureAction(action, onOpenPanelSide)
+        override fun executeGestureAction(
+            action: GestureAction, defaultPanelSide: TriggerSide, onOpenPanelSide: (TriggerSide) -> Unit
+        ): Boolean = systemController.executeGestureAction(action, defaultPanelSide, onOpenPanelSide)
         override fun getTriggerLayoutParams(
             position: TriggerPosition, screenWidth: Int, screenHeight: Int, config: TriggerConfig, callbackInsets: WindowInsetsCompat?
         ): WindowManager.LayoutParams =
@@ -1617,8 +1617,9 @@ class OverlayService : Service() {
         }
         override fun getScreenSize(): Pair<Int, Int> = this@OverlayService.getScreenSize()
         override fun performTickHaptic(useSystemVibrate: Boolean) = systemController.performTickHaptic(useSystemVibrate)
-        override fun executeGestureAction(action: GestureAction, onOpenPanelSide: (TriggerSide) -> Unit): Boolean =
-            systemController.executeGestureAction(action, onOpenPanelSide)
+        override fun executeGestureAction(
+            action: GestureAction, defaultPanelSide: TriggerSide, onOpenPanelSide: (TriggerSide) -> Unit
+        ): Boolean = systemController.executeGestureAction(action, defaultPanelSide, onOpenPanelSide)
         override fun animateOpenPanel(side: TriggerSide) = this@OverlayService.animateOpenPanel(side)
         override fun updateBallLayout(view: View, params: WindowManager.LayoutParams) =
             suspensionBallSlot.updateLayout(view, params)

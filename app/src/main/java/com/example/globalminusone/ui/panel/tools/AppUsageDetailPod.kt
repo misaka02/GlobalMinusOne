@@ -101,7 +101,7 @@ internal fun AppUsageDetailPod(
     val isToday = rangeTab == 0
     val rawList = if (isToday) data.todayApps else data.weekApps
     val sortedList = remember(rawList, sortMode, isToday) { sortUsageApps(rawList, sortMode, isToday) }
-    val totalMs = sortedList.sumOf { it.foregroundMillis }.coerceAtLeast(if (isToday) data.todayMillis else 0L)
+    val totalMs = if (isToday && data.todayMillis > 0L) data.todayMillis else sortedList.sumOf { it.foregroundMillis }
     val insights = remember(rawList, counts, isToday) {
         computeLocalUsageInsights(rawList, counts.unlocks, counts.notifications, isToday)
     }
@@ -241,12 +241,14 @@ private fun AiUsageEntryCard(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val pool by com.example.globalminusone.system.ai.AiModelPoolStore.config.collectAsState()
     var loading by remember { mutableStateOf(false) }
     var includeAppNames by remember { mutableStateOf(false) }
     var showPromptPreview by remember { mutableStateOf(false) }
     var aiResult by remember { mutableStateOf<String?>(null) }
     var aiError by remember { mutableStateOf<String?>(null) }
-    val destination by produceState<UsageAiDestinationPreview?>(null, assistantConfig) {
+    val destination by produceState<UsageAiDestinationPreview?>(null, assistantConfig, pool) {
+        value = null
         value = withContext(Dispatchers.IO) {
             describeUsageAiDestination(context.applicationContext, assistantConfig)
         }
@@ -272,7 +274,8 @@ private fun AiUsageEntryCard(
                 color = textSecondary, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis
             )
             AiUsageEntryActions(
-                loading = loading, canSend = apps.isNotEmpty(), showPreview = showPromptPreview,
+                loading = loading, canSend = canSendUsageAiEvaluation(apps.isNotEmpty(), destination),
+                showPreview = showPromptPreview,
                 onTogglePreview = { showPromptPreview = !showPromptPreview },
                 onCopy = { copyTextWithToast(context, "UsagePrompt", prompt, "已复制使用统计摘要，可直接粘贴给外部 AI", sensitive = includeAppNames) },
                 onSend = {

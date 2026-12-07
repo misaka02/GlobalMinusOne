@@ -211,43 +211,65 @@ private fun CustomCardSecondaryDialogs(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    fun runGuarded(block: suspend () -> Unit) {
+        if (uiState.busy) return
+        uiState.busy = true
+        scope.launch { try { block() } finally { uiState.busy = false } }
+    }
+    fun installSamples() = runGuarded {
+        val count = withContext(Dispatchers.IO) { installBuiltInTemplates(store) }
+        uiState.statusMessage = "已安装 $count 个官方示例卡片"
+    }
     if (uiState.showGuideDialog) {
         CustomCardSettingsGuideDialog(
-            onInstallSamples = { uiState.statusMessage = "已安装 ${installBuiltInTemplates(store)} 个官方示例卡片" },
-            onDismiss = { uiState.showGuideDialog = false }
+            onInstallSamples = ::installSamples,
+            onDismiss = { uiState.showGuideDialog = false },
+            busy = uiState.busy
         )
     }
     if (uiState.showManagerDialog) {
         CustomCardManagerDialog(
-            cards = cards,
-            onToggle = { id, enabled -> store.setEnabled(id, enabled) },
-            onOpenPermissions = { id -> uiState.permissionCardId = id },
+            cards = cards, busy = uiState.busy,
+            onToggle = { id, en -> runGuarded { withContext(Dispatchers.IO) { store.setEnabled(id, en) } } },
+            onOpenPermissions = { uiState.permissionCardId = it },
             onPreview = { id ->
-                scope.launch {
-                    val loaded = withContext(Dispatchers.IO) { store.loadCard(id) }
-                    uiState.previewInstalled = loaded?.let(::stageLoadedCardForPreview)
+                runGuarded {
+                    uiState.previewInstalled = withContext(Dispatchers.IO) { store.loadCard(id) }
+                        ?.let(::stageLoadedCardForPreview)
                 }
             },
             onShare = { rec ->
-                scope.launch {
+                runGuarded {
                     exportAndShareCustomCardZip(context, store, rec)
                         .onSuccess { uiState.statusMessage = "已导出干净卡片包「${rec.manifest.name}」（不含私有存储数据）" }
                         .onFailure { uiState.statusMessage = "分享失败：${it.message ?: "导出异常"}" }
                 }
             },
             onRequestDelete = { uiState.pendingDeleteId = it },
-            onInstallSamples = { uiState.statusMessage = "已安装 ${installBuiltInTemplates(store)} 个官方示例卡片" },
+            onInstallSamples = ::installSamples,
             onDismiss = { uiState.showManagerDialog = false }
         )
     }
+    CustomCardCardItemSubDialogs(store = store, cards = cards, uiState = uiState, runGuarded = ::runGuarded)
+}
+
+@Composable
+private fun CustomCardCardItemSubDialogs(
+    store: CustomCardPackageStore,
+    cards: List<CustomCardInstallRecord>,
+    uiState: CustomCardManagerUiState,
+    runGuarded: (suspend () -> Unit) -> Unit
+) {
     uiState.permissionCardId?.let { cardId ->
         val record = cards.firstOrNull { it.manifest.id == cardId }
         if (record == null) {
             uiState.permissionCardId = null
         } else {
             CustomCardPermissionsDialog(
-                record = record,
-                onTogglePermission = { key, revoked -> store.setPermissionRevoked(cardId, key, revoked) },
+                record = record, busy = uiState.busy,
+                onTogglePermission = { key, rev ->
+                    runGuarded { withContext(Dispatchers.IO) { store.setPermissionRevoked(cardId, key, rev) } }
+                },
                 onDismiss = { uiState.permissionCardId = null }
             )
         }
@@ -257,11 +279,13 @@ private fun CustomCardSecondaryDialogs(
     }
     uiState.pendingDeleteId?.let { cardId ->
         CustomCardDeleteConfirmDialog(
-            cardId = cardId,
+            cardId = cardId, busy = uiState.busy,
             onConfirm = {
-                store.deleteCard(cardId)
-                uiState.pendingDeleteId = null
-                uiState.statusMessage = "已删除卡片 $cardId"
+                runGuarded {
+                    withContext(Dispatchers.IO) { store.deleteCard(cardId) }
+                    uiState.pendingDeleteId = null
+                    uiState.statusMessage = "已删除卡片 $cardId"
+                }
             },
             onDismiss = { uiState.pendingDeleteId = null }
         )
@@ -272,14 +296,15 @@ private fun CustomCardSecondaryDialogs(
 private fun CustomCardDeleteConfirmDialog(
     cardId: String,
     onConfirm: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    busy: Boolean = false
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("删除自定义卡片") },
         text = { Text("确认卸载卡片 `$cardId` 及其私有存储数据？面板中引用它的组件将显示占位提示。") },
-        confirmButton = { Button(onClick = onConfirm) { Text("删除") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+        confirmButton = { Button(enabled = !busy, onClick = onConfirm) { Text("删除") } },
+        dismissButton = { TextButton(enabled = !busy, onClick = onDismiss) { Text("取消") } }
     )
 }
 
@@ -292,7 +317,8 @@ private fun CustomCardManagerDialog(
     onShare: (CustomCardInstallRecord) -> Unit,
     onRequestDelete: (String) -> Unit,
     onInstallSamples: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    busy: Boolean = false
 ) {
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -310,12 +336,12 @@ private fun CustomCardManagerDialog(
                         Text("暂无已安装的自定义卡片。", style = MaterialTheme.typography.bodySmall)
                     } else {
                         cards.forEach { rec ->
-                            InstalledCardManageRow(rec, onToggle, onOpenPermissions, onPreview, onShare, onRequestDelete)
+                            InstalledCardManageRow(rec, onToggle, onOpenPermissions, onPreview, onShare, onRequestDelete, busy)
                         }
                     }
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = onInstallSamples) { Text("安装官方示例") }
+                    TextButton(enabled = !busy, onClick = onInstallSamples) { Text("安装官方示例") }
                     Spacer(modifier = Modifier.width(8.dp))
                     Button(onClick = onDismiss) { Text("完成") }
                 }
@@ -332,7 +358,8 @@ private fun InstalledCardManageRow(
     onOpenPermissions: (String) -> Unit,
     onPreview: (String) -> Unit,
     onShare: (CustomCardInstallRecord) -> Unit,
-    onRequestDelete: (String) -> Unit
+    onRequestDelete: (String) -> Unit,
+    busy: Boolean = false
 ) {
     val tag = if (rec.manifest.runtime == CustomCardRuntime.WEBVIEW) "HTML/JS" else "JSON"
     val totalPerms = rec.manifest.parsedPermissions().size
@@ -358,7 +385,7 @@ private fun InstalledCardManageRow(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Switch(checked = rec.meta.enabled, onCheckedChange = { checked -> onToggle(rec.manifest.id, checked) })
+                Switch(checked = rec.meta.enabled, enabled = !busy, onCheckedChange = { checked -> onToggle(rec.manifest.id, checked) })
             }
             val displayError = com.example.globalminusone.data.diagnostics.AgentLogRedactor.redact(rec.meta.lastError, maxChars = 240)
             if (displayError.isNotBlank()) {
@@ -375,10 +402,10 @@ private fun InstalledCardManageRow(
                 horizontalArrangement = Arrangement.End,
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                TextButton(onClick = { onOpenPermissions(rec.manifest.id) }) { Text(permLabel) }
-                TextButton(onClick = { onPreview(rec.manifest.id) }) { Text("预览") }
-                TextButton(onClick = { onShare(rec) }) { Text("分享") }
-                TextButton(onClick = { onRequestDelete(rec.manifest.id) }) {
+                TextButton(enabled = !busy, onClick = { onOpenPermissions(rec.manifest.id) }) { Text(permLabel) }
+                TextButton(enabled = !busy, onClick = { onPreview(rec.manifest.id) }) { Text("预览") }
+                TextButton(enabled = !busy, onClick = { onShare(rec) }) { Text("分享") }
+                TextButton(enabled = !busy, onClick = { onRequestDelete(rec.manifest.id) }) {
                     Text("删除", color = MaterialTheme.colorScheme.error)
                 }
             }

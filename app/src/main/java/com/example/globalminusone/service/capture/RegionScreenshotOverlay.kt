@@ -64,6 +64,8 @@ internal enum class CropDragHandle {
     NEW_RECT
 }
 
+internal enum class RegionTouchGesture { NONE, ANNOTATE, DRAG_SELECTION }
+
 internal data class CropBox(
     val left: Float,
     val top: Float,
@@ -158,6 +160,26 @@ internal object RegionCropGeometry {
             rect.contains(x, y) -> CropDragHandle.INSIDE_MOVE
             else -> CropDragHandle.NEW_RECT
         }
+    }
+
+    fun resolveTouchStart(
+        annotateMode: Boolean,
+        selection: CropBox,
+        x: Float,
+        y: Float,
+        handleHitRadiusPx: Float
+    ): Pair<RegionTouchGesture, CropDragHandle> {
+        val handle = hitTestHandle(selection, x, y, handleHitRadiusPx)
+        val isResize = handle != CropDragHandle.NONE && handle != CropDragHandle.INSIDE_MOVE &&
+            handle != CropDragHandle.NEW_RECT
+        if (annotateMode) {
+            if (isResize) return RegionTouchGesture.DRAG_SELECTION to handle
+            if (x in selection.left..selection.right && y in selection.top..selection.bottom) {
+                return RegionTouchGesture.ANNOTATE to CropDragHandle.NONE
+            }
+        }
+        return if (handle != CropDragHandle.NONE) RegionTouchGesture.DRAG_SELECTION to handle
+        else RegionTouchGesture.NONE to CropDragHandle.NONE
     }
 
     fun applyDrag(
@@ -461,6 +483,7 @@ internal class RegionScreenshotOverlay(
                 strokeJoin = Paint.Join.ROUND
             }
 
+            private var activeGesture = RegionTouchGesture.NONE
             private var activeHandle = CropDragHandle.NONE
             private val dragStartRect = RectF(); private val badgeRect = RectF()
             private var downX = 0f
@@ -565,79 +588,57 @@ internal class RegionScreenshotOverlay(
                 val vh = height.takeIf { it > 0 }?.toFloat() ?: return false
                 val x = event.x.coerceIn(0f, vw)
                 val y = event.y.coerceIn(0f, vh)
-
-                if (annotateMode && selection.contains(x, y)) {
-                    when (event.actionMasked) {
-                        MotionEvent.ACTION_DOWN -> {
-                            activeStroke = Path().apply { moveTo(x, y) }
-                            toolbar.visibility = View.INVISIBLE
-                            invalidate()
-                            return true
-                        }
-                        MotionEvent.ACTION_MOVE -> {
-                            activeStroke?.lineTo(x, y)
-                            invalidate()
-                            return true
-                        }
-                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                            activeStroke?.let {
-                                it.lineTo(x, y)
-                                annotations.add(it)
-                            }
-                            activeStroke = null
-                            undoBtn.visibility = if (annotations.isNotEmpty()) View.VISIBLE else View.GONE
-                            toolbar.visibility = View.VISIBLE
-                            toolbar.post { positionToolbar() }
-                            invalidate()
-                            return true
-                        }
-                    }
+                return when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> handleTouchDown(x, y)
+                    MotionEvent.ACTION_MOVE -> handleTouchMove(x, y, vw, vh)
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> handleTouchEnd(x, y)
+                    else -> super.onTouchEvent(event)
                 }
+            }
 
-                when (event.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> {
-                        downX = x
-                        downY = y
-                        dragStartRect.set(selection)
-                        activeHandle = RegionCropGeometry.hitTestHandle(selection.toCropBox(), x, y, handleHitRadiusPx)
-                        isDraggingSelection = activeHandle != CropDragHandle.NONE
-                        if (isDraggingSelection) {
-                            if (activeHandle == CropDragHandle.NEW_RECT) {
-                                annotations.clear()
-                                undoBtn.visibility = View.GONE
-                            }
-                            toolbar.visibility = View.INVISIBLE
-                            invalidate()
-                        }
-                        return true
-                    }
-                    MotionEvent.ACTION_MOVE -> {
-                        if (!isDraggingSelection) return false
-                        val updated = RegionCropGeometry.applyDrag(
-                            startRect = dragStartRect.toCropBox(),
-                            handle = activeHandle,
-                            downX = downX,
-                            downY = downY,
-                            currentX = x,
-                            currentY = y,
-                            viewWidth = vw,
-                            viewHeight = vh,
-                            minSizePx = minCropPx
-                        )
-                        selection.set(updated.toRectF())
-                        invalidate()
-                        return true
-                    }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        activeHandle = CropDragHandle.NONE
-                        isDraggingSelection = false
-                        toolbar.visibility = View.VISIBLE
-                        positionToolbar()
-                        invalidate()
-                        return true
-                    }
+            private fun handleTouchDown(x: Float, y: Float): Boolean {
+                val (gesture, handle) = RegionCropGeometry.resolveTouchStart(
+                    annotateMode, selection.toCropBox(), x, y, handleHitRadiusPx
+                )
+                activeGesture = gesture
+                if (gesture == RegionTouchGesture.ANNOTATE) {
+                    activeHandle = CropDragHandle.NONE; isDraggingSelection = false
+                    activeStroke = Path().apply { moveTo(x, y) }
+                    toolbar.visibility = View.INVISIBLE; invalidate()
+                } else if (gesture == RegionTouchGesture.DRAG_SELECTION) {
+                    downX = x; downY = y; dragStartRect.set(selection)
+                    activeHandle = handle; isDraggingSelection = true; activeStroke = null
+                    if (handle == CropDragHandle.NEW_RECT) { annotations.clear(); undoBtn.visibility = View.GONE }
+                    toolbar.visibility = View.INVISIBLE; invalidate()
                 }
-                return super.onTouchEvent(event)
+                return true
+            }
+
+            private fun handleTouchMove(x: Float, y: Float, vw: Float, vh: Float): Boolean = when (activeGesture) {
+                RegionTouchGesture.ANNOTATE -> { activeStroke?.lineTo(x, y); invalidate(); true }
+                RegionTouchGesture.DRAG_SELECTION -> if (!isDraggingSelection) false else {
+                    selection.set(
+                        RegionCropGeometry.applyDrag(
+                            dragStartRect.toCropBox(), activeHandle, downX, downY, x, y, vw, vh, minCropPx
+                        ).toRectF()
+                    )
+                    invalidate(); true
+                }
+                RegionTouchGesture.NONE -> false
+            }
+
+            private fun handleTouchEnd(x: Float, y: Float): Boolean {
+                val endedGesture = activeGesture; activeGesture = RegionTouchGesture.NONE
+                if (endedGesture == RegionTouchGesture.ANNOTATE) {
+                    activeStroke?.let { it.lineTo(x, y); annotations.add(it) }
+                    activeStroke = null
+                    undoBtn.visibility = if (annotations.isNotEmpty()) View.VISIBLE else View.GONE
+                    toolbar.visibility = View.VISIBLE; toolbar.post { positionToolbar() }; invalidate()
+                } else if (endedGesture == RegionTouchGesture.DRAG_SELECTION) {
+                    activeHandle = CropDragHandle.NONE; isDraggingSelection = false
+                    toolbar.visibility = View.VISIBLE; positionToolbar(); invalidate()
+                }
+                return true
             }
         }.apply {
             contentDescription = "区域截屏画布"

@@ -120,6 +120,27 @@ internal class ShizukuUserServiceClient(
         binder?.takeIf { it.isBinderAlive }
     }
 
+    fun hasInFlightConnect(): Boolean = synchronized(connectLock) {
+        inFlightConnect?.isCompleted == false
+    }
+
+    fun closeIfBinderMatches(expectedBinder: IBinder): Boolean {
+        val oldConn: ServiceConnection?
+        val oldPkg: String?
+        synchronized(connectLock) {
+            if (binder !== expectedBinder) return false
+            generation++
+            binder = null
+            oldConn = connection
+            oldPkg = boundPackage
+            connection = null
+        }
+        if (oldConn != null && !oldPkg.isNullOrBlank()) {
+            unbindAction(oldPkg, oldConn)
+        }
+        return true
+    }
+
     fun clearCooldown() {
         lastFailureMs = 0L
     }

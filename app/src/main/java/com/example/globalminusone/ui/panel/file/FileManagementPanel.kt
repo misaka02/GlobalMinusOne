@@ -110,7 +110,7 @@ internal fun FileManagementPanel(
     var tab by remember { mutableStateOf(initialTab) }
     var stack by remember { mutableStateOf(initialStack ?: initialLocation?.let { listOf(it) } ?: emptyList()) }
     val current = stack.lastOrNull()
-    val directory = remember(browser) { FileBrowserDirectoryState() }
+    val directory = remember(browser) { FileBrowserDirectoryState(Dispatchers.IO, Dispatchers.Default) }
     var rows by directory.entries
     var rowsLoading by directory.loading
     var rowsLocationKey by directory.locationKey
@@ -323,10 +323,8 @@ internal fun FileManagementPanel(
         rowsLoading = expanded && current != null
         if (expanded && current != null) {
             try {
-                withContext(Dispatchers.IO) {
-                    directory.load(current, cached = browser::cachedDirectory, fresh = browser::isDirectoryCacheFresh,
-                        list = browser::list, invalidateCache = browser::invalidateDirectory, filterCached = { it })
-                }
+                directory.load(current, cached = browser::cachedDirectory, fresh = browser::isDirectoryCacheFresh,
+                    list = browser::list, invalidateCache = browser::invalidateDirectory, filterCached = { it })
                 directory.error.value?.let { notice = it; return@LaunchedEffect }
                 if (pendingInitial) {
                     pendingInitial = false

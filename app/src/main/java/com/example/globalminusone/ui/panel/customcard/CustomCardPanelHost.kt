@@ -11,6 +11,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -41,8 +42,10 @@ import com.example.globalminusone.data.customcard.DeclarativeTemplateEvaluator
 import com.example.globalminusone.data.customcard.LoadedCustomCard
 import com.example.globalminusone.data.policy.FloatingPodHorizontalAnchor
 import com.example.globalminusone.system.customcard.CustomCardHostGateway
+import com.example.globalminusone.system.customcard.CustomCardImageLoader
 import com.example.globalminusone.system.customcard.DeclarativeHostActionExecutor
 import com.example.globalminusone.ui.AppIcons as Icons
+import com.example.globalminusone.ui.panel.LocalPanelActions
 import com.example.globalminusone.ui.panel.cards.LocalCardColors
 import com.example.globalminusone.ui.panel.gesture.PanelGestureAxis
 import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
@@ -68,6 +71,8 @@ internal fun CustomCardPanelSlot(
     val haptic = LocalHapticFeedback.current
     val actionScope = rememberCoroutineScope()
     val overlayHost = LocalKeyboardCandidateOverlayHost.current
+    val closePanelForExternal = LocalPanelActions.current.closePanelForExternalApp
+    val latestClosePanel by rememberUpdatedState(closePanelForExternal)
     val store = remember(context) { CustomCardPackageStore.forAppFilesDir(context.filesDir) }
     val cardRevisions by CustomCardStoreRegistry.cardRevisions.collectAsState()
     val storageRevisions by CustomCardStoreRegistry.storageRevisions.collectAsState()
@@ -83,15 +88,21 @@ internal fun CustomCardPanelSlot(
     val isWebReady = loaded?.record?.manifest?.runtime == CustomCardRuntime.WEBVIEW && loaded.record.meta.enabled
     val panelActive = panelExpanded && LocalPageViewportActive.current
 
-    suspend fun runChainSuspend(actions: List<DeclarativeAction>, evalCtx: DeclarativeEvalContext) {
-        val card = loaded ?: return
-        handleDeclarativeCardActionChain(
+    fun triggerCardRefresh() {
+        CustomCardImageLoader.clearCache(item.customCardId)
+        refreshTrigger++
+    }
+
+    suspend fun runChainSuspend(actions: List<DeclarativeAction>, evalCtx: DeclarativeEvalContext): Boolean {
+        val card = loaded ?: return false
+        return handleDeclarativeCardActionChain(
             context = context, store = store, repository = repository, card = card,
             actions = actions, evalCtx = evalCtx, cardId = item.customCardId,
             cardRevision = cardRevision, slotState = slotState,
-            onRequestRefresh = { refreshTrigger++ },
+            onRequestRefresh = ::triggerCardRefresh,
             onRequestExpandPod = { overlayHost?.requestAutoOpenPod(item.id) },
-            onRequestHaptic = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+            onRequestHaptic = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) },
+            onRequestClosePanel = { latestClosePanel?.invoke() }
         )
     }
 
@@ -109,18 +120,20 @@ internal fun CustomCardPanelSlot(
         propsJson = item.customCardPropsJson, slotState = slotState, onRunChain = ::runChainSuspend
     )
 
-    CustomCardPopOutFrame(
-        args = CustomCardHostArgs(
-            item = item, loaded = loaded, isWebReady = isWebReady, panelActive = panelActive,
-            isEditMode = isEditMode, store = store, repository = repository, slotState = slotState,
-            onRefresh = { refreshTrigger++ }, onExpandPod = { overlayHost?.requestAutoOpenPod(item.id) },
-            onAction = { action, evalCtx -> launchChain(listOf(action), evalCtx) },
-            onActionChain = { list, confirmMsg, evalCtx ->
-                if (confirmMsg.isNotBlank()) pendingConfirm = Triple(list, confirmMsg, evalCtx)
-                else launchChain(list, evalCtx)
-            }
+    CompositionLocalProvider(LocalCustomCardImageRefreshNonce provides refreshTrigger) {
+        CustomCardPopOutFrame(
+            args = CustomCardHostArgs(
+                item = item, loaded = loaded, isWebReady = isWebReady, panelActive = panelActive,
+                isEditMode = isEditMode, store = store, repository = repository, slotState = slotState,
+                onRefresh = ::triggerCardRefresh, onExpandPod = { overlayHost?.requestAutoOpenPod(item.id) },
+                onAction = { action, evalCtx -> launchChain(listOf(action), evalCtx) },
+                onActionChain = { list, confirmMsg, evalCtx ->
+                    if (confirmMsg.isNotBlank()) pendingConfirm = Triple(list, confirmMsg, evalCtx)
+                    else launchChain(list, evalCtx)
+                }
+            )
         )
-    )
+    }
     pendingConfirm?.let { (actions, msg, evalCtx) ->
         com.example.globalminusone.ui.panel.PanelAlertDialog(
             onDismissRequest = { pendingConfirm = null },
@@ -311,7 +324,7 @@ private fun BindDeclarativeLifecycleEffect(
     loaded: LoadedCustomCard?,
     propsJson: String,
     slotState: CustomCardSlotState,
-    onRunChain: suspend (List<DeclarativeAction>, DeclarativeEvalContext) -> Unit
+    onRunChain: suspend (List<DeclarativeAction>, DeclarativeEvalContext) -> Boolean
 ) {
     val latestRun by rememberUpdatedState(onRunChain)
     val enabledSpec = activeDeclarativeSpecOrNull(loaded, isEditMode)
@@ -320,7 +333,7 @@ private fun BindDeclarativeLifecycleEffect(
             if (!panelActive) slotState.lastPanelActive = false
             return@LaunchedEffect
         }
-        DeclarativeLifecycleCoordinator.runOrderedLifecycleStep(
+        DeclarativeLifecycleCoordinator.runOrderedLifecycleStepChecked(
             panelActive = panelActive,
             initialDataReady = slotState.initialDataReady,
             onMountActions = enabledSpec.onMount,

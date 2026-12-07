@@ -444,12 +444,16 @@ internal fun parseReaderArticleJson(rawEvaluateResult: String?, fallbackTitle: S
     }.getOrNull()
 }
 
-/** Each native view gets a lease. Destroyed/replaced views cannot mutate a new page. */
+/** Each native view gets a lease and page generation. Destroyed/replaced views or prior navigations cannot mutate a new page. */
 internal class BrowserCallbackLease {
     private var sequence = 0L
+    private var pageSequence = 0L
     private var live = false
-    fun attach(): Long { live = true; return ++sequence }
+    fun attach(): Long { live = true; pageSequence++; return ++sequence }
     fun accepts(token: Long) = live && sequence == token
+    fun currentPageToken(): Long = pageSequence
+    fun advancePage(): Long = ++pageSequence
+    fun acceptsPage(viewToken: Long, pageToken: Long) = accepts(viewToken) && pageSequence == pageToken
     fun detach(token: Long): Boolean {
         if (!accepts(token)) return false
         live = false

@@ -32,9 +32,14 @@ import com.example.globalminusone.service.overlay.AccessibilityServiceCapability
 import com.example.globalminusone.service.overlay.ActiveWindowTracker
 import com.example.globalminusone.service.overlay.NotificationEventGate
 import com.example.globalminusone.service.overlay.ScenarioAdjustmentTracker
+import com.example.globalminusone.service.overlay.ScenarioConditionMonitor
 import com.example.globalminusone.service.overlay.SharedPreferencesScenarioRestorePersistence
+import com.example.globalminusone.service.overlay.SilentScreenshotRetryCoordinator
 import com.example.globalminusone.service.overlay.captureAccessibilityScreenSnapshot
+import com.example.globalminusone.service.overlay.executeSilentScreenshotPass
+import com.example.globalminusone.service.overlay.extractNotificationDedupFingerprint
 import com.example.globalminusone.service.overlay.extractNotificationVerificationCodeFromFields
+import com.example.globalminusone.service.overlay.isEligiblePendingAutoJump
 import com.example.globalminusone.service.overlay.isNonActivityWindowClass
 import com.example.globalminusone.service.overlay.isTrackableForegroundPackage
 import com.example.globalminusone.service.overlay.isVerifiedActivityClass
@@ -51,15 +56,20 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val notificationGate = NotificationEventGate()
+    private val autoJumpNotificationGate = NotificationEventGate()
     private val statisticsNotificationGate = NotificationEventGate()
     private val verificationGate = NotificationEventGate()
     private val activeWindowTracker = ActiveWindowTracker()
     private val activityVerifyCache = HashMap<String, Boolean>(32)
     private val screenshotExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val screenshotRetryCoordinator =
+        SilentScreenshotRetryCoordinator(mainHandler::postDelayed, mainHandler::removeCallbacks)
     private var cachedKeyguardManager: android.app.KeyguardManager? = null
     private var cachedPowerManager: android.os.PowerManager? = null
     private var serviceScope: CoroutineScope? = null
     private lateinit var scenarioTracker: ScenarioAdjustmentTracker
+    private var scenarioConditionMonitor: ScenarioConditionMonitor? = null
+    private var pendingStartupScenarioRecovery = false
     private val foregroundGeneration = AtomicLong(0L)
     private var lastObservedScenarioModes: List<ScenarioModeItem>? = null
     private var screenReceiverRegistered = false
@@ -69,6 +79,7 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
                 Intent.ACTION_SCREEN_OFF -> restoreScenario()
                 Intent.ACTION_USER_PRESENT -> {
                     ActivityStatisticsStore.get(this@GlobalAccessibilityService).recordUnlock()
+                    tryRecoverPendingStartupScenario()
                     reevaluateActiveScenario()
                 }
             }
@@ -89,14 +100,8 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
         _connectedState.value = true
         com.example.globalminusone.system.accessibility.AccessibilityKeepAliveStore.resetPulseFailures(this)
         scenarioTracker = ScenarioAdjustmentTracker(SharedPreferencesScenarioRestorePersistence(this))
-        if (cachedPowerManager?.isInteractive != false && cachedKeyguardManager?.isKeyguardLocked != true) {
-            scenarioTracker.recoverPendingOnStartup(
-                readVolume = { ScenarioSignalProbe.getMediaVolumePercent(this) },
-                writeVolume = { ScenarioSignalProbe.setMediaVolumePercent(this, it) },
-                readBrightness = { ScenarioSignalProbe.getBrightnessPercent(this) },
-                writeBrightness = { ScenarioSignalProbe.setBrightnessPercent(this, it) }
-            )
-        }
+        pendingStartupScenarioRecovery = scenarioTracker.hasPendingPersistedRestore()
+        tryRecoverPendingStartupScenario()
         val repo = MinusOneRepository.getInstance(this)
         applyServiceCapabilities(repo.state.value.advancedConfig, inspectingScreenNow = false)
         lastObservedScenarioModes = repo.state.value.advancedConfig.scenarioModes
@@ -112,14 +117,18 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
             applyScenarioForPackage(initialPkg, repo)
         }
         serviceScope?.cancel()
-        serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).apply {
-            launch {
-                repo.advancedConfigFlow().collect { adv ->
-                    applyServiceCapabilities(adv, inspectingScreenNow = false)
-                    val prevModes = lastObservedScenarioModes
-                    lastObservedScenarioModes = adv.scenarioModes
-                    if (prevModes != null && prevModes != adv.scenarioModes) reevaluateActiveScenario()
-                }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        serviceScope = scope
+        scenarioConditionMonitor = ScenarioConditionMonitor(this, scope) {
+            reevaluateActiveScenario()
+        }.apply { syncScenarioModes(repo.state.value.advancedConfig.scenarioModes) }
+        scope.launch {
+            repo.advancedConfigFlow().collect { adv ->
+                applyServiceCapabilities(adv, inspectingScreenNow = false)
+                scenarioConditionMonitor?.syncScenarioModes(adv.scenarioModes)
+                val prevModes = lastObservedScenarioModes
+                lastObservedScenarioModes = adv.scenarioModes
+                if (prevModes != null && prevModes != adv.scenarioModes) reevaluateActiveScenario()
             }
         }
         if (!screenReceiverRegistered) {
@@ -137,23 +146,40 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
         AccessibilityServiceCapabilityPolicy.applyTo(this, config, inspectingScreenNow, TAG)
     }
 
+    private fun isDeviceUnlockedAndInteractive(): Boolean =
+        cachedPowerManager?.isInteractive != false && cachedKeyguardManager?.isKeyguardLocked != true
+
+    private fun tryRecoverPendingStartupScenario() {
+        if (!::scenarioTracker.isInitialized || !pendingStartupScenarioRecovery) return
+        if (!isDeviceUnlockedAndInteractive()) return
+        val recovered = scenarioTracker.recoverPendingOnStartup(
+            readVolume = { ScenarioSignalProbe.getMediaVolumePercent(this) },
+            writeVolume = { ScenarioSignalProbe.setMediaVolumePercent(this, it) },
+            readBrightness = { ScenarioSignalProbe.getBrightnessPercent(this) },
+            writeBrightness = { ScenarioSignalProbe.setBrightnessPercent(this, it) }
+        )
+        pendingStartupScenarioRecovery = !recovered
+    }
+
     private fun resetServiceSession() {
+        screenshotRetryCoordinator.cancelAll()
+        scenarioConditionMonitor?.destroy(); scenarioConditionMonitor = null
+        pendingStartupScenarioRecovery = false
         restoreScenario()
         lastObservedScenarioModes = null
         unregisterScreenReceiver()
-        serviceScope?.cancel()
-        serviceScope = null
-        cachedKeyguardManager = null
-        cachedPowerManager = null
-        notificationGate.clear()
-        statisticsNotificationGate.clear()
-        verificationGate.clear()
+        serviceScope?.cancel(); serviceScope = null
+        cachedKeyguardManager = null; cachedPowerManager = null
+        notificationGate.clear(); autoJumpNotificationGate.clear()
+        statisticsNotificationGate.clear(); verificationGate.clear()
         activityVerifyCache.clear()
         val cleared = activeWindowTracker.clear()
+        foregroundGeneration.incrementAndGet()
         instance = null
         _connectedState.value = false
         _activeWindow.value = cleared.current
         _recentActivities.value = cleared.history
+        MinusOneRepository.getInstance(this).updateForegroundPackage("")
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
@@ -228,6 +254,7 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
 
     private fun applyScenarioForPackage(pkg: String, repo: MinusOneRepository) {
         if (cachedPowerManager?.isInteractive != true || cachedKeyguardManager?.isKeyguardLocked == true) return
+        tryRecoverPendingStartupScenario()
         val modes = repo.state.value.advancedConfig.scenarioModes
         if (modes.none { it.enabled }) {
             if (::scenarioTracker.isInitialized && scenarioTracker.activePackage != null) restoreScenario()
@@ -263,10 +290,7 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
         val notification = event.parcelableData as? android.app.Notification ?: return
         if (notification.flags and (android.app.Notification.FLAG_ONGOING_EVENT or
                     android.app.Notification.FLAG_FOREGROUND_SERVICE) != 0) return
-        val title = notification.extras?.getCharSequence(android.app.Notification.EXTRA_TITLE)?.toString().orEmpty()
-        val body = notification.extras?.getCharSequence(android.app.Notification.EXTRA_TEXT)?.toString().orEmpty()
-        if (title.isBlank() && body.isBlank() && notification.tickerText.isNullOrBlank()) return
-        val fingerprint = listOf(pkg, notification.`when`, title, body, notification.contentIntent).hashCode()
+        val fingerprint = extractNotificationDedupFingerprint(pkg, notification, requireContent = true) ?: return
         if (statisticsNotificationGate.accept(fingerprint, android.os.SystemClock.elapsedRealtime())) {
             ActivityStatisticsStore.get(this).recordNotification()
         }
@@ -279,10 +303,9 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
         if (pkg == packageName || pkg !in prefs.allowedPackages) return
         val notification = event.parcelableData as? android.app.Notification ?: return
         if (notification.flags and android.app.Notification.FLAG_ONGOING_EVENT != 0) return
-        val key = listOf(pkg, notification.`when`, notification.contentIntent,
-            notification.extras?.getCharSequence(android.app.Notification.EXTRA_TEXT)?.toString()?.hashCode()).hashCode()
-        if (!notificationGate.accept(key, android.os.SystemClock.elapsedRealtime())) return
-        if (prefs.reminderEnabled) {
+        val key = extractNotificationDedupFingerprint(pkg, notification) ?: return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (prefs.reminderEnabled && notificationGate.accept(key, now)) {
             val label = runCatching { packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString() }.getOrDefault(pkg)
             Toast.makeText(this, "$label 有新通知", Toast.LENGTH_SHORT).show()
             if (prefs.vibrate) runCatching {
@@ -290,11 +313,14 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
             }
         }
         val pending = notification.contentIntent
-        val interactive = cachedPowerManager?.isInteractive == true
-        val locked = cachedKeyguardManager?.isKeyguardLocked != false
-        if (prefs.autoJumpEnabled && pending != null && pending.creatorPackage == pkg &&
-            (Build.VERSION.SDK_INT < 31 || pending.isActivity) && interactive && !locked &&
-            !repo.state.value.editMode && !repo.isPanelExpanded.value) {
+        val eligibleJump = prefs.autoJumpEnabled && isEligiblePendingAutoJump(
+            pending = pending, pkg = pkg,
+            interactive = cachedPowerManager?.isInteractive == true,
+            locked = cachedKeyguardManager?.isKeyguardLocked != false,
+            editMode = repo.state.value.editMode,
+            panelExpanded = repo.isPanelExpanded.value
+        )
+        if (eligibleJump && pending != null && autoJumpNotificationGate.accept(key, now)) {
             runCatching {
                 val options = if (Build.VERSION.SDK_INT >= 34) {
                     @Suppress("DEPRECATION")
@@ -428,39 +454,14 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
     fun captureSilentScreenBitmap(
         retryOnRateLimit: Boolean = true,
         onResult: (android.graphics.Bitmap?, Int) -> Unit
-    ) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) { onResult(null, -1); return }
-        try {
-            takeScreenshot(android.view.Display.DEFAULT_DISPLAY, screenshotExecutor, object : TakeScreenshotCallback {
-                override fun onSuccess(screenshot: ScreenshotResult) {
-                    var hwBitmap: android.graphics.Bitmap? = null
-                    val hwBuffer = screenshot.hardwareBuffer
-                    try {
-                        hwBitmap = android.graphics.Bitmap.wrapHardwareBuffer(hwBuffer, screenshot.colorSpace)
-                        val swBitmap = hwBitmap?.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
-                        val code = if (swBitmap != null) 0 else ERROR_TAKE_SCREENSHOT_INTERNAL_ERROR
-                        mainHandler.post { onResult(swBitmap, code) }
-                    } catch (t: Throwable) {
-                        Log.e(TAG, "Failed converting HardwareBuffer to ARGB_8888 bitmap", t)
-                        mainHandler.post { onResult(null, ERROR_TAKE_SCREENSHOT_INTERNAL_ERROR) }
-                    } finally {
-                        runCatching { hwBuffer.close() }
-                        runCatching { hwBitmap?.recycle() }
-                    }
-                }
-                override fun onFailure(errorCode: Int) {
-                    if (retryOnRateLimit && errorCode == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
-                        mainHandler.postDelayed({ captureSilentScreenBitmap(false, onResult) }, 1050L)
-                        return
-                    }
-                    Log.w(TAG, "takeScreenshot failed with errorCode=$errorCode")
-                    mainHandler.post { onResult(null, errorCode) }
-                }
-            })
-        } catch (t: Throwable) {
-            Log.e(TAG, "takeScreenshot threw exception", t)
-            onResult(null, -2)
-        }
+    ): () -> Unit {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) { onResult(null, -1); return {} }
+        val token = screenshotRetryCoordinator.beginRequest()
+        executeSilentScreenshotPass(
+            this, screenshotExecutor, mainHandler, screenshotRetryCoordinator, token,
+            retryOnRateLimit, TAG, { instance === this }, onResult
+        )
+        return token::cancel
     }
 
     override fun performNotifications(): Boolean = performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)

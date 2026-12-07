@@ -185,7 +185,7 @@ internal fun FileBrowserPane(
     val scope = rememberCoroutineScope()
     val navigationState = remember { FileBrowserNavigationState() }
     var stack by navigationState.stack
-    val directoryState = remember { FileBrowserDirectoryState() }
+    val directoryState = remember { FileBrowserDirectoryState(Dispatchers.IO, Dispatchers.Default) }
     var entries by directoryState.entries
     var visibleEntries by directoryState.visibleEntries
     var entriesLocationKey by directoryState.locationKey
@@ -490,13 +490,12 @@ internal fun FileBrowserPane(
         }
     }
     LaunchedEffect(location?.key, refresh, panelExpanded, paneVisible) {
-        withContext(Dispatchers.IO) { directoryState.load(location.takeIf { panelExpanded && paneVisible },
-            cached = io::cachedDirectory, fresh = io::isDirectoryCacheFresh,
-            list = io::list, invalidateCache = io::invalidateDirectory,
-            filterCached = { cached ->
-                sortBrowserEntries(filterBrowserEntries(cached, if (searchOpen) search else "", searchRegex,
-                    config.showHidden, quickFilter, categoryFilter), config.sortOrder, config.sortDescending)
-            }) }
+        val loc = location.takeIf { panelExpanded && paneVisible }
+        directoryState.load(loc, io::cachedDirectory, io::isDirectoryCacheFresh, io::list, io::invalidateDirectory) {
+            val q = if (searchOpen) search else ""
+            val filtered = filterBrowserEntries(it, q, searchRegex, config.showHidden, quickFilter, categoryFilter)
+            sortBrowserEntries(filtered, config.sortOrder, config.sortDescending)
+        }
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var lifecycleStarted by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
@@ -519,8 +518,7 @@ internal fun FileBrowserPane(
             if (signal == DirectoryChangeSignal.CHANGED || signal == DirectoryChangeSignal.INVALIDATED) {
                 if (signal == DirectoryChangeSignal.INVALIDATED) directoryObservation = DirectoryChangeSignal.UNAVAILABLE
                 // Conflated notifications bound bursts without polling or restarting the query identity.
-                delay(350)
-                io.expireDirectory(current); refresh++
+                delay(350); io.expireDirectory(current); refresh++
             } else directoryObservation = signal
         }
     }
@@ -584,9 +582,13 @@ internal fun FileBrowserPane(
             }
             "copy", "move" -> {
                 val parent = entry.parentLocation ?: location
-                if (parent == null) message = "请先选择源目录"
-                else if (action == "move" && !fileManager.canWrite(parent)) message = "此位置只读，不能移动；可复制"
-                else onTransferToOther(TransferClipboard(listOf(entry), parent, action == "move"))
+                if (parent == null) message = "请先选择源目录" else if (action == "copy") {
+                    onTransferToOther(TransferClipboard(listOf(entry), parent, false))
+                } else scope.launch {
+                    if (withContext(Dispatchers.IO) { fileManager.canWrite(parent) }) {
+                        onTransferToOther(TransferClipboard(listOf(entry), parent, true))
+                    } else message = "此位置只读，不能移动；可复制"
+                }
             }
             else -> {
                 entry.parentLocation?.takeIf { it.key != location?.key }?.let { navigateTo(listOf(it)) }
@@ -1092,35 +1094,31 @@ internal fun FileBrowserPane(
                         .verticalScroll(controlsScroll)) {
                     if (!selectingFiles) {
                         Row(Modifier.fillMaxWidth().padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(if (directoryObservation == DirectoryChangeSignal.LOCAL_READY) "正在监听当前目录变更"
-                                else if (directoryObservation == DirectoryChangeSignal.PROVIDER_READY) "已监听目录通知；未同步时请刷新"
-                                else "此位置无法自动同步，请手动刷新", Modifier.weight(1f), fontSize = 10.sp,
-                                color = palette.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            TextButton(onClick = { location.let { io.expireDirectory(it) }; refresh++ }) { Text("刷新", fontSize = 11.sp) }
-                        }
-                        LazyRow(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                                Text(if (directoryObservation == DirectoryChangeSignal.LOCAL_READY) "正在监听当前目录变更"
+                                    else if (directoryObservation == DirectoryChangeSignal.PROVIDER_READY) "已监听目录通知；未同步时请刷新"
+                                    else "此位置无法自动同步，请手动刷新", Modifier.weight(1f), fontSize = 10.sp,
+                                    color = palette.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                TextButton(onClick = { io.expireDirectory(location); refresh++ }) {
+                                    Text("刷新", fontSize = 11.sp)
+                                }
+                            }
+                            LazyRow(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
                             item(key = "sort-chip") {
                                 Surface(
                                     onClick = {
                                         val orders = FileBrowserSortOrder.entries
-                                        val nextOrder = orders[(orders.indexOf(config.sortOrder) + 1) % orders.size]
-                                        repository.updateFileBrowserConfig { it.copy(sortOrder = nextOrder) }
+                                        val next = orders[(orders.indexOf(config.sortOrder) + 1) % orders.size]
+                                        repository.updateFileBrowserConfig { it.copy(sortOrder = next) }
+                                        scope.launch { fileListState.scrollToItem(0) }
                                     },
                                     shape = RoundedCornerShape(10.dp),
                                     color = MaterialTheme.colorScheme.secondaryContainer,
                                     border = BorderStroke(0.8.dp, palette.accent.copy(alpha = 0.35f))
                                 ) {
-                                    Text(
-                                        text = "⇅ ${config.sortOrder.label}",
-                                        fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = palette.accent,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                    )
+                                    Text("⇅ ${config.sortOrder.label}", Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        fontSize = 10.5.sp, fontWeight = FontWeight.Medium, color = palette.accent)
                                 }
                             }
                             item(key = "sort-dir-chip") {
@@ -1132,6 +1130,7 @@ internal fun FileBrowserPane(
                                 Surface(
                                     onClick = {
                                         repository.updateFileBrowserConfig { it.copy(sortDescending = !it.sortDescending) }
+                                        scope.launch { fileListState.scrollToItem(0) }
                                     },
                                     shape = RoundedCornerShape(10.dp),
                                     color = if (config.sortDescending) palette.accent.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceContainer,

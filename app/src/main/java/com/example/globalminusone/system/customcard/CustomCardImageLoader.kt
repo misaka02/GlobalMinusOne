@@ -39,22 +39,53 @@ internal object CustomCardImageLoader {
     private const val MAX_GLOBAL_CONCURRENT_DECODES = 3
     private const val MAX_REQUESTS_PER_MINUTE = 12
     private const val RATE_WINDOW_MS = 60_000L
+    internal const val REMOTE_CACHE_TTL_MS = 5 * 60_000L
     private const val HTTP_OK_START = 200
     private const val HTTP_OK_END = 299
+
+    internal data class CachedRemoteBitmap(val bitmap: Bitmap, val cachedAtMs: Long) {
+        fun isFresh(nowMs: Long = System.nanoTime() / 1_000_000L, ttlMs: Long = REMOTE_CACHE_TTL_MS): Boolean =
+            isFreshTimestamp(cachedAtMs, nowMs, ttlMs)
+
+        companion object {
+            fun isFreshTimestamp(
+                cachedAtMs: Long,
+                nowMs: Long = System.nanoTime() / 1_000_000L,
+                ttlMs: Long = REMOTE_CACHE_TTL_MS
+            ): Boolean = (nowMs - cachedAtMs) in 0L until ttlMs
+        }
+    }
 
     private val globalDecodePermits = Semaphore(MAX_GLOBAL_CONCURRENT_DECODES)
     private val inFlightPermits = ConcurrentHashMap<String, Semaphore>()
     private val inFlightByKey = ConcurrentHashMap<String, CompletableDeferred<Bitmap?>>()
     private val rateLock = Any()
     private val requestTimestampsByCard = HashMap<String, ArrayDeque<Long>>()
+    private val cachedKeys = ConcurrentHashMap.newKeySet<String>()
 
-    private val remoteCache = object : LruCache<String, Bitmap>(MAX_REMOTE_CACHE_KB) {
-        override fun sizeOf(key: String, value: Bitmap): Int =
-            (value.allocationByteCount / 1024).coerceAtLeast(1)
+    private val remoteCache = object : LruCache<String, CachedRemoteBitmap>(MAX_REMOTE_CACHE_KB) {
+        override fun sizeOf(key: String, value: CachedRemoteBitmap): Int =
+            (value.bitmap.allocationByteCount / 1024).coerceAtLeast(1)
+
+        override fun entryRemoved(evicted: Boolean, key: String, oldValue: CachedRemoteBitmap, newValue: CachedRemoteBitmap?) {
+            if (newValue == null) cachedKeys.remove(key)
+        }
     }
 
-    fun clearCache() {
-        remoteCache.evictAll()
+    fun clearCache(cardId: String? = null) {
+        val clean = cardId?.trim().orEmpty()
+        if (clean.isEmpty()) {
+            if (cardId == null) {
+                cachedKeys.clear()
+                remoteCache.evictAll()
+            }
+            return
+        }
+        val prefix = "$clean|"
+        cachedKeys.filter { it.startsWith(prefix) }.forEach { key ->
+            cachedKeys.remove(key)
+            remoteCache.remove(key)
+        }
     }
 
     internal fun resetRateLimitsForTest() {
@@ -106,13 +137,14 @@ internal object CustomCardImageLoader {
         rawSrc: String,
         cardDir: File?,
         manifest: CustomCardManifest?,
-        ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+        forceRefresh: Boolean = false
     ): Bitmap? = withContext(ioDispatcher) {
         val trimmed = rawSrc.trim()
         if (trimmed.isEmpty()) return@withContext null
         when {
             trimmed.startsWith("data:image/", ignoreCase = true) -> decodeDataImageUri(trimmed)
-            trimmed.startsWith("https://", ignoreCase = true) -> loadRemoteHttpsImage(trimmed, manifest)
+            trimmed.startsWith("https://", ignoreCase = true) -> loadRemoteHttpsImage(trimmed, manifest, forceRefresh)
             trimmed.startsWith("http://", ignoreCase = true) -> null
             else -> loadLocalPackageImage(trimmed, cardDir)
         }
@@ -133,29 +165,37 @@ internal object CustomCardImageLoader {
         globalDecodePermits.withPermit { decodeSampledImageFile(resolved) }
     }.getOrNull()
 
-    private suspend fun loadRemoteHttpsImage(rawUrl: String, manifest: CustomCardManifest?): Bitmap? =
-        runCatchingCancellable {
-            val safeManifest = manifest ?: return@runCatchingCancellable null
-            val validated = validateRemoteImageUrl(rawUrl, safeManifest).getOrThrow()
-            val perms = safeManifest.parsedPermissions().map { it.key }.sorted().joinToString(",")
-            val domains = safeManifest.normalizedDomains().sorted().joinToString(",")
-            val cacheKey = "${safeManifest.id}|$perms|$domains|$rawUrl"
-            remoteCache.get(cacheKey)?.takeUnless { it.isRecycled }?.let { return@runCatchingCancellable it }
-            fetchDeduplicated(cacheKey, safeManifest.id) {
-                if (!tryAcquireCardImageQuota(safeManifest.id)) return@fetchDeduplicated null
-                val bytes = fetchRemoteImageBytes(validated, safeManifest) ?: return@fetchDeduplicated null
-                val bmp = globalDecodePermits.withPermit { decodeSampledImageBytes(bytes) } ?: return@fetchDeduplicated null
-                if (bmp.allocationByteCount <= MAX_REMOTE_CACHE_KB * 512) {
-                    remoteCache.put(cacheKey, bmp)
-                }
-                bmp
+    private suspend fun loadRemoteHttpsImage(
+        rawUrl: String,
+        manifest: CustomCardManifest?,
+        forceRefresh: Boolean = false
+    ): Bitmap? = runCatchingCancellable {
+        val safeManifest = manifest ?: return@runCatchingCancellable null
+        val validated = validateRemoteImageUrl(rawUrl, safeManifest).getOrThrow()
+        val perms = safeManifest.parsedPermissions().map { it.key }.sorted().joinToString(",")
+        val domains = safeManifest.normalizedDomains().sorted().joinToString(",")
+        val cacheKey = "${safeManifest.id}|$perms|$domains|$rawUrl"
+        if (forceRefresh) remoteCache.remove(cacheKey)
+        val lookup: (String) -> Bitmap? = { k ->
+            if (forceRefresh) null
+            else remoteCache.get(k)?.takeIf { !it.bitmap.isRecycled && it.isFresh() }?.bitmap
+        }
+        lookup(cacheKey) ?: fetchDeduplicated(cacheKey, safeManifest.id, cachedLookup = lookup) {
+            if (!tryAcquireCardImageQuota(safeManifest.id)) return@fetchDeduplicated null
+            val bytes = fetchRemoteImageBytes(validated, safeManifest) ?: return@fetchDeduplicated null
+            val bmp = globalDecodePermits.withPermit { decodeSampledImageBytes(bytes) } ?: return@fetchDeduplicated null
+            if (bmp.allocationByteCount <= MAX_REMOTE_CACHE_KB * 512) {
+                cachedKeys.add(cacheKey)
+                remoteCache.put(cacheKey, CachedRemoteBitmap(bmp, System.nanoTime() / 1_000_000L))
             }
-        }.getOrNull()
+            bmp
+        }
+    }.getOrNull()
 
     internal suspend fun fetchDeduplicated(
         cacheKey: String,
         cardId: String,
-        cachedLookup: (String) -> Bitmap? = { remoteCache.get(it) },
+        cachedLookup: (String) -> Bitmap? = { remoteCache.get(it)?.bitmap },
         fetcher: suspend () -> Bitmap?
     ): Bitmap? {
         while (true) {

@@ -1,5 +1,9 @@
 package com.example.globalminusone.system.ai
 
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import java.net.URI
 import java.util.Locale
 
@@ -151,5 +155,26 @@ internal object AiClientCompatPolicy {
             require(sb.length < limit) { "流式响应超出安全上限" }
             sb.append(ch.toChar())
         }
+    }
+
+    fun extractApiErrorMessage(root: JsonObject): String? {
+        val err = root["error"] ?: return null
+        if (err is JsonNull) return null
+        val msg = when (err) {
+            is JsonPrimitive -> err.contentOrNull.orEmpty()
+            is JsonObject -> listOf("message", "code", "type")
+                .mapNotNull { key -> (err[key] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } }
+                .distinct()
+                .joinToString(" / ")
+                .ifBlank { err.toString() }
+            else -> err.toString()
+        }
+        return msg.trim().ifBlank { "模型接口返回错误" }.take(240)
+    }
+
+    fun checkInitialSseErrorLine(line: String, json: kotlinx.serialization.json.Json) {
+        if (!line.trimStart().startsWith("{")) return
+        val obj = runCatching { json.parseToJsonElement(line) as? JsonObject }.getOrNull() ?: return
+        extractApiErrorMessage(obj)?.let { throw IllegalStateException("模型接口错误：$it") }
     }
 }

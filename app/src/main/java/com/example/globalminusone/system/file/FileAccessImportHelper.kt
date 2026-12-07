@@ -147,6 +147,25 @@ internal fun readCustomCardImportTarget(intent: Intent): PanelCustomCardImportTa
     )
 }
 
+internal object FileAccessLaunchGuard {
+    private const val DEBOUNCE_WINDOW_NS = 600_000_000L
+    private val lastLaunchNanos = java.util.concurrent.atomic.AtomicLong(0L)
+
+    fun tryAcquire(nowNanos: Long = System.nanoTime()): Boolean {
+        while (true) {
+            val prev = lastLaunchNanos.get()
+            if (prev != 0L && nowNanos - prev in 0 until DEBOUNCE_WINDOW_NS) return false
+            if (lastLaunchNanos.compareAndSet(prev, nowNanos)) return true
+        }
+    }
+
+    internal fun resetForTest() {
+        lastLaunchNanos.set(0L)
+    }
+}
+
+internal fun canLaunchFileAccessPicker(): Boolean = FileAccessLaunchGuard.tryAcquire()
+
 internal fun launchCustomCardFileImportPicker(
     context: Context,
     pageId: String?,
@@ -154,6 +173,7 @@ internal fun launchCustomCardFileImportPicker(
     beforeId: String? = null,
     targetGridCell: Pair<Int, Int>? = null
 ) {
+    if (!canLaunchFileAccessPicker()) return
     try {
         context.startActivity(Intent(context, FileAccessActivity::class.java).apply {
             action = FileAccessActivity.ACTION_PICK_CUSTOM_CARD_FILE
@@ -169,6 +189,7 @@ internal fun launchCustomCardFileImportPicker(
 }
 
 internal fun launchBackupPageFileImportPicker(context: Context) {
+    if (!canLaunchFileAccessPicker()) return
     try {
         context.startActivity(Intent(context, FileAccessActivity::class.java).apply {
             action = FileAccessActivity.ACTION_PICK_BACKUP_PAGE_FILE

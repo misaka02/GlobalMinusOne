@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -207,9 +208,12 @@ internal fun ColumnScope.FileManagementAnalyzerPane(
         if (analyzerSelecting) toggleAnalyzerSelect(entry) else openInspector(entry)
     }
 
+    val listState = rememberLazyListState()
+    val scrollScope = rememberCoroutineScope()
+    val changeSort: (AnalyzerSortOrder) -> Unit = { order -> state.sort = order; scrollScope.launch { listState.scrollToItem(0) } }
+
     Column(Modifier.weight(1f).fillMaxWidth()) {
-        LazyColumn(
-            modifier = Modifier.weight(1f).fillMaxWidth(),
+        LazyColumn(state = listState, modifier = Modifier.weight(1f).fillMaxWidth(),
             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -338,7 +342,7 @@ internal fun ColumnScope.FileManagementAnalyzerPane(
                                 filterQuery = state.categoryFilterQuery,
                                 onFilterQueryChange = { state.categoryFilterQuery = it },
                                 currentSort = state.sort,
-                                onSortChange = { state.sort = it },
+                                onSortChange = changeSort,
                                 selecting = analyzerSelecting,
                                 onToggleSelect = {
                                     analyzerSelecting = !analyzerSelecting
@@ -400,7 +404,7 @@ internal fun ColumnScope.FileManagementAnalyzerPane(
                                     analyzerSelecting = !analyzerSelecting
                                     if (!analyzerSelecting) analyzerSelected = emptySet()
                                 },
-                                onSortChange = { state.sort = it }
+                                onSortChange = changeSort
                             )
                         }
                         items(sortedLargeEntries, key = { "large-row:${it.location.key}" }) { entry ->
@@ -553,7 +557,7 @@ internal fun ColumnScope.FileManagementAnalyzerPane(
                                     analyzerSelecting = !analyzerSelecting
                                     if (!analyzerSelecting) analyzerSelected = emptySet()
                                 },
-                                onSortChange = { state.sort = it }
+                                onSortChange = changeSort
                             )
                         }
                         items(sortedApkEntries, key = { "apk-row:${it.location.key}" }) { entry ->

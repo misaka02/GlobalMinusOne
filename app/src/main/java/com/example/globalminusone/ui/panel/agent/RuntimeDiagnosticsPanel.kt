@@ -35,6 +35,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -49,7 +50,9 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.customcard.CustomCardInstallRecord
 import com.example.globalminusone.data.customcard.CustomCardPackageStore
@@ -74,6 +77,23 @@ private val DIAGNOSTIC_CATEGORY_FILTERS = listOf(
     RuntimeLogCategory.WEBDAV
 )
 
+internal data class DiagnosticsSnapshotState(
+    val health: RuntimeHealthSnapshot? = null,
+    val brokenCards: List<CustomCardInstallRecord> = emptyList()
+)
+
+internal fun loadDiagnosticsSnapshot(
+    appContext: Context,
+    repository: MinusOneRepository,
+    collectHealthFn: (Context, MinusOneRepository) -> RuntimeHealthSnapshot = SelfAgentReadTools::collectHealth
+): DiagnosticsSnapshotState {
+    val health = collectHealthFn(appContext, repository)
+    val broken = runCatching { CustomCardPackageStore.forAppFilesDir(appContext.filesDir).listInstalled() }
+        .getOrDefault(emptyList())
+        .filter { it.meta.lastError.isNotBlank() }
+    return DiagnosticsSnapshotState(health = health, brokenCards = broken)
+}
+
 /** Standalone offline diagnostics & sanitized log viewer requiring zero AI API configuration. */
 @Composable
 internal fun RuntimeDiagnosticsPanel(
@@ -90,14 +110,15 @@ internal fun RuntimeDiagnosticsPanel(
     var filterCategory by remember { mutableStateOf<RuntimeLogCategory?>(null) }
     var cardRefreshNonce by remember { mutableIntStateOf(0) }
     BindDiagnosticsResumeRefresh { cardRefreshNonce++ }
-    val healthSnapshot = remember(repository, entries.size, cardRefreshNonce) {
-        SelfAgentReadTools.collectHealth(context, repository)
+    val snapshot by produceState(DiagnosticsSnapshotState(), repository, entries.size, cardRefreshNonce) {
+        value = withContext(Dispatchers.IO) {
+            loadDiagnosticsSnapshot(context.applicationContext, repository)
+        }
     }
-    val healthText = remember(healthSnapshot) { healthSnapshot.toReadableReport() }
-    val brokenCards = remember(entries.size, cardRefreshNonce) {
-        runCatching { CustomCardPackageStore.forAppFilesDir(context.filesDir).listInstalled() }
-            .getOrDefault(emptyList())
-            .filter { it.meta.lastError.isNotBlank() }
+    val healthSnapshot = snapshot.health
+    val brokenCards = snapshot.brokenCards
+    val healthText = remember(healthSnapshot) {
+        healthSnapshot?.toReadableReport() ?: "正在采集运行健康度与自定义卡片状态…"
     }
     val filtered = remember(entries, filterLevel, filterCategory) {
         entries.asReversed().filter {
@@ -117,7 +138,9 @@ internal fun RuntimeDiagnosticsPanel(
             },
             onAskAi = { onAskAiToAnalyze("请根据当前运行健康度与最近警告/错误日志帮我分析原因并给出修复建议。") }
         )
-        DiagnosticsSelfHealSection(health = healthSnapshot, brokenCards = brokenCards, onCardChange = { cardRefreshNonce++ })
+        healthSnapshot?.let {
+            DiagnosticsSelfHealSection(health = it, brokenCards = brokenCards, onCardChange = { cardRefreshNonce++ })
+        }
         com.example.globalminusone.ui.settings.AccessibilityKeepAliveCard(compact = true)
         lastCrash?.let { CrashBannerCard(it) { launchClearLastCrash(context, scope) } }
         DiagnosticsFilterStrip(
@@ -382,6 +405,7 @@ private fun BrokenCardHealList(
     brokenCards: List<CustomCardInstallRecord>,
     onCardChange: () -> Unit
 ) {
+    val scope = rememberCoroutineScope()
     brokenCards.take(3).forEach { card ->
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -397,14 +421,22 @@ private fun BrokenCardHealList(
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (card.meta.enabled) {
                     SelfHealActionChip("停用") {
-                        CustomCardPackageStore.forAppFilesDir(context.filesDir)
-                            .updateInstallMeta(card.manifest.id) { it.copy(enabled = false) }
-                        onCardChange()
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                CustomCardPackageStore.forAppFilesDir(context.filesDir)
+                                    .updateInstallMeta(card.manifest.id) { it.copy(enabled = false) }
+                            }
+                            onCardChange()
+                        }
                     }
                 }
                 SelfHealActionChip("清报错") {
-                    CustomCardPackageStore.forAppFilesDir(context.filesDir).recordError(card.manifest.id, "")
-                    onCardChange()
+                    scope.launch {
+                        withContext(Dispatchers.IO) {
+                            CustomCardPackageStore.forAppFilesDir(context.filesDir).recordError(card.manifest.id, "")
+                        }
+                        onCardChange()
+                    }
                 }
             }
         }

@@ -637,9 +637,9 @@ fun RenderComponentItem(
                         if (!isEditMode) {
                             if (item.appLaunchMode == com.example.globalminusone.data.AppLaunchMode.FLOATING) {
                                 scope.launch {
-                                    val target = resolveFloatingApplication(context, item.packageName, item.title)
+                                    val (target, reason) = resolveFloatingApplicationResult(context, item.packageName, item.title)
                                     if (target != null && openFloatingApplication != null) openFloatingApplication(target)
-                                    else Toast.makeText(context, "无法以小窗打开此应用，未启动普通窗口", Toast.LENGTH_LONG).show()
+                                    else Toast.makeText(context, "无法以小窗打开此应用：${reason ?: "不支持独立小窗"}，未启动普通窗口", Toast.LENGTH_LONG).show()
                                 }
                             } else {
                                 AppAndIntentLauncher.launchApp(context, item.packageName)

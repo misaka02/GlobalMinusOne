@@ -126,6 +126,7 @@ internal object AgentToolRegistry {
                     "targetContainerId" to strProp("move_card目标容器ID"),
                     "direction" to strProp("reorder_page方向 LEFT/RIGHT"),
                     "packageName" to strProp("APP_ICON应用包名"),
+                    "appLaunchMode" to strProp("APP_ICON打开方式 NORMAL(普通)/FLOATING(面板小窗)"),
                     "componentType" to strProp("ComponentType枚举如APP_ICON/NOTE_CARD/VOLUME_BAR/TRANSFER_STASH_CARD"),
                     "title" to strProp("标题/名称"),
                     "layoutType" to strProp("LINEAR/FREE/GRID"),

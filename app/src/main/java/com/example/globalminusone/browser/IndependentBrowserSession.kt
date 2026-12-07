@@ -247,7 +247,8 @@ internal data class BrowserDataClearReceipt(
     val cacheCleared: Boolean,
     val formDataCleared: Boolean,
     val cookiesRemoved: Boolean?,
-    val detailMessage: String
+    val detailMessage: String,
+    val webStorageCleared: Boolean = false
 )
 
 internal object BrowserDataCleaner {
@@ -258,10 +259,12 @@ internal object BrowserDataCleaner {
         clearFormDataAction: () -> Unit,
         removeCookiesAsync: ((Boolean) -> Unit) -> Unit,
         flushCookies: () -> Unit,
+        clearWebStorageAction: (() -> Unit)? = null,
         onResult: (BrowserDataClearReceipt) -> Unit
     ) {
         var cacheOk = false
         var formOk = false
+        var webStorageOk = false
         var webViewError: String? = null
         if (hasWebView) {
             runCatching { clearCacheAction(); cacheOk = true }.onFailure { err ->
@@ -273,12 +276,19 @@ internal object BrowserDataCleaner {
                 }
             }
         }
+        if (clearWebStorageAction != null) {
+            runCatching { clearWebStorageAction(); webStorageOk = true }.onFailure { err ->
+                if (webViewError == null) {
+                    webViewError = err.message?.takeIf { it.isNotBlank() } ?: "本地存储清理异常"
+                }
+            }
+        }
         val started = runCatching {
             removeCookiesAsync { removed ->
                 val flushErr = runCatching { flushCookies() }.exceptionOrNull()?.let { err ->
                     err.message?.takeIf { it.isNotBlank() } ?: "Cookie 持久化失败"
                 }
-                onResult(buildReceipt(hasWebView, cacheOk, formOk, removed, webViewError ?: flushErr))
+                onResult(buildReceipt(hasWebView, cacheOk, formOk, webStorageOk, removed, webViewError ?: flushErr))
             }
             true
         }
@@ -290,41 +300,49 @@ internal object BrowserDataCleaner {
                     cacheCleared = cacheOk,
                     formDataCleared = formOk,
                     cookiesRemoved = null,
-                    detailMessage = "清理网页数据未完成：$errMsg"
+                    detailMessage = "清理网页数据未完成：$errMsg",
+                    webStorageCleared = webStorageOk
                 )
             )
         }
     }
 
+    @Suppress("LongParameterList")
     private fun buildReceipt(
         hasWebView: Boolean,
         cacheOk: Boolean,
         formOk: Boolean,
+        webStorageOk: Boolean,
         cookiesRemoved: Boolean,
         error: String?
     ): BrowserDataClearReceipt {
         if (error != null) {
             return BrowserDataClearReceipt(
                 BrowserDataClearStatus.FAILED, cacheOk, formOk, cookiesRemoved,
-                "清理网页数据部分失败：$error"
+                "清理网页数据部分失败：$error", webStorageOk
             )
         }
+        val storageSuffix = if (webStorageOk) "与本地存储" else ""
         if (!hasWebView) {
-            val cookieHint = if (cookiesRemoved) "已清理 Cookie" else "当前无待清理的 Cookie"
+            val cookieHint = when {
+                cookiesRemoved -> "已清理 Cookie$storageSuffix"
+                webStorageOk -> "已清理本地存储（当前无待清理的 Cookie）"
+                else -> "当前无待清理的 Cookie"
+            }
             return BrowserDataClearReceipt(
                 BrowserDataClearStatus.PARTIAL_NO_WEBVIEW, false, false, cookiesRemoved,
-                "$cookieHint（当前无活跃网页视图，缓存与表单数据未确认清理）"
+                "$cookieHint（当前无活跃网页视图，缓存与表单数据未确认清理）", webStorageOk
             )
         }
         return if (cookiesRemoved) {
             BrowserDataClearReceipt(
                 BrowserDataClearStatus.COMPLETED, cacheOk, formOk, true,
-                "已清理网页缓存、表单数据与 Cookie"
+                "已清理网页缓存、表单数据$storageSuffix 与 Cookie", webStorageOk
             )
         } else {
             BrowserDataClearReceipt(
                 BrowserDataClearStatus.COMPLETED_NO_COOKIES, cacheOk, formOk, false,
-                "已清理网页缓存与表单数据（当前无待清理的 Cookie）"
+                "已清理网页缓存、表单数据$storageSuffix（当前无待清理的 Cookie）", webStorageOk
             )
         }
     }

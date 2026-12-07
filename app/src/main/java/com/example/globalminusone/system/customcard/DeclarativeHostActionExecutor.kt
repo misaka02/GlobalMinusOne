@@ -282,24 +282,32 @@ internal object DeclarativeHostActionExecutor {
         val key = action.key.trim().ifEmpty { error("storage_list_update 操作缺少 key") }
         val rendered = DeclarativeTemplateEvaluator.renderText(action.value, safeCtx).trim()
         val effectiveIdx = resolveEffectiveSourceIndex(safeCtx)
-        val explicitIdx = action.delta.toInt()
         val updated = store.mutateStorage(cardId) { current ->
-            val existing = parseJsonList(current[key]).toMutableList()
-            val idx = when {
-                action.delta < 0.0 || (effectiveIdx >= 0 && action.delta == 1.0) -> effectiveIdx
-                explicitIdx in existing.indices -> explicitIdx
-                else -> effectiveIdx
-            }
-            if (idx in existing.indices) {
-                val curElem = existing[idx]
+            val existingList = parseJsonList(current[key]).toMutableList()
+            val resolvedIdx = resolveStorageListUpdateIndex(action, effectiveIdx, existingList.indices)
+            if (resolvedIdx in existingList.indices) {
+                val curElem = existingList[resolvedIdx]
                 val patchObj = runCatching { json.parseToJsonElement(rendered).jsonObject }.getOrNull()
-                existing[idx] = if (curElem is JsonObject && patchObj != null) {
+                existingList[resolvedIdx] = if (curElem is JsonObject && patchObj != null) {
                     JsonObject(curElem + patchObj)
                 } else JsonPrimitive(rendered)
-                current[key] = json.encodeToString(JsonArray.serializer(), JsonArray(existing))
+                current[key] = json.encodeToString(JsonArray.serializer(), JsonArray(existingList))
             }
         }.getOrThrow()
         return CustomCardActionOutcome(updatedStorage = updated)
+    }
+
+    internal fun resolveStorageListUpdateIndex(
+        action: DeclarativeAction,
+        effectiveIdx: Int,
+        indices: IntRange
+    ): Int = when {
+        action.index != null -> if (action.index in indices) action.index else -1
+        action.targetMode.equals("index", ignoreCase = true) && action.delta >= 0.0 ->
+            action.delta.toInt().takeIf { it in indices } ?: -1
+        action.delta != 1.0 && action.delta >= 0.0 ->
+            action.delta.toInt().takeIf { it in indices } ?: effectiveIdx.takeIf { it in indices } ?: -1
+        else -> effectiveIdx.takeIf { it in indices } ?: -1
     }
 
     private fun executeLaunchApp(
@@ -311,7 +319,7 @@ internal object DeclarativeHostActionExecutor {
         require(CustomCardPermission.APPS_LAUNCH in perms) { "缺少 apps.launch 权限" }
         val pkg = DeclarativeTemplateEvaluator.renderText(action.value.ifBlank { action.key }, safeCtx).trim().ifEmpty { error("应用包名为空") }
         check(context != null && CustomCardHostDataProviders.launchInstalledApp(context, pkg)) { "无法启动应用：$pkg" }
-        return CustomCardActionOutcome()
+        return CustomCardActionOutcome(requestClosePanel = true)
     }
 
     private fun executeSystemGesture(

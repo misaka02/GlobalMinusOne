@@ -16,6 +16,7 @@ import com.example.globalminusone.data.TriggerConfig
 import com.example.globalminusone.data.TriggerPosition
 import com.example.globalminusone.data.TriggerWay
 import com.example.globalminusone.data.policy.PanelOpenPageMode
+import com.example.globalminusone.data.policy.TriggerModeProfilePolicy
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -47,7 +48,7 @@ private val THEME_PATCHERS: Map<String, (ThemeConfig, JsonElement) -> ThemeConfi
 
 private val TRIGGER_PATCHERS: Map<String, (TriggerConfig, JsonElement) -> TriggerConfig> = mapOf(
     "serviceEnabled" to { c, v -> c.copy(serviceEnabled = reqBool("serviceEnabled", v)) },
-    "triggerWay" to { c, v -> c.copy(triggerWay = reqEnum("triggerWay", v, TriggerWay.entries)) },
+    "triggerWay" to { c, v -> TriggerModeProfilePolicy.switchTriggerWay(c, reqEnum("triggerWay", v, TriggerWay.entries)) },
     "triggerPosition" to { c, v -> c.withPosition(reqEnum("triggerPosition", v, TriggerPosition.entries)) },
     "defaultShowSide" to { c, v -> c.copy(defaultShowSide = reqEnum("defaultShowSide", v, ShowSideMode.entries)) },
     "touchWidthPercent" to { c, v -> c.withTouchGeometry(widthPercent = reqInt("touchWidthPercent", v, 1, 20)) },
@@ -55,7 +56,7 @@ private val TRIGGER_PATCHERS: Map<String, (TriggerConfig, JsonElement) -> Trigge
     "touchOffsetPercent" to { c, v -> c.withTouchGeometry(offsetPercent = reqInt("touchOffsetPercent", v, 0, 100)) },
     "touchVisible" to { c, v -> c.copy(touchVisible = reqBool("touchVisible", v)) },
     "touchAlpha" to { c, v -> c.copy(touchAlpha = reqFloat("touchAlpha", v, 0f, 1f)) },
-    "vibrate" to { c, v -> c.copy(vibrate = reqBool("vibrate", v)) },
+    "vibrate" to { c, v -> val on = reqBool("vibrate", v); c.copy(vibrate = on, vibrateOnTrigger = on) },
     "useSystemVibrate" to { c, v -> c.copy(useSystemVibrate = reqBool("useSystemVibrate", v)) },
     "avoidInputMethod" to { c, v -> c.copy(avoidInputMethod = reqBool("avoidInputMethod", v)) },
     "minimumSwipeDistanceDp" to { c, v -> c.copy(minimumSwipeDistanceDp = reqInt("minimumSwipeDistanceDp", v, 12, 140)) },
@@ -123,8 +124,18 @@ private val SA_PATCHERS: Map<String, (ScreenAssistantConfig, JsonElement) -> Scr
 internal fun applyThemePatch(base: ThemeConfig, patch: JsonObject): ThemeConfig =
     applyTablePatch("theme", base, patch, THEME_PATCHERS)
 
-internal fun applyTriggerPatch(base: TriggerConfig, patch: JsonObject): TriggerConfig =
-    applyTablePatch("trigger", base, patch, TRIGGER_PATCHERS)
+internal fun applyTriggerPatch(base: TriggerConfig, patch: JsonObject): TriggerConfig {
+    var cur = base
+    patch["triggerWay"]?.let { wayEl ->
+        cur = TRIGGER_PATCHERS.getValue("triggerWay")(cur, wayEl)
+    }
+    patch.forEach { (k, v) ->
+        if (k == "triggerWay") return@forEach
+        val handler = TRIGGER_PATCHERS[k] ?: error("trigger 分区不支持的键名：$k")
+        cur = handler(cur, v)
+    }
+    return TriggerModeProfilePolicy.syncActiveProfile(cur)
+}
 
 internal fun applyBallPatch(base: SuspensionBallConfig, patch: JsonObject): SuspensionBallConfig =
     applyTablePatch("ball", base, patch, BALL_PATCHERS)

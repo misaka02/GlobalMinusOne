@@ -111,7 +111,14 @@ internal object AppSettingsDictionary {
         doc("screen_assistant", "usePrivilegedCapture", "Shizuku/Root 原画截屏", "特权截屏避免受保护页黑屏", "Boolean", "true/false", "Shizuku/Root"),
         doc("screen_assistant", "extractSubImagesEnabled", "智能提取子图", "识屏提取图内独立图标/照片", "Boolean", "true/false"),
         doc("screen_assistant", "breenoAutoFallbackToBuiltin", "小布失败转内置", "小布超时时回退内置识屏", "Boolean", "true/false"),
-        doc("screen_assistant", "breenoUsePrivilegedShell", "特权拉起小布", "优先特权触发小布磁贴", "Boolean", "true/false", "Shizuku/Root")
+        doc("screen_assistant", "breenoUsePrivilegedShell", "特权拉起小布", "优先特权触发小布磁贴", "Boolean", "true/false", "Shizuku/Root"),
+
+        // layout_card
+        doc(
+            "layout_card", "appLaunchMode", "应用默认打开方式",
+            "APP_ICON卡片 NORMAL(普通)/FLOATING(面板小窗，长按图标也可点面板小窗)",
+            "Enum", "NORMAL/FLOATING", "Shizuku/Root"
+        )
     )
 
     val routes: List<SettingsRouteDocEntry> = listOf(

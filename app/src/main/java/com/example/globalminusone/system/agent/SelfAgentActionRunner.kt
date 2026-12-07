@@ -1,6 +1,7 @@
 package com.example.globalminusone.system.agent
 
 import android.content.Context
+import com.example.globalminusone.data.ClipboardClearResult
 import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.ComponentType
 import com.example.globalminusone.data.MinusOneRepository
@@ -18,7 +19,7 @@ import com.example.globalminusone.data.policy.ScenarioSystemCondition
 import com.example.globalminusone.data.storage.TransferStashKind
 import com.example.globalminusone.data.storage.TransferStashOperations
 import com.example.globalminusone.data.storage.TransferStashStore
-import com.example.globalminusone.system.AppAndIntentLauncher
+import com.example.globalminusone.data.storage.clearUnpinnedStashSynchronously
 import com.example.globalminusone.system.PanelVisibilityRequestsOwner
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
@@ -121,12 +122,13 @@ internal object SelfAgentActionRunner {
         }
         if (!snapshot.primaryConfigRestored) {
             val hadLock = repository.state.value.advancedConfig.layoutLocked
-            if (hadLock) repository.setLayoutLocked(false)
+            val unlocked = hadLock && repository.setLayoutLocked(false)
             val res = repository.importConfigCodeResult(snapshot.preMutationConfigJson)
-            if (snapshot.hadPreviousLayoutLock && res.isSuccess) repository.setLayoutLocked(true)
             if (!res.isSuccess) {
+                if (unlocked) repository.setLayoutLocked(true)
                 return Result.failure(res.exceptionOrNull() ?: IllegalStateException("撤销恢复失败"))
             }
+            if (snapshot.hadPreviousLayoutLock) repository.setLayoutLocked(true)
         }
         val secondary = SelfAgentUndoAndApprovalSupport.restoreSecondaryUndoState(context, snapshot)
         val skipNote = if (snapshot.stashBinarySkippedCount > 0) "（另有 ${snapshot.stashBinarySkippedCount} 个超大附件未在缓存内）" else ""
@@ -191,18 +193,30 @@ internal object SelfAgentActionRunner {
     private fun applyContentAction(context: Context, repo: MinusOneRepository, args: JsonObject): String {
         val text = str(args, "text")
         return when (str(args, "operation")) {
-            "add_todo" -> { repo.addTodo(text); "已添加待办：$text" }
-            "toggle_todo" -> { repo.toggleTodo(str(args, "todoId")); "已切换待办状态" }
+            "add_todo" -> {
+                check(repo.addTodo(text)) { "添加待办失败（内容为空或保存被拒绝）" }
+                "已添加待办：$text"
+            }
+            "toggle_todo" -> {
+                check(repo.toggleTodo(str(args, "todoId"))) { "切换待办状态失败（保存被拒绝）" }
+                "已切换待办状态"
+            }
             "delete_todo" -> SelfAgentLayoutExtraExecutors.execDeleteTodo(repo, args)
-            "set_note" -> { repo.updateNoteText(text); "已更新便签正文" }
+            "set_note" -> {
+                check(repo.updateNoteText(text)) { "更新便签失败（保存被拒绝）" }
+                "已更新便签正文"
+            }
             "append_note" -> {
-                val cur = repo.state.value.noteText
-                repo.updateNoteText(if (cur.isBlank()) text else "$cur\n$text")
+                check(repo.appendNoteText(text)) { "追加便签失败（保存被拒绝）" }
                 "已追加便签内容"
             }
             "clear_unpinned" -> {
-                repo.clearUnpinnedClipboard()
-                TransferStashStore.clearUnpinned(context)
+                check(repo.tryClearUnpinnedClipboard() == ClipboardClearResult.ACCEPTED) {
+                    "清空未置顶剪贴板失败（保存被拒绝）"
+                }
+                if (!clearUnpinnedStashSynchronously(context)) {
+                    throw PartialBatchMutationException("已清空未置顶剪贴板，但清空未置顶中转站失败（落盘未完成）")
+                }
                 "已清空未置顶剪贴板与中转站"
             }
             else -> error("无效内容操作")
@@ -241,18 +255,13 @@ internal object SelfAgentActionRunner {
             return
         }
         if (op == "upsert") {
-            val rawPage = str(args, "resolvedPageId").ifBlank { str(args, "targetPageId") }
-            val resolvedPage = if (rawPage == "current") {
-                repo.state.value.pages.getOrNull(repo.state.value.currentPageIndex)?.id.orEmpty()
-            } else rawPage
-            val item = ScenarioModeItem(
-                packageName = pkg,
-                appLabel = str(args, "appLabel").ifBlank { if (pkg == "*") cond.label else pkg },
-                volumePercent = args["volumePercent"]?.jsonPrimitive?.intOrNull ?: -1,
-                brightnessPercent = args["brightnessPercent"]?.jsonPrimitive?.intOrNull ?: -1,
-                enabled = args["enabled"]?.jsonPrimitive?.booleanOrNull ?: true,
-                targetPageId = resolvedPage,
-                systemCondition = cond
+            val currentPageId = repo.state.value.pages.getOrNull(repo.state.value.currentPageIndex)?.id.orEmpty()
+            val item = buildUpsertedScenarioItem(
+                existing = current.getOrNull(idx),
+                pkg = pkg,
+                cond = cond,
+                currentPageId = currentPageId,
+                args = args
             )
             if (idx >= 0) current[idx] = item else current += item
         }
@@ -320,10 +329,7 @@ internal object SelfAgentActionRunner {
         )
         "open_file_browser" ->
             SelfAgentLayoutExtraExecutors.execPanelPodTarget(POD_TARGET_FILE_BROWSER, "打开文件浏览器", onOpenPanelPod)
-        "open_settings" -> {
-            AppAndIntentLauncher.launchMainSettings(context, str(args, "settingsScreen").ifBlank { "OVERVIEW" })
-            "已跳转目标设置页面"
-        }
+        "open_settings" -> execOpenSettingsAction(context, args)
         "webdav_probe" -> {
             val cfg = WebDavSyncCredentialsStore.load(context)
             if (cfg.serverUrl.isBlank()) "WebDAV 尚未配置服务器地址"
@@ -387,7 +393,9 @@ private suspend fun runConfirmedBatchStep(
             }
         }
     } else {
-        state.logs += "失败(${action.title}): ${res.exceptionOrNull()?.message ?: "未知错误"}"
+        val err = res.exceptionOrNull()
+        if (err is PartialBatchMutationException && isLocalMutableAgentAction(action, args)) state.localMutatedCount++
+        state.logs += "失败(${action.title}): ${err?.message ?: "未知错误"}"
     }
 }
 

@@ -5,7 +5,8 @@ import android.content.Context
 internal data class ScenarioDimensionOwnership(
     val baseline: Int,
     val lastApplied: Int,
-    val lastRequested: Int = lastApplied
+    val lastRequested: Int = lastApplied,
+    val transitionTarget: Int = -1
 )
 
 internal data class ScenarioPendingRestore(
@@ -17,6 +18,14 @@ internal interface ScenarioRestorePersistence {
     fun save(snapshot: ScenarioPendingRestore)
     fun load(): ScenarioPendingRestore?
     fun clear()
+    fun saveSync(snapshot: ScenarioPendingRestore): Boolean {
+        save(snapshot)
+        return true
+    }
+    fun clearSync(): Boolean {
+        clear()
+        return true
+    }
 }
 
 internal class SharedPreferencesScenarioRestorePersistence(
@@ -25,34 +34,43 @@ internal class SharedPreferencesScenarioRestorePersistence(
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     override fun save(snapshot: ScenarioPendingRestore) {
-        if (snapshot.volume == null && snapshot.brightness == null) {
-            clear()
-            return
-        }
-        prefs.edit().apply {
-            putInt(KEY_VOL_BASE, snapshot.volume?.baseline ?: UNSET)
-            putInt(KEY_VOL_APPLIED, snapshot.volume?.lastApplied ?: UNSET)
-            putInt(KEY_BRI_BASE, snapshot.brightness?.baseline ?: UNSET)
-            putInt(KEY_BRI_APPLIED, snapshot.brightness?.lastApplied ?: UNSET)
-            apply()
-        }
+        saveSync(snapshot)
+    }
+
+    override fun saveSync(snapshot: ScenarioPendingRestore): Boolean {
+        if (snapshot.volume == null && snapshot.brightness == null) return clearSync()
+        return prefs.edit()
+            .putInt(KEY_VOL_BASE, snapshot.volume?.baseline ?: UNSET)
+            .putInt(KEY_VOL_APPLIED, snapshot.volume?.lastApplied ?: UNSET)
+            .putInt(KEY_VOL_TRANS, snapshot.volume?.transitionTarget ?: UNSET)
+            .putInt(KEY_BRI_BASE, snapshot.brightness?.baseline ?: UNSET)
+            .putInt(KEY_BRI_APPLIED, snapshot.brightness?.lastApplied ?: UNSET)
+            .putInt(KEY_BRI_TRANS, snapshot.brightness?.transitionTarget ?: UNSET)
+            .commit()
     }
 
     override fun load(): ScenarioPendingRestore? {
-        val vol = readDimension(KEY_VOL_BASE, KEY_VOL_APPLIED)
-        val bri = readDimension(KEY_BRI_BASE, KEY_BRI_APPLIED)
+        val vol = readDimension(KEY_VOL_BASE, KEY_VOL_APPLIED, KEY_VOL_TRANS)
+        val bri = readDimension(KEY_BRI_BASE, KEY_BRI_APPLIED, KEY_BRI_TRANS)
         return if (vol == null && bri == null) null else ScenarioPendingRestore(vol, bri)
     }
 
     override fun clear() {
-        prefs.edit().clear().apply()
+        clearSync()
     }
 
-    private fun readDimension(baseKey: String, appliedKey: String): ScenarioDimensionOwnership? {
+    override fun clearSync(): Boolean = prefs.edit().clear().commit()
+
+    private fun readDimension(baseKey: String, appliedKey: String, transKey: String): ScenarioDimensionOwnership? {
         val base = prefs.getInt(baseKey, UNSET)
         val applied = prefs.getInt(appliedKey, UNSET)
+        val trans = prefs.getInt(transKey, UNSET)
         return if (base in 0..100 && applied in 0..100) {
-            ScenarioDimensionOwnership(baseline = base, lastApplied = applied)
+            ScenarioDimensionOwnership(
+                baseline = base,
+                lastApplied = applied,
+                transitionTarget = if (trans in 0..100) trans else UNSET
+            )
         } else {
             null
         }
@@ -62,8 +80,10 @@ internal class SharedPreferencesScenarioRestorePersistence(
         const val PREFS_NAME = "scenario_pending_restore"
         const val KEY_VOL_BASE = "vol_base"
         const val KEY_VOL_APPLIED = "vol_applied"
+        const val KEY_VOL_TRANS = "vol_trans"
         const val KEY_BRI_BASE = "bri_base"
         const val KEY_BRI_APPLIED = "bri_applied"
+        const val KEY_BRI_TRANS = "bri_trans"
         const val UNSET = -1
     }
 }
@@ -83,6 +103,9 @@ internal class ScenarioAdjustmentTracker(
 
     private var ownedVolume: ScenarioDimensionOwnership? = null
     private var ownedBrightness: ScenarioDimensionOwnership? = null
+    private var hasAdoptedOwnership: Boolean = false
+
+    fun hasPendingPersistedRestore(): Boolean = persistence?.load() != null
 
     @Suppress("LongParameterList")
     fun apply(
@@ -94,50 +117,86 @@ internal class ScenarioAdjustmentTracker(
         readBrightness: () -> Int?,
         writeBrightness: (Int) -> Boolean
     ) {
-        val volOutcome = applyDimension(volumeTarget, ownedVolume, readVolume, writeVolume)
-        val briOutcome = applyDimension(brightnessTarget, ownedBrightness, readBrightness, writeBrightness)
+        val volOutcome = applyDimension(
+            target = volumeTarget,
+            owned = ownedVolume,
+            read = readVolume,
+            write = writeVolume
+        ) { provisionalVol ->
+            persistence?.saveSync(ScenarioPendingRestore(provisionalVol, ownedBrightness)) ?: true
+        }
         ownedVolume = volOutcome.first
+        val briOutcome = applyDimension(
+            target = brightnessTarget,
+            owned = ownedBrightness,
+            read = readBrightness,
+            write = writeBrightness
+        ) { provisionalBri ->
+            persistence?.saveSync(ScenarioPendingRestore(ownedVolume, provisionalBri)) ?: true
+        }
         ownedBrightness = briOutcome.first
+        if (ownedVolume != null || ownedBrightness != null) hasAdoptedOwnership = true
         lastRestoreFailed = volOutcome.second || briOutcome.second
         activePackage = if (ownedVolume != null || ownedBrightness != null) pkg else null
         syncPersistence()
     }
 
+    @Suppress("ReturnCount")
     private fun applyDimension(
         target: Int,
         owned: ScenarioDimensionOwnership?,
         read: () -> Int?,
-        write: (Int) -> Boolean
+        write: (Int) -> Boolean,
+        commitProvisional: (ScenarioDimensionOwnership) -> Boolean
     ): Pair<ScenarioDimensionOwnership?, Boolean> {
-        if (target !in 0..100) {
-            return restoreDimension(owned, read, write)
+        if (target !in 0..100) return restoreDimension(owned, read, write)
+        if (owned == null) {
+            val prior = read()?.takeIf { it in 0..100 } ?: return null to false
+            return acquireOwnership(prior, prior, target, read, write, commitProvisional) to false
         }
-        if (owned != null) {
-            if (owned.lastRequested == target || owned.lastApplied == target) return owned to false
-            val nextOwned = if (write(target)) {
-                val actualApplied = read()?.takeIf { it in 0..100 } ?: target
-                owned.copy(lastApplied = actualApplied, lastRequested = target)
-            } else {
-                owned
-            }
-            return nextOwned to false
+        val current = read()?.takeIf { it in 0..100 } ?: return owned to false
+        val userOverrode = current != owned.lastApplied
+        if (owned.lastRequested == target || owned.lastApplied == target) {
+            return (if (userOverrode) null else owned) to false
         }
-        val prior = read()?.takeIf { it in 0..100 } ?: return null to false
-        val acquired = if (write(target)) {
-            val actualApplied = read()?.takeIf { it in 0..100 } ?: target
-            ScenarioDimensionOwnership(baseline = prior, lastApplied = actualApplied, lastRequested = target)
-        } else {
-            null
-        }
-        return acquired to false
+        if (userOverrode && current == target) return null to false
+        val effectiveBaseline = if (userOverrode) current else owned.baseline
+        val previousApplied = if (userOverrode) current else owned.lastApplied
+        val fallbackOnFail = if (userOverrode) null else owned
+        val updated = acquireOwnership(
+            effectiveBaseline, previousApplied, target, read, write, commitProvisional
+        )
+        return (updated ?: fallbackOnFail) to false
+    }
+
+    @Suppress("LongParameterList")
+    private fun acquireOwnership(
+        baseline: Int,
+        previousApplied: Int,
+        target: Int,
+        read: () -> Int?,
+        write: (Int) -> Boolean,
+        commitProvisional: (ScenarioDimensionOwnership) -> Boolean
+    ): ScenarioDimensionOwnership? {
+        val provisional = ScenarioDimensionOwnership(
+            baseline = baseline, lastApplied = previousApplied, lastRequested = target, transitionTarget = target
+        )
+        if (!commitProvisional(provisional) || !write(target)) return null
+        val actualApplied = read()?.takeIf { it in 0..100 } ?: target
+        return provisional.copy(lastApplied = actualApplied, transitionTarget = -1)
     }
 
     fun restoreAll(
         writeVolume: (Int) -> Boolean,
         writeBrightness: (Int) -> Boolean,
-        readVolume: () -> Int? = { null },
-        readBrightness: () -> Int? = { null }
+        readVolume: (() -> Int?)? = null,
+        readBrightness: (() -> Int?)? = null
     ): Boolean {
+        if (ownedVolume == null && ownedBrightness == null && !hasAdoptedOwnership) {
+            lastRestoreFailed = false
+            activePackage = null
+            return true
+        }
         val volOutcome = restoreDimension(ownedVolume, readVolume, writeVolume)
         val briOutcome = restoreDimension(ownedBrightness, readBrightness, writeBrightness)
         ownedVolume = volOutcome.first
@@ -156,36 +215,35 @@ internal class ScenarioAdjustmentTracker(
         writeBrightness: (Int) -> Boolean
     ): Boolean {
         val saved = persistence?.load() ?: return true
+        hasAdoptedOwnership = true
         if (ownedVolume == null) ownedVolume = saved.volume
         if (ownedBrightness == null) ownedBrightness = saved.brightness
         return restoreAll(writeVolume, writeBrightness, readVolume, readBrightness)
     }
 
+    @Suppress("ReturnCount")
     private fun restoreDimension(
         owned: ScenarioDimensionOwnership?,
-        read: () -> Int?,
+        read: (() -> Int?)?,
         write: (Int) -> Boolean
     ): Pair<ScenarioDimensionOwnership?, Boolean> {
-        if (owned == null) return null to false
-        if (owned.baseline !in 0..100) return null to false
-        val current = read()?.takeIf { it in 0..100 }
-        // User manually adjusted this dimension while scenario was active; keep user's value.
-        if (current != null && current != owned.lastApplied) {
-            return null to false
+        if (owned == null || owned.baseline !in 0..100) return null to false
+        if (read != null) {
+            val current = read()?.takeIf { it in 0..100 } ?: return owned to true
+            val matchesApplied = current == owned.lastApplied ||
+                (owned.transitionTarget in 0..100 && current == owned.transitionTarget)
+            // User manually adjusted this dimension while scenario was active; keep user's value.
+            if (!matchesApplied) return null to false
         }
-        return if (write(owned.baseline)) {
-            null to false
-        } else {
-            owned to true
-        }
+        return if (write(owned.baseline)) null to false else owned to true
     }
 
     private fun syncPersistence() {
         val store = persistence ?: return
         if (ownedVolume == null && ownedBrightness == null) {
-            store.clear()
+            if (hasAdoptedOwnership) store.clearSync()
         } else {
-            store.save(ScenarioPendingRestore(ownedVolume, ownedBrightness))
+            store.saveSync(ScenarioPendingRestore(ownedVolume, ownedBrightness))
         }
     }
 }

@@ -31,6 +31,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import android.widget.Toast
+import com.example.globalminusone.data.ai.AiModelPoolConfig
 import com.example.globalminusone.data.ai.AiModelPoolPolicy
 import com.example.globalminusone.data.ai.AiPricingCatalog
 import com.example.globalminusone.data.ai.AiProviderProfile
@@ -116,24 +117,49 @@ internal fun resolveApiKeyUpdate(editingId: String, draftApiKey: String): String
     }
 }
 
+internal fun resolvePoolActiveProfileId(pool: AiModelPoolConfig, slot: AiUsageSlot): String = when (slot) {
+    AiUsageSlot.AGENT, AiUsageSlot.USAGE_EVAL -> pool.activeAgentProfileId
+    AiUsageSlot.TRANSLATE -> pool.activeTranslateProfileId
+    AiUsageSlot.VISION_OCR -> pool.activeVisionProfileId
+}
+
+internal fun resetDraftIfEditingDeleted(
+    draft: AiProfileDraft,
+    deletedProfileId: String,
+    targetSlot: AiUsageSlot = AiUsageSlot.AGENT
+): AiProfileDraft = if (draft.editingId == deletedProfileId) {
+    AiProfileDraft(supportsVision = targetSlot == AiUsageSlot.VISION_OCR)
+} else {
+    draft
+}
+
 internal suspend fun saveDraftProfileAction(
     context: android.content.Context,
-    draft: AiProfileDraft
+    draft: AiProfileDraft,
+    targetSlot: AiUsageSlot = AiUsageSlot.AGENT,
+    onNotify: (String) -> Unit = { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
 ): Pair<AiProfileDraft?, String> {
     val built = buildSavedDraftProfile(draft)
     if (built.isFailure) return null to (built.exceptionOrNull()?.message ?: "接口配置无效")
     val prof = built.getOrThrow()
+    val blockedByVision = targetSlot == AiUsageSlot.VISION_OCR && !prof.supportsVision
     val saved = withContext(Dispatchers.IO) {
         if (AiModelPoolStore.upsertProfile(context, prof, resolveApiKeyUpdate(draft.editingId, draft.apiKey))) {
-            AiModelPoolStore.selectActiveModel(context, AiUsageSlot.AGENT, prof.id, prof.selectedModel)
+            if (!blockedByVision) {
+                AiModelPoolStore.selectActiveModel(context, targetSlot, prof.id, prof.selectedModel)
+            }
             true
         } else {
             false
         }
     }
     return if (saved) {
-        val msg = "已保存并启用 ${prof.name} · ${prof.selectedModel}"
-        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+        val msg = if (blockedByVision) {
+            "已保存接口 ${prof.name}（未开启识图，未设为当前${targetSlot.label}）"
+        } else {
+            "已保存并设为当前${targetSlot.label}：${prof.name} · ${prof.selectedModel}"
+        }
+        onNotify(msg)
         draft.copy(editingId = prof.id, apiKey = "", selectedModel = prof.selectedModel) to msg
     } else {
         null to "密钥或接口校验失败，未保存"

@@ -165,7 +165,8 @@ internal val AI_HTML_CARD_PROMPT = """
 @Composable
 internal fun CustomCardPanelGuideDialog(
     onInstallSamples: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    busy: Boolean = false
 ) {
     PanelAlertDialog(
         onDismissRequest = onDismiss,
@@ -177,7 +178,7 @@ internal fun CustomCardPanelGuideDialog(
                     .heightIn(max = 380.dp)
                     .verticalScroll(rememberScrollState())
             ) {
-                CustomCardGuideContent(onInstallSamples = onInstallSamples)
+                CustomCardGuideContent(onInstallSamples = onInstallSamples, busy = busy)
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("知道了") } }
@@ -188,7 +189,8 @@ internal fun CustomCardPanelGuideDialog(
 internal fun CustomCardSettingsGuideDialog(
     onInstallSamples: () -> Unit,
     onDismiss: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    busy: Boolean = false
 ) {
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -207,7 +209,7 @@ internal fun CustomCardSettingsGuideDialog(
                         .heightIn(max = 420.dp)
                         .verticalScroll(rememberScrollState())
                 ) {
-                    CustomCardGuideContent(onInstallSamples = onInstallSamples)
+                    CustomCardGuideContent(onInstallSamples = onInstallSamples, busy = busy)
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     Button(onClick = onDismiss) { Text("关闭") }
@@ -221,7 +223,8 @@ internal fun CustomCardSettingsGuideDialog(
 @Composable
 private fun CustomCardGuideContent(
     onInstallSamples: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    busy: Boolean = false
 ) {
     val context = LocalContext.current
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -255,7 +258,7 @@ private fun CustomCardGuideContent(
             FilledTonalButton(onClick = {
                 copyTextWithToast(context, "gmo_json_prompt", AI_JSON_CARD_PROMPT, "已复制 JSON 卡片 AI 提示词")
             }) { Text("复制 JSON 提示词", fontSize = 11.sp) }
-            OutlinedButton(onClick = onInstallSamples) {
+            OutlinedButton(enabled = !busy, onClick = onInstallSamples) {
                 Text("安装官方示例 (5张)", fontSize = 11.sp)
             }
         }

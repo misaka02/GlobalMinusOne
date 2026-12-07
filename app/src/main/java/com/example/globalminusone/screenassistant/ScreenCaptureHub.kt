@@ -36,7 +36,8 @@ data class AccessibilityScreenSnapshot(
     val textNodes: List<ScreenTextBlock>,
     val mediaNodes: List<ExtractedSubImageCandidate>,
     val overlayObstructions: List<ExtractedSubImageCandidate> = emptyList(),
-    val foregroundPackage: String = ""
+    val foregroundPackage: String = "",
+    val captureGeneration: Long = 0L
 )
 
 internal data class PrivilegedDisplayCapture(
@@ -90,6 +91,13 @@ internal object ScreenCaptureHub {
     const val USER_SERVICE_VERSION = 12
 
     private const val SHIZUKU_WORK_DIR = "/data/local/tmp/gmo-ocr-v1"
+    private val EXCLUDED_VISUAL_CONTROLS = listOf(
+        "checkbox", "switch", "radiobutton", "seekbar", "progressbar", "scrollview",
+        "recyclerview", "listview", "webview", "viewpager", "button", "tab"
+    )
+    private val SMALL_IMAGE_CONTAINERS = listOf(
+        "framelayout", "relativelayout", "constraintlayout", "cardview", "linearlayout", "viewgroup"
+    )
     private val PACKAGE_REGEX = Regex("^[a-zA-Z0-9_]+(\\.[a-zA-Z0-9_]+)+$")
     private val shizukuGate = Mutex()
     private val shizukuOcrGate = Mutex()
@@ -292,7 +300,7 @@ internal object ScreenCaptureHub {
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (ex: Exception) {
-                    if (!remote.isBinderAlive || ex is android.os.RemoteException) disconnectShizuku()
+                    if (!remote.isBinderAlive || ex is android.os.RemoteException) shizukuClient.closeIfBinderMatches(remote)
                     null to "Shizuku OCR RPC 失败(${ex.message ?: ex.javaClass.simpleName})"
                 } finally {
                     d.recycle()
@@ -306,20 +314,27 @@ internal object ScreenCaptureHub {
     fun shizukuWorkModelsDir(): String = "$SHIZUKU_WORK_DIR/models"
     fun shizukuWorkReqPath(): String = "$SHIZUKU_WORK_DIR/req.raw"
 
-    fun shutdownShizuku() {
+    internal fun isShizukuSharedBusy(): Boolean =
+        shizukuGate.isLocked || shizukuOcrGate.isLocked || shizukuClient.hasInFlightConnect()
+
+    fun shutdownShizuku(unbindSharedService: Boolean = false) {
+        if (shizukuOcrGate.isLocked && !unbindSharedService) return
         val remote = shizukuClient.peekLiveBinder()
         if (remote != null && remote.isBinderAlive) {
-            runCatching {
-                val d = Parcel.obtain()
-                val r = Parcel.obtain()
+            val d = Parcel.obtain()
+            val r = Parcel.obtain()
+            val ok = try {
                 d.writeInterfaceToken(ShizukuPrivilegedService.DESCRIPTOR)
                 d.writeInt(ShizukuPrivilegedService.OP_OCR_SHUTDOWN)
                 remote.transact(IBinder.FIRST_CALL_TRANSACTION, d, r, IBinder.FLAG_ONEWAY)
-                d.recycle()
-                r.recycle()
+            } catch (_: Exception) {
+                false
+            } finally {
+                d.recycle(); r.recycle()
             }
+            if (!ok || !remote.isBinderAlive) shizukuClient.closeIfBinderMatches(remote)
         }
-        disconnectShizuku()
+        if (unbindSharedService && !isShizukuSharedBusy()) disconnectShizuku()
     }
 
     private suspend fun transactPipe(context: Context, op: Int, maxBytes: Int): ByteArray? {
@@ -352,7 +367,7 @@ internal object ScreenCaptureHub {
             throw cancelled
         } catch (ex: Exception) {
             fut.cancel(true)
-            if (!remote.isBinderAlive || ex is android.os.RemoteException) disconnectShizuku()
+            if (!remote.isBinderAlive || ex is android.os.RemoteException) shizukuClient.closeIfBinderMatches(remote)
             null
         } finally {
             d.recycle()
@@ -513,60 +528,23 @@ internal object ScreenCaptureHub {
 
             val areaRatio = if (screenArea > 0L) (w.toLong() * h.toLong()).toFloat() / screenArea.toFloat() else 0.1f
             val aspect = w.toFloat() / h.toFloat()
-            val excludedControl = lowerCls.contains("checkbox") ||
-                lowerCls.contains("switch") ||
-                lowerCls.contains("radiobutton") ||
-                lowerCls.contains("seekbar") ||
-                lowerCls.contains("progressbar") ||
-                lowerCls.contains("scrollview") ||
-                lowerCls.contains("recyclerview") ||
-                lowerCls.contains("listview") ||
-                lowerCls.contains("webview") ||
-                lowerCls.contains("viewpager") ||
-                lowerCls.contains("button") ||
-                lowerCls.contains("tab")
+            val excludedControl = EXCLUDED_VISUAL_CONTROLS.any { lowerCls.contains(it) }
 
-            if (node.childCount == 0 &&
-                cleanText.isEmpty() &&
-                !excludedControl &&
-                w >= 56 &&
-                h >= 56 &&
-                aspect in 0.18f..5.5f &&
-                (screenArea <= 0L || areaRatio < 0.88f)
+            if (node.childCount == 0 && cleanText.isEmpty() && !excludedControl && w >= 56 && h >= 56 &&
+                aspect in 0.18f..5.5f && (screenArea <= 0L || areaRatio < 0.88f)
             ) {
                 tierB += ExtractedSubImageCandidate(
-                    id = "ui_b_${tierB.size}",
-                    leftPx = cl,
-                    topPx = ct,
-                    rightPx = cr,
-                    bottomPx = cb,
-                    sourceTag = "界面视觉节点",
-                    confidence = 0.84f
+                    "ui_b_${tierB.size}", cl, ct, cr, cb, "界面视觉节点", 0.84f
                 )
                 continue
             }
 
-            val isSmallContainer = lowerCls.contains("framelayout") ||
-                lowerCls.contains("relativelayout") ||
-                lowerCls.contains("constraintlayout") ||
-                lowerCls.contains("cardview") ||
-                lowerCls.contains("linearlayout") ||
-                lowerCls.contains("viewgroup")
-            if (isSmallContainer &&
-                node.childCount in 1..6 &&
-                w >= 72 &&
-                h >= 72 &&
-                aspect in 0.25f..4.2f &&
-                (screenArea <= 0L || areaRatio <= 0.65f)
+            val isSmallContainer = SMALL_IMAGE_CONTAINERS.any { lowerCls.contains(it) }
+            if (isSmallContainer && node.childCount in 1..6 && w >= 72 && h >= 72 &&
+                aspect in 0.25f..4.2f && (screenArea <= 0L || areaRatio <= 0.65f)
             ) {
                 tierCPool += ExtractedSubImageCandidate(
-                    id = "ui_c_${tierCPool.size}",
-                    leftPx = cl,
-                    topPx = ct,
-                    rightPx = cr,
-                    bottomPx = cb,
-                    sourceTag = "界面媒体容器",
-                    confidence = 0.80f
+                    "ui_c_${tierCPool.size}", cl, ct, cr, cb, "界面媒体容器", 0.80f
                 )
             }
         }
@@ -798,45 +776,80 @@ internal object ScreenCaptureHub {
         return buildSnapshotFromNodes(collected, emptyList(), displayWidth, displayHeight)
     }
 
+    private fun filterSnapshotPackage(
+        snap: AccessibilityScreenSnapshot,
+        strict: Boolean,
+        expectedPkg: String
+    ): AccessibilityScreenSnapshot? {
+        val allowed = !strict || expectedPkg.isEmpty() ||
+            !isSafeInspectablePackage(snap.foregroundPackage) || snap.foregroundPackage == expectedPkg
+        return if (allowed) snap else null
+    }
+
+    private fun pickPreferredOnConflict(
+        p: AccessibilityScreenSnapshot, d: AccessibilityScreenSnapshot, pPkg: String, dPkg: String, expectedPkg: String
+    ): Pair<AccessibilityScreenSnapshot?, AccessibilityScreenSnapshot?> {
+        val genMismatch = p.captureGeneration > 0L && d.captureGeneration > 0L && p.captureGeneration != d.captureGeneration
+        val keepPrimary = when {
+            genMismatch -> p.captureGeneration >= d.captureGeneration
+            pPkg == expectedPkg -> true
+            dPkg == expectedPkg -> false
+            else -> p.textNodes.isNotEmpty() || p.mediaNodes.isNotEmpty()
+        }
+        return if (keepPrimary) p to null else null to d
+    }
+
+    private fun selectConsistentSnapshots(
+        primary: AccessibilityScreenSnapshot, uiDump: AccessibilityScreenSnapshot,
+        expectedForegroundPackage: String, strictExpectedPackage: Boolean
+    ): Pair<AccessibilityScreenSnapshot?, AccessibilityScreenSnapshot?> {
+        val expectedPkg = expectedForegroundPackage.takeIf(::isSafeInspectablePackage).orEmpty()
+        val p = filterSnapshotPackage(primary, strictExpectedPackage, expectedPkg)
+        val d = filterSnapshotPackage(uiDump, strictExpectedPackage, expectedPkg)
+        if (p == null || d == null) return p to d
+        val genMismatch = p.captureGeneration > 0L && d.captureGeneration > 0L && p.captureGeneration != d.captureGeneration
+        val pPkg = p.foregroundPackage.takeIf(::isSafeInspectablePackage).orEmpty()
+        val dPkg = d.foregroundPackage.takeIf(::isSafeInspectablePackage).orEmpty()
+        if (!genMismatch && (pPkg.isEmpty() || dPkg.isEmpty() || pPkg == dPkg)) return p to d
+        return pickPreferredOnConflict(p, d, pPkg, dPkg, expectedPkg)
+    }
+
     fun mergeSnapshots(
-        primary: AccessibilityScreenSnapshot,
-        uiDump: AccessibilityScreenSnapshot,
-        extraObstructions: List<ExtractedSubImageCandidate> = emptyList()
+        primary: AccessibilityScreenSnapshot, uiDump: AccessibilityScreenSnapshot,
+        extraObstructions: List<ExtractedSubImageCandidate> = emptyList(),
+        expectedForegroundPackage: String = "", strictExpectedPackage: Boolean = false
     ): AccessibilityScreenSnapshot {
-        val mergedTexts = ArrayList<ScreenTextBlock>(primary.textNodes.size + uiDump.textNodes.size)
-        mergedTexts.addAll(primary.textNodes)
-        uiDump.textNodes.forEach { candidate ->
+        val (keptPrimary, keptDump) = selectConsistentSnapshots(primary, uiDump, expectedForegroundPackage, strictExpectedPackage)
+        val mergedTexts = ArrayList<ScreenTextBlock>((keptPrimary?.textNodes?.size ?: 0) + (keptDump?.textNodes?.size ?: 0))
+        keptPrimary?.textNodes?.let(mergedTexts::addAll)
+        keptDump?.textNodes?.forEach { candidate ->
             val dup = mergedTexts.any { existing ->
-                val il = max(existing.leftPx, candidate.leftPx)
-                val it = max(existing.topPx, candidate.topPx)
-                val ir = min(existing.rightPx, candidate.rightPx)
-                val ib = min(existing.bottomPx, candidate.bottomPx)
+                val il = max(existing.leftPx, candidate.leftPx); val it = max(existing.topPx, candidate.topPx)
+                val ir = min(existing.rightPx, candidate.rightPx); val ib = min(existing.bottomPx, candidate.bottomPx)
                 ir > il && ib > it && existing.text.equals(candidate.text, ignoreCase = true)
             }
             if (!dup) mergedTexts += candidate
         }
         val mergedMedia = ScreenAssistantPolicy.mergeAndDeduplicateSubImageCandidates(
-            primary.mediaNodes + uiDump.mediaNodes,
-            iouThreshold = 0.55f,
-            minSizePx = 44,
-            maxResults = 48
+            (keptPrimary?.mediaNodes ?: emptyList()) + (keptDump?.mediaNodes ?: emptyList()),
+            iouThreshold = 0.55f, minSizePx = 44, maxResults = 48
         )
         val mergedObs = (primary.overlayObstructions + uiDump.overlayObstructions + extraObstructions).distinctBy {
             "${it.leftPx}_${it.topPx}_${it.rightPx}_${it.bottomPx}"
         }
-        val pkg = listOf(primary.foregroundPackage, uiDump.foregroundPackage)
-            .firstOrNull { isSafeInspectablePackage(it) }
-            ?: primary.foregroundPackage.ifBlank { uiDump.foregroundPackage }
-        return AccessibilityScreenSnapshot(mergedTexts, mergedMedia, mergedObs, pkg)
+        val expectedPkg = expectedForegroundPackage.takeIf(::isSafeInspectablePackage).orEmpty()
+        val pkg = listOfNotNull(keptPrimary?.foregroundPackage, keptDump?.foregroundPackage)
+            .firstOrNull(::isSafeInspectablePackage)
+            ?: expectedPkg.ifBlank { primary.foregroundPackage.ifBlank { uiDump.foregroundPackage } }
+        val gen = maxOf(keptPrimary?.captureGeneration ?: 0L, keptDump?.captureGeneration ?: 0L)
+        return AccessibilityScreenSnapshot(mergedTexts, mergedMedia, mergedObs, pkg, gen)
     }
 
     fun projectSnapshotToCrop(snapshot: AccessibilityScreenSnapshot, crop: Rect?): AccessibilityScreenSnapshot {
         if (crop == null || crop.width() <= 0 || crop.height() <= 0) return snapshot
         fun intersect(l: Int, t: Int, r: Int, b: Int): IntArray? {
-            val il = max(l, crop.left) - crop.left
-            val it = max(t, crop.top) - crop.top
-            val ir = min(r, crop.right) - crop.left
-            val ib = min(b, crop.bottom) - crop.top
+            val il = max(l, crop.left) - crop.left; val it = max(t, crop.top) - crop.top
+            val ir = min(r, crop.right) - crop.left; val ib = min(b, crop.bottom) - crop.top
             return if (ir > il && ib > it) intArrayOf(il, it, ir, ib) else null
         }
         val texts = snapshot.textNodes.mapNotNull { tb ->
@@ -851,7 +864,7 @@ internal object ScreenCaptureHub {
             val r = intersect(ob.leftPx, ob.topPx, ob.rightPx, ob.bottomPx) ?: return@mapNotNull null
             ob.copy(leftPx = r[0], topPx = r[1], rightPx = r[2], bottomPx = r[3])
         }
-        return AccessibilityScreenSnapshot(texts, media, obs, snapshot.foregroundPackage)
+        return AccessibilityScreenSnapshot(texts, media, obs, snapshot.foregroundPackage, snapshot.captureGeneration)
     }
 }
 

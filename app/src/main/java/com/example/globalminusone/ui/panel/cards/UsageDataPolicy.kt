@@ -1,5 +1,7 @@
 package com.example.globalminusone.ui.panel.cards
 
+import com.example.globalminusone.system.mergeIntervalUnionMillis
+
 internal data class AppUsageTransition(
     val packageName: String?,
     val time: Long,
@@ -41,7 +43,7 @@ private class UsageAccumulator(private val start: Long, private val end: Long) {
     private val appTotals = mutableMapOf<String, Long>()
     private val appLaunches = mutableMapOf<String, Int>()
     private val appHours = mutableMapOf<String, LongArray>()
-    private var total = 0L
+    private val foregroundIntervals = mutableListOf<Pair<Long, Long>>()
 
     fun apply(event: AppUsageTransition) {
         val pkg = event.packageName
@@ -64,7 +66,7 @@ private class UsageAccumulator(private val start: Long, private val end: Long) {
             }
         return UsageSummary(
             recentPackages = lastUsed.entries.sortedByDescending { it.value }.map { it.key },
-            foregroundMillis = total,
+            foregroundMillis = mergeIntervalUnionMillis(foregroundIntervals),
             perApp = perAppEntries
         )
     }
@@ -99,7 +101,7 @@ private class UsageAccumulator(private val start: Long, private val end: Long) {
         val clampedEnd = minOf(toMs, end)
         val delta = (clampedEnd - clampedStart).coerceAtLeast(0L)
         if (delta <= 0L) return
-        total += delta
+        foregroundIntervals += clampedStart to clampedEnd
         appTotals[pkg] = (appTotals[pkg] ?: 0L) + delta
         accumulateIntoHourlyBuckets(clampedStart, clampedEnd, start, appHours.getOrPut(pkg) { LongArray(24) })
     }

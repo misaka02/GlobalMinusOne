@@ -245,7 +245,12 @@ internal object WebDavSyncCredentialsStore {
     fun isPendingAutoSync(context: Context): Boolean =
         cachedPendingAutoSync ?: webDavPrefs(context).getBoolean(KEY_PENDING_AUTO_SYNC, false)
 
-    fun markPendingAutoSync(context: Context, pending: Boolean, expectedGeneration: Long? = null) {
+    fun markPendingAutoSync(
+        context: Context,
+        pending: Boolean,
+        expectedGeneration: Long? = null,
+        onPersisted: ((Boolean) -> Unit)? = null
+    ) {
         val app = context.applicationContext
         val seq = synchronized(flagLock) {
             if (expectedGeneration != null && configGenerationCounter.get() != expectedGeneration) return
@@ -253,9 +258,17 @@ internal object WebDavSyncCredentialsStore {
             pendingWriteSeq.incrementAndGet()
         }
         webDavFlagPersistExecutor.execute {
-            if (seq != pendingWriteSeq.get()) return@execute
-            if (expectedGeneration != null && configGenerationCounter.get() != expectedGeneration) return@execute
-            runCatching { webDavPrefs(app).edit().putBoolean(KEY_PENDING_AUTO_SYNC, pending).commit() }
+            val outcome = synchronized(stateLock) {
+                val stale = seq != pendingWriteSeq.get() ||
+                    (expectedGeneration != null && configGenerationCounter.get() != expectedGeneration)
+                if (stale) null else commitPendingAutoSyncLocked(app, pending)
+            } ?: return@execute
+            if (!outcome) {
+                synchronized(flagLock) {
+                    if (seq == pendingWriteSeq.get()) cachedPendingAutoSync = null
+                }
+            }
+            onPersisted?.invoke(outcome)
         }
     }
 
@@ -281,6 +294,11 @@ internal object WebDavSyncCredentialsStore {
 }
 
 @Suppress("LongParameterList")
+private fun commitPendingAutoSyncLocked(app: Context, pending: Boolean): Boolean =
+    runCatching {
+        webDavPrefs(app).edit().putBoolean("pending_auto_sync", pending).commit()
+    }.getOrDefault(false)
+
 private fun applyWebDavConfigFields(
     editor: android.content.SharedPreferences.Editor,
     cleanUrl: String,

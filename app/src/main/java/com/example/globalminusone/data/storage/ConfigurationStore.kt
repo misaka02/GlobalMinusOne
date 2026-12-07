@@ -198,10 +198,12 @@ internal class ConfigurationStore(
                 markFileMigrated()
                 onAsyncWriteCommitted()
             } else {
-                val rev = atomicStore.scheduleWriteWithRevision(prepared.encoded)
-                synchronized(revisionLock) {
-                    latestAcceptedRevision = maxOf(latestAcceptedRevision, rev)
-                    pendingRevisionWidgetIds[rev] = state.savedWidgetIds()
+                val widgetIds = state.savedWidgetIds()
+                atomicStore.scheduleWriteWithRevision(prepared.encoded) { rev ->
+                    synchronized(revisionLock) {
+                        latestAcceptedRevision = maxOf(latestAcceptedRevision, rev)
+                        pendingRevisionWidgetIds[rev] = widgetIds
+                    }
                 }
             }
         } else {

@@ -163,6 +163,11 @@ private data class ResolvedUsageAiTarget(
     val sourceLabel: String
 )
 
+internal fun canSendUsageAiEvaluation(
+    hasApps: Boolean,
+    destination: UsageAiDestinationPreview?
+): Boolean = hasApps && destination?.isConfigured == true
+
 internal fun describeUsageAiDestination(
     context: Context,
     config: ScreenAssistantConfig

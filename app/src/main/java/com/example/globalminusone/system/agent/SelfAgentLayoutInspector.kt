@@ -2,6 +2,7 @@ package com.example.globalminusone.system.agent
 
 import android.content.Context
 import com.example.globalminusone.data.ComponentItem
+import com.example.globalminusone.data.ComponentType
 import com.example.globalminusone.data.ContainerLayoutType
 import com.example.globalminusone.data.GlobalMinusOneState
 import com.example.globalminusone.data.MinusOneRepository
@@ -275,6 +276,7 @@ internal object SelfAgentLayoutInspector {
 
     private fun JsonObjectBuilder.putCardAssociations(card: ComponentItem) {
         if (card.packageName.isNotBlank()) put("packageName", card.packageName)
+        if (card.type == ComponentType.APP_ICON) put("appLaunchMode", card.appLaunchMode.name)
         if (card.customCardId.isNotBlank()) put("customCardId", card.customCardId)
         if (card.customCardPropsJson.isNotBlank()) put("customCardPropsJson", card.customCardPropsJson)
         if (card.subPanelId.isNotBlank()) put("subPanelId", card.subPanelId)

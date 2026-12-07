@@ -327,7 +327,7 @@ internal fun ShellCommandCard(item: ComponentItem, enabled: Boolean) {
             confirmButton = {
                 TextButton(onClick = {
                     showConfirmDialog = false
-                    launchExecution(openDialog = spec.showOutputDialog || !isCompactTile)
+                    launchExecution(openDialog = spec.showOutputDialog)
                 }) {
                     Text("确认执行", color = if (highRisk) Color(0xFFD32F2F) else LocalPanelPalette.current.accent)
                 }

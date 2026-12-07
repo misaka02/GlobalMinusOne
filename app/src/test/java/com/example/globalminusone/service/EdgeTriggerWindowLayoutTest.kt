@@ -87,13 +87,15 @@ class EdgeTriggerWindowLayoutTest {
             500, 1000, 1f, ime = 400).height)
     }
 
-    @Test fun imeAvailableHeightKeepsTheSeventyTwoDpFloorAndDoesNotChangeHorizontalBars() {
+    @Test fun imeAvailableHeightKeepsTheSeventyTwoDpFloorShiftsBottomBarAndKeepsTopBarUnchanged() {
         val config = TriggerConfig(touchHeightPercent = 100, touchOffsetPercent = 100)
         assertEquals(EdgeTriggerWindowLayout(30, 144, 0, 0),
             layout(TriggerPosition.LEFT, config, ime = 3000))
-        for (position in listOf(TriggerPosition.TOP, TriggerPosition.BOTTOM)) {
-            assertEquals(layout(position, config), layout(position, config, ime = 3000))
-        }
+        assertEquals(layout(TriggerPosition.TOP, config), layout(TriggerPosition.TOP, config, ime = 3000))
+        assertEquals(EdgeTriggerWindowLayout(1000, 60, 0, 500),
+            layout(TriggerPosition.BOTTOM, config, ime = 500))
+        assertEquals(EdgeTriggerWindowLayout(1000, 60, 0, 1940),
+            layout(TriggerPosition.BOTTOM, config, ime = 3000))
     }
 
     @Test fun extremelyShortScreenRetainsMinimumSizesAndNegativeOffsetsWithoutExtraNormalization() {

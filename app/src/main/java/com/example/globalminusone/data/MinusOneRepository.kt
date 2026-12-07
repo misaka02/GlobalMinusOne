@@ -1373,19 +1373,17 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
     }
 
     // --- 待办事项、便签与剪贴板 ---
-
-    fun addTodo(content: String) {
+    fun addTodo(content: String): Boolean {
         val trimmed = content.trim()
-        if (trimmed.isEmpty()) return
-        updateState { current ->
-            val item = TodoItem(id = UUID.randomUUID().toString(), content = trimmed, done = false)
-            current.copy(todos = UserContentOperations.addTodo(current.todos, item))
-        }
+        if (trimmed.isEmpty()) return false
+        val item = TodoItem(id = UUID.randomUUID().toString(), content = trimmed, done = false)
+        return updateState { cur -> cur.copy(todos = UserContentOperations.addTodo(cur.todos, item)) }
     }
-
-    fun toggleTodo(id: String) { updateState { it.copy(todos = UserContentOperations.toggleTodo(it.todos, id)) } }
-    fun deleteTodo(id: String) { updateState { it.copy(todos = UserContentOperations.deleteTodo(it.todos, id)) } }
-    fun updateNoteText(text: String) { updateState { it.copy(noteText = text) } }
+    fun toggleTodo(id: String): Boolean = updateState { it.copy(todos = UserContentOperations.toggleTodo(it.todos, id)) }
+    fun deleteTodo(id: String): Boolean = updateState { it.copy(todos = UserContentOperations.deleteTodo(it.todos, id)) }
+    fun updateNoteText(text: String): Boolean = updateState { it.copy(noteText = text) }
+    fun appendNoteText(text: String): Boolean =
+        updateState { it.copy(noteText = if (it.noteText.isBlank()) text else "${it.noteText}\n$text") }
 
     fun recordClipboardText(text: String) {
         val trimmed = text.trim()

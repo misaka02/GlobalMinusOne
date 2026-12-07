@@ -41,8 +41,10 @@ import com.example.globalminusone.system.media.ImageClipboard
 import com.example.globalminusone.ui.AppIcons as Icons
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import com.example.globalminusone.ui.panel.LocalFloatingWindowContentVisible
 import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
@@ -119,7 +121,8 @@ internal fun ZoomableFileImage(preview: BrowserPreview.Image, title: String, gif
     if (imageMenu) FileWorkspaceActionSheet("图片操作", listOf(
         FileWorkspaceAction("复制图片", Icons.ContentCopy, enabled = !copying) {
             imageMenu = false
-            val owned = runCatching { preview.bitmap.copy(android.graphics.Bitmap.Config.ARGB_8888, false) }.getOrNull()
+            val owned = if (preview.bitmap.isRecycled) null
+            else runCatching { preview.bitmap.copy(android.graphics.Bitmap.Config.ARGB_8888, false) }.getOrNull()
             if (owned == null) {
                 android.widget.Toast.makeText(context, "无法读取图片", android.widget.Toast.LENGTH_SHORT).show()
             } else {
@@ -150,12 +153,24 @@ internal fun PdfFilePreview(preview: BrowserPreview.Pdf, io: FileBrowserIo) {
     var bitmap by remember(preview) { mutableStateOf<android.graphics.Bitmap?>(null) }
     var error by remember(preview) { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
+    val mainHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
     LaunchedEffect(preview, index) {
-        loading = true; error = null; bitmap = null
-        try { bitmap = io.renderPdfPage(preview, index) }
-        catch (e: CancellationException) { throw e }
-        catch (e: Exception) { error = e.message ?: "PDF 页面渲染失败，请使用其他应用打开" }
-        finally { loading = false }
+        bitmap = null
+        loading = true; error = null
+        try {
+            val rendered = io.renderPdfPage(preview, index)
+            if (!currentCoroutineContext().isActive) {
+                if (!rendered.isRecycled) rendered.recycle()
+                currentCoroutineContext().ensureActive()
+            }
+            bitmap = rendered
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            error = e.message ?: "PDF 页面渲染失败，请使用其他应用打开"
+        } finally {
+            loading = false
+        }
     }
     Column(Modifier.fillMaxSize()) {
         if (bitmap == null) FlowRow(Modifier.fillMaxWidth().heightIn(min = 48.dp), horizontalArrangement = Arrangement.Center) {
@@ -165,9 +180,26 @@ internal fun PdfFilePreview(preview: BrowserPreview.Pdf, io: FileBrowserIo) {
         }
         if (loading) CircularProgressIndicator(Modifier.padding(16.dp))
         error?.let { Text(it, Modifier.padding(16.dp)) }
-        bitmap?.let { ZoomableFileImage(BrowserPreview.Image(it), "PDF 第 ${index + 1} 页", gif = false,
-            pdfControls = PdfPageControls(index + 1, preview.pages, loading,
-                onPrevious = { index-- }, onNext = { index++ })) }
+        bitmap?.takeUnless { it.isRecycled }?.let { activeBitmap ->
+            PdfPagePreviewContent(
+                activeBitmap, mainHandler,
+                PdfPageControls(index + 1, preview.pages, loading, onPrevious = { index-- }, onNext = { index++ })
+            )
+        }
+    }
+}
+
+@Composable
+private fun PdfPagePreviewContent(
+    activeBitmap: android.graphics.Bitmap,
+    mainHandler: android.os.Handler,
+    controls: PdfPageControls
+) {
+    key(activeBitmap) {
+        DisposableEffect(activeBitmap) {
+            onDispose { mainHandler.post { if (!activeBitmap.isRecycled) activeBitmap.recycle() } }
+        }
+        ZoomableFileImage(BrowserPreview.Image(activeBitmap), "PDF 第 ${controls.page} 页", gif = false, pdfControls = controls)
     }
 }
 

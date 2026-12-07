@@ -30,13 +30,18 @@ internal class AndroidOverlayCaptureBackend(private val context: Context) :
             ?: AccessibilityScreenSnapshot(emptyList(), emptyList())
 
     override suspend fun captureNativeFast(source: GlobalAccessibilityService): Pair<Bitmap?, Int> {
-        return withTimeoutOrNull(2_000L) {
-            awaitScreenCaptureResult<Pair<Bitmap?, Int>>(
-                discard = { pair -> pair.first?.let { if (!it.isRecycled) it.recycle() } }
-            ) { reply ->
-                source.captureSilentScreenBitmap { bmp, err -> reply(bmp to err) }
-            }
-        } ?: (null to -1)
+        var cancelNative: (() -> Unit)? = null
+        return try {
+            withTimeoutOrNull(2_000L) {
+                awaitScreenCaptureResult<Pair<Bitmap?, Int>>(
+                    discard = { pair -> pair.first?.let { if (!it.isRecycled) it.recycle() } }
+                ) { reply ->
+                    cancelNative = source.captureSilentScreenBitmap { bmp, err -> reply(bmp to err) }
+                }
+            } ?: (null to -1)
+        } finally {
+            cancelNative?.invoke()
+        }
     }
 
     private fun resolveRealDisplaySize(): Pair<Int, Int> {
@@ -79,7 +84,8 @@ internal class AndroidOverlayCaptureBackend(private val context: Context) :
         val merged = ScreenCaptureHub.mergeSnapshots(
             primary = uiTree,
             uiDump = rawA11y,
-            extraObstructions = extraObstructions
+            extraObstructions = extraObstructions,
+            expectedForegroundPackage = trackedPackage
         )
         if (!ScreenCaptureHub.isSafeInspectablePackage(merged.foregroundPackage) &&
             ScreenCaptureHub.isSafeInspectablePackage(trackedPackage)
@@ -127,12 +133,17 @@ internal class AndroidOverlayCaptureBackend(private val context: Context) :
     ): CapturedFrame<Bitmap>? = coroutineScope {
         val (winW, winH) = resolveRealDisplaySize()
         val nativeDeferred = async {
-            withTimeoutOrNull(2_000L) {
-                awaitScreenCaptureResult<Pair<Bitmap?, Int>>(
-                    discard = { pair -> pair.first?.let { if (!it.isRecycled) it.recycle() } }
-                ) { reply ->
-                    service.captureSilentScreenBitmap { bmp, err -> reply(bmp to err) }
+            var cancelNative: (() -> Unit)? = null
+            try {
+                withTimeoutOrNull(2_000L) {
+                    awaitScreenCaptureResult<Pair<Bitmap?, Int>>(
+                        discard = { pair -> pair.first?.let { if (!it.isRecycled) it.recycle() } }
+                    ) { reply ->
+                        cancelNative = service.captureSilentScreenBitmap { bmp, err -> reply(bmp to err) }
+                    }
                 }
+            } finally {
+                cancelNative?.invoke()
             }
         }
         val uiTreeDeferred = async {
@@ -153,7 +164,8 @@ internal class AndroidOverlayCaptureBackend(private val context: Context) :
                     ScreenCaptureHub.mergeSnapshots(
                         primary = uiTreeSnap,
                         uiDump = baseSnapshot,
-                        extraObstructions = extraObstructions
+                        extraObstructions = extraObstructions,
+                        expectedForegroundPackage = baseSnapshot.foregroundPackage
                     )
                 } else {
                     ScreenCaptureHub.mergeSnapshots(
@@ -173,8 +185,13 @@ internal class AndroidOverlayCaptureBackend(private val context: Context) :
             throw t
         }
     }
-    override fun captureNative(source: GlobalAccessibilityService, reply: (Bitmap?, Int) -> Unit) =
+    override fun captureNative(source: GlobalAccessibilityService, reply: (Bitmap?, Int) -> Unit) {
         source.captureSilentScreenBitmap { bitmap, error -> reply(bitmap, error) }
+    }
+    override fun captureNativeCancellable(
+        source: GlobalAccessibilityService,
+        reply: (Bitmap?, Int) -> Unit
+    ): () -> Unit = source.captureSilentScreenBitmap { bitmap, error -> reply(bitmap, error) }
     override fun isRecycled(frame: Bitmap): Boolean = frame.isRecycled
     override fun recycle(frame: Bitmap) = frame.recycle()
     override suspend fun launchBreeno(allowPrivilegedShell: Boolean): BreenoLaunchOutcome =

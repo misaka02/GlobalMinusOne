@@ -12,6 +12,7 @@ import com.example.globalminusone.data.agent.AgentToolCall
 import com.example.globalminusone.data.agent.AgentToolExecutionTrace
 import com.example.globalminusone.data.agent.AgentToolRegistry
 import com.example.globalminusone.data.agent.PendingAgentAction
+import com.example.globalminusone.data.ai.AiCostResult
 import com.example.globalminusone.data.ai.AiPriceConfidence
 import com.example.globalminusone.data.ai.AiPricingCatalog
 import com.example.globalminusone.data.ai.AiProviderProfile
@@ -28,8 +29,10 @@ import com.example.globalminusone.system.ai.AiToolCallChunk
 import com.example.globalminusone.system.ai.AiUsageParser
 import com.example.globalminusone.system.ai.AiUsageStatsStore
 import com.example.globalminusone.system.ai.CapturedScreenAttachment
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -67,6 +70,7 @@ private class StreamTimingTracker(val reasoningAcc: StringBuilder = StringBuilde
     var thinkStartMs: Long = System.currentTimeMillis()
     var finalThinkMs: Long = 0L
     var usageAcc: AiTokenUsage? = null
+    var usageRecorded: Boolean = false
 
     fun recordStepUsage(step: AiTokenUsage) {
         usageAcc = usageAcc?.plus(step) ?: step
@@ -95,6 +99,49 @@ private class StreamTimingTracker(val reasoningAcc: StringBuilder = StringBuilde
     fun finalizeDuration() {
         if (finalThinkMs == 0L && reasoningAcc.isNotEmpty()) {
             finalThinkMs = (System.currentTimeMillis() - thinkStartMs).coerceAtLeast(100L)
+        }
+    }
+
+    suspend fun recordUsage(cfg: AgentStreamConfig): AiCostResult? {
+        val usage = usageAcc ?: return null
+        usageRecorded = true
+        return if (cfg.context != null) {
+            withContext(cfg.ioDispatcher) {
+                AiUsageStatsStore.recordUsage(cfg.context, AiUsageSlot.AGENT, cfg.profile, cfg.model, usage)
+            }
+        } else {
+            AiPricingCatalog.computeCost(cfg.profile, cfg.model, usage)
+        }
+    }
+
+    fun applyCost(msg: AgentChatUiMessage, cost: AiCostResult?, defaultCurrency: String): AgentChatUiMessage = msg.copy(
+        usage = usageAcc,
+        costAmount = cost?.totalCost ?: 0.0,
+        currencySymbol = cost?.currencySymbol ?: defaultCurrency.ifBlank { "¥" },
+        costEstimated = cost?.isEstimatedPrice ?: false,
+        costUnknown = cost?.priceConfidence == AiPriceConfidence.UNKNOWN,
+        costSource = cost?.costSource
+    )
+
+    suspend fun recordOnCancel(
+        cfg: AgentStreamConfig,
+        assistantId: Long,
+        loopState: AgentToolLoopState,
+        patchBubble: (Long, (AgentChatUiMessage) -> AgentChatUiMessage) -> Unit
+    ) {
+        if (usageRecorded || usageAcc == null) return
+        finalizeDuration()
+        val cost = withContext(NonCancellable + cfg.ioDispatcher) { recordUsage(cfg) }
+        patchBubble(assistantId) { cur ->
+            applyCost(
+                cur.copy(
+                    reasoning = reasoningAcc.toString().trim().ifBlank { cur.reasoning },
+                    thinkingDurationMs = finalThinkMs.takeIf { it > 0L } ?: cur.thinkingDurationMs,
+                    traces = loopState.traces.toList(),
+                    pendingActions = loopState.stagedActions.toList()
+                ),
+                cost, cfg.profile.currencySymbol
+            )
         }
     }
 }
@@ -128,32 +175,38 @@ internal suspend fun runStreamingAgentLoop(
     val toolsArray = if (cfg.profile.supportsTools) AgentToolRegistry.buildOpenAiToolsArray(includeCustomCard) else null
     val tracker = StreamTimingTracker()
 
-    for (step in 0 until STREAM_MAX_TOOL_STEPS) {
-        if (step > 0) SelfAgentContextOptimizer.stripHistoryImages(llmHistory)
-        val resp = invokeStreamingStep(cfg, llmHistory, toolsArray, tracker, loopState, assistantId, streamExecutor, patchBubble)
-            ?: return
-        val stepUsage = resp.usage ?: AiUsageParser.estimateUsageForRequest(
-            llmHistory, resp.reasoning, resp.text, resp.toolCalls, toolsArray, model = cfg.model
-        )
-        tracker.recordStepUsage(stepUsage)
-        tracker.onStepCompleted(resp.reasoning, hasAnswerText = resp.text.isNotBlank())
-        val parsedCalls = parseToolCalls(resp.toolCalls, resp.text)
-        if (parsedCalls.isEmpty()) {
-            if (shouldAttemptFallbackCardExtraction(cfg.latestUserText, stagedActions.isNotEmpty())) {
-                tryStageFallbackCardFromReply(cfg, resp.text, loopState)
+    try {
+        for (step in 0 until STREAM_MAX_TOOL_STEPS) {
+            if (step > 0) SelfAgentContextOptimizer.stripHistoryImages(llmHistory)
+            val resp = invokeStreamingStep(
+                cfg, llmHistory, toolsArray, tracker, loopState, assistantId, streamExecutor, patchBubble
+            ) ?: return
+            val stepUsage = resp.usage ?: AiUsageParser.estimateUsageForRequest(
+                llmHistory, resp.reasoning, resp.text, resp.toolCalls, toolsArray, model = cfg.model
+            )
+            tracker.recordStepUsage(stepUsage)
+            tracker.onStepCompleted(resp.reasoning, hasAnswerText = resp.text.isNotBlank())
+            val parsedCalls = parseToolCalls(resp.toolCalls, resp.text)
+            if (parsedCalls.isEmpty()) {
+                if (shouldAttemptFallbackCardExtraction(cfg.latestUserText, stagedActions.isNotEmpty())) {
+                    tryStageFallbackCardFromReply(cfg, resp.text, loopState)
+                }
+                tracker.finalizeDuration()
+                finishLoopSuccess(cfg, assistantId, resp, hitStepLimit = false, tracker, traces, stagedActions, patchBubble)
+                return
             }
-            tracker.finalizeDuration()
-            finishLoopSuccess(cfg, assistantId, resp, hitStepLimit = false, tracker, traces, stagedActions, patchBubble)
-            return
+            executeToolStep(
+                cfg, llmHistory, resp.text, resp.reasoning, parsedCalls, tracker, assistantId, loopState, patchBubble
+            )
+            if (step == STREAM_MAX_TOOL_STEPS - 1) {
+                tracker.finalizeDuration()
+                finishLoopSuccess(cfg, assistantId, resp, hitStepLimit = true, tracker, traces, stagedActions, patchBubble)
+                return
+            }
         }
-        executeToolStep(
-            cfg, llmHistory, resp.text, resp.reasoning, parsedCalls, tracker, assistantId, loopState, patchBubble
-        )
-        if (step == STREAM_MAX_TOOL_STEPS - 1) {
-            tracker.finalizeDuration()
-            finishLoopSuccess(cfg, assistantId, resp, hitStepLimit = true, tracker, traces, stagedActions, patchBubble)
-            return
-        }
+    } catch (c: CancellationException) {
+        tracker.recordOnCancel(cfg, assistantId, loopState, patchBubble)
+        throw c
     }
 }
 
@@ -184,35 +237,25 @@ private suspend fun invokeStreamingStep(
         }
     }.getOrElse { err ->
         tracker.finalizeDuration()
-        val accumulated = tracker.usageAcc
-        val recordedCost = if (accumulated != null && cfg.context != null) {
-            withContext(cfg.ioDispatcher) {
-                AiUsageStatsStore.recordUsage(cfg.context, AiUsageSlot.AGENT, cfg.profile, cfg.model, accumulated)
-            }
-        } else {
-            accumulated?.let { AiPricingCatalog.computeCost(cfg.profile, cfg.model, it) }
-        }
+        val recordedCost = tracker.recordUsage(cfg)
         val safeErr = AgentLogRedactor.redact(err.message ?: "请求失败", 240)
         AppRuntimeLogStore.error(RuntimeLogCategory.AI_AGENT, "LLM_ERR", safeErr)
         val keepActions = loopState.stagedActions.isNotEmpty()
         patchBubble(assistantId) { cur ->
-            cur.copy(
-                reasoning = tracker.reasoningAcc.toString().trim().ifBlank { cur.reasoning },
-                thinkingDurationMs = tracker.finalThinkMs.takeIf { it > 0L } ?: cur.thinkingDurationMs,
-                traces = loopState.traces.toList(),
-                pendingActions = loopState.stagedActions.toList(),
-                text = if (keepActions) "后续模型请求异常（$safeErr），已保留已生成的卡片预览与待确认方案："
-                else "调用模型失败：$safeErr",
-                isStreaming = false,
-                isThinkingNow = false,
-                streamingStatus = "",
-                isError = !keepActions,
-                usage = accumulated,
-                costAmount = recordedCost?.totalCost ?: 0.0,
-                currencySymbol = recordedCost?.currencySymbol ?: cfg.profile.currencySymbol.ifBlank { "¥" },
-                costEstimated = recordedCost?.isEstimatedPrice ?: false,
-                costUnknown = recordedCost?.priceConfidence == AiPriceConfidence.UNKNOWN,
-                costSource = recordedCost?.costSource
+            tracker.applyCost(
+                cur.copy(
+                    reasoning = tracker.reasoningAcc.toString().trim().ifBlank { cur.reasoning },
+                    thinkingDurationMs = tracker.finalThinkMs.takeIf { it > 0L } ?: cur.thinkingDurationMs,
+                    traces = loopState.traces.toList(),
+                    pendingActions = loopState.stagedActions.toList(),
+                    text = if (keepActions) "后续模型请求异常（$safeErr），已保留已生成的卡片预览与待确认方案："
+                    else "调用模型失败：$safeErr",
+                    isStreaming = false,
+                    isThinkingNow = false,
+                    streamingStatus = "",
+                    isError = !keepActions
+                ),
+                recordedCost, cfg.profile.currencySymbol
             )
         }
         null
@@ -241,30 +284,20 @@ private suspend fun finishLoopSuccess(
         hitStepLimit -> "已达到单轮工具调用上限，如需继续请回复「继续」。"
         else -> "已完成检查。"
     }
-    val totalUsage = tracker.usageAcc
-    val cost = if (totalUsage != null && cfg.context != null) {
-        withContext(cfg.ioDispatcher) {
-            AiUsageStatsStore.recordUsage(cfg.context, AiUsageSlot.AGENT, cfg.profile, cfg.model, totalUsage)
-        }
-    } else {
-        totalUsage?.let { AiPricingCatalog.computeCost(cfg.profile, cfg.model, it) }
-    }
+    val cost = tracker.recordUsage(cfg)
     patchBubble(assistantId) {
-        it.copy(
-            reasoning = tracker.reasoningAcc.toString().trim(),
-            thinkingDurationMs = tracker.finalThinkMs,
-            text = resp.text.ifBlank { fallback },
-            traces = traces.toList(),
-            pendingActions = stagedActions.toList(),
-            isStreaming = false,
-            isThinkingNow = false,
-            streamingStatus = "",
-            usage = totalUsage,
-            costAmount = cost?.totalCost ?: 0.0,
-            currencySymbol = cost?.currencySymbol ?: cfg.profile.currencySymbol.ifBlank { "¥" },
-            costEstimated = cost?.isEstimatedPrice ?: false,
-            costUnknown = cost?.priceConfidence == AiPriceConfidence.UNKNOWN,
-            costSource = cost?.costSource
+        tracker.applyCost(
+            it.copy(
+                reasoning = tracker.reasoningAcc.toString().trim(),
+                thinkingDurationMs = tracker.finalThinkMs,
+                text = resp.text.ifBlank { fallback },
+                traces = traces.toList(),
+                pendingActions = stagedActions.toList(),
+                isStreaming = false,
+                isThinkingNow = false,
+                streamingStatus = ""
+            ),
+            cost, cfg.profile.currencySymbol
         )
     }
 }
@@ -329,17 +362,9 @@ private fun buildHistoryMessages(
     val fullFromIdx = (recent.size - SelfAgentContextOptimizer.RECENT_FULL_MESSAGES).coerceAtLeast(0)
     recent.forEachIndexed { idx, m ->
         val isLastUser = idx == recent.lastIndex && m.role == AgentMessageRole.USER
-        if (isLastUser && latestAttachment != null) {
-            val prefix = AgentPromptBuilder.buildAttachmentContextPrefix(
-                latestAttachment.sourceLabel, latestAttachment.width, latestAttachment.height, latestAttachment.ocrText
-            )
-            val fullText = listOf(prefix, m.text).filter { it.isNotBlank() }.joinToString("\n\n")
-            val img = latestAttachment.imageBase64Jpeg.takeIf { supportsVision && it.isNotBlank() }
-            list += AiChatMessage("user", fullText, imageBase64Jpeg = img)
-        } else {
-            val bodyText = if (idx < fullFromIdx) SelfAgentContextOptimizer.truncateOlderHistoryText(m.text) else m.text
-            list += AiChatMessage(if (m.role == AgentMessageRole.USER) "user" else "assistant", bodyText)
-        }
+        list += SelfAgentContextOptimizer.formatHistoryTurnMessage(
+            m, isLastUser, truncateOlder = idx < fullFromIdx, latestAttachment, supportsVision
+        )
     }
     return list
 }

@@ -15,6 +15,7 @@ import android.os.Looper
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.example.globalminusone.data.GlobalMinusOneState
+import com.example.globalminusone.data.ScenarioModeItem
 import com.example.globalminusone.data.policy.ScenarioRuntimeSignals
 import com.example.globalminusone.data.policy.ScenarioSystemCondition
 import com.example.globalminusone.data.policy.hasActiveConditionalScenarioRules
@@ -79,8 +80,10 @@ internal class ScenarioConditionMonitor(
         }
     }
 
-    fun syncRules(state: GlobalMinusOneState) {
-        val enabledConditions = state.advancedConfig.scenarioModes
+    fun syncRules(state: GlobalMinusOneState) = syncScenarioModes(state.advancedConfig.scenarioModes)
+
+    fun syncScenarioModes(modes: List<ScenarioModeItem>) {
+        val enabledConditions = modes
             .asSequence()
             .filter { it.enabled }
             .map { it.systemCondition }

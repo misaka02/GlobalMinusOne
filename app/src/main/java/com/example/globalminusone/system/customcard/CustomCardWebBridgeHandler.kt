@@ -46,6 +46,7 @@ internal interface WebCardHostCallbacks : WebCardWorkspaceCallbacks {
     fun requestExpandPod()
     fun openAiWindow(prompt: String): Boolean = false
     fun openPanelPage(target: String): Boolean = false
+    fun onExternalNavigationLaunched() {}
     fun performHaptic() {}
 }
 
@@ -80,7 +81,7 @@ internal object CustomCardWebBridgeHandler {
             "stashList", "notes.get", "notes.set", "todos.list", "todos.add", "todos.toggle", "todos.delete" ->
                 dispatchWorkspaceData(op, perms, payload, callbacks, context, ioDispatcher)
             "apps.list", "apps.launch", "usage.today" ->
-                dispatchAppsAndUsage(op, perms, payload, context, ioDispatcher)
+                dispatchAppsAndUsage(op, perms, payload, callbacks, context, ioDispatcher)
             "media.status", "media.track", "media.command" ->
                 withContext(ioDispatcher) { dispatchMedia(op, perms, payload, context) }
             else -> dispatchUiOrSystem(op, perms, payload, callbacks, ioDispatcher)
@@ -121,7 +122,11 @@ internal object CustomCardWebBridgeHandler {
         val key = payload["key"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         return when (op) {
             "storage.get" -> {
-                val all = previewStorage?.toMap() ?: store?.readStorage(cardId).orEmpty()
+                val all = if (previewStorage != null) {
+                    synchronized(previewStorage) { previewStorage.toMap() }
+                } else {
+                    store?.readStorage(cardId).orEmpty()
+                }
                 if (key.isEmpty()) JsonObject(all.mapValues { JsonPrimitive(it.value) })
                 else all[key]?.let(::JsonPrimitive) ?: JsonNull
             }
@@ -223,6 +228,7 @@ internal object CustomCardWebBridgeHandler {
         method: String,
         perms: Set<CustomCardPermission>,
         payload: JsonObject,
+        callbacks: WebCardHostCallbacks,
         context: Context?,
         ioDispatcher: CoroutineDispatcher
     ): JsonElement = when (method) {
@@ -236,7 +242,9 @@ internal object CustomCardWebBridgeHandler {
         "apps.launch" -> {
             require(CustomCardPermission.APPS_LAUNCH in perms) { "缺少 apps.launch 权限" }
             val pkg = payload["packageName"]?.jsonPrimitive?.contentOrNull.orEmpty()
-            JsonPrimitive(context?.let { CustomCardHostDataProviders.launchInstalledApp(it, pkg) } == true)
+            val launched = context?.let { CustomCardHostDataProviders.launchInstalledApp(it, pkg) } == true
+            if (launched) callbacks.onExternalNavigationLaunched()
+            JsonPrimitive(launched)
         }
         else -> {
             require(CustomCardPermission.USAGE_READ in perms) { "缺少 usage.read 权限" }

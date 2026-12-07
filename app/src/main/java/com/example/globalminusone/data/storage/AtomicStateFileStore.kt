@@ -78,12 +78,13 @@ internal class AtomicStateFileStore(
         scheduleWriteWithRevision(raw)
     }
 
-    fun scheduleWriteWithRevision(raw: String): Long {
+    fun scheduleWriteWithRevision(raw: String, beforeSchedule: (Long) -> Unit = {}): Long {
         return synchronized(stateLock) {
             cachedRaw = raw
             hasCachedRaw = true
             pendingRaw = raw
             val rev = ++pendingRevision
+            beforeSchedule(rev)
             scheduledTask?.cancel(false)
             scheduledTask = executor.schedule(
                 { flushRevision(rev) },

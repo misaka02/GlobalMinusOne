@@ -189,6 +189,7 @@ internal object SharedAiLlmClient {
 
     internal fun parseChatResponse(rawBody: String): AiChatResponse {
         val root = json.parseToJsonElement(rawBody).jsonObject
+        AiClientCompatPolicy.extractApiErrorMessage(root)?.let { throw IllegalStateException("模型接口错误：$it") }
         val choice = root["choices"]?.jsonArray?.firstOrNull()?.jsonObject ?: return AiChatResponse("", emptyList(), rawBody)
         val message = choice["message"]?.jsonObject ?: return AiChatResponse("", emptyList(), rawBody)
         val rawText = when (val c = message["content"]) {
@@ -201,6 +202,9 @@ internal object SharedAiLlmClient {
         val calls = extractToolCalls(message["tool_calls"]?.jsonArray)
         return AiChatResponse(cleanText, calls, rawBody, reasoning, AiUsageParser.parseUsageFromJson(root))
     }
+
+    internal fun parseSseResponseForTest(rawSse: String): AiChatResponse =
+        readSseCompletion(rawSse.byteInputStream(Charsets.UTF_8), json, {}) { true }
 
     private suspend fun executeStreamingPost(
         parsedUrl: URL,
@@ -409,7 +413,10 @@ private fun consumeSseLine(
     counters: SseReadCounters,
     onDelta: (AiStreamDelta) -> Unit
 ): Boolean {
-    val payload = extractSseDataLine(line) ?: return false
+    val payload = extractSseDataLine(line) ?: run {
+        if (counters.validPayloads == 0) AiClientCompatPolicy.checkInitialSseErrorLine(line, json)
+        return false
+    }
     if (payload == "[DONE]") return true
     if (applySsePayloadChunk(payload, json, parser, toolBuilders) { counters.usage = it }) {
         counters.validPayloads++
@@ -457,6 +464,7 @@ private fun applySsePayloadChunk(
     onUsage: (AiTokenUsage) -> Unit
 ): Boolean {
     val root = runCatching { json.parseToJsonElement(data) as? JsonObject }.getOrNull() ?: return false
+    AiClientCompatPolicy.extractApiErrorMessage(root)?.let { throw IllegalStateException("模型接口错误：$it") }
     AiUsageParser.parseUsageFromJson(root)?.let(onUsage)
     val choice = (root["choices"] as? JsonArray)?.firstOrNull() as? JsonObject ?: return true
     val delta = (choice["delta"] as? JsonObject) ?: (choice["message"] as? JsonObject) ?: return true

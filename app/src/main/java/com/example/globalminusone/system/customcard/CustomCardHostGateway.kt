@@ -37,6 +37,7 @@ internal data class CustomCardActionOutcome(
     val requestRefresh: Boolean = false,
     val requestExpandPod: Boolean = false,
     val requestHaptic: Boolean = false,
+    val requestClosePanel: Boolean = false,
     val updatedStorage: Map<String, String>? = null
 )
 
@@ -189,6 +190,7 @@ internal object CustomCardHostGateway {
         var needRefresh = false
         var needExpand = false
         var needHaptic = false
+        var needClosePanel = false
         var lastMsg = ""
         for (act in actions) {
             val activeManifest = if (manifestGuard != null) {
@@ -205,6 +207,7 @@ internal object CustomCardHostGateway {
             needRefresh = needRefresh || outcome.requestRefresh
             needExpand = needExpand || outcome.requestExpandPod
             needHaptic = needHaptic || outcome.requestHaptic
+            needClosePanel = needClosePanel || outcome.requestClosePanel
         }
         return Result.success(
             CustomCardActionOutcome(
@@ -212,6 +215,7 @@ internal object CustomCardHostGateway {
                 requestRefresh = needRefresh,
                 requestExpandPod = needExpand,
                 requestHaptic = needHaptic,
+                requestClosePanel = needClosePanel,
                 updatedStorage = lastStorage
             )
         )
@@ -444,7 +448,7 @@ private fun executeOpenUriAction(
     require(scheme == "https" || scheme == "http") { "仅允许打开 http/https 链接" }
     val ok = startActivitySafely(context, Intent(Intent.ACTION_VIEW, parsed))
     require(ok) { "无法打开目标链接" }
-    return CustomCardActionOutcome()
+    return CustomCardActionOutcome(requestClosePanel = true)
 }
 
 private fun formatOneDecimal(value: Float): String =

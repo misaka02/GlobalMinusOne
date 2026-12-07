@@ -93,15 +93,23 @@ internal class EmbeddedApplicationWindowHost(
         context.applicationContext.getSharedPreferences("embedded_app_window_prefs", Context.MODE_PRIVATE)
     )
     private val windows = EmbeddedWindowRegistry<android.content.ComponentName, ApplicationWindow>()
+    private val pendingRemovals = PendingWindowRemovalQueue()
+    private var pendingRemovalJob: Job? = null
     private var activeWindow: ApplicationWindow? = null
     private var destroyed = false
     private var authorizationUiHidden = false
-    private fun reportAuthorizationPending() {
-        onAuthorizationPending(windows.values().any { it.authorizationPending() })
+    private fun reportAuthorizationPending() { onAuthorizationPending(windows.values().any { it.authorizationPending() }) }
+    private fun schedulePendingRemovalDrain() {
+        if (pendingRemovals.pendingCount() == 0 || pendingRemovalJob?.isActive == true) return
+        pendingRemovalJob = scope.launch {
+            var attempt = 1
+            while (attempt <= 5 && pendingRemovals.drain() > 0) { delay(300L * attempt); attempt++ }
+        }
     }
 
     fun open(requested: EmbeddedApplicationTarget) {
         if (destroyed) return
+        pendingRemovals.drain()
         val target = requested.copy(component = EmbeddedAppTargets.canonical(requested.component))
         windows[target.component]?.let { existing ->
             existing.restore()
@@ -168,8 +176,9 @@ internal class EmbeddedApplicationWindowHost(
     fun close() {
         activeWindow = null
         windows.clear().forEach { it.dispose() }
+        if (pendingRemovals.drain() > 0) schedulePendingRemovalDrain()
     }
-    fun destroy() { destroyed = true; close() }
+    fun destroy() { destroyed = true; pendingRemovalJob?.cancel(); pendingRemovalJob = null; close() }
 
     private fun displayBounds(): Rect = if (Build.VERSION.SDK_INT >= 30) {
         val metrics = wm.currentWindowMetrics
@@ -386,7 +395,7 @@ internal class EmbeddedApplicationWindowHost(
 
         fun isDisposed(): Boolean = disposed
         private fun isHidden(): Boolean = minimized || awaitingAuthorization || authorizationUiHidden
-        fun isVisibleWindow(): Boolean = !disposed && !updateFailed && !isHidden()
+        fun isVisibleWindow(): Boolean = isWindowVisiblyHosted(disposed, updateFailed, isHidden(), rootRegistration.registered)
         private fun isFocusedWindow(): Boolean = activeWindow === this && isVisibleWindow()
         fun currentWindowRect(): ApplicationWindowRect = placement.window
 
@@ -693,7 +702,7 @@ internal class EmbeddedApplicationWindowHost(
                 }
             }
             applyWindowBounds()
-            updateRoot()
+            updateRoot(initialAttach = true)
             updateVisualChrome()
             applyWindowFlags()
             syncPredictiveBackRegistration()
@@ -724,7 +733,7 @@ internal class EmbeddedApplicationWindowHost(
         private fun flushCoalescedLayoutSync() {
             cancelCoalescedLayoutSync()
             applyWindowBounds()
-            updateRoot()
+            updateRoot(initialAttach = true)
         }
 
         private fun installDrag(view: View, resize: Boolean, enabled: () -> Boolean = { true }) {
@@ -801,118 +810,81 @@ internal class EmbeddedApplicationWindowHost(
             params.height = rect.height
         }
 
-        private fun updateRoot() {
+        @Suppress("TooGenericExceptionCaught")
+        private fun updateRoot(initialAttach: Boolean = false) {
             if (disposed || updateFailed || updatingRoot) return
             updatingRoot = true
             try {
                 if (isHidden()) {
-                    // GONE/alpha/0-size alone leave an OEM WindowState/Surface behind.
-                    // The explicit lifecycle composition strategy keeps the same native
-                    // view and app task alive across this temporary detach.
                     if (rootRegistration.registered) {
-                        // Unregister against the old ViewRoot dispatcher before detach.
                         syncPredictiveBackRegistration()
                         rootRegistration.hide { wm.removeViewImmediate(root) }
                     }
-                    rememberAppliedWindow()
-                    return
+                    rememberAppliedWindow(); return
                 }
                 val wasParked = rootParked
-                if (wasParked) {
-                    root.visibility = View.VISIBLE
-                    root.alpha = 1f
-                    columnLayout?.visibility = View.VISIBLE
-                }
-                rootRegistration.show(
-                    add = { wm.addView(root, params) },
-                    update = { wm.updateViewLayout(root, params) }
-                )
-                if (wasParked) {
-                    native?.setHostPresentationVisible(true)
-                    syncPredictiveBackRegistration()
-                }
-                rememberAppliedWindow()
-                windowRetry?.cancel()
-                windowRetry = null
-                recoveryAttempts = 0
-            } catch (_: Exception) {
-                // A failed hide/reattach must not roll minimized/authorization state
-                // back to WINDOW and accidentally revive the full application.
-                if (isHidden() || rootParked) {
-                    native?.setHostPresentationVisible(false)
-                    root.alpha = 0f
-                    root.visibility = View.GONE
-                    if (isHidden()) {
-                        // Hide at the WM level as well while a rejected removal
-                        // retries; a View's GONE/alpha alone can leave a last frame.
-                        params.alpha = 0f
-                        params.flags = applicationWindowFocusFlags(params.flags, true, false, false)
-                        runCatching { rootRegistration.updateIfRegistered { wm.updateViewLayout(root, params) } }
-                    }
-                    scheduleWindowRecovery()
-                    return
-                }
-                val previous = confirmedParams
-                val hostPermissionValid = android.provider.Settings.canDrawOverlays(context)
-                if (previous != null && hostPermissionValid) {
-                    params.copyFrom(previous)
-                    val restored = runCatching { wm.updateViewLayout(root, params) }.isSuccess
-                    if (restored) {
-                        placement.restore()
-                        placement.moveWindow(confirmedRect, 0, 0)
-                        when (confirmedMode) {
-                            ApplicationWindowMode.LEFT_EDGE -> placement.dock(true)
-                            ApplicationWindowMode.RIGHT_EDGE -> placement.dock(false)
-                            ApplicationWindowMode.ICON -> placement.minimize()
-                            else -> Unit
-                        }
-                        minimized = confirmedMode != ApplicationWindowMode.WINDOW
-                        native?.setHostPresentationVisible(!isHidden() && !rootParked)
-                        if (recoveryAttempts == 0) {
-                            Toast.makeText(context, "窗口更新未完成，已保留应用并恢复原尺寸", Toast.LENGTH_SHORT).show()
-                        }
-                        return
-                    }
-                }
-                if (hostPermissionValid) {
-                    placement.restore()
-                    placement.moveWindow(confirmedRect, 0, 0)
-                    when (confirmedMode) {
-                        ApplicationWindowMode.LEFT_EDGE -> placement.dock(true)
-                        ApplicationWindowMode.RIGHT_EDGE -> placement.dock(false)
-                        ApplicationWindowMode.ICON -> placement.minimize()
-                        else -> Unit
-                    }
-                    minimized = confirmedMode != ApplicationWindowMode.WINDOW
-                    native?.setHostPresentationVisible(!isHidden() && !rootParked)
-                    if (minimized) updateIcon()
-                    if (recoveryAttempts == 0) {
-                        Toast.makeText(context, "窗口更新暂未完成，应用会话仍保留", Toast.LENGTH_SHORT).show()
-                    }
-                    scheduleWindowRecovery()
-                    return
-                }
-                updateFailed = true
-                root.visibility = View.GONE
-                native?.stop()
-                removeIcon()
-                scope.launch {
-                    closeThis()
-                    Toast.makeText(context, "小窗状态更新失败，已关闭本次窗口", Toast.LENGTH_SHORT).show()
-                }
+                if (wasParked) { root.visibility = View.VISIBLE; root.alpha = 1f; columnLayout?.visibility = View.VISIBLE }
+                rootRegistration.show(add = { wm.addView(root, params) }, update = { wm.updateViewLayout(root, params) })
+                if (wasParked) { native?.setHostPresentationVisible(true); syncPredictiveBackRegistration() }
+                rememberAppliedWindow(); windowRetry?.cancel(); windowRetry = null; recoveryAttempts = 0
+            } catch (err: Exception) {
+                if (shouldPropagateInitialAttachFailure(initialAttach, rootRegistration.registered)) throw err
+                handleUpdateRootFailure()
             } finally {
                 updatingRoot = false
             }
         }
 
-        private fun scheduleWindowRecovery() {
-            if (disposed || updateFailed || windowRetry != null || recoveryAttempts >= 3) return
-            val attempt = ++recoveryAttempts
-            windowRetry = scope.launch {
-                delay(250L * attempt)
-                windowRetry = null
-                updateRoot()
+        private fun restoreConfirmedPlacementState() {
+            placement.restore()
+            placement.moveWindow(confirmedRect, 0, 0)
+            if (confirmedMode != ApplicationWindowMode.WINDOW) applyPlacementMode(placement, confirmedMode)
+            minimized = confirmedMode != ApplicationWindowMode.WINDOW
+            native?.setHostPresentationVisible(!isHidden() && !rootParked)
+        }
+
+        private fun handleUpdateRootFailure() {
+            if (isHidden() || rootParked) {
+                native?.setHostPresentationVisible(false)
+                root.alpha = 0f; root.visibility = View.GONE
+                if (isHidden()) {
+                    params.alpha = 0f
+                    params.flags = applicationWindowFocusFlags(params.flags, true, false, false)
+                    runCatching { rootRegistration.updateIfRegistered { wm.updateViewLayout(root, params) } }
+                }
+                scheduleWindowRecovery(); return
             }
+            val previous = confirmedParams
+            val hostPermissionValid = android.provider.Settings.canDrawOverlays(context)
+            if (previous != null && hostPermissionValid) {
+                params.copyFrom(previous)
+                if (runCatching { wm.updateViewLayout(root, params) }.isSuccess) {
+                    restoreConfirmedPlacementState()
+                    if (recoveryAttempts == 0) Toast.makeText(context, "窗口更新未完成，已保留应用并恢复原尺寸", Toast.LENGTH_SHORT).show()
+                    return
+                }
+            }
+            if (hostPermissionValid) {
+                restoreConfirmedPlacementState()
+                if (minimized) updateIcon()
+                if (recoveryAttempts == 0) Toast.makeText(context, "窗口更新暂未完成，应用会话仍保留", Toast.LENGTH_SHORT).show()
+                scheduleWindowRecovery(); return
+            }
+            updateFailed = true; root.visibility = View.GONE; native?.stop(); removeIcon()
+            scope.launch { closeThis(); Toast.makeText(context, "小窗状态更新失败，已关闭本次窗口", Toast.LENGTH_SHORT).show() }
+        }
+
+        private fun scheduleWindowRecovery() {
+            if (disposed || updateFailed || windowRetry != null) return
+            if (recoveryAttempts >= 3) {
+                if (!isHidden() && rootParked) {
+                    updateFailed = true
+                    scope.launch { closeThis(); Toast.makeText(context, "小窗恢复失败，已关闭占位窗口", Toast.LENGTH_SHORT).show() }
+                }
+                return
+            }
+            val attempt = ++recoveryAttempts
+            windowRetry = scope.launch { delay(250L * attempt); windowRetry = null; updateRoot() }
         }
 
         private fun rememberAppliedWindow() {
@@ -986,21 +958,20 @@ internal class EmbeddedApplicationWindowHost(
 
         fun restore() {
             if (disposed || updateFailed || awaitingAuthorization || authorizationUiHidden) return
-            recoveryAttempts = 0
-            popup?.dismiss()
-            placement.restore()
-            removeIcon()
-            minimized = false
-            applyWindowBounds()
-            setActiveWindow(this)
-            updateVisualChrome()
-            applyWindowFlags()
-            native?.setHostPresentationVisible(!isHidden() && !rootParked)
-            root.post {
-                if (!disposed && !updateFailed && !isHidden()) {
-                    native?.setHostPresentationVisible(!isHidden() && !rootParked)
+            val wasMinimized = minimized; val previousMode = placement.mode
+            recoveryAttempts = 0; popup?.dismiss(); placement.restore(); minimized = false
+            applyWindowBounds(); setActiveWindow(this); updateVisualChrome(); applyWindowFlags()
+            if (!rootRegistration.registered) {
+                if (wasMinimized) {
+                    applyPlacementMode(placement, previousMode)
+                    minimized = true; native?.setHostPresentationVisible(false)
+                    if (activeWindow === this) setActiveWindow(windows.values().lastOrNull { it !== this && it.isVisibleWindow() })
+                    updateIcon()
                 }
+                return
             }
+            removeIcon(); native?.setHostPresentationVisible(!isHidden() && !rootParked)
+            root.post { if (!disposed && !updateFailed && !isHidden()) native?.setHostPresentationVisible(!isHidden() && !rootParked) }
         }
 
         private fun dock(left: Boolean) {
@@ -1022,13 +993,9 @@ internal class EmbeddedApplicationWindowHost(
         }
 
         private fun closeThis() {
-            saveCurrentGeometry()
-            if (windows.remove(target.component, this)) {
-                if (activeWindow === this) {
-                    val fallback = windows.values().lastOrNull { it.isVisibleWindow() }
-                    setActiveWindow(fallback)
-                }
-                dispose()
+            saveCurrentGeometry(); dispose()
+            if (windows.remove(target.component, this) && activeWindow === this) {
+                setActiveWindow(windows.values().lastOrNull { it.isVisibleWindow() })
             }
         }
 
@@ -1186,7 +1153,8 @@ internal class EmbeddedApplicationWindowHost(
         }
 
         private fun removeIcon() {
-            runCatching { iconRegistration.hide { wm.removeViewImmediate(icon) } }
+            if (!pendingRemovals.enqueueOrRemove(iconRegistration, { wm.removeViewImmediate(icon) },
+                    { icon.alpha = 0f; icon.visibility = View.GONE })) schedulePendingRemovalDrain()
         }
 
         fun reconfigure() {
@@ -1196,7 +1164,7 @@ internal class EmbeddedApplicationWindowHost(
             safe = displayBounds()
             placement.reconfigure(safe.width(), safe.height())
             applyWindowBounds()
-            updateRoot()
+            updateRoot(initialAttach = true)
             if (minimized) updateIcon()
         }
 
@@ -1227,7 +1195,8 @@ internal class EmbeddedApplicationWindowHost(
             native?.setContentPanModeListener(null)
             native?.setCanvasSizeListener(null)
             runCatching { compose.disposeComposition() }
-            runCatching { rootRegistration.hide { wm.removeViewImmediate(root) } }
+            if (!pendingRemovals.enqueueOrRemove(rootRegistration, { wm.removeViewImmediate(root) },
+                    { root.alpha = 0f; root.visibility = View.GONE })) schedulePendingRemovalDrain()
             owner.onPause()
             owner.onStop()
             owner.onDestroy()
@@ -1264,46 +1233,18 @@ internal class EmbeddedApplicationWindowHost(
 
             override fun onDraw(canvas: Canvas) {
                 val edge = placement.mode in setOf(ApplicationWindowMode.LEFT_EDGE, ApplicationWindowMode.RIGHT_EDGE)
+                val r = dp(if (edge) 12 else 28).toFloat()
                 paint.color = Color.rgb(242, 245, 250)
-                canvas.drawRoundRect(
-                    1f,
-                    1f,
-                    width - 1f,
-                    height - 1f,
-                    dp(if (edge) 12 else 28).toFloat(),
-                    dp(if (edge) 12 else 28).toFloat(),
-                    paint
-                )
-                paint.style = Paint.Style.STROKE
-                paint.strokeWidth = dp(1).toFloat()
-                paint.color = Color.rgb(115, 133, 157)
-                canvas.drawRoundRect(
-                    1f,
-                    1f,
-                    width - 1f,
-                    height - 1f,
-                    dp(if (edge) 12 else 28).toFloat(),
-                    dp(if (edge) 12 else 28).toFloat(),
-                    paint
-                )
+                canvas.drawRoundRect(1f, 1f, width - 1f, height - 1f, r, r, paint)
+                paint.style = Paint.Style.STROKE; paint.strokeWidth = dp(1).toFloat(); paint.color = Color.rgb(115, 133, 157)
+                canvas.drawRoundRect(1f, 1f, width - 1f, height - 1f, r, r, paint)
                 paint.style = Paint.Style.FILL
                 val size = minOf(dp(if (edge) 22 else 36), width - dp(6), height - dp(6)).coerceAtLeast(1)
-                val x = (width - size) / 2
-                val y = (height - size) / 2
+                val x = (width - size) / 2; val y = (height - size) / 2
                 val image = drawable
-                if (image != null) {
-                    image.setBounds(x, y, x + size, y + size)
-                    image.draw(canvas)
-                } else {
-                    paint.color = Color.rgb(38, 59, 86)
-                    paint.textSize = dp(18).toFloat()
-                    paint.textAlign = Paint.Align.CENTER
-                    canvas.drawText(
-                        target.label.take(1),
-                        width / 2f,
-                        height / 2f - (paint.ascent() + paint.descent()) / 2,
-                        paint
-                    )
+                if (image != null) { image.setBounds(x, y, x + size, y + size); image.draw(canvas) } else {
+                    paint.color = Color.rgb(38, 59, 86); paint.textSize = dp(18).toFloat(); paint.textAlign = Paint.Align.CENTER
+                    canvas.drawText(target.label.take(1), width / 2f, height / 2f - (paint.ascent() + paint.descent()) / 2, paint)
                 }
             }
 

@@ -83,7 +83,9 @@ internal fun AddComponentCustomCardSubPage(
     onConsumeInitialImport: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val palette = LocalPanelPalette.current
+    var installingSamples by remember { mutableStateOf(false) }
     val store = remember(context) { CustomCardPackageStore.forAppFilesDir(context.filesDir) }
     val storeRevision by CustomCardStoreRegistry.revision.collectAsState()
     val cards by produceState<List<CustomCardInstallRecord>>(emptyList(), storeRevision) {
@@ -97,39 +99,25 @@ internal fun AddComponentCustomCardSubPage(
     val previewColors = remember(palette.isDark, accent) { previewCardColors(palette.isDark, accent) }
     val previewWeb = remember(palette.isDark, accent) { previewWebTokens(palette.isDark, accent) }
 
-    val latestConsumeImport by rememberUpdatedState(onConsumeInitialImport)
-    LaunchedEffect(initialImport) {
-        val incoming = initialImport ?: return@LaunchedEffect
-        latestConsumeImport()
-        if (incoming.cancelled) {
-            Toast.makeText(context, "已取消导入卡片文件", Toast.LENGTH_SHORT).show()
-        } else {
-            importedResult = incoming
-            pasteMode = true
-        }
-    }
-
-    LaunchedEffect(previewCardId, storeRevision) {
-        val targetId = previewCardId
-        previewStaged = if (targetId == null) null else withContext(Dispatchers.IO) {
-            store.loadCard(targetId)?.let(::stageLoadedCardForPreview)
-        }
-    }
+    BindCustomCardImportAndPreviewEffects(
+        initialImport = initialImport,
+        previewCardId = previewCardId,
+        storeRevision = storeRevision,
+        store = store,
+        onConsumeInitialImport = onConsumeInitialImport,
+        onImportReady = { incoming -> importedResult = incoming; pasteMode = true },
+        onPreviewLoad = { previewStaged = it }
+    )
     fun installSamplesWithToast() {
-        val count = installBuiltInTemplates(store)
-        Toast.makeText(context, "已安装 $count 个官方示例卡片", Toast.LENGTH_SHORT).show()
+        if (installingSamples) return
+        installingSamples = true
+        scope.launch {
+            try {
+                val count = withContext(Dispatchers.IO) { installBuiltInTemplates(store) }
+                Toast.makeText(context, "已安装 $count 个官方示例卡片", Toast.LENGTH_SHORT).show()
+            } finally { installingSamples = false }
+        }
     }
-    fun requestImportFile() {
-        onDismissModal()
-        launchCustomCardFileImportPicker(
-            context = context,
-            pageId = targetPageId,
-            targetContainerId = targetContainerId,
-            beforeId = beforeComponentId,
-            targetGridCell = targetGridCell
-        )
-    }
-
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             CustomCardModalTopToolbar(
@@ -138,7 +126,10 @@ internal fun AddComponentCustomCardSubPage(
                     if (pasteMode) importedResult = null
                     pasteMode = !pasteMode
                 },
-                onImportFile = ::requestImportFile,
+                onImportFile = {
+                    onDismissModal()
+                    launchCustomCardFileImportPicker(context, targetPageId, targetContainerId, beforeComponentId, targetGridCell)
+                },
                 onGuideClick = { showGuide = true }
             )
             CustomCardSubPageBody(
@@ -148,33 +139,51 @@ internal fun AddComponentCustomCardSubPage(
                 previewWebTokens = previewWeb, importedResult = importedResult,
                 onTogglePreview = { id -> previewCardId = if (previewCardId == id) null else id },
                 onExitPaste = { pasteMode = false; importedResult = null },
-                onAdd = onAdd, onInstallSamples = ::installSamplesWithToast, modifier = Modifier.weight(1f)
+                onAdd = onAdd, onInstallSamples = ::installSamplesWithToast,
+                installingSamples = installingSamples, modifier = Modifier.weight(1f)
             )
         }
         if (showGuide) {
-            CustomCardPanelGuideDialog(onInstallSamples = ::installSamplesWithToast, onDismiss = { showGuide = false })
+            CustomCardPanelGuideDialog(::installSamplesWithToast, { showGuide = false }, busy = installingSamples)
         }
     }
 }
 
 @Suppress("LongParameterList")
 @Composable
+private fun BindCustomCardImportAndPreviewEffects(
+    initialImport: PanelCustomCardImportResult?, previewCardId: String?, storeRevision: Long,
+    store: CustomCardPackageStore, onConsumeInitialImport: () -> Unit,
+    onImportReady: (PanelCustomCardImportResult) -> Unit, onPreviewLoad: (StagedCustomCardPackage?) -> Unit
+) {
+    val context = LocalContext.current
+    val latestConsume by rememberUpdatedState(onConsumeInitialImport)
+    val latestImportReady by rememberUpdatedState(onImportReady)
+    val latestPreviewLoad by rememberUpdatedState(onPreviewLoad)
+    LaunchedEffect(initialImport) {
+        val incoming = initialImport ?: return@LaunchedEffect
+        latestConsume()
+        if (incoming.cancelled) Toast.makeText(context, "已取消导入卡片文件", Toast.LENGTH_SHORT).show()
+        else latestImportReady(incoming)
+    }
+    LaunchedEffect(previewCardId, storeRevision) {
+        val targetId = previewCardId
+        val loaded = if (targetId == null) null else withContext(Dispatchers.IO) {
+            store.loadCard(targetId)?.let(::stageLoadedCardForPreview)
+        }
+        latestPreviewLoad(loaded)
+    }
+}
+
+@Suppress("LongParameterList")
+@Composable
 private fun CustomCardSubPageBody(
-    pasteMode: Boolean,
-    cards: List<CustomCardInstallRecord>,
-    store: CustomCardPackageStore,
-    repository: MinusOneRepository,
-    listColors: CustomCardListColors,
-    previewCardId: String?,
-    previewStaged: StagedCustomCardPackage?,
-    previewPalette: com.example.globalminusone.ui.panel.cards.CardColorPalette,
-    previewWebTokens: com.example.globalminusone.system.customcard.WebCardThemeTokens,
-    importedResult: PanelCustomCardImportResult?,
-    onTogglePreview: (String) -> Unit,
-    onExitPaste: () -> Unit,
-    onAdd: (ComponentItem, String) -> Boolean,
-    onInstallSamples: () -> Unit,
-    modifier: Modifier = Modifier
+    pasteMode: Boolean, cards: List<CustomCardInstallRecord>, store: CustomCardPackageStore,
+    repository: MinusOneRepository, listColors: CustomCardListColors, previewCardId: String?,
+    previewStaged: StagedCustomCardPackage?, previewPalette: com.example.globalminusone.ui.panel.cards.CardColorPalette,
+    previewWebTokens: com.example.globalminusone.system.customcard.WebCardThemeTokens, importedResult: PanelCustomCardImportResult?,
+    onTogglePreview: (String) -> Unit, onExitPaste: () -> Unit, onAdd: (ComponentItem, String) -> Boolean,
+    onInstallSamples: () -> Unit, modifier: Modifier = Modifier, installingSamples: Boolean = false
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -196,12 +205,14 @@ private fun CustomCardSubPageBody(
             modifier = modifier
         )
         cards.isEmpty() -> CustomCardEmptyTemplatesBox(
-            listColors.primaryText, listColors.secondaryText, listColors.itemBg, listColors.itemBorderColor, onInstallSamples
+            listColors.primaryText, listColors.secondaryText, listColors.itemBg, listColors.itemBorderColor,
+            onInstallSamples, installingSamples
         )
         else -> CustomCardInstalledList(
             cards = cards, colors = listColors, previewCardId = previewCardId, previewStaged = previewStaged,
             previewPalette = previewPalette, previewWebTokens = previewWebTokens, repository = repository,
-            onTogglePreview = onTogglePreview, onAdd = onAdd, onInstallSamples = onInstallSamples, modifier = modifier
+            onTogglePreview = onTogglePreview, onAdd = onAdd, onInstallSamples = onInstallSamples,
+            installingSamples = installingSamples, modifier = modifier
         )
     }
 }
@@ -226,7 +237,8 @@ private fun CustomCardInstalledList(
     onTogglePreview: (String) -> Unit,
     onAdd: (ComponentItem, String) -> Boolean,
     onInstallSamples: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    installingSamples: Boolean = false
 ) {
     val missingSamples = remember(cards) {
         val ids = cards.map { it.manifest.id }.toSet()
@@ -259,8 +271,8 @@ private fun CustomCardInstalledList(
         }
         if (missingSamples) {
             item {
-                TextButton(onClick = onInstallSamples) {
-                    Text("补全官方示例（含 HTML/JS 示例）", color = colors.accent, fontSize = 12.sp)
+                TextButton(enabled = !installingSamples, onClick = onInstallSamples) {
+                    Text(if (installingSamples) "正在安装官方示例…" else "补全官方示例（含 HTML/JS 示例）", color = colors.accent, fontSize = 12.sp)
                 }
             }
         }
@@ -293,7 +305,8 @@ private fun CustomCardEmptyTemplatesBox(
     secondaryText: Color,
     itemBg: Color,
     itemBorderColor: Color,
-    onInstallSamples: () -> Unit
+    onInstallSamples: () -> Unit,
+    installingSamples: Boolean = false
 ) {
     Surface(
         color = itemBg,
@@ -308,8 +321,8 @@ private fun CustomCardEmptyTemplatesBox(
                 color = secondaryText,
                 fontSize = 11.sp
             )
-            FilledTonalButton(onClick = onInstallSamples) {
-                Text("安装 5 个官方示例卡片")
+            FilledTonalButton(enabled = !installingSamples, onClick = onInstallSamples) {
+                Text(if (installingSamples) "正在安装官方示例…" else "安装 5 个官方示例卡片")
             }
         }
     }
@@ -338,24 +351,17 @@ private fun InstalledCustomCardRow(
             Icon(Icons.Rounded.Code, contentDescription = null, tint = colors.accent, modifier = Modifier.size(20.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "${record.manifest.name} · v${record.manifest.version} [$runtimeTag]",
-                    color = colors.primaryText,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    "${record.manifest.name} · v${record.manifest.version} [$runtimeTag]",
+                    color = colors.primaryText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = record.manifest.description.ifBlank { record.manifest.id },
-                    color = colors.secondaryText,
-                    fontSize = 11.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
+                    record.manifest.description.ifBlank { record.manifest.id },
+                    color = colors.secondaryText, fontSize = 11.sp,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis
                 )
             }
-            TextButton(onClick = onTogglePreview) {
-                Text(if (previewing) "收起" else "预览", color = colors.accent, fontSize = 11.sp)
-            }
+            TextButton(onClick = onTogglePreview) { Text(if (previewing) "收起" else "预览", color = colors.accent, fontSize = 11.sp) }
             Icon(Icons.Rounded.Add, contentDescription = "添加", tint = colors.accent, modifier = Modifier.size(18.dp))
         }
     }
@@ -426,9 +432,8 @@ private fun CustomCardBindOptionRow(
     ) {
         Row(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                text = rec.manifest.name,
-                color = if (selected) accent else textPrimary,
-                fontSize = 12.sp,
+                rec.manifest.name,
+                color = if (selected) accent else textPrimary, fontSize = 12.sp,
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                 modifier = Modifier.weight(1f)
             )

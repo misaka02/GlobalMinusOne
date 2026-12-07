@@ -13,10 +13,11 @@ internal object BackupRecoveryCleanup {
         return runCatching {
             ZipFile(file).use { zf ->
                 val cfgEntry = zf.getEntry("configuration.json") ?: return@use false
+                val manifestEntry = zf.getEntry("manifest.json") ?: return@use false
                 if (cfgEntry.isDirectory || cfgEntry.size > 8_000_000L) return@use false
                 val cfgBytes = zf.getInputStream(cfgEntry).use { NativeBackupCodec.readBounded(it, 8_000_000) }
                 if (cfgBytes.isEmpty()) return@use false
-                zf.getEntry("manifest.json")?.let { verifyManifestEntries(zf, it, cfgBytes) } ?: true
+                verifyManifestEntries(zf, manifestEntry, cfgBytes)
             }
         }.getOrDefault(false)
     }
@@ -26,24 +27,62 @@ internal object BackupRecoveryCleanup {
         manifestEntry: java.util.zip.ZipEntry,
         cfgBytes: ByteArray
     ): Boolean {
-        if (manifestEntry.isDirectory || manifestEntry.size > 128_000L) return false
+        val manifest = decodeVerifiedManifest(zf, manifestEntry, cfgBytes) ?: return false
+        val entryNames = LinkedHashSet<String>()
+        var totalBytes = manifestEntry.size.coerceAtLeast(0L)
+        var valid = true
+        val entries = zf.entries()
+        while (entries.hasMoreElements() && valid) {
+            val entry = entries.nextElement()
+            if (entry.isDirectory) {
+                valid = false
+            } else if (entry.name != "manifest.json") {
+                val expectedHash = manifest.hashes[entry.name]
+                val size = if (expectedHash != null) verifiedEntrySize(zf, entry, cfgBytes, expectedHash) else null
+                totalBytes += size ?: 0L
+                valid = size != null && totalBytes <= NativeBackupCodec.MAX_ARCHIVE_BYTES.toLong()
+                if (valid) entryNames.add(entry.name)
+            }
+        }
+        return valid && entryNames == manifest.hashes.keys
+    }
+
+    private fun decodeVerifiedManifest(
+        zf: ZipFile,
+        manifestEntry: java.util.zip.ZipEntry,
+        cfgBytes: ByteArray
+    ): BackupManifest? {
+        if (manifestEntry.isDirectory || manifestEntry.size > 128_000L) return null
         val manifestRaw = zf.getInputStream(manifestEntry)
             .use { NativeBackupCodec.readBounded(it, 128_000) }
             .toString(Charsets.UTF_8)
         val manifest = NativeBackupCodec.json.decodeFromString<BackupManifest>(manifestRaw)
-        val validHeader = manifest.format == "GlobalMinusOne" && manifest.version == 1
         val expectedCfgHash = manifest.hashes["configuration.json"]
-        if (!validHeader || expectedCfgHash == null || NativeBackupCodec.sha256(cfgBytes) != expectedCfgHash) {
-            return false
+        val valid = manifest.format == "GlobalMinusOne" && manifest.version == 1 &&
+            expectedCfgHash != null && NativeBackupCodec.sha256(cfgBytes) == expectedCfgHash
+        return manifest.takeIf { valid }
+    }
+
+    private fun verifiedEntrySize(
+        zf: ZipFile,
+        entry: java.util.zip.ZipEntry,
+        cfgBytes: ByteArray,
+        expectedHash: String
+    ): Long? {
+        val limit = entrySizeLimit(entry.name) ?: return null
+        val bytes = if (entry.name == "configuration.json") {
+            cfgBytes
+        } else {
+            if (entry.size > limit.toLong()) return null
+            zf.getInputStream(entry).use { NativeBackupCodec.readBounded(it, limit) }
         }
-        val entryNames = LinkedHashSet<String>()
-        val entries = zf.entries()
-        while (entries.hasMoreElements()) {
-            val entry = entries.nextElement()
-            if (entry.isDirectory) return false
-            if (entry.name != "manifest.json") entryNames.add(entry.name)
-        }
-        return entryNames == manifest.hashes.keys
+        return bytes.size.toLong().takeIf { NativeBackupCodec.sha256(bytes) == expectedHash }
+    }
+
+    private fun entrySizeLimit(name: String): Int? = when {
+        name == "configuration.json" -> 8_000_000
+        CustomCardBackupCodec.ENTRY_PATH_REGEX.matches(name) -> CustomCardBackupCodec.MAX_CUSTOM_CARD_ARCHIVE_BYTES
+        else -> NativeBackupCodec.MAX_ASSET_BYTES
     }
 
     fun pruneOldRecoveryZips(
@@ -69,7 +108,14 @@ internal object BackupRecoveryCleanup {
             .filter { it.isFile && it.name.startsWith("before-") && it.extension == "zip" }
             .sortedWith(compareByDescending<File> { it.lastModified() }.thenByDescending { it.name })
         val unresolved = RestoreTransactionJournal.listUnresolved(filesDir)
-        val protectedZipNames = unresolved.mapTo(HashSet()) { it.recoveryFileName }
+        val hasCorruptJournal = unresolved.any {
+            it.phase == RestoreTransactionJournal.PHASE_CORRUPT_JOURNAL || it.recoveryFileName.isBlank()
+        }
+        val protectedZipNames = if (hasCorruptJournal) {
+            archives.mapTo(HashSet()) { it.name }
+        } else {
+            unresolved.mapTo(HashSet()) { it.recoveryFileName }
+        }
         val (readable, corrupt) = archives.partition(::isReadableRecoveryZip)
         val keepLimit = keepCount.coerceAtLeast(1)
         val kept = readable.take(keepLimit)

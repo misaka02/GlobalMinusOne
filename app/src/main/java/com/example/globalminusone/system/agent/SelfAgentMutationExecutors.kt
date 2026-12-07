@@ -15,6 +15,7 @@ import com.example.globalminusone.data.ThemeConfig
 import com.example.globalminusone.data.TriggerConfig
 import com.example.globalminusone.data.operations.findComponent
 import com.example.globalminusone.data.policy.LauncherCardPresentationMode
+import com.example.globalminusone.data.policy.TriggerModeProfilePolicy
 import com.example.globalminusone.data.policy.withCardPresentationMode
 import com.example.globalminusone.system.accessibility.AccessibilityKeepAliveStore
 import kotlinx.serialization.json.JsonObject
@@ -54,7 +55,9 @@ private val LAYOUT_HANDLERS: Map<String, (MinusOneRepository, Int, JsonObject, C
         val w = args["touchWidthPercent"]?.jsonPrimitive?.intOrNull
             ?: args["triggerWidthDp"]?.jsonPrimitive?.intOrNull
         repo.updateTriggerConfig { cfg ->
-            cfg.withTouchGeometry(widthPercent = w?.coerceIn(1, 20) ?: cfg.touchWidthPercent)
+            TriggerModeProfilePolicy.syncActiveProfile(
+                cfg.withTouchGeometry(widthPercent = w?.coerceIn(1, 20) ?: cfg.touchWidthPercent)
+            )
         }
         "已更新触发区宽度"
     }
@@ -155,6 +158,9 @@ private fun execAddCard(repo: MinusOneRepository, pageIdx: Int, args: JsonObject
         h = args["h"]?.jsonPrimitive?.intOrNull?.coerceIn(2, 60) ?: type.defaultH
     )
     item = SelfAgentLayoutExtraExecutors.resolveAppIconCard(context, args, item)
+    resolveAppLaunchMode(args)?.takeIf { item.type == ComponentType.APP_ICON }?.let {
+        item = item.copy(appLaunchMode = it)
+    }
     val presName = str(args, "presentationMode")
     LauncherCardPresentationMode.entries.firstOrNull { it.name.equals(presName, ignoreCase = true) }?.let {
         item = withCardPresentationMode(item, it)
@@ -198,11 +204,22 @@ private fun applyCardFieldEdits(cur: ComponentItem, args: JsonObject): Component
         bgAlphaPercent = args["bgAlphaPercent"]?.jsonPrimitive?.intOrNull?.coerceIn(-1, 100) ?: cur.bgAlphaPercent
     )
     (args["customCardProps"] as? JsonObject)?.let { next = next.copy(customCardPropsJson = it.toString()) }
+    resolveAppLaunchMode(args)?.takeIf { next.type == ComponentType.APP_ICON }?.let {
+        next = next.copy(appLaunchMode = it)
+    }
     val presName = str(args, "presentationMode")
     LauncherCardPresentationMode.entries.firstOrNull { it.name.equals(presName, ignoreCase = true) }?.let {
         next = withCardPresentationMode(next, it)
     }
     return next
+}
+
+private fun resolveAppLaunchMode(args: JsonObject): com.example.globalminusone.data.AppLaunchMode? {
+    val modeName = str(args, "appLaunchMode")
+    if (modeName.isEmpty()) return null
+    return com.example.globalminusone.data.AppLaunchMode.entries.firstOrNull {
+        it.name.equals(modeName, ignoreCase = true)
+    }
 }
 
 private fun execDeleteCard(repo: MinusOneRepository, args: JsonObject): String {

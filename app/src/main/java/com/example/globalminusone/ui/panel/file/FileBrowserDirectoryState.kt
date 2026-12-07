@@ -4,7 +4,7 @@ import androidx.compose.runtime.mutableStateOf
 import com.example.globalminusone.system.file.BrowserEntry
 import com.example.globalminusone.system.file.BrowserLocation
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
@@ -12,7 +12,10 @@ import kotlinx.coroutines.ensureActive
 import java.util.concurrent.atomic.AtomicLong
 
 /** Cache/grant checks and asynchronous publication for one pane. Observation remains lifecycle-owned. */
-internal class FileBrowserDirectoryState {
+internal class FileBrowserDirectoryState(
+    private val ioDispatcher: CoroutineDispatcher? = null,
+    private val computeDispatcher: CoroutineDispatcher? = null
+) {
     val entries = mutableStateOf<List<BrowserEntry>>(emptyList())
     val visibleEntries = mutableStateOf<List<BrowserEntry>>(emptyList())
     val locationKey = mutableStateOf<String?>(null)
@@ -21,6 +24,12 @@ internal class FileBrowserDirectoryState {
     private val requests = AtomicLong()
 
     @Synchronized fun invalidate(): Long = requests.incrementAndGet()
+
+    private suspend fun <T> runOnIo(block: suspend () -> T): T =
+        if (ioDispatcher != null) withContext(ioDispatcher) { block() } else block()
+
+    private suspend fun <T> runOnCompute(block: suspend () -> T): T =
+        if (computeDispatcher != null) withContext(computeDispatcher) { block() } else block()
 
     /** Only short state assignments run under this monitor; filtering/IO stay outside it. */
     @Synchronized
@@ -52,13 +61,13 @@ internal class FileBrowserDirectoryState {
         }
         try {
             // cached() validates access first. Never expose cached rows before this succeeds.
-            val snapshot = cached(current)
+            val snapshot = runOnIo { cached(current) }
             caller.ensureActive()
             val retained = synchronized(this) {
                 if (requests.get() != request) return
                 snapshot ?: entries.value.takeIf { locationKey.value == current.key }.orEmpty()
             }
-            val cachedVisible = filterCached(retained)
+            val cachedVisible = runOnCompute { filterCached(retained) }
             caller.ensureActive()
             if (!publish(request) {
                 entries.value = retained
@@ -66,9 +75,9 @@ internal class FileBrowserDirectoryState {
                 locationKey.value = current.key
                 loading.value = snapshot == null
             }) return
-            if (snapshot != null && fresh(current)) return
-            val loaded = list(current)
-            val filtered = withContext(Dispatchers.Default) { filterCached(loaded) }
+            if (snapshot != null && runOnIo { fresh(current) }) return
+            val loaded = runOnIo { list(current) }
+            val filtered = runOnCompute { filterCached(loaded) }
             caller.ensureActive()
             publish(request) {
                 entries.value = loaded
@@ -77,7 +86,8 @@ internal class FileBrowserDirectoryState {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            invalidateCache(current)
+            runCatching { runOnIo { invalidateCache(current) } }
+                .onFailure { if (it is CancellationException) throw it }
             publish(request) {
                 entries.value = emptyList()
                 visibleEntries.value = emptyList()

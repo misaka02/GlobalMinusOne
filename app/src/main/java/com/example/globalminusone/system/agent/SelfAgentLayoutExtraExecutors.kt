@@ -108,7 +108,7 @@ internal object SelfAgentLayoutExtraExecutors {
         val todoId = str(args, "todoId")
         check(todoId.isNotBlank()) { "delete_todo 缺少 todoId" }
         check(repo.state.value.todos.any { it.id == todoId }) { "未找到待办：$todoId" }
-        repo.deleteTodo(todoId)
+        check(repo.deleteTodo(todoId)) { "删除待办失败（配置未写入）" }
         check(repo.state.value.todos.none { it.id == todoId }) { "删除待办失败（配置未写入）" }
         return "已删除待办"
     }

@@ -15,6 +15,7 @@ import com.example.globalminusone.data.policy.ScenarioSystemCondition
 import com.example.globalminusone.system.media.AndroidMediaVolumeBackend
 import com.example.globalminusone.system.media.BrightnessMode
 import com.example.globalminusone.system.media.PublicBrightnessScaleGuard
+import com.example.globalminusone.system.media.SharedBrightnessScaleGuard
 import com.example.globalminusone.system.media.brightnessMode
 import com.example.globalminusone.system.media.computeMediaVolumeIndex
 import com.example.globalminusone.system.media.computeMediaVolumePercent
@@ -49,6 +50,7 @@ internal fun computeScenarioProbeMask(
 
 /** Zero-extra-permission reader & stateless scenario volume/brightness helper (avoids heavy SystemController). */
 internal object ScenarioSignalProbe {
+    internal var brightnessScaleGuard: PublicBrightnessScaleGuard = SharedBrightnessScaleGuard.instance
     fun readSignals(
         context: Context,
         foregroundPackage: String = "",
@@ -90,23 +92,26 @@ internal object ScenarioSignalProbe {
         am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { dev -> isBluetoothAudioOutputType(dev.type) }
     }.getOrDefault(false)
 
-    fun getMediaVolumePercent(context: Context): Int = runCatching {
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@runCatching 0
+    fun getMediaVolumePercent(context: Context): Int? = runCatching {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@runCatching null
         val backend = AndroidMediaVolumeBackend(am)
-        val (minVol, maxVol) = backend.bounds()
-        computeMediaVolumePercent(backend.currentIndex(), minVol, maxVol)
-    }.getOrDefault(0)
+        val (minVol, maxVol) = backend.readBoundsOrNull() ?: return@runCatching null
+        if (maxVol <= minVol) return@runCatching null
+        val current = backend.readCurrentIndexOrNull() ?: return@runCatching null
+        computeMediaVolumePercent(current, minVol, maxVol)
+    }.getOrNull()
 
     fun setMediaVolumePercent(context: Context, percent: Int): Boolean = runCatching {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@runCatching false
         val backend = AndroidMediaVolumeBackend(am)
         if (backend.isVolumeFixed()) return@runCatching false
-        val (minVol, maxVol) = backend.bounds()
-        val before = backend.currentIndex()
+        val (minVol, maxVol) = backend.readBoundsOrNull() ?: return@runCatching false
+        val before = backend.readCurrentIndexOrNull() ?: return@runCatching false
         val target = computeMediaVolumeIndex(percent, minVol, maxVol)
         if (before == target) return@runCatching true
         if (!backend.setStreamVolume(target)) return@runCatching false
-        isVolumeReadbackAcceptable(before, target, backend.currentIndex(), minVol, maxVol)
+        val after = backend.readCurrentIndexOrNull() ?: return@runCatching false
+        isVolumeReadbackAcceptable(before, target, after, minVol, maxVol)
     }.getOrDefault(false)
 
     fun getBrightnessPercent(context: Context): Int? = readBrightnessRawAndMode(context).first
@@ -118,6 +123,7 @@ internal object ScenarioSignalProbe {
         val targetRaw = publicBrightnessValue(percent)
         val written = Settings.System.putInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, targetRaw)
         val readback = Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, -1)
+        if (readback >= 0) brightnessScaleGuard.observeRaw(readback)
         written && readback == targetRaw
     }.getOrDefault(false)
 
@@ -125,6 +131,7 @@ internal object ScenarioSignalProbe {
         val raw = runCatching {
             Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS)
         }.getOrNull()
+        brightnessScaleGuard.observeRaw(raw)
         val mode = brightnessMode(runCatching {
             Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE)
         }.getOrNull())
@@ -136,6 +143,6 @@ internal object ScenarioSignalProbe {
             val id = context.resources.getIdentifier("config_screenBrightnessSettingMaximum", "integer", "android")
             if (id == 0) null else context.resources.getInteger(id)
         }.getOrNull()
-        return PublicBrightnessScaleGuard().percent(raw, minBound, maxBound) to mode
+        return brightnessScaleGuard.percent(raw, minBound, maxBound) to mode
     }
 }

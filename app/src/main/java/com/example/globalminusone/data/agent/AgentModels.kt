@@ -72,6 +72,7 @@ enum class AgentMessageRole {
     SYSTEM_NOTICE
 }
 
+@Serializable
 data class AgentAttachedCaptureSummary(
     val sourceLabel: String,
     val width: Int,
@@ -138,7 +139,8 @@ internal data class PersistedAgentMessage(
     val costUnknown: Boolean = false,
     val actionsConfirmed: Boolean = false,
     val costSource: AiCostSource? = null,
-    val createdAtMs: Long = 0L
+    val createdAtMs: Long = 0L,
+    val attachment: AgentAttachedCaptureSummary? = null
 )
 
 @Serializable

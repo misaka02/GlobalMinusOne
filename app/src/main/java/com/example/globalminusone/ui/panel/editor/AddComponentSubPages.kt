@@ -71,7 +71,7 @@ import kotlinx.coroutines.withContext
 import com.example.globalminusone.ui.panel.cards.IndexedSelectionList
 import com.example.globalminusone.ui.panel.cards.applicationCard
 import com.example.globalminusone.ui.panel.cards.getQuickActionIcon
-import com.example.globalminusone.ui.panel.cards.resolveFloatingApplication
+import com.example.globalminusone.ui.panel.cards.resolveFloatingApplicationResult
 
 @Composable
 internal fun AddComponentShellSubPage(
@@ -271,11 +271,9 @@ internal fun AddComponentAppSubPage(
                             checkingApplication = app.packageName
                             addScope.launch {
                                 try {
-                                    if (resolveFloatingApplication(context, app.packageName, app.label) == null) {
-                                        Toast.makeText(context, "此应用当前不支持独立小窗，未添加普通打开入口", Toast.LENGTH_LONG).show()
-                                    } else {
-                                        onAdd(applicationCard(app.packageName, app.label, mode), "已添加小窗入口「${app.label}」")
-                                    }
+                                    val (target, reason) = resolveFloatingApplicationResult(context, app.packageName, app.label)
+                                    if (target == null) Toast.makeText(context, "不支持独立小窗：${reason ?: "未知原因"}", Toast.LENGTH_LONG).show()
+                                    else onAdd(applicationCard(app.packageName, app.label, mode), "已添加小窗入口「${app.label}」")
                                 } finally { checkingApplication = null }
                             }
                         }

@@ -47,3 +47,43 @@ class NotificationEventGate {
     }
     fun clear() = recent.clear()
 }
+
+internal fun buildNotificationDedupKey(
+    packageName: String,
+    whenMs: Long,
+    title: String,
+    body: String,
+    bigText: String = "",
+    ticker: String = "",
+    contentIntentHash: Int = 0
+): Int = listOf(packageName, whenMs, title, body, bigText, ticker, contentIntentHash).hashCode()
+
+internal fun extractNotificationDedupFingerprint(
+    pkg: String,
+    notification: android.app.Notification,
+    requireContent: Boolean = false
+): Int? {
+    val extras = notification.extras
+    val title = extras?.getCharSequence(android.app.Notification.EXTRA_TITLE)?.toString().orEmpty()
+    val body = extras?.getCharSequence(android.app.Notification.EXTRA_TEXT)?.toString().orEmpty()
+    val bigText = extras?.getCharSequence(android.app.Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
+    val ticker = notification.tickerText?.toString().orEmpty()
+    val hasContent = listOf(title, body, bigText, ticker).any { it.isNotBlank() }
+    if (requireContent && !hasContent) return null
+    return buildNotificationDedupKey(
+        pkg, notification.`when`, title, body, bigText, ticker, notification.contentIntent?.hashCode() ?: 0
+    )
+}
+
+internal fun isEligiblePendingAutoJump(
+    pending: android.app.PendingIntent?,
+    pkg: String,
+    interactive: Boolean,
+    locked: Boolean,
+    editMode: Boolean,
+    panelExpanded: Boolean
+): Boolean {
+    if (pending == null || pending.creatorPackage != pkg) return false
+    if (android.os.Build.VERSION.SDK_INT >= 31 && !pending.isActivity) return false
+    return interactive && !locked && !editMode && !panelExpanded
+}

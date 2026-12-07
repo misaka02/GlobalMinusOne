@@ -21,6 +21,9 @@ import com.example.globalminusone.data.IconClickBehavior
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.state.SettingsThemeSlice
 import com.example.globalminusone.service.OverlayService
+import com.example.globalminusone.service.overlay.OverlayStartOutcomeBus
+import com.example.globalminusone.service.overlay.OverlayStartReceipt
+import com.example.globalminusone.service.overlay.awaitOverlayStartReady
 import com.example.globalminusone.service.overlay.shouldFinishSettingsOnReturn
 import com.example.globalminusone.theme.SettingsTheme
 import com.example.globalminusone.ui.collectStateSlice
@@ -44,6 +47,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var repository: MinusOneRepository
     private val navigationNonceGenerator = java.util.concurrent.atomic.AtomicLong(0L)
     private val navigationRequestState = androidx.compose.runtime.mutableStateOf<com.example.globalminusone.ui.settings.SettingsNavigationRequest?>(null)
+    private var pendingPanelTransitionJob: kotlinx.coroutines.Job? = null
 
     private fun nextNavigationNonce(): Long = navigationNonceGenerator.incrementAndGet()
     private fun finishPermissionRequest() {
@@ -142,15 +146,35 @@ class MainActivity : ComponentActivity() {
         val directOpenEnabled = !permissionRequest && !forceSettings &&
             state.advancedConfig.iconClickBehavior == IconClickBehavior.OPEN_NOS
         val canOpenOverlay = hasOverlayPermission && state.triggerConfig.serviceEnabled
-        if (directOpenEnabled && canOpenOverlay &&
-            OverlayService.dispatch(this, OverlayService.ACTION_TOGGLE_PANEL).accepted
-        ) {
-            finish()
-            return
+        var directOpenAccepted = false
+        if (directOpenEnabled && canOpenOverlay) {
+            val baselineSeq = OverlayStartOutcomeBus.currentSequence()
+            val directReceipt = OverlayService.dispatch(this, OverlayService.ACTION_TOGGLE_PANEL)
+            if (directReceipt == OverlayStartReceipt.ALREADY_SHOWN) {
+                finish()
+                return
+            }
+            if (directReceipt == OverlayStartReceipt.REQUEST_ACCEPTED) {
+                directOpenAccepted = true
+                pendingPanelTransitionJob?.cancel()
+                pendingPanelTransitionJob = lifecycleScope.launch {
+                    val ready = awaitOverlayStartReady(
+                        receipt = directReceipt,
+                        baselineSequence = baselineSeq,
+                        isAlreadyReady = { repository.isOverlayServiceRunning.value },
+                        outcomeFlow = OverlayStartOutcomeBus.outcome
+                    )
+                    if (ready) {
+                        if (!isFinishing && !isDestroyed) finish()
+                    } else {
+                        Toast.makeText(this@MainActivity, "悬浮服务未能就绪，请在设置中检查后重试", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
         }
 
         // 若已获得悬浮窗权限且服务主开关已开启，自动启动常驻边缘手势服务
-        if (!permissionRequest && hasOverlayPermission && state.triggerConfig.serviceEnabled) {
+        if (!directOpenAccepted && !permissionRequest && hasOverlayPermission && state.triggerConfig.serviceEnabled) {
             OverlayService.start(this)
         }
 
@@ -195,16 +219,25 @@ class MainActivity : ComponentActivity() {
                         onReturnToPanel = {
                             val canOpen = Settings.canDrawOverlays(this) &&
                                 repository.state.value.triggerConfig.serviceEnabled
-                            val receipt = if (canOpen) {
-                                OverlayService.dispatch(this, OverlayService.ACTION_OPEN_PANEL)
+                            if (!canOpen) {
+                                Toast.makeText(this, "请先授予悬浮窗权限并开启服务", Toast.LENGTH_SHORT).show()
                             } else {
-                                null
-                            }
-                            if (shouldFinishSettingsOnReturn(canOpen, receipt)) {
-                                finish()
-                            } else {
-                                val msg = if (canOpen) "未能呼出负一屏面板，请重试" else "请先授予悬浮窗权限并开启服务"
-                                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                                pendingPanelTransitionJob?.cancel()
+                                val baselineSeq = OverlayStartOutcomeBus.currentSequence()
+                                val receipt = OverlayService.dispatch(this, OverlayService.ACTION_OPEN_PANEL)
+                                pendingPanelTransitionJob = lifecycleScope.launch {
+                                    val ready = awaitOverlayStartReady(
+                                        receipt = receipt,
+                                        baselineSequence = baselineSeq,
+                                        isAlreadyReady = { repository.isOverlayServiceRunning.value },
+                                        outcomeFlow = OverlayStartOutcomeBus.outcome
+                                    )
+                                    if (shouldFinishSettingsOnReturn(canOpen, receipt, windowsReady = ready)) {
+                                        if (!isFinishing && !isDestroyed) finish()
+                                    } else {
+                                        Toast.makeText(this@MainActivity, "未能呼出负一屏面板，请重试", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
                             }
                         }
                     )

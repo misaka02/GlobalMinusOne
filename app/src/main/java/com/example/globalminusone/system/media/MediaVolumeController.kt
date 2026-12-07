@@ -64,6 +64,8 @@ internal interface MediaVolumeBackend {
     fun isVolumeFixed(): Boolean
     fun bounds(): Pair<Int, Int>
     fun currentIndex(): Int
+    fun readBoundsOrNull(): Pair<Int, Int>? = bounds()
+    fun readCurrentIndexOrNull(): Int? = currentIndex()
     fun setStreamVolume(index: Int): Boolean
     fun adjustStreamVolumeStep(direction: Int): Boolean
     suspend fun setViaAuthorizedRoot(index: Int): Boolean
@@ -77,20 +79,23 @@ internal class AndroidMediaVolumeBackend(
     override fun isVolumeFixed(): Boolean =
         runCatching { audioManager.isVolumeFixed }.getOrDefault(false)
 
-    override fun bounds(): Pair<Int, Int> {
+    override fun readBoundsOrNull(): Pair<Int, Int>? {
         val minVol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            runCatching { audioManager.getStreamMinVolume(AudioManager.STREAM_MUSIC) }.getOrDefault(0)
+            runCatching { audioManager.getStreamMinVolume(AudioManager.STREAM_MUSIC) }.getOrNull() ?: return null
         } else {
             0
         }
-        val maxVol = runCatching { audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC) }
-            .getOrDefault(15)
-            .coerceAtLeast(minVol)
-        return minVol to maxVol
+        val maxVol = runCatching { audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC) }.getOrNull()
+            ?: return null
+        return if (maxVol >= minVol) minVol to maxVol else null
     }
 
-    override fun currentIndex(): Int =
-        runCatching { audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) }.getOrDefault(0)
+    override fun bounds(): Pair<Int, Int> = readBoundsOrNull() ?: (0 to 15)
+
+    override fun readCurrentIndexOrNull(): Int? =
+        runCatching { audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) }.getOrNull()
+
+    override fun currentIndex(): Int = readCurrentIndexOrNull() ?: 0
 
     override fun setStreamVolume(index: Int): Boolean {
         val (minVol, maxVol) = bounds()

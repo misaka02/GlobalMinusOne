@@ -141,7 +141,7 @@ internal fun ScreenAssistantSettingsScreen(
     var showCustomLibreDialog by remember { mutableStateOf(false) }
     var showDownloadLexiconDialog by remember { mutableStateOf(false) }
     var showLsposedWarningDialog by remember { mutableStateOf(false) }
-    var showSharedPoolDialog by remember { mutableStateOf(false) }
+    var sharedPoolDialogSlot by remember { mutableStateOf<com.example.globalminusone.data.ai.AiUsageSlot?>(null) }
 
 
     var lexicons by remember { mutableStateOf<List<DownloadedLexiconAttachment>>(emptyList()) }
@@ -259,7 +259,7 @@ internal fun ScreenAssistantSettingsScreen(
                     AiModelQuickSwitcherBar(
                         slot = com.example.globalminusone.data.ai.AiUsageSlot.VISION_OCR,
                         fallbackSaConfig = config,
-                        onOpenManagePool = { showSharedPoolDialog = true },
+                        onOpenManagePool = { sharedPoolDialogSlot = com.example.globalminusone.data.ai.AiUsageSlot.VISION_OCR },
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
                         compact = true
                     )
@@ -405,7 +405,7 @@ internal fun ScreenAssistantSettingsScreen(
                     AiModelQuickSwitcherBar(
                         slot = com.example.globalminusone.data.ai.AiUsageSlot.TRANSLATE,
                         fallbackSaConfig = config,
-                        onOpenManagePool = { showSharedPoolDialog = true },
+                        onOpenManagePool = { sharedPoolDialogSlot = com.example.globalminusone.data.ai.AiUsageSlot.TRANSLATE },
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
                         compact = true
                     )
@@ -578,8 +578,8 @@ internal fun ScreenAssistantSettingsScreen(
         }
     }
 
-    if (showSharedPoolDialog) {
-        AiModelPoolDialog(fallbackSaConfig = config, onDismiss = { showSharedPoolDialog = false })
+    sharedPoolDialogSlot?.let { slot ->
+        AiModelPoolDialog(fallbackSaConfig = config, targetSlot = slot, onDismiss = { sharedPoolDialogSlot = null })
     }
 
     if (showOcrEngineDialog) {

@@ -288,9 +288,9 @@ internal class ScreenAssistantOverlay(
                 produce = { ScreenTranslateEngineImpl.translateBlocks(context, clustered, curCfg) }
             ) { res ->
                 presentation.translating = false
-                res.onSuccess {
-                    presentation.translatedBlocks = it
-                    presentation.translateStatusText = ScreenTranslateEngineImpl.lastPartialWarning
+                res.onSuccess { output ->
+                    presentation.translatedBlocks = output.blocks
+                    presentation.translateStatusText = output.partialWarning
                         ?: "${curCfg.translateEngine.label} 完成 · 按住看原文"
                     ensureInpaint()
                 }.onFailure { err ->
@@ -774,7 +774,9 @@ internal class ScreenAssistantOverlay(
                     } ?: OcrRecognitionResult(emptyList(), "已释放", "")
                 }
             ) { res ->
-                presentation.acceptBlocks(res.blocks)
+                if (res.blocks.isNotEmpty() || res.note.isBlank() || presentation.blocks.isEmpty()) {
+                    presentation.acceptBlocks(res.blocks)
+                }
                 presentation.lastOcrNote = res.note
                 presentation.lastOcrEngineUsed = res.engineUsed
                 presentation.ocrDone = true

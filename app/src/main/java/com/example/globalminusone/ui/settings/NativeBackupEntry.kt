@@ -189,12 +189,14 @@ fun NativeBackupEntry(
                 },
                 onDismissTx = { tx ->
                     work {
-                        withContext(Dispatchers.IO) {
-                            RestoreTransactionJournal.dismissUnresolved(context.filesDir, tx.txId)
+                        val cleared = withContext(Dispatchers.IO) {
+                            val ok = RestoreTransactionJournal.dismissUnresolved(context.filesDir, tx.txId)
                             unresolvedTxs = RestoreTransactionJournal.listUnresolved(context.filesDir)
                             recovery = store.latestRecoveryFile()
+                            ok
                         }
-                        message = "已清除该未决恢复记录；恢复前备份仍保留在恢复目录中。"
+                        message = if (cleared) "已清除该未决恢复记录；恢复前备份仍保留在恢复目录中。"
+                        else "未能清除该未决恢复记录，请检查存储状态后重试。"
                     }
                 }
             )

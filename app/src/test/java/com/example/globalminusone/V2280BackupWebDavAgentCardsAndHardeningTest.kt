@@ -177,9 +177,19 @@ class V2280BackupWebDavAgentCardsAndHardeningTest {
                         }.orEmpty()
                     )
                     val payload = NativeBackupPayload(state = GlobalMinusOneState(pages = listOf(page)))
+                    val cfgBytes = NativeBackupCodec.json.encodeToString(payload).toByteArray(Charsets.UTF_8)
+                    val manifestBytes = NativeBackupCodec.json.encodeToString(
+                        com.example.globalminusone.data.backup.BackupManifest.serializer(),
+                        com.example.globalminusone.data.backup.BackupManifest(
+                            hashes = mapOf("configuration.json" to NativeBackupCodec.sha256(cfgBytes))
+                        )
+                    ).toByteArray(Charsets.UTF_8)
                     ZipOutputStream(zipFile.outputStream()).use { zos ->
+                        zos.putNextEntry(ZipEntry("manifest.json"))
+                        zos.write(manifestBytes)
+                        zos.closeEntry()
                         zos.putNextEntry(ZipEntry("configuration.json"))
-                        zos.write(NativeBackupCodec.json.encodeToString(payload).toByteArray(Charsets.UTF_8))
+                        zos.write(cfgBytes)
                         zos.closeEntry()
                     }
                 }

@@ -108,7 +108,7 @@ public final class PrivilegedChromeEngine {
                 component.getPackageName(), "org.chromium.chrome.browser.ChromeTabbedActivity");
         return openWindow(target, width, height, density, component.getPackageName(), "about:blank", component);
     }
-    private String openWindow(Surface target, int width, int height, int density, String pkg, String url,
+    private synchronized String openWindow(Surface target, int width, int height, int density, String pkg, String url,
             android.content.ComponentName component) throws Exception {
         size(width, height, density); checkedUrl(url);
         if (target == null || !target.isValid()) throw new IllegalArgumentException("Browser surface is unavailable");

@@ -95,7 +95,9 @@ internal class WebCardMountConfig(
     val onDiagnostic: (String) -> Unit = {},
     val onFirstFrameReady: () -> Unit = {},
     val onPageLoaded: () -> Unit = {},
-    val mountedRevision: Long = -1L
+    val mountedRevision: Long = -1L,
+    val propsProvider: () -> Map<String, String> = { props },
+    val onClosePanelForExternal: () -> Unit = {}
 )
 
 @Keep
@@ -143,7 +145,7 @@ internal class WebCardRuntimeBridge(
         if (guardResult.isFailure) return Result.failure(guardResult.exceptionOrNull() ?: IllegalStateException("调用受限"))
         val exec: suspend () -> Result<JsonElement> = {
             CustomCardWebBridgeHandler.dispatch(
-                method = method, payloadJson = payloadJson, manifest = liveManifest, props = config.props,
+                method = method, payloadJson = payloadJson, manifest = liveManifest, props = config.propsProvider(),
                 store = config.store, callbacks = buildHostCallbacks(), context = appContext,
                 previewStorage = config.previewStorage
             )
@@ -199,8 +201,14 @@ internal class WebCardRuntimeBridge(
                 bridgeScope.launch(Dispatchers.Main) { Toast.makeText(appContext, msg, Toast.LENGTH_SHORT).show() }
                 return added
             }
-            override fun openUri(url: String): Boolean =
-                startActivitySafely(appContext, Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            override fun openUri(url: String): Boolean {
+                val ok = startActivitySafely(appContext, Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                if (ok) onExternalNavigationLaunched()
+                return ok
+            }
+            override fun onExternalNavigationLaunched() {
+                bridgeScope.launch(Dispatchers.Main) { config.onClosePanelForExternal() }
+            }
             override fun requestExpandPod() = config.onExpandPod()
             override fun readClipboardHistory(limit: Int): JsonArray = shared.readClipboardHistory(limit)
             override fun readNoteText(): String = shared.readNoteText()
