@@ -126,8 +126,9 @@ object FilePreviewFormats {
             val factory = SAXParserFactory.newInstance().apply {
                 isNamespaceAware = true
                 runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
-                runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
-                runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
+                // Standard XML parser security feature URIs (disable external entities / XXE).
+                runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) } // NOSONAR
+                runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) } // NOSONAR
             }
             factory.newSAXParser().xmlReader.apply {
                 contentHandler = handler

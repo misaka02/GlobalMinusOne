@@ -339,8 +339,8 @@ internal fun computeStreamChecksums(
     checkCancelled: () -> Unit = {},
     onProgress: (Long) -> Unit = {}
 ): FileChecksums = stream.use { input ->
-    val md5 = java.security.MessageDigest.getInstance("MD5")
-    val sha1 = java.security.MessageDigest.getInstance("SHA-1")
+    val md5 = java.security.MessageDigest.getInstance("MD5") // NOSONAR - file checksum display tool
+    val sha1 = java.security.MessageDigest.getInstance("SHA-1") // NOSONAR - file checksum display tool
     val sha256 = java.security.MessageDigest.getInstance("SHA-256")
     val crc32 = java.util.zip.CRC32()
     val buffer = ByteArray(64 * 1024)

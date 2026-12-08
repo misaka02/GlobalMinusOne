@@ -96,6 +96,7 @@ import com.example.globalminusone.ui.panel.gesture.PanelGestureAxis
 import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
 import com.example.globalminusone.ui.panel.gesture.shouldEnableChildHorizontalScroll
 import com.example.globalminusone.ui.panel.editor.rememberEditDragViewport
+import com.example.globalminusone.ui.panel.shell.LocalEditStudioInsets
 import com.example.globalminusone.ui.panel.gesture.rememberPanelFlingBehavior
 import com.example.globalminusone.ui.panel.gesture.rememberPanelScrollTarget
 import com.example.globalminusone.ui.panel.reportLayoutMutation
@@ -127,6 +128,7 @@ fun GridLayoutPage(
     val folderReturn = LocalFolderReturnState.current
     val scrollState = rememberScrollState()
     val scrollTarget = rememberPanelScrollTarget(scrollState)
+    val dockBottomClearance = if (isEditMode) LocalEditStudioInsets.current.bottomDp else 0.dp
     val expansion = compactCurtainFractions(page.components)
 
     var activeInteractingId by remember(page.id) { mutableStateOf<String?>(null) }
@@ -532,7 +534,7 @@ fun GridLayoutPage(
                             repository.compactPageGridPlacements(pageIndex, availableWidthDp, density.fontScale)
                         }
                     )
-                    Spacer(Modifier.height(if (selectedPlacement != null) 160.dp else 96.dp))
+                    Spacer(Modifier.height(dockBottomClearance + if (selectedPlacement != null) 96.dp else 28.dp))
                 }
             }
             if (isEditMode && selectedPlacement != null) {
@@ -557,7 +559,10 @@ fun GridLayoutPage(
                         { folderReturn?.openNow(selectedPlacement.id) }
                     } else null,
                     onOpenProperties = { onOpenEditDialog(selectedPlacement.item) },
-                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 84.dp).zIndex(10f)
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = dockBottomClearance + 6.dp)
+                        .zIndex(10f)
                 )
             }
         }

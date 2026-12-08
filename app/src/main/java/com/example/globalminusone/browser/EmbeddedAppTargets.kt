@@ -48,18 +48,28 @@ object EmbeddedAppTargets {
         withContext(Dispatchers.IO) {
             runCatching {
                 val pm = context.packageManager
-                val target = canonical(component)
-                val info = pm.getActivityInfo(target, 0)
-                validateComponentEnabled(pm, target, info)
-                val resizable = if (component.packageName in chrome) {
-                    runCatching { manifestResizable(pm, info) }.getOrElse {
+                var target = canonical(component)
+                var info = pm.getActivityInfo(target, 0)
+                if (component.packageName in chrome) {
+                    val resizable = runCatching { manifestResizable(pm, info) }.getOrElse {
                         info.applicationInfo.targetSdkVersion >= 24
                     }
-                } else true
-                if (component.packageName in chrome) {
-                    val major = EmbeddedBrowserVersion.major(pm.getPackageInfo(target.packageName, 0).versionName)
-                    ChromeLaunchPlan.requireBrowser(Build.VERSION.SDK_INT, major, info.launchMode, true, resizable)
+                    val browserSupported = runCatching {
+                        val major = EmbeddedBrowserVersion.major(
+                            pm.getPackageInfo(target.packageName, 0).versionName
+                        )
+                        ChromeLaunchPlan.requireBrowser(Build.VERSION.SDK_INT, major, info.launchMode, true, resizable)
+                    }.isSuccess
+                    if (browserSupported) {
+                        validateComponentEnabled(pm, target, info)
+                    } else {
+                        target = component
+                        info = pm.getActivityInfo(target, 0)
+                        validateComponentEnabled(pm, target, info)
+                        validateGenericAppCompatibility(info)
+                    }
                 } else {
+                    validateComponentEnabled(pm, target, info)
                     validateGenericAppCompatibility(info)
                 }
                 EmbeddedAppResolution.Supported(target)

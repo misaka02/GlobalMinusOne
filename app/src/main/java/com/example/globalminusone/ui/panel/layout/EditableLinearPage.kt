@@ -43,6 +43,7 @@ import com.example.globalminusone.data.MAX_CARD_SPACING_DP
 import com.example.globalminusone.data.MIN_CARD_SPACING_DP
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.PageConfig
+import com.example.globalminusone.ui.panel.shell.LocalEditStudioInsets
 import com.example.globalminusone.data.policy.componentDisplayHeightDp
 import com.example.globalminusone.data.policy.resolveLinearDragOrder
 import com.example.globalminusone.ui.AppIcons as Icons
@@ -132,6 +133,7 @@ internal fun EditableLinearPage(page: PageConfig, pageIndex: Int, state: GlobalM
             moving = null; previewOrder = null; reorderSession = null; viewport.end(); dragTrash?.cancelDrag()
         }
     }
+    val dockBottomClearance = LocalEditStudioInsets.current.bottomDp
     Box(Modifier.fillMaxSize()) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val padding = with(density) { 12.dp.toPx() }
@@ -191,7 +193,7 @@ internal fun EditableLinearPage(page: PageConfig, pageIndex: Int, state: GlobalM
                 }
             }
             val dragY = origin + ((viewport.pointer?.y ?: pointerOrigin) - pointerOrigin) + viewport.consumedScroll - scrollOrigin
-            val toolsInset = if (selected != null) with(density) { 148.dp.toPx() } else with(density) { 88.dp.toPx() }
+            val toolsInset = with(density) { (dockBottomClearance + if (selected != null) 80.dp else 28.dp).toPx() }
             val baseExtent = maxOf(end + toolsInset, if (moving != null) dragY + (heights[moving] ?: sy) + gap + toolsInset else 0f)
             val viewportMaxHeightPx = constraints.maxHeight.toFloat()
             val extent by remember(scroll, baseExtent, viewportMaxHeightPx) {
@@ -291,7 +293,7 @@ internal fun EditableLinearPage(page: PageConfig, pageIndex: Int, state: GlobalM
         if (selected != null) Row(
             Modifier
                 .align(Alignment.BottomCenter)
-                .padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 80.dp)
+                .padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = dockBottomClearance + 6.dp)
                 .zIndex(10f)
                 .fillMaxWidth()
                 .background(palette.cardBackground.copy(alpha = 0.96f), RoundedCornerShape(12.dp))

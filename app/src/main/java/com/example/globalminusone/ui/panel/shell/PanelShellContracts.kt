@@ -1,6 +1,18 @@
 package com.example.globalminusone.ui.panel.shell
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import com.example.globalminusone.data.PageLayoutType
 
 internal enum class EditStudioDrawer {
@@ -65,3 +77,37 @@ internal data class PanelCommandSheetActions(
     val onToggleBindForegroundApp: () -> Unit = {},
     val onOpenAiAgent: () -> Unit = {}
 )
+
+@Stable
+internal class EditStudioInsetsState {
+    var topDp by mutableStateOf(0.dp)
+        private set
+    var bottomDp by mutableStateOf(0.dp)
+        private set
+    var dockTop by mutableStateOf(false)
+        private set
+
+    fun update(top: Dp, bottom: Dp, isTop: Boolean) {
+        if (topDp != top) topDp = top
+        if (bottomDp != bottom) bottomDp = bottom
+        if (dockTop != isTop) dockTop = isTop
+    }
+
+    fun reset() = update(0.dp, 0.dp, false)
+}
+
+@Suppress("CompositionLocalAllowlist")
+internal val LocalEditStudioInsets = staticCompositionLocalOf { EditStudioInsetsState() }
+
+@Composable
+internal fun rememberEditStudioDockReporter(dockTop: Boolean): Modifier {
+    val studioInsets = LocalEditStudioInsets.current
+    val density = LocalDensity.current
+    DisposableEffect(studioInsets) {
+        onDispose { studioInsets.reset() }
+    }
+    return Modifier.onGloballyPositioned { coords ->
+        val heightDp = with(density) { coords.size.height.toDp() } + 12.dp
+        if (dockTop) studioInsets.update(heightDp, 0.dp, true) else studioInsets.update(0.dp, heightDp, false)
+    }
+}

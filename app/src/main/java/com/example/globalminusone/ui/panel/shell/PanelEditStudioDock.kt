@@ -43,6 +43,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.globalminusone.data.PageLayoutType
 import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.panel.LocalPanelPalette
 import com.example.globalminusone.ui.panel.PanelOverlayRadii
@@ -80,35 +81,21 @@ internal fun PanelEditStudioDock(
         animationSpec = tween(140),
         label = "spatial-pill-alpha"
     )
-
+    val dockAlign = if (dockTop) Alignment.TopCenter else Alignment.BottomCenter
+    val dockModifier = rememberEditStudioDockReporter(dockTop)
     Box(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 8.dp, vertical = 6.dp)) {
         if (spatialMode) {
             SpatialModeActivePill(
-                studioState = studioState,
-                dockTop = dockTop,
-                spatialAlpha = spatialAlpha,
-                accent = palette.accent,
-                surfaceColor = surfaceColor,
-                tokens = tokens,
-                actions = actions,
-                onToggleDock = onToggleDock,
-                modifier = Modifier.align(if (dockTop) Alignment.TopCenter else Alignment.BottomCenter)
+                studioState, dockTop, spatialAlpha, palette.accent, surfaceColor, tokens,
+                actions, onToggleDock, Modifier.align(dockAlign).then(dockModifier)
             )
         } else {
             EditStudioScaffoldColumn(
-                collapsed = collapsed,
-                dockTop = dockTop,
-                activeDrawer = activeDrawer,
-                studioState = studioState,
-                accent = palette.accent,
-                surfaceColor = surfaceColor,
-                tokens = tokens,
-                actions = actions,
-                onToggleDock = onToggleDock,
-                onToggleCollapse = onToggleCollapse,
+                collapsed, dockTop, activeDrawer, studioState, palette.accent, surfaceColor, tokens, actions,
+                onToggleDock, onToggleCollapse,
                 onSelectDrawer = { activeDrawer = if (activeDrawer == it) EditStudioDrawer.NONE else it },
                 onCloseDrawer = { activeDrawer = EditStudioDrawer.NONE },
-                modifier = Modifier.align(if (dockTop) Alignment.TopCenter else Alignment.BottomCenter)
+                modifier = Modifier.align(dockAlign).then(dockModifier)
             )
         }
     }
@@ -211,7 +198,7 @@ private fun EditStudioSecondaryPanels(
     onCloseDrawer: () -> Unit
 ) {
     if (!show) return
-    val cardProps = actions.onCardProperties
+    val cardProps = if (studioState.layoutType == PageLayoutType.FREE) actions.onCardProperties else null
     if (!dockTop && cardProps != null) {
         EditSelectionContextPill(
             studioState.selectedCardTitle, accent, surfaceColor, tokens, cardProps, actions.onClearSelection

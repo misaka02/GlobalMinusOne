@@ -118,9 +118,7 @@ public final class PrivilegedChromeEngine {
         if (!privileged) throw new SecurityException("应用小窗需要已授权的 Shizuku 或 Root；未启动外部应用");
         if (launchGate.isOpening()) throw new IllegalStateException("Window launch is already in progress");
         close();
-        if (taskAnchor != null || borrowedTaskId > 0) {
-            throw new IllegalStateException("上次小窗或借用任务回收尚未确认；未再次启动应用");
-        }
+        if (taskAnchor != null || borrowedTaskId > 0) throw new IllegalStateException("上次小窗或借用任务回收尚未确认；未再次启动应用");
         closingTasks = null;
         long attempt = launchGate.begin();
         this.chromePackage = pkg; this.width = width; this.height = height; this.canvasDensity = density;
@@ -137,13 +135,17 @@ public final class PrivilegedChromeEngine {
             android.content.pm.ActivityInfo info = context.getPackageManager().getActivityInfo(tabbed, 0);
             targetUid = info.applicationInfo.uid;
             boolean resizable = EmbeddedAppDisplaySupport.isActivityResizable(info);
-            if (chromeRoute) {
+            if (chromeRoute && chromeNativeHome && !EmbeddedAppDisplaySupport.isChromeAppRouteSupported(context, chromePackage, info, resizable)) {
+                chromeRoute = false; chromeNativeHome = false; appComponent = component;
+                info = context.getPackageManager().getActivityInfo(component, 0);
+                resizable = EmbeddedAppDisplaySupport.isActivityResizable(info);
+            }
+            if (chromeRoute && !chromeNativeHome) {
                 int major = EmbeddedBrowserVersion.major(context.getPackageManager().getPackageInfo(chromePackage, 0).versionName);
                 ChromeLaunchPlan.requireBrowser(Build.VERSION.SDK_INT, major, info.launchMode, info.enabled && info.exported, resizable);
-            } else {
+            } else if (!chromeRoute) {
                 appIsolatedTask = EmbeddedAppLaunchPlan.supportsIsolatedTask(info.launchMode, info.documentLaunchMode, resizable);
-                appFlags = EmbeddedAppLaunchPlan.genericFlags(Build.VERSION.SDK_INT, info.launchMode, info.documentLaunchMode,
-                        info.enabled && info.exported, resizable);
+                appFlags = EmbeddedAppLaunchPlan.genericFlags(Build.VERSION.SDK_INT, info.launchMode, info.documentLaunchMode, info.enabled && info.exported, resizable);
             }
             if (!context.getPackageManager().hasSystemFeature(PackageManager.FEATURE_ACTIVITIES_ON_SECONDARY_DISPLAYS))
                 throw new IllegalStateException("Device does not support activities on secondary displays");
@@ -170,31 +172,28 @@ public final class PrivilegedChromeEngine {
             int displayId = virtualDisplay.getDisplay().getDisplayId();
             EmbeddedAppDisplaySupport.configureImeBestEffort(displayId);
             taskAnchor = EmbeddedAppDisplaySupport.createAnchorForWindow(
-                    displayId, width, height, chromeRoute, appIsolatedTask);
-            EmbeddedAppDisplaySupport.collectPreexistingTasks(context, preexistingTaskIds, chromeRoute);
+                    displayId, width, height, chromeRoute && !chromeNativeHome, chromeRoute || appIsolatedTask);
+            EmbeddedAppDisplaySupport.collectPreexistingTasks(context, preexistingTaskIds, chromeRoute && !chromeNativeHome);
             if (!launchGate.isCurrent(attempt)) throw new IllegalStateException("Window launch was cancelled");
             int existingTask = (!chromeRoute && !appIsolatedTask)
                     ? EmbeddedAppDisplaySupport.findExistingTopLevelTaskId(context, appComponent)
                     : EmbeddedAppDisplaySupport.TASK_NONE;
-            if (existingTask == EmbeddedAppDisplaySupport.TASK_UNSAFE_OR_AMBIGUOUS) {
+            if (existingTask == EmbeddedAppDisplaySupport.TASK_UNSAFE_OR_AMBIGUOUS)
                 throw new IllegalStateException("该应用当前在主屏有多个任务或处于分屏中，暂不支持无损切入小窗");
-            }
             if (existingTask > 0) {
                 borrowedTaskId = existingTask;
                 if (!EmbeddedAppDisplaySupport.moveTaskToDisplay(existingTask, displayId)) {
                     borrowedTaskId = -1;
                     throw new IllegalStateException("系统未允许将现有应用任务移入小窗，未改动原窗口");
                 }
-            } else {
-                launch(checkedUrl(url), true);
-            }
+            } else launch(checkedUrl(url), true);
             long deadline = SystemClock.elapsedRealtime() + 8_000;
             ActivityManager.RunningTaskInfo task;
             while (true) {
                 if (!launchGate.isCurrent(attempt)) throw new IllegalStateException("Window launch was cancelled");
                 task = findOwnedTask(context);
                 if (task != null || SystemClock.elapsedRealtime() >= deadline) break;
-                if ((chromeRoute || appIsolatedTask) && hasEscapedLaunch(context)) {
+                if (((chromeRoute && !chromeNativeHome) || appIsolatedTask) && hasEscapedLaunch(context)) {
                     throw new IllegalStateException("应用未进入面板显示区域，已结束本次窗口；没有外部启动回退");
                 }
                 wait(100);
@@ -218,17 +217,20 @@ public final class PrivilegedChromeEngine {
         int displayId = virtualDisplay.getDisplay().getDisplayId();
         ActivityManager.RunningTaskInfo owned = initial ? null : findOwnedTask(context);
         boolean rootVerified = taskAnchor != null && taskAnchor.verified();
+        boolean chromeDirectApp = chromeRoute && chromeNativeHome && taskAnchor == null;
         ChromeLaunchPlan plan = null;
-        if (chromeRoute) plan = chromeNativeHome
+        if (chromeRoute && !chromeDirectApp) plan = chromeNativeHome
                 ? ChromeLaunchPlan.forAppWindow(initial, displayId, owned == null ? -1 : EmbeddedTaskInfo.taskId(owned), rootVerified)
                 : ChromeLaunchPlan.create(initial, displayId, owned == null ? -1 : EmbeddedTaskInfo.taskId(owned), rootVerified);
         else EmbeddedAppLaunchPlan.requireTargetDisplay(displayId, true);
-        Intent intent = chromeRoute ? (plan.nativeHome ? new Intent() :
+        Intent intent = chromeDirectApp
+                ? EmbeddedAppDisplaySupport.buildChromeDirectAppIntent(context, chromePackage, ownerContext.getPackageName(), SESSION_EXTRA, launchSession)
+                : chromeRoute ? (plan.nativeHome ? new Intent() :
                 new Intent(Intent.ACTION_VIEW, Uri.parse(url)).setPackage(chromePackage)
                         .addCategory(Intent.CATEGORY_BROWSABLE))
                 : EmbeddedAppDisplaySupport.buildAppLaunchIntent(context, appComponent, appFlags, SESSION_EXTRA, launchSession);
-        if (chromeRoute) intent.putExtra(SESSION_EXTRA, launchSession);
-        if (privileged && chromeRoute) {
+        if (chromeRoute && !chromeDirectApp) intent.putExtra(SESSION_EXTRA, launchSession);
+        if (privileged && chromeRoute && !chromeDirectApp) {
             android.content.ComponentName tabbed = new android.content.ComponentName(chromePackage,
                     "org.chromium.chrome.browser.ChromeTabbedActivity");
             android.content.pm.ActivityInfo info = context.getPackageManager().getActivityInfo(tabbed, 0);
@@ -236,20 +238,21 @@ public final class PrivilegedChromeEngine {
                 throw new IllegalStateException("This Chrome version does not expose an isolated multi-instance tabbed activity");
             intent.setComponent(tabbed);
         }
-        int resolveFlags = chromeRoute ? PackageManager.MATCH_DEFAULT_ONLY : 0;
+        int resolveFlags = (chromeRoute && !chromeDirectApp) ? PackageManager.MATCH_DEFAULT_ONLY : 0;
         if (context.getPackageManager().resolveActivity(intent, resolveFlags) == null) {
-            throw new IllegalStateException(chromeRoute
+            throw new IllegalStateException((chromeRoute && !chromeDirectApp)
                     ? "The selected Chrome application cannot handle this URL"
                     : "应用入口不可启动，请检查应用是否已停用");
         }
-        if (chromeRoute) {
+        if (chromeRoute && plan != null) {
             intent.setFlags(plan.flags);
             intent.putExtra(ChromeLaunchPlan.PREFER_NEW, plan.preferNew);
             intent.putExtra(ChromeLaunchPlan.CREATE_NEW_TAB, plan.createNewTab);
             intent.putExtra(android.provider.Browser.EXTRA_APPLICATION_ID, ownerContext.getPackageName());
             if (initial) intent.putExtra(ChromeLaunchPlan.WINDOW_ID, -1);
         }
-        if (Build.VERSION.SDK_INT >= 29 && !((ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE)).isActivityStartAllowedOnDisplay(context, displayId, intent))
+        if (chromeRoute && !chromeNativeHome && Build.VERSION.SDK_INT >= 29
+                && !((ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE)).isActivityStartAllowedOnDisplay(context, displayId, intent))
             throw new SecurityException("Android/Chrome refused cross-app display embedding; no full-screen fallback was launched");
         ActivityOptions launchOptions = ActivityOptions.makeBasic().setLaunchDisplayId(displayId);
         if (taskAnchor != null) taskAnchor.bind(launchOptions);
@@ -274,7 +277,7 @@ public final class PrivilegedChromeEngine {
                 }
             }
         }
-        if (!chromeRoute) {
+        if (!chromeRoute || chromeNativeHome) {
             ActivityManager.RunningTaskInfo direct = EmbeddedAppDisplaySupport.findTaskOnDisplay(context, displayId, chromePackage);
             if (direct != null) {
                 int id = EmbeddedTaskInfo.taskId(direct);
@@ -588,8 +591,8 @@ public final class PrivilegedChromeEngine {
         if (privileged && virtualDisplay != null && SystemClock.elapsedRealtime() - openedAt > 2_000) {
             try {
                 boolean escaped = (taskAnchor != null && !taskAnchor.verified())
-                        || (taskAnchor == null && chromeRoute)
-                        || ((chromeRoute || appIsolatedTask) && hasEscapedLaunch(displayContext()));
+                        || (taskAnchor == null && chromeRoute && !chromeNativeHome)
+                        || (((chromeRoute && !chromeNativeHome) || appIsolatedTask) && hasEscapedLaunch(displayContext()));
                 if (escaped) {
                     return "output_unavailable: 暂不能确认原任务归属，已保留会话；请重试显示或明确关闭";
                 }
@@ -630,7 +633,7 @@ public final class PrivilegedChromeEngine {
         externalOverlays.close(); targetUid = -1;
         outputSuspended = false;
         geometryUncertain = false;
-        if (borrowedTaskId <= 0 && !chromeRoute && virtualDisplay != null) {
+        if (borrowedTaskId <= 0 && (!chromeRoute || chromeNativeHome) && virtualDisplay != null) {
             try {
                 borrowedTaskId = EmbeddedAppDisplaySupport.detectPreexistingTaskOnDisplay(
                         displayContext(), virtualDisplay.getDisplay().getDisplayId(), chromePackage, preexistingTaskIds);
@@ -643,10 +646,7 @@ public final class PrivilegedChromeEngine {
                         displayContext(), borrowedTaskId, virtualDisplay.getDisplay().getDisplayId());
             } catch (Exception ignored) { }
             if (!restored) {
-                if (surface != null) {
-                    try { virtualDisplay.setSurface(null); surface.release(); } catch (Exception ignored) { }
-                    surface = null;
-                }
+                if (surface != null) { try { virtualDisplay.setSurface(null); surface.release(); } catch (Exception ignored) { } surface = null; }
                 lastError = "原应用任务尚未确认迁回主屏，已保留显示区域以防关闭应用；请重试关闭";
                 return;
             }

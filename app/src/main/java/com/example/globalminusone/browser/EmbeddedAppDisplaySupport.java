@@ -18,7 +18,9 @@ import java.util.Set;
 final class EmbeddedAppDisplaySupport {
     static final int TASK_NONE = -1;
     static final int TASK_UNSAFE_OR_AMBIGUOUS = -2;
+    private static final int WINDOWING_MODE_FULLSCREEN = 1;
     private static final int WINDOWING_MODE_MULTI_WINDOW = 6;
+    private static final String CHROME_TABBED = "org.chromium.chrome.browser.ChromeTabbedActivity";
 
     private EmbeddedAppDisplaySupport() {}
 
@@ -48,62 +50,89 @@ final class EmbeddedAppDisplaySupport {
 
     private static boolean isTopLevelUnnestedTask(ActivityManager.RunningTaskInfo task) {
         int id = EmbeddedTaskInfo.taskId(task);
-        try {
-            int parentId = task.getClass().getField("parentTaskId").getInt(task);
-            if (parentId > 0 && parentId != id) return false;
-        } catch (ReflectiveOperationException | RuntimeException ignored) { }
+        int windowingMode = 0;
         try {
             Object config = task.getClass().getField("configuration").get(task);
             if (config != null) {
                 Object winCfg = config.getClass().getField("windowConfiguration").get(config);
                 if (winCfg != null) {
-                    int mode = (Integer) winCfg.getClass().getMethod("getWindowingMode").invoke(winCfg);
-                    if (mode == WINDOWING_MODE_MULTI_WINDOW) return false;
+                    windowingMode = (Integer) winCfg.getClass().getMethod("getWindowingMode").invoke(winCfg);
+                    if (windowingMode == WINDOWING_MODE_MULTI_WINDOW) return false;
                 }
             }
+        } catch (ReflectiveOperationException | RuntimeException ignored) { }
+        try {
+            int parentId = task.getClass().getField("parentTaskId").getInt(task);
+            if (parentId > 0 && parentId != id && windowingMode != WINDOWING_MODE_FULLSCREEN) return false;
         } catch (ReflectiveOperationException | RuntimeException ignored) { }
         return true;
     }
 
-    private static boolean matchesRequestedComponent(ActivityManager.RunningTaskInfo task, ComponentName requested) {
-        if (task.baseActivity != null && requested.equals(task.baseActivity)) return true;
+    private static ComponentName resolveTargetActivity(Context context, ComponentName requested) {
+        try {
+            ActivityInfo info = context.getPackageManager().getActivityInfo(requested, 0);
+            if (info.targetActivity == null || info.targetActivity.isEmpty()) return null;
+            String cls = info.targetActivity;
+            if (cls.startsWith(".")) cls = info.packageName + cls;
+            else if (cls.indexOf('.') < 0) cls = info.packageName + "." + cls;
+            return new ComponentName(info.packageName, cls);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static boolean matchesRequestedComponent(
+            ActivityManager.RunningTaskInfo task, ComponentName requested, ComponentName aliasTarget) {
+        if (task.baseActivity != null &&
+                (requested.equals(task.baseActivity) || (aliasTarget != null && aliasTarget.equals(task.baseActivity)))) {
+            return true;
+        }
         Intent baseIntent = EmbeddedTaskInfo.baseIntent(task);
         ComponentName intentComp = baseIntent == null ? null : baseIntent.getComponent();
-        return requested.equals(intentComp);
+        return requested.equals(intentComp) || (aliasTarget != null && aliasTarget.equals(intentComp));
     }
 
     /**
      * Finds a unique top-level task matching [requested] on the default display.
      * Returns [TASK_NONE] if none exist, or [TASK_UNSAFE_OR_AMBIGUOUS] if moving could disturb
-     * split-screen children, sibling document tasks, or non-matching activities.
+     * split-screen children, sibling document tasks, or multiple instances.
      */
     static int findExistingTopLevelTaskId(Context context, ComponentName requested) {
         if (requested == null) return TASK_NONE;
         ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
         if (am == null) return TASK_NONE;
+        ComponentName aliasTarget = resolveTargetActivity(context, requested);
         String pkg = requested.getPackageName();
         int pkgTasksOnDefault = 0;
-        int matchedTaskId = TASK_NONE;
-        for (ActivityManager.RunningTaskInfo task : am.getRunningTasks(128)) {
+        int exactMatchedId = TASK_NONE;
+        int singleFullscreenId = TASK_NONE;
+        List<ActivityManager.RunningTaskInfo> running = am.getRunningTasks(MAX_RUNNING_TASKS);
+        boolean complete = running.size() < MAX_RUNNING_TASKS;
+        for (ActivityManager.RunningTaskInfo task : running) {
             if (!matchesPackage(task, pkg) || readDisplayId(task) != Display.DEFAULT_DISPLAY) continue;
             pkgTasksOnDefault++;
-            if (isTopLevelUnnestedTask(task) && matchesRequestedComponent(task, requested)) {
-                matchedTaskId = EmbeddedTaskInfo.taskId(task);
+            if (isTopLevelUnnestedTask(task)) {
+                int id = EmbeddedTaskInfo.taskId(task);
+                singleFullscreenId = id;
+                if (matchesRequestedComponent(task, requested, aliasTarget)) exactMatchedId = id;
             }
         }
-        if (pkgTasksOnDefault == 0) return TASK_NONE;
-        if (pkgTasksOnDefault == 1 && matchedTaskId > 0) return matchedTaskId;
+        if (pkgTasksOnDefault == 0) return complete ? TASK_NONE : TASK_UNSAFE_OR_AMBIGUOUS;
+        if (pkgTasksOnDefault == 1) {
+            if (exactMatchedId > 0) return exactMatchedId;
+            if (singleFullscreenId > 0) return singleFullscreenId;
+        }
         return TASK_UNSAFE_OR_AMBIGUOUS;
     }
 
     static ChromeTaskAnchor createAnchorForWindow(
-            int displayId, int width, int height, boolean chromeRoute, boolean appIsolatedTask) throws Exception {
-        if (chromeRoute) {
+            int displayId, int width, int height, boolean strictAnchor, boolean tryAnchor) throws Exception {
+        if (strictAnchor) {
             ChromeTaskAnchor anchor = new ChromeTaskAnchor(displayId);
             anchor.configureCanvasBounds(width, height);
             return anchor;
         }
-        if (!appIsolatedTask) return null;
+        if (!tryAnchor) return null;
         ChromeTaskAnchor anchor = null;
         try {
             anchor = new ChromeTaskAnchor(displayId);
@@ -145,13 +174,25 @@ final class EmbeddedAppDisplaySupport {
         if (taskId <= 0) return false;
         try {
             Object service = activityTaskManagerService();
-            Method moveRoot = service.getClass().getMethod("moveRootTaskToDisplay", int.class, int.class);
-            moveRoot.setAccessible(true);
-            moveRoot.invoke(service, taskId, targetDisplayId);
-            return true;
-        } catch (Exception ignored) {
-            return false;
-        }
+            for (String name : new String[]{"moveRootTaskToDisplay", "moveStackToDisplay", "moveTaskToDisplay"}) {
+                for (Method m : service.getClass().getMethods()) {
+                    if (!name.equals(m.getName())) continue;
+                    Class<?>[] p = m.getParameterTypes();
+                    try {
+                        m.setAccessible(true);
+                        if (p.length == 2 && p[0] == int.class && p[1] == int.class) {
+                            m.invoke(service, taskId, targetDisplayId);
+                            return true;
+                        }
+                        if (p.length == 3 && p[0] == int.class && p[1] == int.class && p[2] == boolean.class) {
+                            m.invoke(service, taskId, targetDisplayId, true);
+                            return true;
+                        }
+                    } catch (Exception ignored) { }
+                }
+            }
+        } catch (Exception ignored) { }
+        return false;
     }
 
     private static final int MAX_RUNNING_TASKS = 4096;
@@ -246,6 +287,38 @@ final class EmbeddedAppDisplaySupport {
                 preexistingTaskIds.add(EmbeddedTaskInfo.taskId(existing));
             }
         }
+    }
+
+    static boolean isChromeAppRouteSupported(Context context, String chromePackage, ActivityInfo info, boolean resizable) {
+        try {
+            int major = EmbeddedBrowserVersion.major(
+                    context.getPackageManager().getPackageInfo(chromePackage, 0).versionName);
+            ChromeLaunchPlan.requireBrowser(
+                    Build.VERSION.SDK_INT, major, info.launchMode, info.enabled && info.exported, resizable);
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    static Intent buildChromeDirectAppIntent(
+            Context context, String chromePackage, String ownerPackage, String sessionExtra, String sessionId) {
+        ComponentName tabbed = new ComponentName(chromePackage, CHROME_TABBED);
+        Intent primary = new Intent(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_LAUNCHER)
+                .setComponent(tabbed);
+        if (context.getPackageManager().resolveActivity(primary, 0) == null) {
+            Intent launch = context.getPackageManager().getLaunchIntentForPackage(chromePackage);
+            if (launch != null && launch.getComponent() != null) primary.setComponent(launch.getComponent());
+        }
+        return primary.setFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK
+                        | Intent.FLAG_ACTIVITY_MULTIPLE_TASK
+                        | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
+                .putExtra(ChromeLaunchPlan.PREFER_NEW, true)
+                .putExtra(ChromeLaunchPlan.WINDOW_ID, -1)
+                .putExtra(android.provider.Browser.EXTRA_APPLICATION_ID, ownerPackage)
+                .putExtra(sessionExtra, sessionId);
     }
 
     static Intent buildAppLaunchIntent(

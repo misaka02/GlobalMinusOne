@@ -660,7 +660,10 @@ internal fun MinusOneOverlayContainer(
         LocalPanelFlingCalibration provides flingCalibration,
         LocalAddAboveComponent provides addAboveComponent,
         LocalPanelActions provides panelActions,
-        LocalCardDragTrashState provides cardDragTrashState
+        LocalCardDragTrashState provides cardDragTrashState,
+        com.example.globalminusone.ui.panel.shell.LocalEditStudioInsets provides remember {
+            com.example.globalminusone.ui.panel.shell.EditStudioInsetsState()
+        }
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize().observePanelReleaseVelocity(flingCalibration)) {
             // 1. 背景遮罩：支持暗色遮罩与亮色雾化遮罩 + 透明度调节（抽离到 Draw 阶段，避免动画逐帧重组）
