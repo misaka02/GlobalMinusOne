@@ -27,7 +27,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -88,6 +87,7 @@ internal fun AppContextActionSheetHost(
     val latestModel by rememberUpdatedState(model)
     val latestDismiss by rememberUpdatedState(onDismiss)
     val palette = LocalPanelPalette.current
+    val latestPalette by rememberUpdatedState(palette)
 
     DisposableEffect(visible, portalKey) {
         if (visible) {
@@ -102,18 +102,19 @@ internal fun AppContextActionSheetHost(
     }
 
     if (portal != null) {
-        SideEffect {
+        DisposableEffect(portal, portalKey, visible) {
             if (visible) {
                 portal.upsert(portalKey) {
-                    val tokens = panelOverlayTokens(palette)
-                    AppContextActionSheetOverlay(latestModel, palette.accent, tokens, latestDismiss)
+                    val currentPalette = latestPalette
+                    val tokens = panelOverlayTokens(currentPalette)
+                    AppContextActionSheetOverlay(latestModel, currentPalette.accent, tokens, latestDismiss)
                 }
             } else if (portal.contains(portalKey)) {
                 portal.remove(portalKey)
             }
-        }
-        DisposableEffect(portal, portalKey) {
-            onDispose { portal.remove(portalKey) }
+            onDispose {
+                if (portal.contains(portalKey)) portal.remove(portalKey)
+            }
         }
     } else if (visible) {
         AppContextActionSheetOverlay(latestModel, palette.accent, panelOverlayTokens(palette), latestDismiss)

@@ -305,7 +305,6 @@ fun FreeLayoutPage(
                             gridCols = gridCols, stepX = stepX, stepY = stepY,
                             pageWidthPx = pageWidthPx, canvasHeightPx = canvasHeightPx, maxResizeRows = 120,
                             isEditMode = isEditMode, isSelected = isSelected, displayBoundsPx = displayBounds,
-                            allowImmediateHorizontalDrag = isEditMode,
                             onSelect = {
                                 if (isSelected && item.type == ComponentType.FOLDER) folderReturn?.openNow(item.id)
                                 else repository.selectComponent(item.id)
@@ -375,7 +374,6 @@ fun FreeLayoutComponentSlot(
     displayBoundsPx: androidx.compose.ui.geometry.Rect? = null,
     onDragPreviewPx: ((Float, Float) -> Unit)? = null,
     onRemoveByTrash: (() -> Unit)? = null,
-    allowImmediateHorizontalDrag: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val layoutLocked = LocalLayoutLocked.current
@@ -587,12 +585,10 @@ fun FreeLayoutComponentSlot(
                 modifier = Modifier
                     .then(if (effectiveEditMode) cardEditDragTarget(item) else Modifier.fillMaxSize())
                     .onGloballyPositioned { dragTargetCoordinates[0] = it }
-                    .pointerInput(item.id, onStationaryLongPress != null, effectiveEditMode, allowImmediateHorizontalDrag) {
+                    .pointerInput(item.id, onStationaryLongPress != null, effectiveEditMode) {
                         detectStationaryDragGestures(
                             ownership = holdOwnership,
                             positionInStableSpaceFactory = stableScreenPositionFactory(dragHostView) { dragTargetCoordinates[0] },
-                            editModeDrag = effectiveEditMode,
-                            allowImmediateHorizontalDrag = effectiveEditMode && allowImmediateHorizontalDrag,
                             onTap = { if (currentEditMode) currentOnSelect() else currentOnContentTap?.invoke() },
                             onStationaryLongPress = onStationaryLongPress?.let { { currentOnStationaryLongPress?.invoke() } },
                             onLongPressPreview = onLongPressPreview?.let { { currentOnLongPressPreview?.invoke() } },

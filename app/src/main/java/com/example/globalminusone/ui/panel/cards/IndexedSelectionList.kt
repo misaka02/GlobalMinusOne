@@ -73,33 +73,17 @@ private fun <T> IndexedSelectionBody(
     val list = rememberLazyListState()
     val grid = rememberLazyGridState()
     val scope = rememberCoroutineScope()
-    val slot = remember(row) { movableContentOf<T> { item -> row(item) } }
     LaunchedEffect(query, columns) {
         if (columns > 1) grid.scrollToItem(0) else list.scrollToItem(0)
     }
     Row(Modifier.fillMaxSize()) {
         if (columns <= 1) {
-            LazyColumn(Modifier.weight(1f).fillMaxHeight(), state = list, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                visible.forEach { group ->
-                    item("section-${group.letter}") { Text(group.letter, color = MaterialTheme.colorScheme.primary) }
-                    items(group.apps, key = key) { slot(it) }
-                }
-            }
+            IndexedSelectionColumn(visible = visible, list = list, key = key, row = row, modifier = Modifier.weight(1f).fillMaxHeight())
         } else {
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(columns),
-                state = grid,
-                modifier = Modifier.weight(1f).fillMaxHeight(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                visible.forEach { group ->
-                    item("section-${group.letter}", span = { GridItemSpan(maxLineSpan) }) {
-                        Text(group.letter, color = MaterialTheme.colorScheme.primary)
-                    }
-                    items(group.apps, key = key) { slot(it) }
-                }
-            }
+            IndexedSelectionGrid(
+                visible = visible, grid = grid, columns = columns, key = key, row = row,
+                modifier = Modifier.weight(1f).fillMaxHeight()
+            )
         }
         Column(Modifier.width(32.dp).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
             visible.forEachIndexed { groupIndex, group ->
@@ -108,6 +92,47 @@ private fun <T> IndexedSelectionBody(
                     scope.launch { if (columns > 1) grid.scrollToItem(target) else list.scrollToItem(target) }
                 }, contentAlignment = Alignment.Center) { Text(group.letter, fontSize = 10.sp) }
             }
+        }
+    }
+}
+
+@Composable
+private fun <T> IndexedSelectionColumn(
+    visible: List<AppLetterGroup<T>>,
+    list: androidx.compose.foundation.lazy.LazyListState,
+    key: (T) -> String,
+    row: @Composable (T) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    LazyColumn(modifier, state = list, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        visible.forEach { group ->
+            item("section-${group.letter}") { Text(group.letter, color = MaterialTheme.colorScheme.primary) }
+            items(group.apps, key = key) { row(it) }
+        }
+    }
+}
+
+@Composable
+private fun <T> IndexedSelectionGrid(
+    visible: List<AppLetterGroup<T>>,
+    grid: androidx.compose.foundation.lazy.grid.LazyGridState,
+    columns: Int,
+    key: (T) -> String,
+    row: @Composable (T) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(columns),
+        state = grid,
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        visible.forEach { group ->
+            item("section-${group.letter}", span = { GridItemSpan(maxLineSpan) }) {
+                Text(group.letter, color = MaterialTheme.colorScheme.primary)
+            }
+            items(group.apps, key = key) { row(it) }
         }
     }
 }

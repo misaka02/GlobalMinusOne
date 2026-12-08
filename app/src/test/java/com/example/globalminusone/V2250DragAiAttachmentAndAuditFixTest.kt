@@ -19,8 +19,6 @@ import com.example.globalminusone.system.ai.decodeBoundedAiTextFile
 import com.example.globalminusone.system.ai.isTextLikeAiFile
 import com.example.globalminusone.ui.panel.agent.formatAttachmentPreviewText
 import com.example.globalminusone.ui.panel.editor.detectStationaryDragGestures
-import com.example.globalminusone.ui.panel.editor.isImmediateHorizontalDragIntent
-import com.example.globalminusone.ui.panel.editor.resolveDragHoldParams
 import com.example.globalminusone.ui.panel.gesture.PanelGestureOwnership
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -153,28 +151,64 @@ class V2250DragAiAttachmentAndAuditFixTest {
     }
 
     @Test
-    fun editModeDragHoldParamsAreSnappyAndJitterTolerant() {
-        val edit = resolveDragHoldParams(editModeDrag = true, longPressTimeoutMs = 500L, touchSlopPx = 24f, density = 3f)
-        assertEquals(180L, edit.timeoutMs)
-        assertEquals(24f, edit.maxDriftPx, 0.01f)
-        assertTrue(edit.maxPathPx >= 144f)
-
-        val browse = resolveDragHoldParams(editModeDrag = false, longPressTimeoutMs = 500L, touchSlopPx = 24f, density = 3f)
-        assertEquals(500L, browse.timeoutMs)
-        assertEquals(9f, browse.maxDriftPx, 0.01f)
-        assertEquals(36f, browse.maxPathPx, 0.01f)
+    fun immediateHorizontalSwipeDoesNotStartCardDragWithoutLongPress() = runTest {
+        val events = FakePointerEvents(testScheduler, backgroundScope)
+        val ownership = PanelGestureOwnership()
+        var starts = 0
+        var ends = 0
+        val job = backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            (events as PointerInputScope).detectStationaryDragGestures(
+                ownership = ownership,
+                onDragStart = { starts++ },
+                onDragEnd = { ends++ },
+                onDragCancel = {},
+                onDrag = { _, _ -> }
+            )
+        }
+        events.send(PointerEventPass.Main, Offset(100f, 100f), true)
+        runCurrent()
+        advanceTimeBy(30)
+        events.send(PointerEventPass.Final, Offset(132f, 102f), true)
+        runCurrent()
+        assertEquals(0, starts)
+        assertFalse(ownership.active)
+        events.send(PointerEventPass.Final, Offset(180f, 102f), false)
+        runCurrent()
+        assertEquals(0, starts)
+        assertEquals(0, ends)
+        assertFalse(ownership.active)
+        job.cancelAndJoin()
     }
 
     @Test
-    fun immediateHorizontalDragIntentDetectsHorizontalAndRejectsVerticalScroll() {
-        assertTrue(isImmediateHorizontalDragIntent(dx = 20f, dy = 4f, touchSlopPx = 16f))
-        assertFalse(isImmediateHorizontalDragIntent(dx = 12f, dy = 0f, touchSlopPx = 16f))
-        assertFalse(isImmediateHorizontalDragIntent(dx = 18f, dy = 22f, touchSlopPx = 16f))
-        assertFalse(isImmediateHorizontalDragIntent(dx = Float.NaN, dy = 0f, touchSlopPx = 16f))
+    fun briefHoldBelowStandardLongPressTimeoutDoesNotStartDrag() = runTest {
+        val events = FakePointerEvents(testScheduler, backgroundScope)
+        val ownership = PanelGestureOwnership()
+        var starts = 0
+        val job = backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            (events as PointerInputScope).detectStationaryDragGestures(
+                ownership = ownership,
+                onDragStart = { starts++ },
+                onDragEnd = {},
+                onDragCancel = {},
+                onDrag = { _, _ -> }
+            )
+        }
+        events.send(PointerEventPass.Main, Offset(100f, 100f), true)
+        runCurrent()
+        advanceTimeBy(180)
+        events.send(PointerEventPass.Final, Offset(124f, 100f), true)
+        runCurrent()
+        assertEquals(0, starts)
+        events.send(PointerEventPass.Final, Offset(124f, 100f), false)
+        runCurrent()
+        assertEquals(0, starts)
+        assertFalse(ownership.active)
+        job.cancelAndJoin()
     }
 
     @Test
-    fun editModeImmediateHorizontalDragStartsWithoutWaitingFullTimeout() = runTest {
+    fun fullStationaryLongPressStartsDragAndReleasesOwnershipOnUp() = runTest {
         val events = FakePointerEvents(testScheduler, backgroundScope)
         val ownership = PanelGestureOwnership()
         var starts = 0
@@ -183,8 +217,6 @@ class V2250DragAiAttachmentAndAuditFixTest {
         val job = backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) {
             (events as PointerInputScope).detectStationaryDragGestures(
                 ownership = ownership,
-                editModeDrag = true,
-                allowImmediateHorizontalDrag = true,
                 onDragStart = { starts++ },
                 onDragEnd = { ends++ },
                 onDragCancel = {},
@@ -193,13 +225,14 @@ class V2250DragAiAttachmentAndAuditFixTest {
         }
         events.send(PointerEventPass.Main, Offset(100f, 100f), true)
         runCurrent()
-        advanceTimeBy(30)
-        events.send(PointerEventPass.Final, Offset(124f, 102f), true)
+        advanceTimeBy(500)
         runCurrent()
         assertEquals(1, starts)
         assertTrue(ownership.verticalActive)
-        assertEquals(listOf(Offset(24f, 2f)), deltas)
-        events.send(PointerEventPass.Main, Offset(124f, 102f), false)
+        events.send(PointerEventPass.Main, Offset(130f, 115f), true)
+        runCurrent()
+        assertEquals(listOf(Offset(30f, 15f)), deltas)
+        events.send(PointerEventPass.Main, Offset(130f, 115f), false)
         runCurrent()
         assertEquals(1, ends)
         assertFalse(ownership.active)
@@ -207,7 +240,7 @@ class V2250DragAiAttachmentAndAuditFixTest {
     }
 
     @Test
-    fun editModeVerticalConsumedScrollYieldsWhileShortHoldStartsDrag() = runTest {
+    fun consumedVerticalScrollCancelsHoldWhileFullStationaryHoldStartsDrag() = runTest {
         val events = FakePointerEvents(testScheduler, backgroundScope)
         val ownership = PanelGestureOwnership()
         var starts = 0
@@ -215,8 +248,6 @@ class V2250DragAiAttachmentAndAuditFixTest {
         val job = backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) {
             (events as PointerInputScope).detectStationaryDragGestures(
                 ownership = ownership,
-                editModeDrag = true,
-                allowImmediateHorizontalDrag = true,
                 onDragStart = { starts++ },
                 onDragEnd = { ends++ },
                 onDragCancel = {},
@@ -234,7 +265,7 @@ class V2250DragAiAttachmentAndAuditFixTest {
 
         events.send(PointerEventPass.Main, Offset(100f, 100f), true)
         runCurrent()
-        advanceTimeBy(180)
+        advanceTimeBy(500)
         runCurrent()
         assertEquals(1, starts)
         events.send(PointerEventPass.Main, Offset(100f, 140f), false)

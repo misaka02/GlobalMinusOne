@@ -48,14 +48,22 @@ internal fun Modifier.cardLongPressToEdit(
             }
             if (!active || blockedByOwnership || !claimed) return@awaitEachGesture
             try {
-                val triggered = awaitSecondaryClickOrLongPress(
-                    down = down,
-                    longPressTimeoutMs = viewConfiguration.longPressTimeoutMillis,
-                    touchSlopPx = 12.dp.toPx(),
-                    minDriftPx = 3.dp.toPx(),
-                    isActive = { active }
-                )
-                if (triggered) {
+                // Permit small finger/sensor jitter; an intentional swipe or consumed
+                // scroll still cancels immediately, even if it later returns here.
+                val policy = StationaryHoldPolicy(3.dp.toPx(), 12.dp.toPx())
+                val ended = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Final)
+                        val point = event.changes.firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull true
+                        val delta = point.movementForHold()
+                        val shouldContinue = policy.observe(
+                            delta.x, delta.y, event.changes.count { it.pressed }, point.pressed,
+                            point.isConsumed && delta != Offset.Zero
+                        )
+                        if (!shouldContinue) return@withTimeoutOrNull true
+                    }
+                }
+                if (ended == null && !policy.cancelled && active) {
                     haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
                     edit()
                     if (currentEvent.changes.any { it.pressed }) {
@@ -68,38 +76,6 @@ internal fun Modifier.cardLongPressToEdit(
             } finally { ownership.releaseHold(owner) }
         }
     }
-}
-
-private suspend fun AwaitPointerEventScope.awaitSecondaryClickOrLongPress(
-    down: PointerInputChange,
-    longPressTimeoutMs: Long,
-    touchSlopPx: Float,
-    minDriftPx: Float,
-    isActive: () -> Boolean
-): Boolean {
-    if (currentEvent.buttons.isSecondaryPressed) {
-        down.consume()
-        do {
-            val event = awaitPointerEvent(PointerEventPass.Initial)
-            event.changes.forEach { it.consume() }
-        } while (event.changes.any { it.pressed } || event.buttons.isSecondaryPressed)
-        return isActive()
-    }
-    // Permit small finger/sensor jitter; an intentional swipe or consumed scroll still cancels immediately.
-    val policy = StationaryHoldPolicy(minDriftPx, touchSlopPx)
-    val ended = withTimeoutOrNull(longPressTimeoutMs) {
-        while (true) {
-            val event = awaitPointerEvent(PointerEventPass.Final)
-            val point = event.changes.firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull true
-            val delta = point.movementForHold()
-            val shouldContinue = policy.observe(
-                delta.x, delta.y, event.changes.count { it.pressed }, point.pressed,
-                point.isConsumed && delta != Offset.Zero
-            )
-            if (!shouldContinue) return@withTimeoutOrNull true
-        }
-    }
-    return ended == null && !policy.cancelled && isActive()
 }
 
 /** Reserve only the hold while waiting; scroll exclusion starts at explicit confirmation.
@@ -135,39 +111,6 @@ internal fun stableScreenPositionFactory(
     mapper
 }
 
-internal data class DragHoldParams(
-    val timeoutMs: Long,
-    val maxDriftPx: Float,
-    val maxPathPx: Float
-)
-
-internal fun resolveDragHoldParams(
-    editModeDrag: Boolean,
-    longPressTimeoutMs: Long,
-    touchSlopPx: Float,
-    density: Float
-): DragHoldParams = if (editModeDrag) {
-    val slop = maxOf(touchSlopPx, 8f * density)
-    DragHoldParams(
-        timeoutMs = minOf(longPressTimeoutMs.coerceAtLeast(120L), 180L),
-        maxDriftPx = slop,
-        maxPathPx = maxOf(slop * 5f, 48f * density)
-    )
-} else {
-    DragHoldParams(
-        timeoutMs = longPressTimeoutMs,
-        maxDriftPx = 3f * density,
-        maxPathPx = 12f * density
-    )
-}
-
-internal fun isImmediateHorizontalDragIntent(dx: Float, dy: Float, touchSlopPx: Float): Boolean {
-    if (!dx.isFinite() || !dy.isFinite()) return false
-    val ax = kotlin.math.abs(dx)
-    val ay = kotlin.math.abs(dy)
-    return ax > touchSlopPx.coerceAtLeast(1f) && ax > ay * 1.4f
-}
-
 /** Editing starts dragging only after the same stationary hold as entering edit. */
 internal suspend fun PointerInputScope.detectStationaryDragGestures(
     ownership: PanelGestureOwnership,
@@ -180,8 +123,6 @@ internal suspend fun PointerInputScope.detectStationaryDragGestures(
     onLongPressCancel: (() -> Unit)? = null,
     positionInStableSpace: ((Offset) -> Offset)? = null,
     positionInStableSpaceFactory: (() -> ((Offset) -> Offset))? = null,
-    editModeDrag: Boolean = false,
-    allowImmediateHorizontalDrag: Boolean = false,
     onDrag: (PointerInputChange, Offset) -> Unit
 ) {
     awaitEachGesture {
@@ -190,16 +131,11 @@ internal suspend fun PointerInputScope.detectStationaryDragGestures(
         // the DOWN or release while a parent background observer is waiting for a hold.
         withStationaryDragHold(ownership, down.uptimeMillis) { confirmHold ->
         val stableMapper = positionInStableSpaceFactory?.invoke() ?: positionInStableSpace
-        val holdParams = resolveDragHoldParams(editModeDrag, viewConfiguration.longPressTimeoutMillis, viewConfiguration.touchSlop, density)
-        val policy = StationaryHoldPolicy(holdParams.maxDriftPx, holdParams.maxPathPx)
+        val policy = StationaryHoldPolicy(3.dp.toPx(), 12.dp.toPx())
         val tapPolicy = StationaryHoldPolicy(viewConfiguration.touchSlop, viewConfiguration.touchSlop * 2f)
         var previous = down.position
         val motion = stableMapper?.let { StableDragMotion(it(down.position)) }
-        var accumDx = 0f
-        var accumDy = 0f
-        var promotedHorizontally = false
-        var promotedPoint: PointerInputChange? = null
-        val ended = withTimeoutOrNull(holdParams.timeoutMs) {
+        val ended = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
             while (true) {
                 val event = awaitPointerEvent(PointerEventPass.Final)
                 val point = event.changes.firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull true
@@ -212,18 +148,8 @@ internal suspend fun PointerInputScope.detectStationaryDragGestures(
                     if (tapPolicy.observeRelease(delta.x, delta.y, event.changes.size, point.isConsumed)) onTap()
                     return@withTimeoutOrNull true
                 }
-                if (allowImmediateHorizontalDrag && onStationaryLongPress == null && !consumedMove && pressedCount == 1) {
-                    accumDx += delta.x
-                    accumDy += delta.y
-                    if (isImmediateHorizontalDragIntent(accumDx, accumDy, viewConfiguration.touchSlop)) {
-                        promotedHorizontally = true
-                        promotedPoint = point
-                        point.consume()
-                        return@withTimeoutOrNull false
-                    }
-                }
                 policy.observe(delta.x, delta.y, pressedCount, point.pressed, consumedMove)
-                if (!tapPolicy.observe(delta.x, delta.y, pressedCount, point.pressed, consumedMove) && !editModeDrag) {
+                if (!tapPolicy.observe(delta.x, delta.y, pressedCount, point.pressed, consumedMove)) {
                     return@withTimeoutOrNull true
                 }
                 if (policy.cancelled) {
@@ -231,7 +157,7 @@ internal suspend fun PointerInputScope.detectStationaryDragGestures(
                 }
             }
         }
-        if (!promotedHorizontally && (ended != null || policy.cancelled)) return@awaitEachGesture
+        if (ended != null || policy.cancelled) return@awaitEachGesture
         confirmHold()
         var completed = false
         var started = onStationaryLongPress == null
@@ -243,12 +169,7 @@ internal suspend fun PointerInputScope.detectStationaryDragGestures(
                 onLongPressPreview()
             }
             if (started) {
-                if (promotedHorizontally) {
-                    onDragStart(down.position)
-                    onDrag(promotedPoint ?: down, Offset(accumDx, accumDy))
-                } else {
-                    onDragStart(previous)
-                }
+                onDragStart(previous)
             }
             while (true) {
                 val event = awaitPointerEvent(PointerEventPass.Main)

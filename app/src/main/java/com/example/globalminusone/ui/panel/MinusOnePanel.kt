@@ -342,7 +342,7 @@ internal fun MinusOneOverlayContainer(
             PanelFileBrowser.consumeReturnToBrowser(); showQuickToolsPopup = false
             showNineKeyMenu = false; showAddComponent = false
             addTargetContainerId = null; addBeforeComponentId = null; addTargetGridCell = null
-            CustomCardPanelImportBridge.clear(); editingComponent = null
+            editingComponent = null
             showThemeAppearance = false; themeInitialSection = ""
             showDeletePageConfirm = false; showNewPageTypeDialog = false
             pendingBackupPageImport = null; showEditExitConfirmation = false; afterEditExit = null
@@ -807,7 +807,7 @@ internal fun MinusOneOverlayContainer(
                             } else {
                                 Spacer(Modifier.height(6.dp))
                             }
-                            // 多页常驻循环滑动容器或独立工具子面板（编辑模式下禁用左右滑动，防止抢占卡片拖拽手势）
+                            // 多页常驻循环滑动容器或独立工具子面板（编辑模式支持左右滑动首尾循环翻页，长按拖动卡片或调整边框/触发区时自动锁定）
                             Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
                             if (activeSubPanel != null && activeSubPanel.kind != SubPanelKind.CARDS) {
                                 StandaloneToolSubPanel(
@@ -838,7 +838,8 @@ internal fun MinusOneOverlayContainer(
                                 pageKey = { visiblePageIds.getOrElse(it) { "empty" } },
                                 transition = themeConfig.pageTransition,
                                 pageSwitchMs = themeConfig.resolvedPageSwitchMs(),
-                                userScrollEnabled = pageCount > 1 && !isEditMode && !showQuickToolsPopup &&
+                                userScrollEnabled = pageCount > 1 && !showQuickToolsPopup &&
+                                    !panelGeometryExpanded && !triggerZoneExpanded && !cardDragTrashState.isDragging &&
                                     modalHost.entry == null && !overlayPortal.hasEntries && !gestureOwnership.exclusiveHorizontalActive,
                                 modifier = Modifier.fillMaxSize()
                             ) { localPageIndex ->

@@ -159,7 +159,6 @@ internal fun LegacyContainerGridContent(item: ComponentItem, pageIndex: Int, lay
                             .pointerInput(action.id, free, cols, widthDp, tileDp, gapDp, rowGapDp, density.density, editing, insideFolder) {
                             detectStationaryDragGestures(owner,
                                 positionInStableSpaceFactory = stableScreenPositionFactory(hostView) { inputCoordinates[0] },
-                                editModeDrag = editing,
                                 onTap = { if (insideFolder && !editing) interaction.tap?.invoke() else onEdit(action) },
                                 onLongPressPreview = if (insideFolder && !editing) ({ interaction.openMenu?.invoke() }) else null,
                                 onLongPressCancel = if (insideFolder && !editing) ({ interaction.dismissHeldMenu?.invoke() }) else null,

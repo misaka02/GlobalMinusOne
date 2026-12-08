@@ -216,26 +216,20 @@ private fun FloatingWindowEffects(
     onVisibilityChange: (Boolean) -> Unit
 ) {
     val visibilityChanged by rememberUpdatedState(onVisibilityChange)
+    val latestUserAdjusted by rememberUpdatedState(userAdjusted)
     DisposableEffect(contentVisible) {
         visibilityChanged(contentVisible)
         onDispose { visibilityChanged(false) }
     }
-    LaunchedEffect(initW, initH, initX, initY, screenWidthDp, screenHeightDp, userAdjusted) {
-        if (!state.activelyManipulating) {
-            if (userAdjusted) {
-                state.widthFraction = finiteOr(initW, 0.9f)
-                state.heightFraction = finiteOr(initH, 0.68f)
-                state.xFraction = finiteOr(initX, 0.05f)
-                state.yFraction = finiteOr(initY, 0.14f)
-            } else {
-                val adapted = TabletAdaptiveUiPolicy.resolveFloatingWindowInitialGeometry(
-                    screenWidthDp, screenHeightDp, initW, initH, initX, initY
-                )
-                state.widthFraction = adapted.widthFraction
-                state.heightFraction = adapted.heightFraction
-                state.xFraction = adapted.xFraction
-                state.yFraction = adapted.yFraction
-            }
+    LaunchedEffect(initW, initH, initX, initY, screenWidthDp, screenHeightDp) {
+        if (!state.activelyManipulating && !latestUserAdjusted) {
+            val adapted = TabletAdaptiveUiPolicy.resolveFloatingWindowInitialGeometry(
+                screenWidthDp, screenHeightDp, initW, initH, initX, initY
+            )
+            state.widthFraction = adapted.widthFraction
+            state.heightFraction = adapted.heightFraction
+            state.xFraction = adapted.xFraction
+            state.yFraction = adapted.yFraction
         }
     }
     val focusManager = LocalFocusManager.current
@@ -452,5 +446,3 @@ private fun FloatingWindowResizeBar(
         )
     }
 }
-
-private fun finiteOr(value: Float, fallback: Float): Float = value.takeIf { it.isFinite() } ?: fallback

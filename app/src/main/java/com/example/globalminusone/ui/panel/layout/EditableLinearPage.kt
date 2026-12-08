@@ -132,83 +132,8 @@ internal fun EditableLinearPage(page: PageConfig, pageIndex: Int, state: GlobalM
             moving = null; previewOrder = null; reorderSession = null; viewport.end(); dragTrash?.cancelDrag()
         }
     }
-    Column(Modifier.fillMaxSize()) {
-        if (selected != null) Row(
-            Modifier
-                .padding(horizontal = 8.dp, vertical = 4.dp)
-                .fillMaxWidth()
-                .background(palette.cardBackground.copy(alpha = 0.96f), RoundedCornerShape(12.dp))
-                .padding(horizontal = 4.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            TextButton(onClick = { numberField = "width" }, enabled = selected != null, modifier = Modifier.weight(1f).heightIn(min = 36.dp), contentPadding = PaddingValues(horizontal = 4.dp)) {
-                Text("宽 ${sizePreview?.first ?: selected.w}", maxLines = 1, fontSize = 11.sp)
-            }
-            TextButton(onClick = { numberField = "height" }, enabled = selected != null, modifier = Modifier.weight(1f).heightIn(min = 36.dp), contentPadding = PaddingValues(horizontal = 4.dp)) {
-                Text("高 ${sizePreview?.second ?: if (selected.autoHeight) measuredSelectedRows else selected.h}", maxLines = 1, fontSize = 11.sp)
-            }
-            TextButton(onClick = { onProperties(selected) }, modifier = Modifier.heightIn(min = 36.dp), contentPadding = PaddingValues(horizontal = 6.dp)) {
-                Text("属性", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-            }
-            TextButton(
-                onClick = { repository.moveComponentOrderInLinearPage(pageIndex, selected.id, true) },
-                modifier = Modifier.heightIn(min = 36.dp),
-                contentPadding = PaddingValues(horizontal = 5.dp)
-            ) {
-                Text("↑", fontSize = 12.sp, maxLines = 1)
-            }
-            TextButton(
-                onClick = { repository.moveComponentOrderInLinearPage(pageIndex, selected.id, false) },
-                modifier = Modifier.heightIn(min = 36.dp),
-                contentPadding = PaddingValues(horizontal = 5.dp)
-            ) {
-                Text("↓", fontSize = 12.sp, maxLines = 1)
-            }
-            val panelOpen = LocalPanelOpen.current
-            LaunchedEffect(panelOpen, selected == null) { if (!panelOpen || selected == null) menu = false }
-            TextButton(onClick = { menu = true }, enabled = selected != null, modifier = Modifier.heightIn(min = 36.dp), contentPadding = PaddingValues(horizontal = 5.dp)) {
-                Text("操作 ▾", fontSize = 11.sp, maxLines = 1)
-            }
-            val menuTarget = selected
-            AppContextActionSheetHost(
-                visible = menu && menuTarget != null,
-                model = AppContextSheetModel(
-                    title = menuTarget?.title?.ifBlank { menuTarget.type.label } ?: "卡片操作",
-                    subtitle = "线性布局快捷调整",
-                    primaryTiles = listOf(
-                        AppContextSheetAction("上移", Icons.Rounded.KeyboardArrowUp) {
-                            menu = false
-                            menuTarget?.let { repository.moveComponentOrderInLinearPage(pageIndex, it.id, true) }
-                        },
-                        AppContextSheetAction("下移", Icons.Rounded.KeyboardArrowDown) {
-                            menu = false
-                            menuTarget?.let { repository.moveComponentOrderInLinearPage(pageIndex, it.id, false) }
-                        }
-                    ),
-                    secondaryActions = listOf(
-                        AppContextSheetAction("卡片属性", Icons.Rounded.Tune) {
-                            menu = false
-                            menuTarget?.let(onProperties)
-                        }
-                    ),
-                    destructiveActions = listOf(
-                        AppContextSheetAction("删除卡片…", Icons.Rounded.Delete, destructive = true) {
-                            menu = false
-                            deleting = menuTarget
-                        }
-                    )
-                ),
-                onDismiss = { menu = false }
-            )
-            TextButton(
-                onClick = { repository.selectComponent(null) },
-                modifier = Modifier.heightIn(min = 36.dp),
-                contentPadding = PaddingValues(horizontal = 5.dp)
-            ) {
-                Text("✕", fontSize = 11.sp, maxLines = 1)
-            }
-        }
-        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+    Box(Modifier.fillMaxSize()) {
+        BoxWithConstraints(Modifier.fillMaxSize()) {
             val padding = with(density) { 12.dp.toPx() }
             val gap = with(density) {
                 state.themeConfig.cardSpacingDp.coerceIn(
@@ -266,7 +191,7 @@ internal fun EditableLinearPage(page: PageConfig, pageIndex: Int, state: GlobalM
                 }
             }
             val dragY = origin + ((viewport.pointer?.y ?: pointerOrigin) - pointerOrigin) + viewport.consumedScroll - scrollOrigin
-            val toolsInset = if (selected != null) with(density) { 72.dp.toPx() } else 0f
+            val toolsInset = if (selected != null) with(density) { 148.dp.toPx() } else with(density) { 88.dp.toPx() }
             val baseExtent = maxOf(end + toolsInset, if (moving != null) dragY + (heights[moving] ?: sy) + gap + toolsInset else 0f)
             val viewportMaxHeightPx = constraints.maxHeight.toFloat()
             val extent by remember(scroll, baseExtent, viewportMaxHeightPx) {
@@ -312,7 +237,7 @@ internal fun EditableLinearPage(page: PageConfig, pageIndex: Int, state: GlobalM
                             Box(cardEditDragTarget(item)
                                 .onGloballyPositioned { dragTargetCoordinates = it }
                                 .pointerInput(page.id, item.id) {
-                                    detectStationaryDragGestures(ownership, editModeDrag = true, onTap = { repository.selectComponent(item.id) }, onDragStart = start@{ point ->
+                                    detectStationaryDragGestures(ownership, onTap = { repository.selectComponent(item.id) }, onDragStart = start@{ point ->
                                         reorderSession = repository.beginLinearReorder(page.id)
                                         if (reorderSession == null) {
                                             if (state.advancedConfig.layoutLocked) {
@@ -361,6 +286,103 @@ internal fun EditableLinearPage(page: PageConfig, pageIndex: Int, state: GlobalM
                         }
                     } }
                 }
+            }
+        }
+        if (selected != null) Row(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 80.dp)
+                .zIndex(10f)
+                .fillMaxWidth()
+                .background(palette.cardBackground.copy(alpha = 0.96f), RoundedCornerShape(12.dp))
+                .padding(horizontal = 4.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TextButton(
+                onClick = { numberField = "width" },
+                enabled = selected != null,
+                modifier = Modifier.weight(1f).heightIn(min = 36.dp),
+                contentPadding = PaddingValues(horizontal = 4.dp)
+            ) {
+                Text("宽 ${sizePreview?.first ?: selected.w}", maxLines = 1, fontSize = 11.sp)
+            }
+            TextButton(
+                onClick = { numberField = "height" },
+                enabled = selected != null,
+                modifier = Modifier.weight(1f).heightIn(min = 36.dp),
+                contentPadding = PaddingValues(horizontal = 4.dp)
+            ) {
+                val displayH = sizePreview?.second ?: if (selected.autoHeight) measuredSelectedRows else selected.h
+                Text("高 $displayH", maxLines = 1, fontSize = 11.sp)
+            }
+            TextButton(
+                onClick = { onProperties(selected) },
+                modifier = Modifier.heightIn(min = 36.dp),
+                contentPadding = PaddingValues(horizontal = 6.dp)
+            ) {
+                Text("属性", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            }
+            TextButton(
+                onClick = { repository.moveComponentOrderInLinearPage(pageIndex, selected.id, true) },
+                modifier = Modifier.heightIn(min = 36.dp),
+                contentPadding = PaddingValues(horizontal = 5.dp)
+            ) {
+                Text("↑", fontSize = 12.sp, maxLines = 1)
+            }
+            TextButton(
+                onClick = { repository.moveComponentOrderInLinearPage(pageIndex, selected.id, false) },
+                modifier = Modifier.heightIn(min = 36.dp),
+                contentPadding = PaddingValues(horizontal = 5.dp)
+            ) {
+                Text("↓", fontSize = 12.sp, maxLines = 1)
+            }
+            val panelOpen = LocalPanelOpen.current
+            LaunchedEffect(panelOpen, selected == null) { if (!panelOpen || selected == null) menu = false }
+            TextButton(
+                onClick = { menu = true },
+                enabled = selected != null,
+                modifier = Modifier.heightIn(min = 36.dp),
+                contentPadding = PaddingValues(horizontal = 5.dp)
+            ) {
+                Text("操作 ▾", fontSize = 11.sp, maxLines = 1)
+            }
+            val menuTarget = selected
+            AppContextActionSheetHost(
+                visible = menu && menuTarget != null,
+                model = AppContextSheetModel(
+                    title = menuTarget?.title?.ifBlank { menuTarget.type.label } ?: "卡片操作",
+                    subtitle = "线性布局快捷调整",
+                    primaryTiles = listOf(
+                        AppContextSheetAction("上移", Icons.Rounded.KeyboardArrowUp) {
+                            menu = false
+                            menuTarget?.let { repository.moveComponentOrderInLinearPage(pageIndex, it.id, true) }
+                        },
+                        AppContextSheetAction("下移", Icons.Rounded.KeyboardArrowDown) {
+                            menu = false
+                            menuTarget?.let { repository.moveComponentOrderInLinearPage(pageIndex, it.id, false) }
+                        }
+                    ),
+                    secondaryActions = listOf(
+                        AppContextSheetAction("卡片属性", Icons.Rounded.Tune) {
+                            menu = false
+                            menuTarget?.let(onProperties)
+                        }
+                    ),
+                    destructiveActions = listOf(
+                        AppContextSheetAction("删除卡片…", Icons.Rounded.Delete, destructive = true) {
+                            menu = false
+                            deleting = menuTarget
+                        }
+                    )
+                ),
+                onDismiss = { menu = false }
+            )
+            TextButton(
+                onClick = { repository.selectComponent(null) },
+                modifier = Modifier.heightIn(min = 36.dp),
+                contentPadding = PaddingValues(horizontal = 5.dp)
+            ) {
+                Text("✕", fontSize = 11.sp, maxLines = 1)
             }
         }
     }

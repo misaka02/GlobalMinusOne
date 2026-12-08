@@ -53,7 +53,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -214,27 +213,39 @@ internal fun WorkspaceAdaptiveScaffoldHost(
         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding()
     ) {
         val adaptive = TabletAdaptiveUiPolicy.resolveWorkspaceAdaptiveLayout(maxWidth.value)
-        val movableBody = remember(body) { movableContentOf(body) }
         if (adaptive.navMode == WorkspaceNavChromeMode.BOTTOM_BAR) {
             Column(Modifier.fillMaxSize()) {
                 WorkspaceTopHeader(activeTab = activeTab, onOpenSearch = onOpenSearch)
-                Box(Modifier.weight(1f).fillMaxWidth()) { movableBody() }
+                Box(Modifier.weight(1f).fillMaxWidth()) { body() }
                 WorkspaceBottomNavBar(activeTab = activeTab, onSelectTab = onSelectTab)
             }
         } else {
             val contentCapDp = (adaptive.contentMaxWidthDp ?: WORKSPACE_EXPANDED_CONTENT_MAX_WIDTH_DP).dp
-            Row(Modifier.fillMaxSize()) {
-                WorkspaceNavigationRail(
-                    activeTab = activeTab,
-                    railWidthDp = adaptive.railWidthDp,
-                    onSelectTab = onSelectTab
-                )
-                Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.TopCenter) {
-                    Column(Modifier.fillMaxHeight().widthIn(max = contentCapDp).fillMaxWidth()) {
-                        WorkspaceTopHeader(activeTab = activeTab, onOpenSearch = onOpenSearch)
-                        Box(Modifier.weight(1f).fillMaxWidth()) { movableBody() }
-                    }
-                }
+            WorkspaceRailScaffold(activeTab, adaptive.railWidthDp, contentCapDp, onSelectTab, onOpenSearch, body)
+        }
+    }
+}
+
+@Suppress("LongParameterList")
+@Composable
+private fun WorkspaceRailScaffold(
+    activeTab: MainWorkspaceTab,
+    railWidthDp: Int,
+    contentCapDp: androidx.compose.ui.unit.Dp,
+    onSelectTab: (MainWorkspaceTab) -> Unit,
+    onOpenSearch: () -> Unit,
+    body: @Composable () -> Unit
+) {
+    Row(Modifier.fillMaxSize()) {
+        WorkspaceNavigationRail(
+            activeTab = activeTab,
+            railWidthDp = railWidthDp,
+            onSelectTab = onSelectTab
+        )
+        Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.TopCenter) {
+            Column(Modifier.fillMaxHeight().widthIn(max = contentCapDp).fillMaxWidth()) {
+                WorkspaceTopHeader(activeTab = activeTab, onOpenSearch = onOpenSearch)
+                Box(Modifier.weight(1f).fillMaxWidth()) { body() }
             }
         }
     }

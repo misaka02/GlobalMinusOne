@@ -30,7 +30,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -84,11 +83,16 @@ internal fun InspectorSheetPortalHost(
         onDispose { PanelModalBackHandler.unregister(portalKey) }
     }
     if (portal != null) {
-        SideEffect {
-            if (visible) portal.upsert(portalKey) { latestContent() }
-            else if (portal.contains(portalKey)) portal.remove(portalKey)
+        DisposableEffect(portal, portalKey, visible) {
+            if (visible) {
+                portal.upsert(portalKey) { latestContent() }
+            } else if (portal.contains(portalKey)) {
+                portal.remove(portalKey)
+            }
+            onDispose {
+                if (portal.contains(portalKey)) portal.remove(portalKey)
+            }
         }
-        DisposableEffect(portal, portalKey) { onDispose { portal.remove(portalKey) } }
     } else if (visible) {
         latestContent()
     }
