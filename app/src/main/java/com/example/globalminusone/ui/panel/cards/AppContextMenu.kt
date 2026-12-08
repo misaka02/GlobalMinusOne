@@ -228,12 +228,9 @@ internal fun AppContextMenuTarget(
                     add(AppContextSheetAction("面板小窗", Icons.Rounded.OpenInNew) {
                         expanded = false; openEmbedded(EmbeddedApplicationTarget(embeddedComponent, label))
                     })
-                } else if (!targets.resolving) {
-                    add(AppContextSheetAction("面板小窗", Icons.Rounded.OpenInNew) {
-                        expanded = false
-                        val reason = targets.embeddedReason ?: "此应用暂不支持面板小窗"
-                        Toast.makeText(context, "无法以小窗打开：$reason", Toast.LENGTH_LONG).show()
-                    })
+                } else if (!targets.resolving && targets.launch != null) {
+                    val reason = targets.embeddedReason ?: "此应用暂不支持面板小窗"
+                    add(AppContextSheetAction("面板小窗（不可用：$reason）", Icons.Rounded.OpenInNew, enabled = false) {})
                 }
             }
             if (actions != null) {

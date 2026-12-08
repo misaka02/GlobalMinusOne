@@ -733,7 +733,7 @@ internal class EmbeddedApplicationWindowHost(
         private fun flushCoalescedLayoutSync() {
             cancelCoalescedLayoutSync()
             applyWindowBounds()
-            updateRoot(initialAttach = true)
+            updateRoot()
         }
 
         private fun installDrag(view: View, resize: Boolean, enabled: () -> Boolean = { true }) {
@@ -960,7 +960,7 @@ internal class EmbeddedApplicationWindowHost(
             if (disposed || updateFailed || awaitingAuthorization || authorizationUiHidden) return
             val wasMinimized = minimized; val previousMode = placement.mode
             recoveryAttempts = 0; popup?.dismiss(); placement.restore(); minimized = false
-            applyWindowBounds(); setActiveWindow(this); updateVisualChrome(); applyWindowFlags()
+            applyWindowBounds(); updateVisualChrome(); applyWindowFlags()
             if (!rootRegistration.registered) {
                 if (wasMinimized) {
                     applyPlacementMode(placement, previousMode)
@@ -970,6 +970,7 @@ internal class EmbeddedApplicationWindowHost(
                 }
                 return
             }
+            setActiveWindow(this)
             removeIcon(); native?.setHostPresentationVisible(!isHidden() && !rootParked)
             root.post { if (!disposed && !updateFailed && !isHidden()) native?.setHostPresentationVisible(!isHidden() && !rootParked) }
         }
@@ -1164,7 +1165,7 @@ internal class EmbeddedApplicationWindowHost(
             safe = displayBounds()
             placement.reconfigure(safe.width(), safe.height())
             applyWindowBounds()
-            updateRoot(initialAttach = true)
+            updateRoot()
             if (minimized) updateIcon()
         }
 

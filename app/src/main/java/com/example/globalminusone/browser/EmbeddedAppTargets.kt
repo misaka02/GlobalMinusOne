@@ -51,12 +51,16 @@ object EmbeddedAppTargets {
                 val target = canonical(component)
                 val info = pm.getActivityInfo(target, 0)
                 validateComponentEnabled(pm, target, info)
-                val resizable = manifestResizable(pm, info)
+                val resizable = if (component.packageName in chrome) {
+                    runCatching { manifestResizable(pm, info) }.getOrElse {
+                        info.applicationInfo.targetSdkVersion >= 24
+                    }
+                } else true
                 if (component.packageName in chrome) {
                     val major = EmbeddedBrowserVersion.major(pm.getPackageInfo(target.packageName, 0).versionName)
                     ChromeLaunchPlan.requireBrowser(Build.VERSION.SDK_INT, major, info.launchMode, true, resizable)
                 } else {
-                    validateAppLaunchCompatibility(info, resizable)
+                    validateGenericAppCompatibility(info)
                 }
                 EmbeddedAppResolution.Supported(target)
             }.getOrElse { failure ->
@@ -86,15 +90,10 @@ object EmbeddedAppTargets {
         }
     }
 
-    private fun validateAppLaunchCompatibility(info: ActivityInfo, resizable: Boolean) {
+    private fun validateGenericAppCompatibility(info: ActivityInfo) {
         val sdk = Build.VERSION.SDK_INT
         check(sdk in 31..37) { "需 Android 12–17 系统" }
-        check(resizable) { "应用声明不支持调整窗口大小" }
-        check(info.launchMode in setOf(0, 1, 4)) {
-            "应用主界面为 singleTask/singleInstance 模式，不支持独立小窗任务"
-        }
-        check(info.documentLaunchMode == 0) { "应用启用了文档多开限制，暂不支持独立小窗任务" }
-        EmbeddedAppLaunchPlan.flags(sdk, info.launchMode, info.documentLaunchMode, true, true)
+        EmbeddedAppLaunchPlan.genericFlags(sdk, info.launchMode, info.documentLaunchMode, true, true)
     }
 
     // ActivityInfo.resizeMode is hidden. Read the installed manifest through public Resources APIs
@@ -191,7 +190,8 @@ object EmbeddedAppTargets {
     private fun readResizeAttribute(parser: XmlResourceParser, resources: Resources): Boolean? {
         val raw = parser.getAttributeValue(ANDROID, "resizeableActivity") ?: return null
         val resource = parser.getAttributeResourceValue(ANDROID, "resizeableActivity", 0)
-        return if (resource != 0) resources.getBoolean(resource) else parseManifestBoolean(raw)
+        return if (resource != 0) runCatching { resources.getBoolean(resource) }.getOrNull()
+        else parseManifestBoolean(raw)
     }
 
     private fun fullActivityName(packageName: String, name: String): String = when {

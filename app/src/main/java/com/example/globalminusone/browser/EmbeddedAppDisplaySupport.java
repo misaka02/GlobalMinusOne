@@ -1,0 +1,286 @@
+package com.example.globalminusone.browser;
+
+import android.app.ActivityManager;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ActivityInfo;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.SystemClock;
+import android.view.Display;
+import android.view.WindowManager;
+import java.lang.reflect.Method;
+import java.util.List;
+import java.util.Set;
+
+/** Display, task-discovery, and OEM-safe fallback helpers for generic embedded app windows. */
+final class EmbeddedAppDisplaySupport {
+    static final int TASK_NONE = -1;
+    static final int TASK_UNSAFE_OR_AMBIGUOUS = -2;
+    private static final int WINDOWING_MODE_MULTI_WINDOW = 6;
+
+    private EmbeddedAppDisplaySupport() {}
+
+    static boolean isActivityResizable(ActivityInfo info) {
+        try {
+            int resizeMode = info.getClass().getField("resizeMode").getInt(info);
+            return Boolean.TRUE.equals(info.getClass().getMethod("isResizeableMode", int.class).invoke(null, resizeMode));
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            return true;
+        }
+    }
+
+    static boolean matchesPackage(ActivityManager.RunningTaskInfo task, String pkg) {
+        if (task == null || pkg == null || task.numActivities <= 0) return false;
+        if (task.baseActivity != null && pkg.equals(task.baseActivity.getPackageName())) return true;
+        return task.topActivity != null && pkg.equals(task.topActivity.getPackageName());
+    }
+
+    static int readDisplayId(ActivityManager.RunningTaskInfo task) {
+        if (task == null) return -1;
+        try {
+            return task.getClass().getField("displayId").getInt(task);
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            return -1;
+        }
+    }
+
+    private static boolean isTopLevelUnnestedTask(ActivityManager.RunningTaskInfo task) {
+        int id = EmbeddedTaskInfo.taskId(task);
+        try {
+            int parentId = task.getClass().getField("parentTaskId").getInt(task);
+            if (parentId > 0 && parentId != id) return false;
+        } catch (ReflectiveOperationException | RuntimeException ignored) { }
+        try {
+            Object config = task.getClass().getField("configuration").get(task);
+            if (config != null) {
+                Object winCfg = config.getClass().getField("windowConfiguration").get(config);
+                if (winCfg != null) {
+                    int mode = (Integer) winCfg.getClass().getMethod("getWindowingMode").invoke(winCfg);
+                    if (mode == WINDOWING_MODE_MULTI_WINDOW) return false;
+                }
+            }
+        } catch (ReflectiveOperationException | RuntimeException ignored) { }
+        return true;
+    }
+
+    private static boolean matchesRequestedComponent(ActivityManager.RunningTaskInfo task, ComponentName requested) {
+        if (task.baseActivity != null && requested.equals(task.baseActivity)) return true;
+        Intent baseIntent = EmbeddedTaskInfo.baseIntent(task);
+        ComponentName intentComp = baseIntent == null ? null : baseIntent.getComponent();
+        return requested.equals(intentComp);
+    }
+
+    /**
+     * Finds a unique top-level task matching [requested] on the default display.
+     * Returns [TASK_NONE] if none exist, or [TASK_UNSAFE_OR_AMBIGUOUS] if moving could disturb
+     * split-screen children, sibling document tasks, or non-matching activities.
+     */
+    static int findExistingTopLevelTaskId(Context context, ComponentName requested) {
+        if (requested == null) return TASK_NONE;
+        ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+        if (am == null) return TASK_NONE;
+        String pkg = requested.getPackageName();
+        int pkgTasksOnDefault = 0;
+        int matchedTaskId = TASK_NONE;
+        for (ActivityManager.RunningTaskInfo task : am.getRunningTasks(128)) {
+            if (!matchesPackage(task, pkg) || readDisplayId(task) != Display.DEFAULT_DISPLAY) continue;
+            pkgTasksOnDefault++;
+            if (isTopLevelUnnestedTask(task) && matchesRequestedComponent(task, requested)) {
+                matchedTaskId = EmbeddedTaskInfo.taskId(task);
+            }
+        }
+        if (pkgTasksOnDefault == 0) return TASK_NONE;
+        if (pkgTasksOnDefault == 1 && matchedTaskId > 0) return matchedTaskId;
+        return TASK_UNSAFE_OR_AMBIGUOUS;
+    }
+
+    static ChromeTaskAnchor createAnchorForWindow(
+            int displayId, int width, int height, boolean chromeRoute, boolean appIsolatedTask) throws Exception {
+        if (chromeRoute) {
+            ChromeTaskAnchor anchor = new ChromeTaskAnchor(displayId);
+            anchor.configureCanvasBounds(width, height);
+            return anchor;
+        }
+        if (!appIsolatedTask) return null;
+        ChromeTaskAnchor anchor = null;
+        try {
+            anchor = new ChromeTaskAnchor(displayId);
+            anchor.configureCanvasBounds(width, height);
+            return anchor;
+        } catch (Exception anchorFailure) {
+            if (anchor != null) {
+                try { anchor.close(); } catch (Exception ignored) { }
+            }
+            return null;
+        }
+    }
+
+    static int detectPreexistingTaskOnDisplay(
+            Context context, int displayId, String pkg, Set<Integer> preexistingTaskIds) {
+        if (pkg == null) return -1;
+        ActivityManager.RunningTaskInfo direct = findTaskOnDisplay(context, displayId, pkg);
+        if (direct == null) return -1;
+        int id = EmbeddedTaskInfo.taskId(direct);
+        return preexistingTaskIds.contains(id) ? id : -1;
+    }
+
+    static ActivityManager.RunningTaskInfo findTaskOnDisplay(Context context, int displayId, String pkg) {
+        ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+        if (am == null) return null;
+        for (ActivityManager.RunningTaskInfo task : am.getRunningTasks(128)) {
+            if (matchesPackage(task, pkg) && readDisplayId(task) == displayId) return task;
+        }
+        return null;
+    }
+
+    static Object activityTaskManagerService() throws Exception {
+        Class<?> manager = Class.forName(Build.VERSION.SDK_INT >= 29
+                ? "android.app.ActivityTaskManager" : "android.app.ActivityManager");
+        return manager.getMethod("getService").invoke(null);
+    }
+
+    static boolean moveTaskToDisplay(int taskId, int targetDisplayId) {
+        if (taskId <= 0) return false;
+        try {
+            Object service = activityTaskManagerService();
+            Method moveRoot = service.getClass().getMethod("moveRootTaskToDisplay", int.class, int.class);
+            moveRoot.setAccessible(true);
+            moveRoot.invoke(service, taskId, targetDisplayId);
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private static final int MAX_RUNNING_TASKS = 4096;
+
+    private static final class TaskLookup {
+        final ActivityManager.RunningTaskInfo task;
+        final boolean complete;
+
+        TaskLookup(ActivityManager.RunningTaskInfo task, boolean complete) {
+            this.task = task;
+            this.complete = complete;
+        }
+    }
+
+    private static TaskLookup lookupTaskById(ActivityManager am, int taskId) {
+        List<ActivityManager.RunningTaskInfo> running = am.getRunningTasks(MAX_RUNNING_TASKS);
+        boolean complete = running.size() < MAX_RUNNING_TASKS;
+        for (ActivityManager.RunningTaskInfo task : running) {
+            if (EmbeddedTaskInfo.taskId(task) == taskId) return new TaskLookup(task, true);
+        }
+        return new TaskLookup(null, complete);
+    }
+
+    private static boolean isConfirmedOffVirtualDisplay(TaskLookup lookup, int virtualDisplayId) {
+        if (lookup.task == null) return lookup.complete;
+        int display = readDisplayId(lookup.task);
+        return display >= 0 && display != virtualDisplayId;
+    }
+
+    static boolean restoreBorrowedTaskToDefaultDisplay(Context context, int taskId, int virtualDisplayId) {
+        if (taskId <= 0) return true;
+        try {
+            ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+            if (am == null) return false;
+            TaskLookup current = lookupTaskById(am, taskId);
+            if (isConfirmedOffVirtualDisplay(current, virtualDisplayId)) return true;
+            if (!moveTaskToDisplay(taskId, Display.DEFAULT_DISPLAY)) return false;
+            long deadline = SystemClock.uptimeMillis() + 600;
+            while (SystemClock.uptimeMillis() < deadline) {
+                TaskLookup latest = lookupTaskById(am, taskId);
+                if (isConfirmedOffVirtualDisplay(latest, virtualDisplayId)) return true;
+                SystemClock.sleep(20);
+            }
+            return isConfirmedOffVirtualDisplay(lookupTaskById(am, taskId), virtualDisplayId);
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    static String configureImeBestEffort(int displayId) {
+        try {
+            Object wm = Class.forName("android.view.WindowManagerGlobal")
+                    .getMethod("getWindowManagerService").invoke(null);
+            Method method = wm.getClass().getMethod("setDisplayImePolicy", int.class, int.class);
+            method.setAccessible(true);
+            int fallback = WindowManager.class.getField("DISPLAY_IME_POLICY_FALLBACK_DISPLAY").getInt(null);
+            method.invoke(wm, displayId, fallback);
+            Method read = wm.getClass().getMethod("getDisplayImePolicy", int.class);
+            read.setAccessible(true);
+            return Integer.valueOf(fallback).equals(read.invoke(wm, displayId))
+                    ? null : "ROM 未确认主显示器系统键盘策略，输入法可能随小窗显示";
+        } catch (Exception failure) {
+            return "系统键盘策略设置降级：" + PrivilegedChromeEngine.failureMessage(failure);
+        }
+    }
+
+    static void collectPreexistingTasks(Context context, Set<Integer> preexistingTaskIds, boolean strict) throws Exception {
+        try {
+            Object service = activityTaskManagerService();
+            Method recent = service.getClass().getMethod("getRecentTasks", int.class, int.class, int.class);
+            recent.setAccessible(true);
+            Object slice = recent.invoke(service, 4096, ActivityManager.RECENT_WITH_EXCLUDED, 0);
+            if (slice == null) throw new IllegalStateException("无法核实已有最近任务；未启动应用小窗");
+            Method getList = slice.getClass().getMethod("getList");
+            getList.setAccessible(true);
+            Object items = getList.invoke(slice);
+            if (!(items instanceof List) || ((List<?>) items).size() >= 4096) {
+                throw new IllegalStateException("最近任务基线不完整；未启动应用小窗");
+            }
+            for (Object item : (List<?>) items) {
+                if (!(item instanceof ActivityManager.RecentTaskInfo)) {
+                    throw new IllegalStateException("最近任务格式无法核实；未启动应用小窗");
+                }
+                preexistingTaskIds.add(EmbeddedTaskInfo.taskId((ActivityManager.RecentTaskInfo) item));
+            }
+        } catch (Exception failure) {
+            if (strict) throw failure;
+        }
+        ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+        if (am != null) {
+            for (ActivityManager.RunningTaskInfo existing : am.getRunningTasks(4096)) {
+                preexistingTaskIds.add(EmbeddedTaskInfo.taskId(existing));
+            }
+        }
+    }
+
+    static Intent buildAppLaunchIntent(
+            Context context, ComponentName component, int flags, String sessionExtra, String sessionId) {
+        Intent primary = new Intent(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_LAUNCHER)
+                .setComponent(component)
+                .setFlags(flags)
+                .putExtra(sessionExtra, sessionId);
+        if (context.getPackageManager().resolveActivity(primary, 0) != null) return primary;
+        return new Intent(Intent.ACTION_MAIN)
+                .setComponent(component)
+                .setFlags(flags)
+                .putExtra(sessionExtra, sessionId);
+    }
+
+    static void startFromAuthorizedProcess(Intent intent, Bundle options) throws Exception {
+        Object service = activityTaskManagerService();
+        for (Method method : service.getClass().getMethods()) {
+            Class<?>[] p = method.getParameterTypes();
+            if (!method.getName().equals("startActivityAsUser") || (p.length != 11 && p.length != 12)) continue;
+            int at = p.length == 12 ? 3 : 2;
+            if (p[at] != Intent.class || p[p.length - 2] != Bundle.class) continue;
+            Object[] values = new Object[p.length];
+            values[1] = "com.android.shell";
+            values[at] = intent;
+            values[at + 4] = -1;
+            values[at + 5] = 0;
+            values[at + 7] = options;
+            values[at + 8] = 0;
+            method.setAccessible(true);
+            int result = (Integer) method.invoke(service, values);
+            if (result < 0 || result >= 100) throw new IllegalStateException("Chrome start was rejected, code=" + result);
+            return;
+        }
+        throw new IllegalStateException("Authorized secondary-display launch API is unavailable");
+    }
+}

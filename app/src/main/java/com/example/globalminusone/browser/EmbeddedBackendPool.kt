@@ -28,9 +28,13 @@ internal object EmbeddedBackendPool {
             .getSharedPreferences("embedded_app_backend", android.content.Context.MODE_PRIVATE).edit().putString("backend", mode.name).apply()
     }
     fun authorizedSelection(context: android.content.Context): ChromeSurfaceView.Backend? {
-        val name = context.applicationContext.getSharedPreferences("embedded_app_backend", android.content.Context.MODE_PRIVATE).getString("backend", null)
-        val mode = ChromeSurfaceView.Backend.entries.firstOrNull { it.name == name } ?: return null
-        return mode.takeIf(::isAuthorized)
+        val prefs = context.applicationContext
+            .getSharedPreferences("embedded_app_backend", android.content.Context.MODE_PRIVATE)
+        val name = prefs.getString("backend", null)
+        val preferred = ChromeSurfaceView.Backend.entries.firstOrNull { it.name == name }
+        if (preferred != null && isAuthorized(preferred)) return preferred
+        return listOf(ChromeSurfaceView.Backend.SHIZUKU, ChromeSurfaceView.Backend.ROOT)
+            .firstOrNull(::isAuthorized)
     }
     fun isAuthorized(mode: ChromeSurfaceView.Backend): Boolean = when (mode) {
             ChromeSurfaceView.Backend.ROOT -> UserRootSession.authorizedEpoch() != null
