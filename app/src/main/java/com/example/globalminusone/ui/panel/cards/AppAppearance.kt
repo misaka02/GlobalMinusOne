@@ -30,9 +30,30 @@ internal object UserIconCache {
     private val decodeSemaphore = Semaphore(12)
     private val bitmaps = BoundedMemoryLruCache<String, Bitmap>(512)
     private val imageBitmaps = BoundedMemoryLruCache<String, ImageBitmap>(512)
-    private val missingUris = BoundedMemoryLruCache<String, Boolean>(256)
+    private val missingUris = BoundedMemoryLruCache<String, Long>(256)
+    private const val MISSING_URI_TTL_MS = 60_000L
+    private const val TRANSIENT_FAILURE_TTL_MS = 10_000L
+
+    @Volatile
+    internal var clockMs: () -> Long = { System.nanoTime() / 1_000_000L }
 
     private fun cacheKey(uri: String, revision: Long): String = "$revision|${uri.trim()}"
+
+    private fun isNegativeCached(key: String): Boolean {
+        val expiresAt = missingUris.get(key) ?: return false
+        if (clockMs() >= expiresAt) {
+            missingUris.remove(key)
+            return false
+        }
+        return true
+    }
+
+    internal fun recordFailure(uri: String, revision: Long, transient: Boolean) {
+        val trimmed = uri.trim()
+        if (trimmed.isEmpty()) return
+        val ttl = if (transient) TRANSIENT_FAILURE_TTL_MS else MISSING_URI_TTL_MS
+        missingUris.put(cacheKey(trimmed, revision), clockMs() + ttl)
+    }
 
     fun peek(uri: String, revision: Long): Bitmap? {
         if (uri.isBlank()) return null
@@ -49,7 +70,7 @@ internal object UserIconCache {
 
     fun isKnownMissing(uri: String, revision: Long): Boolean {
         if (uri.isBlank()) return false
-        return missingUris.get(cacheKey(uri, revision)) == true
+        return isNegativeCached(cacheKey(uri, revision))
     }
 
     fun trimMemory(clearAll: Boolean) {
@@ -60,40 +81,61 @@ internal object UserIconCache {
         }
     }
 
+    private fun decodeBitmap(context: Context, trimmed: String): Bitmap? {
+        val parsed = Uri.parse(trimmed)
+        when (parsed.scheme) {
+            "content" -> Unit
+            "file" -> {
+                val file = java.io.File(requireNotNull(parsed.path)).canonicalFile
+                require(file.isFile && file.toPath().startsWith(context.filesDir.canonicalFile.toPath()))
+            }
+            else -> error("Unsupported icon location")
+        }
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(parsed)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        require(bounds.outWidth > 0 && bounds.outHeight > 0)
+        var sample = 1
+        while (bounds.outWidth / sample > 192 || bounds.outHeight / sample > 192) sample *= 2
+        val options = BitmapFactory.Options().apply { inSampleSize = sample }
+        return context.contentResolver.openInputStream(parsed)?.use { BitmapFactory.decodeStream(it, null, options) }
+    }
+
     suspend fun load(context: Context, uri: String, revision: Long, notify: Boolean = true): Bitmap? {
         val trimmed = uri.trim()
         if (trimmed.isEmpty()) return null
         val cacheKey = cacheKey(trimmed, revision)
         bitmaps.get(cacheKey)?.let { return it }
-        if (missingUris.get(cacheKey) == true) return null
+        if (isNegativeCached(cacheKey)) return null
         return withContext(Dispatchers.IO) {
             bitmaps.get(cacheKey)?.let { return@withContext it }
-            if (missingUris.get(cacheKey) == true) return@withContext null
+            if (isNegativeCached(cacheKey)) return@withContext null
             val stripe = stripes[(cacheKey.hashCode() and 0x7fffffff) % stripes.size]
             stripe.withLock {
                 bitmaps.get(cacheKey)?.let { return@withLock it }
-                if (missingUris.get(cacheKey) == true) return@withLock null
+                if (isNegativeCached(cacheKey)) return@withLock null
                 decodeSemaphore.withPermit {
-                    val decoded = runCatching {
-                        val parsed = Uri.parse(trimmed)
-                        when (parsed.scheme) {
-                            "content" -> Unit
-                            "file" -> {
-                                val file = java.io.File(requireNotNull(parsed.path)).canonicalFile
-                                require(file.isFile && file.toPath().startsWith(context.filesDir.canonicalFile.toPath()))
-                            }
-                            else -> error("Unsupported icon location")
-                        }
-                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                        context.contentResolver.openInputStream(parsed)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-                        require(bounds.outWidth > 0 && bounds.outHeight > 0)
-                        var sample = 1
-                        while (bounds.outWidth / sample > 192 || bounds.outHeight / sample > 192) sample *= 2
-                        val options = BitmapFactory.Options().apply { inSampleSize = sample }
-                        context.contentResolver.openInputStream(parsed)?.use { BitmapFactory.decodeStream(it, null, options) }
-                    }.getOrNull()
+                    var transientFailure = false
+                    val decoded = try {
+                        decodeBitmap(context, trimmed)
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (_: java.io.FileNotFoundException) {
+                        null
+                    } catch (_: SecurityException) {
+                        null
+                    } catch (_: IllegalArgumentException) {
+                        null
+                    } catch (_: IllegalStateException) {
+                        null
+                    } catch (_: java.io.IOException) {
+                        transientFailure = true
+                        null
+                    } catch (_: OutOfMemoryError) {
+                        transientFailure = true
+                        null
+                    }
                     if (decoded == null) {
-                        missingUris.put(cacheKey, true)
+                        recordFailure(trimmed, revision, transient = transientFailure)
                     } else {
                         missingUris.remove(cacheKey)
                         bitmaps.put(cacheKey, decoded)
@@ -114,7 +156,7 @@ internal object UserIconCache {
             .filter { uri ->
                 val rev = revisions[uri] ?: 0L
                 val key = cacheKey(uri, rev)
-                bitmaps.get(key) == null && missingUris.get(key) != true
+                bitmaps.get(key) == null && !isNegativeCached(key)
             }
             .toList()
         if (pending.isEmpty()) return
@@ -140,10 +182,11 @@ internal fun rememberUserIconBitmap(context: Context, uri: String): ImageBitmap?
     val cachedBitmap = remember(trimmedUri, revision, cacheGen) {
         UserIconCache.peekImageBitmap(trimmedUri, revision)
     }
+    val panelOpen = LocalPanelOpen.current
     var loadedBitmap by remember(trimmedUri, revision) {
         mutableStateOf(cachedBitmap)
     }
-    LaunchedEffect(context, trimmedUri, revision) {
+    LaunchedEffect(context, trimmedUri, revision, panelOpen) {
         if (cachedBitmap == null && loadedBitmap == null && !UserIconCache.isKnownMissing(trimmedUri, revision)) {
             val loaded = UserIconCache.load(context.applicationContext ?: context, trimmedUri, revision, notify = false)
             loadedBitmap = UserIconCache.peekImageBitmap(trimmedUri, revision)

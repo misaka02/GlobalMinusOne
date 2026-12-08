@@ -57,13 +57,18 @@ internal fun computeBallWindowGeometry(
     posXPercent: Float,
     posYPercent: Float
 ): BallWindowGeometry {
-    val visualSizePx = (radiusDp * 2 * density).roundToInt().coerceAtLeast(1)
-    val padPx = (BALL_HALO_PADDING_DP * density).roundToInt().coerceAtLeast(0)
+    val safeDensity = density.takeIf { it.isFinite() && it > 0f } ?: 1f
+    val safeW = screenWidth.coerceAtLeast(1)
+    val safeH = screenHeight.coerceAtLeast(1)
+    val safeX = if (posXPercent.isFinite()) posXPercent.coerceIn(0f, 1f) else 0.5f
+    val safeY = if (posYPercent.isFinite()) posYPercent.coerceIn(0f, 1f) else 0.5f
+    val visualSizePx = (radiusDp.coerceAtLeast(1) * 2 * safeDensity).roundToInt().coerceAtLeast(1)
+    val padPx = (BALL_HALO_PADDING_DP * safeDensity).roundToInt().coerceAtLeast(0)
     val windowSizePx = visualSizePx + padPx * 2
-    val availW = (screenWidth - visualSizePx).coerceAtLeast(0)
-    val availH = (screenHeight - visualSizePx).coerceAtLeast(0)
-    val visualX = (availW * posXPercent).roundToInt().coerceIn(0, availW)
-    val visualY = (availH * posYPercent).roundToInt().coerceIn(0, availH)
+    val availW = (safeW - visualSizePx).coerceAtLeast(0)
+    val availH = (safeH - visualSizePx).coerceAtLeast(0)
+    val visualX = (availW * safeX).roundToInt().coerceIn(0, availW)
+    val visualY = (availH * safeY).roundToInt().coerceIn(0, availH)
     return BallWindowGeometry(
         windowSizePx = windowSizePx,
         padPx = padPx,

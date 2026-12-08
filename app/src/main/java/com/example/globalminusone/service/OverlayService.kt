@@ -36,6 +36,7 @@ import com.example.globalminusone.WidgetPickerActivity
 import com.example.globalminusone.data.GestureAction
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.OverlayLayerStatus
+import com.example.globalminusone.data.policy.TriggerModeProfilePolicy
 import com.example.globalminusone.data.policy.resolvePanelOpenTarget
 import com.example.globalminusone.data.policy.TriggerPauseClock
 import com.example.globalminusone.data.policy.resolveScenarioTriggerProtection
@@ -78,6 +79,9 @@ import com.example.globalminusone.service.embedded.EmbeddedApplicationWindowHost
 import com.example.globalminusone.service.overlay.OverlayBrightnessWindowHost
 import com.example.globalminusone.service.overlay.OverlayPowerGuard
 import com.example.globalminusone.service.overlay.OverlayStartReceipt
+import com.example.globalminusone.service.overlay.isOverlayCoreWindowsReady
+import com.example.globalminusone.service.overlay.reportOverlayStartRejected
+import com.example.globalminusone.service.overlay.stopOverlayAfterRequestRejected
 import com.example.globalminusone.service.overlay.WidgetLifecycleReconciler
 import com.example.globalminusone.service.overlay.buildOverlayForegroundNotification
 import com.example.globalminusone.service.overlay.createOverlayForegroundChannel
@@ -98,6 +102,8 @@ import com.example.globalminusone.service.overlay.PanelWindowHost
 import com.example.globalminusone.service.overlay.PanelWindowInstance
 import com.example.globalminusone.service.overlay.applyPanelRefreshRateHint
 import com.example.globalminusone.service.overlay.collectOverlayLayerStatus
+import com.example.globalminusone.service.overlay.isLargeScreenConfiguration
+import com.example.globalminusone.service.overlay.isSystemAdvancedProtectionEnabled
 import com.example.globalminusone.service.overlay.configureFullscreenCutout
 import com.example.globalminusone.service.overlay.createPanelWindowInitialParams
 import com.example.globalminusone.service.overlay.createPanelWindowInstance
@@ -109,10 +115,8 @@ import com.example.globalminusone.service.capture.ScreenAssistantFrameSnapshot
 import com.example.globalminusone.service.capture.ScreenAssistantOverlay
 import com.example.globalminusone.service.overlay.SuspensionBallHost
 import com.example.globalminusone.service.overlay.SuspensionBallView
+import com.example.globalminusone.service.overlay.buildEdgeTriggerWindowLayoutParams
 import com.example.globalminusone.service.overlay.computeBallWindowGeometry
-import com.example.globalminusone.service.overlay.calculateEdgeTriggerWindowLayout
-import com.example.globalminusone.service.overlay.queryWindowMetricsImeBottomPx
-import com.example.globalminusone.service.overlay.resolveEffectiveImeBottomPx
 import com.example.globalminusone.service.embedded.embeddedHostFocusFlags
 import com.example.globalminusone.service.overlay.OverlayStartOutcomeBus
 import com.example.globalminusone.service.overlay.ensureOverlayWindowRegistered
@@ -374,13 +378,11 @@ class OverlayService : Service() {
     }
 
     private fun windowsReady(): Boolean {
-        if (!initialized || !foregroundReady || windowCoordination.destroying || !panelRegistered) return false
         val config = repository.state.value.triggerConfig
-        if (!config.serviceEnabled || !Settings.canDrawOverlays(this)) return false
         val triggerReady = when (config.triggerWay) {
             TriggerWay.NONE -> true
             TriggerWay.SUSPENSION_BALL -> suspensionBallView != null
-            else -> when (config.triggerPosition) {
+            else -> when (TriggerModeProfilePolicy.effectiveTriggerPosition(config)) {
                 TriggerPosition.LEFT -> leftTriggerView != null
                 TriggerPosition.RIGHT -> rightTriggerView != null
                 TriggerPosition.TOP -> topTriggerView != null
@@ -388,7 +390,13 @@ class OverlayService : Service() {
                 TriggerPosition.BOTH -> leftTriggerView != null && rightTriggerView != null
             }
         }
-        return triggerReady && (!repository.state.value.advancedConfig.eyeProtectionEnabled || eyeProtectionView != null)
+        return isOverlayCoreWindowsReady(
+            windowHostReady = initialized && foregroundReady && !windowCoordination.destroying,
+            panelRegistered = panelRegistered,
+            serviceEnabled = config.serviceEnabled,
+            canDrawOverlays = Settings.canDrawOverlays(this),
+            triggerReady = triggerReady
+        )
     }
 
     private fun publishRunningState() {
@@ -454,14 +462,21 @@ class OverlayService : Service() {
         screenAssistantOverlay?.dismiss()
         captureSession.clearSnapshot()
         val isLandscape = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val isLargeScreen = isLargeScreenConfiguration(newConfig)
         val isPanelOpenOrOpening = openProgressState.floatValue > 0f ||
             (panelWindowBinding.hasView && panelComposeView.visibility == View.VISIBLE)
-        if (OverlayVisibilityPolicy.shouldAutoClosePanelInLandscape(repository.state.value, isLandscape, isPanelOpenOrOpening) && !windowCoordination.panelClosing) {
+        if (OverlayVisibilityPolicy.shouldAutoClosePanelInLandscape(
+                repository.state.value, isLandscape, isPanelOpenOrOpening, isLargeScreen
+            ) && !windowCoordination.panelClosing
+        ) {
             animateClosePanel()
+        }
+        if (panelWindowBinding.hasView && panelComposeView.isAttachedToWindow) {
+            runCatching { panelWindowBinding.updateLayout() }; panelComposeView.requestLayout(); panelComposeView.invalidate()
         }
         if (::applicationWindows.isInitialized) applicationWindows.onConfigurationChanged()
         GlobalAccessibilityService.instance?.reevaluateActiveScenario()
-        updateTriggerViews(); updateSuspensionBallView(); publishRunningState()
+        updateTriggerViews(newConfig); updateSuspensionBallView(); publishRunningState()
     }
 
     override fun onDestroy() {
@@ -652,7 +667,13 @@ class OverlayService : Service() {
                 update = { windowManager.updateViewLayout(it, params) },
                 remove = { windowManager.removeViewImmediate(it) },
                 add = { windowManager.addView(it, params) },
-                onFailure = { Log.e(TAG, "Cannot register eye protection window", it) }
+                onFailure = {
+                    com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.warn(
+                        com.example.globalminusone.data.diagnostics.RuntimeLogCategory.OVERLAY,
+                        "EYE_PROTECTION_FAIL",
+                        it.message ?: it.javaClass.simpleName
+                    )
+                }
             )
             eyeProtectionView?.let {
                 it.setBackgroundColor(color)
@@ -759,7 +780,13 @@ class OverlayService : Service() {
     private fun publishOverlayLayerStatus() {
         if (!::repository.isInitialized) return
         repository.updateOverlayLayerStatus(
-            collectOverlayLayerStatus(repository.state.value, panelWindowHost, triggerSlots, suspensionBallSlot)
+            collectOverlayLayerStatus(
+                repository.state.value,
+                panelWindowHost,
+                triggerSlots,
+                suspensionBallSlot,
+                advancedProtectionActive = isSystemAdvancedProtectionEnabled(this)
+            )
         )
     }
 
@@ -945,29 +972,34 @@ class OverlayService : Service() {
         }
     }
 
-    private fun preparePanelForDragging() {
+    private fun preparePanelForDragging(): Boolean {
         openSessionTokenState.intValue += 1
         val st = repository.state.value
         val fg = repository.currentForegroundPackage.value
-        resolvePanelOpenTarget(
-            st, fg, ScenarioConditionMonitor.readSignalsIfNeeded(this, st, fg)
-        )?.let { t ->
-            if (t.pageIndex != st.currentPageIndex) repository.setCurrentPageIndex(t.pageIndex)
+        val sig = ScenarioConditionMonitor.readSignalsIfNeeded(this, st, fg)
+        resolvePanelOpenTarget(st, fg, sig)?.let {
+            if (it.pageIndex != st.currentPageIndex) repository.setCurrentPageIndex(it.pageIndex)
         }
         panelMotionController.cancel(resetVelocity = false)
         windowCoordination.beginOpening()
         if (!panelRegistered || !panelWindowBinding.hasView || !panelComposeView.isAttachedToWindow) recoverPanelWindow()
-        if (!panelWindowBinding.hasView) return
+        if (!panelRegistered || !panelWindowBinding.hasView) {
+            openProgressState.floatValue = 0f
+            repository.setPanelExpanded(false)
+            return false
+        }
         if (panelComposeView.visibility != View.VISIBLE) panelComposeView.visibility = View.VISIBLE
         val flags = if (windowCoordination.authorizationPending) panelParams.flags
             else panelParams.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
         val flagsChanged = panelParams.flags != flags
         panelParams.flags = flags
-        val refreshChanged = applyPanelRefreshRateHint(panelParams, active = true, maxRefreshRate = resolveDisplayMaxRefreshRate(this))
+        val maxHz = resolveDisplayMaxRefreshRate(this)
+        val refreshChanged = applyPanelRefreshRateHint(panelParams, active = true, maxRefreshRate = maxHz)
         val blurChanged = applyBlurSettings(updateLayout = false)
         if (flagsChanged || blurChanged || refreshChanged) {
             try { panelWindowBinding.updateLayout() } catch (_: Exception) {}
         }
+        return true
     }
 
     private fun resolveTriggerOpenSide(position: TriggerPosition, action: GestureAction? = null): TriggerSide =
@@ -985,7 +1017,7 @@ class OverlayService : Service() {
         }
         val resolvedSide = side ?: resolveTriggerOpenSide(repository.state.value.triggerConfig.triggerPosition)
         activeSideState.value = resolvedSide
-        preparePanelForDragging()
+        if (!preparePanelForDragging()) { updateTriggerViewsVisibility(); return }
 
         panelMotionController.animateTo(
             target = 1f,
@@ -993,6 +1025,10 @@ class OverlayService : Service() {
             animationDurationMs = repository.state.value.themeConfig.resolvedPanelOpenCloseMs(),
             closing = false
         ) {
+            if (!panelRegistered || !panelWindowBinding.hasView) {
+                openProgressState.floatValue = 0f; repository.setPanelExpanded(false)
+                updateTriggerViewsVisibility(); return@animateTo
+            }
             syncPanelFocusAndBlur()
             repository.setPanelExpanded(true)
             powerGuard?.onPanelExpandedChanged(true)
@@ -1355,49 +1391,16 @@ class OverlayService : Service() {
         config: TriggerConfig,
         callbackInsets: WindowInsetsCompat? = null
     ): WindowManager.LayoutParams {
-        val density = resources.displayMetrics.density
-        val sidePull = config.triggerWay == TriggerWay.SIDE_PULLDOWN
-        val systemGestureInsets = if (sidePull) runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val insets = windowManager.currentWindowMetrics.windowInsets
-                    .getInsets(android.view.WindowInsets.Type.systemGestures())
-                insets.left to insets.right
-            } else {
-                val insets = if (panelWindowBinding.hasView) ViewCompat.getRootWindowInsets(panelComposeView)
-                    ?.getInsets(WindowInsetsCompat.Type.systemGestures()) else null
-                (insets?.left ?: 0) to (insets?.right ?: 0)
-            }
-        }.getOrDefault(0 to 0) else (0 to 0)
-        val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-        val imeBottomPx = resolveEffectiveImeBottomPx(
-            config.avoidInputMethod,
-            callbackInsets?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0,
-            queryWindowMetricsImeBottomPx(windowManager)
-        )
         val pkg = repository.currentForegroundPackage.value
         val st = repository.state.value
         val narrow = resolveScenarioTriggerProtection(
             st, pkg, ScenarioConditionMonitor.readSignalsIfNeeded(this, st, pkg)
         ).narrowEdgeWidth
-        val layout = calculateEdgeTriggerWindowLayout(
-            position, screenWidth, screenHeight, density, config, systemGestureInsets, imeBottomPx, narrow
+        return buildEdgeTriggerWindowLayoutParams(
+            position, screenWidth, screenHeight, resources.displayMetrics.density,
+            config, windowManager, if (panelWindowBinding.hasView) panelComposeView else null,
+            callbackInsets, narrow
         )
-        return WindowManager.LayoutParams(
-            layout.width, layout.height,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            flags, PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = when (position) {
-                TriggerPosition.LEFT, TriggerPosition.RIGHT -> Gravity.LEFT or Gravity.TOP
-                TriggerPosition.TOP -> Gravity.START or Gravity.TOP
-                TriggerPosition.BOTTOM -> Gravity.START or Gravity.BOTTOM
-                TriggerPosition.BOTH -> throw IllegalArgumentException("BOTH is handled as separate LEFT and RIGHT triggers")
-            }
-            x = layout.x
-            y = layout.y
-        }
     }
 
     private fun ensureOrUpdateEdgeTrigger(
@@ -1431,13 +1434,13 @@ class OverlayService : Service() {
         triggerSlots.values.forEach { it.remove() }
     }
 
-    private fun updateTriggerViews() {
+    private fun updateTriggerViews(configOverride: Configuration? = null) {
         val config = repository.state.value.triggerConfig
         val (screenWidth, screenHeight) = getScreenSize()
 
         if (config.triggerWay == TriggerWay.NONE || config.triggerWay == TriggerWay.SUSPENSION_BALL || !config.serviceEnabled) {
             removeAllEdgeTriggers()
-            updateTriggerViewsVisibility()
+            updateTriggerViewsVisibility(configOverride)
             publishOverlayLayerStatus()
             return
         }
@@ -1446,17 +1449,16 @@ class OverlayService : Service() {
         val accTarget = if (repository.state.value.advancedConfig.highestOverlayLevel) {
             resolveAccessibilityWindowTarget(applicationInfo.theme)
         } else null
-        val activePositions = if (config.triggerPosition == TriggerPosition.BOTH) {
+        val pos = TriggerModeProfilePolicy.effectiveTriggerPosition(config)
+        val activePositions = if (pos == TriggerPosition.BOTH) {
             setOf(TriggerPosition.LEFT, TriggerPosition.RIGHT)
-        } else {
-            setOf(config.triggerPosition)
-        }
+        } else setOf(pos)
         triggerSlots.keys.forEach { pos ->
             if (pos in activePositions) ensureOrUpdateEdgeTrigger(pos, screenWidth, screenHeight, config, accTarget)
             else removeEdgeTrigger(pos)
         }
 
-        updateTriggerViewsVisibility()
+        updateTriggerViewsVisibility(configOverride)
         publishOverlayLayerStatus()
     }
 
@@ -1520,16 +1522,19 @@ class OverlayService : Service() {
         publishOverlayLayerStatus()
     }
 
-    private fun updateTriggerViewsVisibility() {
+    private fun updateTriggerViewsVisibility(configOverride: Configuration? = null) {
         val state = repository.state.value
         val config = state.triggerConfig
         val currentPkg = repository.currentForegroundPackage.value
         val isBlacklisted = OverlayVisibilityPolicy.isBlacklisted(state, currentPkg)
-        val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val cfg = configOverride ?: resources.configuration
+        val isLandscape = cfg.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val isLargeScreen = isLargeScreenConfiguration(cfg)
         val isExpanded = openProgressState.floatValue > 0f
-        val isPanelOpenOrOpening = isExpanded || (panelWindowBinding.hasView && panelComposeView.visibility == View.VISIBLE)
-        if ((isBlacklisted || OverlayVisibilityPolicy.shouldAutoClosePanelInLandscape(state, isLandscape, isPanelOpenOrOpening)) &&
-            panelWindowBinding.hasView && panelComposeView.visibility == View.VISIBLE && !windowCoordination.panelClosing) {
+        val panelVisibleNow = panelWindowBinding.hasView && panelComposeView.visibility == View.VISIBLE
+        val isPanelOpenOrOpening = isExpanded || panelVisibleNow
+        val autoClose = OverlayVisibilityPolicy.shouldAutoClosePanelInLandscape(state, isLandscape, isPanelOpenOrOpening, isLargeScreen)
+        if ((isBlacklisted || autoClose) && panelVisibleNow && !windowCoordination.panelClosing) {
             animateClosePanel()
         }
         val signals = ScenarioConditionMonitor.readSignalsIfNeeded(this, state, currentPkg, isLandscape)
@@ -1538,15 +1543,16 @@ class OverlayService : Service() {
         ).paused
         val shouldShow = !windowCoordination.authorizationPending &&
             OverlayVisibilityPolicy.shouldShowTrigger(
-                state, currentPkg, isLandscape, isExpanded, signals = signals, isTempPaused = paused
+                state, currentPkg, isLandscape, isExpanded, signals = signals, isTempPaused = paused, isLargeScreen = isLargeScreen
             )
 
         val sidePull = config.triggerWay == TriggerWay.SIDE_PULLDOWN
+        val pos = TriggerModeProfilePolicy.effectiveTriggerPosition(config)
         val isEdgeBar = config.triggerWay == TriggerWay.SLIDE || config.triggerWay == TriggerWay.SECOND_SLIDE || sidePull
-        applyTriggerVisibility(leftTriggerView, shouldShow && isEdgeBar && (config.triggerPosition == TriggerPosition.LEFT || config.triggerPosition == TriggerPosition.BOTH))
-        applyTriggerVisibility(rightTriggerView, shouldShow && isEdgeBar && (config.triggerPosition == TriggerPosition.RIGHT || config.triggerPosition == TriggerPosition.BOTH))
-        applyTriggerVisibility(topTriggerView, shouldShow && isEdgeBar && !sidePull && config.triggerPosition == TriggerPosition.TOP)
-        applyTriggerVisibility(bottomTriggerView, shouldShow && isEdgeBar && !sidePull && config.triggerPosition == TriggerPosition.BOTTOM)
+        applyTriggerVisibility(leftTriggerView, shouldShow && isEdgeBar && (pos == TriggerPosition.LEFT || pos == TriggerPosition.BOTH))
+        applyTriggerVisibility(rightTriggerView, shouldShow && isEdgeBar && (pos == TriggerPosition.RIGHT || pos == TriggerPosition.BOTH))
+        applyTriggerVisibility(topTriggerView, shouldShow && isEdgeBar && !sidePull && pos == TriggerPosition.TOP)
+        applyTriggerVisibility(bottomTriggerView, shouldShow && isEdgeBar && !sidePull && pos == TriggerPosition.BOTTOM)
         applyTriggerVisibility(suspensionBallView, shouldShow && config.triggerWay == TriggerWay.SUSPENSION_BALL)
     }
 
@@ -1657,39 +1663,25 @@ class OverlayService : Service() {
                 context, OverlayService::class.java, action, repo.state.value.triggerConfig.serviceEnabled,
                 repo.isOverlayServiceRunning.value, repo.isPanelExpanded.value, silentOnReject,
                 action == ACTION_SCREEN_ASSISTANT || action == ACTION_REGION_SCREENSHOT, ACTION_OPEN_PANEL
-            ) { failure, silent -> reportStartRejected(context, failure, silent) }
+            ) { failure, silent ->
+                reportOverlayStartRejected(context, TAG, failure, silent) {
+                    MinusOneRepository.getInstance(context.applicationContext).setOverlayServiceRunning(false)
+                }
+            }
         }
 
         fun stop(context: Context) {
             // Keep stop ordered with pending starts. A raw stopService can cancel a
             // startForegroundService request before its foreground acknowledgement.
             val intent = Intent(context, OverlayService::class.java).setAction(ACTION_STOP)
+            val clearRunning = { MinusOneRepository.getInstance(context.applicationContext).setOverlayServiceRunning(false) }
             try {
                 ContextCompat.startForegroundService(context, intent)
             } catch (failure: SecurityException) {
-                stopAfterRequestRejected(context, failure)
+                stopOverlayAfterRequestRejected(context, TAG, OverlayService::class.java, failure, clearRunning)
             } catch (failure: IllegalStateException) {
-                stopAfterRequestRejected(context, failure)
+                stopOverlayAfterRequestRejected(context, TAG, OverlayService::class.java, failure, clearRunning)
             }
-        }
-
-        private fun reportStartRejected(context: Context, failure: RuntimeException, silentOnReject: Boolean = false) {
-            Log.e(TAG, "System rejected overlay foreground start", failure)
-            val appContext = context.applicationContext
-            MinusOneRepository.getInstance(appContext).setOverlayServiceRunning(false)
-            if (!silentOnReject) {
-                ContextCompat.getMainExecutor(appContext).execute {
-                    Toast.makeText(appContext, "系统未允许启动悬浮服务，请回到应用后重试", Toast.LENGTH_LONG).show()
-                }
-            }
-        }
-
-        private fun stopAfterRequestRejected(context: Context, failure: RuntimeException) {
-            Log.w(TAG, "System rejected ordered stop; stopping own service directly", failure)
-            // A rejected foreground request has no startId to acknowledge. Preserve
-            // the ability to stop our own service without starting/restarting it.
-            context.stopService(Intent(context, OverlayService::class.java))
-            MinusOneRepository.getInstance(context).setOverlayServiceRunning(false)
         }
     }
 }

@@ -40,6 +40,7 @@ import com.example.globalminusone.data.SuspensionBallConfig
 import com.example.globalminusone.data.TriggerConfig
 import com.example.globalminusone.data.TriggerPosition
 import com.example.globalminusone.data.TriggerWay
+import com.example.globalminusone.data.policy.ScreenFormFactorPolicy
 import kotlin.math.roundToInt
 import com.example.globalminusone.ui.panel.gesture.LocalPanelGestureOwnership
 import com.example.globalminusone.ui.panel.LocalPanelPalette
@@ -67,42 +68,24 @@ internal fun computeTriggerZonePreviewGeometry(
     val safeH = screenHeightPx.coerceAtLeast(1f)
     return if (position == TriggerPosition.TOP || position == TriggerPosition.BOTTOM) {
         val barW = (safeW * (config.touchHeightPercent.coerceIn(5, 100) / 100f))
-            .coerceAtLeast(36f * safeDensity)
-            .coerceAtMost(safeW)
-        val barH = (safeH * (config.touchWidthPercent.coerceIn(1, 20) / 100f))
-            .coerceAtLeast(10f * safeDensity)
-            .coerceAtMost(safeH)
+            .coerceAtLeast(36f * safeDensity).coerceAtMost(safeW)
+        val barH = ScreenFormFactorPolicy.resolveEdgeTriggerThicknessPx(
+            safeH.roundToInt(), config.touchWidthPercent.coerceIn(1, 20),
+            safeW.roundToInt(), safeH.roundToInt(), safeDensity).toFloat().coerceAtMost(safeH)
         val span = (safeW - barW).coerceAtLeast(0f)
         val xPos = span * (config.touchOffsetPercent.coerceIn(0, 100) / 100f)
         val yPos = if (position == TriggerPosition.TOP) 0f else (safeH - barH).coerceAtLeast(0f)
-        TriggerZonePreviewGeometry(
-            position = position,
-            xPx = xPos,
-            yPx = yPos,
-            widthPx = barW,
-            heightPx = barH,
-            movableSpanPx = span,
-            isHorizontalEdge = true
-        )
+        TriggerZonePreviewGeometry(position, xPos, yPos, barW, barH, span, isHorizontalEdge = true)
     } else {
-        val barW = (safeW * (config.touchWidthPercent.coerceIn(1, 20) / 100f))
-            .coerceAtLeast(10f * safeDensity)
-            .coerceAtMost(safeW)
+        val barW = ScreenFormFactorPolicy.resolveEdgeTriggerThicknessPx(
+            safeW.roundToInt(), config.touchWidthPercent.coerceIn(1, 20),
+            safeW.roundToInt(), safeH.roundToInt(), safeDensity).toFloat().coerceAtMost(safeW)
         val barH = (safeH * (config.touchHeightPercent.coerceIn(5, 100) / 100f))
-            .coerceAtLeast(36f * safeDensity)
-            .coerceAtMost(safeH)
+            .coerceAtLeast(36f * safeDensity).coerceAtMost(safeH)
         val span = (safeH - barH).coerceAtLeast(0f)
         val yPos = span * (config.touchOffsetPercent.coerceIn(0, 100) / 100f)
         val xPos = if (position == TriggerPosition.LEFT) 0f else (safeW - barW).coerceAtLeast(0f)
-        TriggerZonePreviewGeometry(
-            position = position,
-            xPx = xPos,
-            yPx = yPos,
-            widthPx = barW,
-            heightPx = barH,
-            movableSpanPx = span,
-            isHorizontalEdge = false
-        )
+        TriggerZonePreviewGeometry(position, xPos, yPos, barW, barH, span, isHorizontalEdge = false)
     }
 }
 

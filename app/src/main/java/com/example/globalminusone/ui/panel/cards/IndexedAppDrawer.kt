@@ -31,6 +31,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.policy.AppQuickSearchMatcher
+import com.example.globalminusone.data.policy.TabletAdaptiveUiPolicy
 import com.example.globalminusone.system.AppAndIntentLauncher
 import com.example.globalminusone.system.InstalledAppInfo
 import com.example.globalminusone.ui.PlatformPinyinProvider
@@ -114,6 +115,13 @@ internal fun IndexedAppDrawer(isEditMode: Boolean, onRequestClose: () -> Unit) {
     val grid = rememberLazyGridState()
     val scope = rememberCoroutineScope()
     var draggedLetter by remember { mutableStateOf<String?>(null) }
+    val panelOpen = LocalPanelOpen.current
+    LaunchedEffect(panelOpen) {
+        if (!panelOpen) {
+            filter = ""
+            draggedLetter = null
+        }
+    }
     LaunchedEffect(context, listGeneration) {
         if (IndexedDrawerMemoryCache.generation == listGeneration && IndexedDrawerMemoryCache.baseGroups.isNotEmpty()) {
             indexedApps = IndexedDrawerMemoryCache.baseGroups
@@ -177,11 +185,12 @@ internal fun IndexedAppDrawer(isEditMode: Boolean, onRequestClose: () -> Unit) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Text(if (loading) "正在加载应用…" else "没有匹配应用", color = colors.textSecondary, fontSize = 12.sp)
             }
-        } else Box(Modifier.weight(1f)) {
+        } else BoxWithConstraints(Modifier.weight(1f)) {
+            val minCellWidthDp = TabletAdaptiveUiPolicy.resolveAppDrawerMinCellWidthDp(maxWidth.value).dp
             Row(Modifier.fillMaxSize()) {
             LazyVerticalGrid(
                 flingBehavior = rememberPanelFlingBehavior(),
-                columns = GridCells.Adaptive(48.dp), state = grid, userScrollEnabled = canScrollDrawer,
+                columns = GridCells.Adaptive(minCellWidthDp), state = grid, userScrollEnabled = canScrollDrawer,
                 modifier = Modifier.weight(1f).fillMaxHeight(),
                 horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {

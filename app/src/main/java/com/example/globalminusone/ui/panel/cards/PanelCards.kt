@@ -686,7 +686,8 @@ fun RenderComponentItem(
                 AppDrawerComponent(
                     item = item,
                     isEditMode = isEditMode,
-                    onRequestClose = onRequestClose
+                    onRequestClose = onRequestClose,
+                    autoCloseOnWidgetClick = state.advancedConfig.autoCloseOnWidgetClick
                 )
             }
             ComponentType.APP_KEYBOARD_LAUNCHER -> {
@@ -712,7 +713,10 @@ fun RenderComponentItem(
                     inlineContent = {
                         RecentAppsComponent(
                             isEditMode = isEditMode,
-                            onRequestClose = onRequestClose
+                            onRequestClose = onRequestClose,
+                            onAppLaunchClose = {
+                                if (state.advancedConfig.autoCloseOnWidgetClick) onRequestClose()
+                            }
                         )
                     },
                     podContent = { dismiss ->
@@ -721,6 +725,10 @@ fun RenderComponentItem(
                             onRequestClose = {
                                 dismiss()
                                 onRequestClose()
+                            },
+                            onAppLaunchClose = {
+                                dismiss()
+                                if (state.advancedConfig.autoCloseOnWidgetClick) onRequestClose()
                             }
                         )
                     }
@@ -867,7 +875,7 @@ fun RenderComponentItem(
             ComponentType.STAT_SCREEN_TIME -> StatDetailPopOutWrapper(
                 item, FloatingPodKind.SCREEN_TIME, "应用使用排行与详情",
                 Icons.Rounded.AccessTime, isEditMode, 440f,
-                { StatScreenTimeComponent() },
+                { StatScreenTimeComponent(onRequestClose = onRequestClose) },
                 { AppUsageDetailPod(repository, onRequestClose) }
             )
             ComponentType.STAT_APP_COUNT -> {
@@ -1066,7 +1074,7 @@ fun RenderComponentItem(
                     icon = Icons.Rounded.Folder,
                     subtitle = "手机存储与已授权目录",
                     enabled = !isEditMode && openFiles != null,
-                    onClick = { openFiles?.invoke() }
+                    onClick = { closeContainerPopup(); openFiles?.invoke() }
                 )
             }
             ComponentType.CALCULATOR_CARD, ComponentType.COUNTDOWN_CARD,
@@ -1310,12 +1318,14 @@ private fun StatDetailPopOutWrapper(
 
 @Composable
 fun AppDrawerComponent(
+    onRequestClose: () -> Unit,
     item: ComponentItem? = null,
     isEditMode: Boolean = LocalIsEditMode.current,
-    onRequestClose: () -> Unit
+    autoCloseOnWidgetClick: Boolean = true
 ) {
+    val closeOnAppLaunch: () -> Unit = { if (autoCloseOnWidgetClick) onRequestClose() }
     if (item == null) {
-        IndexedAppDrawer(isEditMode, onRequestClose)
+        IndexedAppDrawer(isEditMode, closeOnAppLaunch)
         return
     }
     FunctionalCardPopOutWrapper(
@@ -1330,14 +1340,14 @@ fun AppDrawerComponent(
         showHeader = true,
         autoPopInsideContainer = true,
         inlineContent = {
-            IndexedAppDrawer(isEditMode, onRequestClose)
+            IndexedAppDrawer(isEditMode, closeOnAppLaunch)
         },
         podContent = { dismiss ->
             IndexedAppDrawer(
                 isEditMode = false,
                 onRequestClose = {
                     dismiss()
-                    onRequestClose()
+                    if (autoCloseOnWidgetClick) onRequestClose()
                 }
             )
         }
@@ -1346,8 +1356,9 @@ fun AppDrawerComponent(
 
 @Composable
 fun RecentAppsComponent(
+    onRequestClose: () -> Unit,
     isEditMode: Boolean = LocalIsEditMode.current,
-    onRequestClose: () -> Unit
+    onAppLaunchClose: () -> Unit = onRequestClose
 ) {
-    RealRecentApps(isEditMode, onRequestClose)
+    RealRecentApps(isEditMode, onRequestClose, onAppLaunchClose)
 }

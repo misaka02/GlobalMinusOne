@@ -444,7 +444,9 @@ class FileAccessActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        if (!completed && intent.action == ACTION_PICK_BROWSER_UPLOAD) finishBrowserUpload(finishActivity = false)
+        if (isFinishing && !completed && intent.action == ACTION_PICK_BROWSER_UPLOAD) {
+            finishBrowserUpload(finishActivity = false)
+        }
         super.onDestroy()
     }
 

@@ -12,6 +12,7 @@ import android.media.AudioPlaybackConfiguration
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.KeyEvent
 import androidx.compose.foundation.Image
@@ -34,9 +35,11 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -61,6 +64,8 @@ import com.example.globalminusone.data.policy.formatMediaPlaybackStatus
 import com.example.globalminusone.data.policy.resolvePrimaryMediaOutputRoute
 import com.example.globalminusone.system.media.ActiveMediaTrack
 import com.example.globalminusone.system.media.MediaSessionMetadataBridge
+import com.example.globalminusone.system.media.MediaTransportAction
+import com.example.globalminusone.system.media.resolveEffectiveMediaPlaying
 import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.panel.cards.LocalCardColors
 import kotlinx.coroutines.delay
@@ -120,6 +125,7 @@ internal fun MediaControlCardContent(
     var outputRoute by remember { mutableStateOf(readOutputRoute(audioManager)) }
     var listenerEnabled by remember { mutableStateOf(MediaSessionMetadataBridge.isNotificationListenerEnabled(context)) }
     val activeTrack by MediaSessionMetadataBridge.activeTrack.collectAsState()
+    val effectivePlaying = resolveEffectiveMediaPlaying(activeTrack, isPlaying)
 
     fun syncAudioSnapshot() {
         isPlaying = audioManager?.isMusicActive == true
@@ -129,8 +135,10 @@ internal fun MediaControlCardContent(
         if (listenerEnabled) MediaSessionMetadataBridge.refreshFromActiveSessions(context)
     }
 
-    fun triggerTransport(keyCode: Int) {
-        sendMediaKey(audioManager, keyCode)
+    fun triggerTransport(action: MediaTransportAction, fallbackKeyCode: Int) {
+        val handledBySession = listenerEnabled && activeTrack != null &&
+            MediaSessionMetadataBridge.dispatchTransportAction(action)
+        if (!handledBySession) sendMediaKey(audioManager, fallbackKeyCode)
         syncAudioSnapshot()
         scope.launch {
             delay(MEDIA_TRANSPORT_SETTLE_DELAY_MS)
@@ -149,9 +157,9 @@ internal fun MediaControlCardContent(
         modifier = Modifier.fillMaxSize().padding(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        activeTrack?.let { MediaTrackInfoBanner(it, palette.accent, palette.textPrimary, palette.textSecondary) }
+        activeTrack?.let { MediaTrackInfoBanner(it, palette.accent, palette.textPrimary, palette.textSecondary, panelExpanded) }
         MediaStatusBanner(
-            statusText = formatMediaPlaybackStatus(isPlaying || activeTrack?.isPlaying == true, volumePercent, outputRoute),
+            statusText = formatMediaPlaybackStatus(effectivePlaying, volumePercent, outputRoute),
             routeLabel = outputRoute.label,
             showOptInMetadataChip = !listenerEnabled,
             accent = palette.accent,
@@ -161,12 +169,12 @@ internal fun MediaControlCardContent(
             }
         )
         MediaTransportRow(
-            isPlaying = isPlaying,
+            isPlaying = effectivePlaying,
             accent = palette.accent,
             textPrimary = palette.textPrimary,
-            onPrevious = { triggerTransport(KeyEvent.KEYCODE_MEDIA_PREVIOUS) },
-            onTogglePlay = { triggerTransport(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) },
-            onNext = { triggerTransport(KeyEvent.KEYCODE_MEDIA_NEXT) }
+            onPrevious = { triggerTransport(MediaTransportAction.PREVIOUS, KeyEvent.KEYCODE_MEDIA_PREVIOUS) },
+            onTogglePlay = { triggerTransport(MediaTransportAction.PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) },
+            onNext = { triggerTransport(MediaTransportAction.NEXT, KeyEvent.KEYCODE_MEDIA_NEXT) }
         )
         MediaVolumeStepRow(
             volumePercent = volumePercent,
@@ -201,9 +209,19 @@ private fun MediaTrackInfoBanner(
     track: ActiveMediaTrack,
     accent: Color,
     textPrimary: Color,
-    textSecondary: Color
+    textSecondary: Color,
+    panelExpanded: Boolean = true
 ) {
     val thumb = rememberTrackArtBitmap(track.artBytes)
+    var nowElapsedMs by remember(track) { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    LaunchedEffect(panelExpanded, track) {
+        nowElapsedMs = SystemClock.elapsedRealtime()
+        while (panelExpanded && track.isPlaying && track.durationMs > 0L && track.positionUpdatedAtElapsedMs > 0L) {
+            delay(500L)
+            nowElapsedMs = SystemClock.elapsedRealtime()
+        }
+    }
+    val displayPosMs = MediaSessionMetadataBridge.estimateTrackPositionMs(track, nowElapsedMs)
     Column(
         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
             .background(textPrimary.copy(alpha = 0.06f)).padding(8.dp),
@@ -236,14 +254,14 @@ private fun MediaTrackInfoBanner(
             }
             if (track.durationMs > 0L) {
                 Text(
-                    text = "${MediaSessionMetadataBridge.formatMediaTimeMs(track.positionMs)} / " +
+                    text = "${MediaSessionMetadataBridge.formatMediaTimeMs(displayPosMs)} / " +
                         MediaSessionMetadataBridge.formatMediaTimeMs(track.durationMs),
                     style = TextStyle(fontSize = 10.sp, fontFeatureSettings = "tnum", color = textSecondary)
                 )
             }
         }
         if (track.durationMs > 0L) {
-            val progress = (track.positionMs.toFloat() / track.durationMs.toFloat()).coerceIn(0f, 1f)
+            val progress = (displayPosMs.toFloat() / track.durationMs.toFloat()).coerceIn(0f, 1f)
             LinearProgressIndicator(
                 progress = { progress },
                 color = accent,

@@ -5,6 +5,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -13,7 +14,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.platform.LocalFocusManager
+import com.example.globalminusone.data.policy.TabletAdaptiveUiPolicy
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -63,6 +67,7 @@ internal class WorkspaceRouteController(initialDest: MainWorkspaceDestination, i
     var autoLaunchCustomCardImportToken by mutableLongStateOf(if (initialRaw == "CUSTOM_CARDS_IMPORT") 1L else 0L)
     var pendingGroup by mutableStateOf("")
     var pendingJumpNonce by mutableLongStateOf(0L)
+    var lastAppliedInitialScreen by mutableStateOf<String?>(null)
 
     fun consumeCustomCardImportToken() {
         autoLaunchCustomCardImportToken = 0L
@@ -70,6 +75,20 @@ internal class WorkspaceRouteController(initialDest: MainWorkspaceDestination, i
 
     fun consumeBackupImportToken() {
         autoLaunchImportToken = 0L
+    }
+
+    fun applyInitialScreenIfNeeded(initialScreen: String?, hasNavigationRequest: Boolean): Boolean {
+        if (hasNavigationRequest) return false
+        val normalized = initialScreen?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        if (normalized == lastAppliedInitialScreen) return false
+        lastAppliedInitialScreen = normalized
+        applyRoute(normalized)
+        return true
+    }
+
+    fun markInitialScreenConsumed(initialScreen: String?) {
+        val normalized = initialScreen?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        if (lastAppliedInitialScreen == null) lastAppliedInitialScreen = normalized
     }
 
     fun applyRoute(screen: String, group: String = "", expandOcr: Boolean = false) {
@@ -100,7 +119,8 @@ internal class WorkspaceRouteController(initialDest: MainWorkspaceDestination, i
                     c.activeTab.name, c.triggerSegment.name, c.toolsSegment.name,
                     c.showAbout, c.searchOpen, c.searchQuery, c.permissionsExpanded,
                     c.showTutorial, c.lastNonce, c.forceExpandOcrToken, c.autoLaunchImportToken,
-                    c.pendingGroup, c.pendingJumpNonce, c.autoLaunchCustomCardImportToken
+                    c.pendingGroup, c.pendingJumpNonce, c.autoLaunchCustomCardImportToken,
+                    c.lastAppliedInitialScreen.orEmpty()
                 )
             },
             restore = { saved ->
@@ -122,6 +142,7 @@ internal class WorkspaceRouteController(initialDest: MainWorkspaceDestination, i
                 ctrl.pendingGroup = saved[11] as String
                 ctrl.pendingJumpNonce = saved[12] as Long
                 ctrl.autoLaunchCustomCardImportToken = saved.getOrNull(13) as? Long ?: 0L
+                ctrl.lastAppliedInitialScreen = (saved.getOrNull(14) as? String)?.ifEmpty { null }
                 ctrl
             }
         )
@@ -145,7 +166,7 @@ internal fun MainWorkspaceShell(
     }
     val initialRaw = navigationRequest?.screen ?: initialScreen
     val controller = rememberSaveable(saver = WorkspaceRouteController.Saver) {
-        WorkspaceRouteController(resolveWorkspaceDestination(initialRaw ?: "MAIN"), initialRaw)
+        WorkspaceRouteController(resolveWorkspaceDestination(initialRaw ?: "MAIN"), null)
     }
 
     val latestConsumeNav by androidx.compose.runtime.rememberUpdatedState(onConsumeNavigationRequest)
@@ -154,12 +175,13 @@ internal fun MainWorkspaceShell(
             navigationRequest?.let { req ->
                 controller.lastNonce = req.nonce
                 controller.applyRoute(req.screen)
+                controller.markInitialScreenConsumed(initialScreen)
                 latestConsumeNav(req.nonce)
             }
         }
     }
     LaunchedEffect(initialScreen) {
-        if (navigationRequest == null && !initialScreen.isNullOrBlank()) controller.applyRoute(initialScreen)
+        controller.applyInitialScreenIfNeeded(initialScreen, navigationRequest != null)
     }
 
     if (shellSlice.editMode) {
@@ -212,58 +234,61 @@ private fun MainWorkspaceViewport(
     permissions: OverviewPermissionStatus,
     isServiceRunning: Boolean
 ) {
-    when {
-        controller.showAbout -> Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding()) {
-            AboutSettingsScreen(repository = repository, onBack = { controller.showAbout = false })
-        }
-        controller.searchOpen -> WorkspaceSearchOverlay(
-            query = controller.searchQuery,
-            onQueryChange = { controller.searchQuery = it },
-            onClose = {
-                controller.searchOpen = false
-                controller.searchQuery = ""
-            },
-            onSelectEntry = { entry ->
-                controller.searchOpen = false
-                controller.searchQuery = ""
-                controller.applyRoute(entry.targetScreen, entry.targetGroup, entry.expandOcrSection)
+    val focusManager = LocalFocusManager.current
+    val hasEscape = controller.showTutorial || controller.searchOpen || controller.showAbout ||
+        controller.activeTab != MainWorkspaceTab.OVERVIEW
+    Box(
+        Modifier.fillMaxSize().workspaceEscapeKeyHandler(hasEscape) {
+            focusManager.clearFocus(force = true)
+            when {
+                controller.showTutorial -> controller.showTutorial = false
+                controller.searchOpen -> { controller.searchOpen = false; controller.searchQuery = "" }
+                controller.showAbout -> controller.showAbout = false
+                controller.activeTab != MainWorkspaceTab.OVERVIEW -> controller.activeTab = MainWorkspaceTab.OVERVIEW
             }
-        )
-        else -> MainWorkspaceScaffold(
-            modalMenuMs = modalMenuMs,
-            repository = repository,
-            controller = controller,
-            permissions = permissions,
-            isServiceRunning = isServiceRunning
-        )
+        }
+    ) {
+        when {
+            controller.showAbout -> BoxWithConstraints(
+                Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding(),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                val cap = TabletAdaptiveUiPolicy.resolveWorkspaceAdaptiveLayout(maxWidth.value).contentMaxWidthDp
+                Box(if (cap != null) Modifier.widthIn(max = cap.dp).fillMaxSize() else Modifier.fillMaxSize()) {
+                    AboutSettingsScreen(repository = repository, onBack = { controller.showAbout = false })
+                }
+            }
+            controller.searchOpen -> WorkspaceSearchOverlay(
+                query = controller.searchQuery,
+                onQueryChange = { controller.searchQuery = it },
+                onClose = { controller.searchOpen = false; controller.searchQuery = "" },
+                onSelectEntry = { entry ->
+                    controller.searchOpen = false; controller.searchQuery = ""
+                    controller.applyRoute(entry.targetScreen, entry.targetGroup, entry.expandOcrSection)
+                }
+            )
+            else -> MainWorkspaceScaffold(modalMenuMs, repository, controller, permissions, isServiceRunning)
+        }
     }
 }
 
 @Composable
 private fun MainWorkspaceScaffold(
-    modalMenuMs: Int,
-    repository: MinusOneRepository,
-    controller: WorkspaceRouteController,
-    permissions: OverviewPermissionStatus,
-    isServiceRunning: Boolean
+    modalMenuMs: Int, repository: MinusOneRepository, controller: WorkspaceRouteController,
+    permissions: OverviewPermissionStatus, isServiceRunning: Boolean
 ) {
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding()) {
-        WorkspaceTopHeader(activeTab = controller.activeTab, onOpenSearch = { controller.searchOpen = true })
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            SettingsScreenTransition(
-                targetScreen = controller.activeTab.name,
-                animMs = modalMenuMs
-            ) { name ->
-                WorkspaceActiveTabBody(
-                    tab = MainWorkspaceTab.entries.firstOrNull { it.name == name } ?: MainWorkspaceTab.OVERVIEW,
-                    repository = repository,
-                    controller = controller,
-                    permissions = permissions,
-                    isServiceRunning = isServiceRunning
-                )
-            }
+    WorkspaceAdaptiveScaffoldHost(
+        activeTab = controller.activeTab,
+        onSelectTab = { controller.activeTab = it },
+        onOpenSearch = { controller.searchOpen = true }
+    ) {
+        SettingsScreenTransition(targetScreen = controller.activeTab.name, animMs = modalMenuMs) { name ->
+            WorkspaceActiveTabBody(
+                tab = MainWorkspaceTab.entries.firstOrNull { it.name == name } ?: MainWorkspaceTab.OVERVIEW,
+                repository = repository, controller = controller,
+                permissions = permissions, isServiceRunning = isServiceRunning
+            )
         }
-        WorkspaceBottomNavBar(activeTab = controller.activeTab, onSelectTab = { controller.activeTab = it })
     }
     if (controller.showTutorial) TutorialDialog(onDismiss = { controller.showTutorial = false })
 }

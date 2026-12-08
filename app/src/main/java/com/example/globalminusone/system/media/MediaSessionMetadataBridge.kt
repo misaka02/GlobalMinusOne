@@ -13,6 +13,7 @@ import android.provider.Settings
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import java.io.ByteArrayOutputStream
 import java.util.Locale
 import java.util.concurrent.Executor
@@ -27,7 +28,8 @@ import kotlin.math.max
 internal class ArtworkEncodeCoordinator<T>(
     private val worker: Executor,
     private val encode: (T) -> ByteArray?,
-    private val onEncoded: (key: String, seq: Long, bytes: ByteArray) -> Unit
+    private val onEncoded: (key: String, seq: Long, bytes: ByteArray) -> Unit = { _, _, _ -> },
+    private val onEncodedWithPayload: ((key: String, seq: Long, payload: T, bytes: ByteArray) -> Unit)? = null
 ) {
     private data class PendingWork<T>(val key: String, val seq: Long, val payload: T)
 
@@ -36,6 +38,8 @@ internal class ArtworkEncodeCoordinator<T>(
     private var inFlightKey: String? = null
     private var running = false
     private var pending: PendingWork<T>? = null
+
+    fun isCurrentSeq(seq: Long): Boolean = synchronized(lock) { seq == latestSeq }
 
     fun invalidate(): Long = synchronized(lock) {
         pending = null
@@ -80,6 +84,7 @@ internal class ArtworkEncodeCoordinator<T>(
             }
             if (stillCurrent && bytes != null) {
                 onEncoded(work.key, work.seq, bytes)
+                onEncodedWithPayload?.invoke(work.key, work.seq, work.payload, bytes)
             }
         }
     }
@@ -92,7 +97,9 @@ internal data class ActiveMediaTrack(
     val isPlaying: Boolean,
     val positionMs: Long,
     val durationMs: Long,
-    val artBytes: ByteArray? = null
+    val artBytes: ByteArray? = null,
+    val positionUpdatedAtElapsedMs: Long = 0L,
+    val playbackSpeed: Float = 1f
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -103,7 +110,9 @@ internal data class ActiveMediaTrack(
             isPlaying == other.isPlaying &&
             positionMs == other.positionMs &&
             durationMs == other.durationMs &&
-            artBytes contentEquals other.artBytes
+            artBytes contentEquals other.artBytes &&
+            positionUpdatedAtElapsedMs == other.positionUpdatedAtElapsedMs &&
+            playbackSpeed == other.playbackSpeed
     }
 
     override fun hashCode(): Int {
@@ -114,9 +123,64 @@ internal data class ActiveMediaTrack(
         result = 31 * result + positionMs.hashCode()
         result = 31 * result + durationMs.hashCode()
         result = 31 * result + (artBytes?.contentHashCode() ?: 0)
+        result = 31 * result + positionUpdatedAtElapsedMs.hashCode()
+        result = 31 * result + playbackSpeed.hashCode()
         return result
     }
 }
+
+internal enum class MediaTransportAction { PLAY_PAUSE, PREVIOUS, NEXT }
+
+internal data class MediaTrackIdentity(
+    val packageName: String,
+    val title: String,
+    val artist: String
+)
+
+internal fun applyEncodedArtworkIfMatching(
+    current: ActiveMediaTrack?,
+    expectedTrack: MediaTrackIdentity,
+    isCurrentSeq: Boolean,
+    encoded: ByteArray
+): ActiveMediaTrack? {
+    if (!isCurrentSeq || current == null) return current
+    val sameTrack = current.packageName == expectedTrack.packageName &&
+        current.title == expectedTrack.title &&
+        current.artist == expectedTrack.artist
+    return if (sameTrack) current.copy(artBytes = encoded) else current
+}
+
+private data class ArtworkEncodeRequest(val bitmap: Bitmap, val track: MediaTrackIdentity)
+
+private data class PlaybackSnapshot(
+    val isPlaying: Boolean,
+    val positionMs: Long,
+    val durationMs: Long,
+    val updatedAtMs: Long,
+    val speed: Float
+)
+
+private fun isPlayingPlaybackState(state: Int?): Boolean =
+    state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING
+
+private fun extractPlaybackSnapshot(meta: MediaMetadata?, pb: PlaybackState?): PlaybackSnapshot {
+    val duration = (meta?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L).coerceAtLeast(0L)
+    val rawPos = pb?.position ?: 0L
+    val pos = if (duration > 0L) rawPos.coerceIn(0L, duration) else rawPos.coerceAtLeast(0L)
+    val updatedAt = pb?.lastPositionUpdateTime?.takeIf { it > 0L } ?: 0L
+    val playing = isPlayingPlaybackState(pb?.state)
+    val rawSpeed = pb?.playbackSpeed ?: if (playing) 1f else 0f
+    val speed = if (pb?.state == PlaybackState.STATE_PLAYING && rawSpeed == 0f) 1f else rawSpeed.coerceAtLeast(0f)
+    return PlaybackSnapshot(playing, pos, duration, updatedAt, speed)
+}
+
+private fun readTrackArtworkBitmap(meta: MediaMetadata?): Bitmap? {
+    val raw = meta?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART) ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_ART)
+    return raw?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+}
+
+internal fun resolveEffectiveMediaPlaying(track: ActiveMediaTrack?, globalMusicActive: Boolean): Boolean =
+    track?.isPlaying ?: globalMusicActive
 
 /**
  * Strictly opt-in MediaSession metadata reader backed by [MediaSessionNotificationListener].
@@ -133,25 +197,27 @@ internal object MediaSessionMetadataBridge {
     private val cacheLock = Any()
     private var cachedArtKey: String = ""
     private var cachedArtBytes: ByteArray? = null
+    private var activeArtKey: String = ""
     @Volatile
-    private var pendingTrackKey: Triple<String, String, String>? = null
-    private val artworkCoordinator = ArtworkEncodeCoordinator(
+    private var activeController: MediaController? = null
+    private val artworkCoordinator: ArtworkEncodeCoordinator<ArtworkEncodeRequest> = ArtworkEncodeCoordinator(
         worker = mediaEncodeExecutor,
-        encode = { bmp: Bitmap -> encodeThumbnailJpeg(bmp) },
-        onEncoded = { artKey, _, encoded ->
-            val expectedTrack = synchronized(cacheLock) {
+        encode = { req -> encodeThumbnailJpeg(req.bitmap) },
+        onEncodedWithPayload = ::handleEncodedArtwork
+    )
+
+    private fun handleEncodedArtwork(artKey: String, seq: Long, payload: ArtworkEncodeRequest, encoded: ByteArray) {
+        if (!artworkCoordinator.isCurrentSeq(seq)) return
+        synchronized(cacheLock) {
+            if (artworkCoordinator.isCurrentSeq(seq)) {
                 cachedArtKey = artKey
                 cachedArtBytes = encoded
-                pendingTrackKey
-            } ?: return@ArtworkEncodeCoordinator
-            val cur = _activeTrack.value
-            if (cur != null && cur.packageName == expectedTrack.first &&
-                cur.title == expectedTrack.second && cur.artist == expectedTrack.third
-            ) {
-                _activeTrack.value = cur.copy(artBytes = encoded)
             }
         }
-    )
+        _activeTrack.update { cur ->
+            applyEncodedArtworkIfMatching(cur, payload.track, artworkCoordinator.isCurrentSeq(seq), encoded)
+        }
+    }
 
     fun isNotificationListenerEnabled(context: Context): Boolean {
         val raw = runCatching {
@@ -167,11 +233,16 @@ internal object MediaSessionMetadataBridge {
         return runCatching { context.startActivity(intent); true }.getOrDefault(false)
     }
 
+    private fun clearActiveTrack() {
+        artworkCoordinator.invalidate()
+        activeController = null
+        synchronized(cacheLock) { activeArtKey = "" }
+        _activeTrack.value = null
+    }
+
     fun refreshFromActiveSessions(context: Context) {
         if (!isNotificationListenerEnabled(context)) {
-            artworkCoordinator.invalidate()
-            synchronized(cacheLock) { pendingTrackKey = null }
-            _activeTrack.value = null
+            clearActiveTrack()
             return
         }
         val mgr = context.getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager ?: return
@@ -182,19 +253,14 @@ internal object MediaSessionMetadataBridge {
 
     fun updateFromControllers(controllers: List<MediaController>?) {
         val list = controllers.orEmpty()
-        val chosen = list.firstOrNull { isPlayingPlayback(it.playbackState?.state) }
+        val chosen = list.firstOrNull { isPlayingPlaybackState(it.playbackState?.state) }
             ?: list.firstOrNull { it.metadata != null }
         if (chosen == null) {
-            artworkCoordinator.invalidate()
-            synchronized(cacheLock) { pendingTrackKey = null }
-            _activeTrack.value = null
+            clearActiveTrack()
             return
         }
         publishControllerTrack(chosen)
     }
-
-    private fun isPlayingPlayback(state: Int?): Boolean =
-        state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING
 
     private fun readMetaText(meta: MediaMetadata?, primary: String, fallback: String): String =
         meta?.let { it.getString(primary) ?: it.getString(fallback) }.orEmpty().trim()
@@ -204,46 +270,91 @@ internal object MediaSessionMetadataBridge {
         val title = readMetaText(meta, MediaMetadata.METADATA_KEY_TITLE, MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
         val artist = readMetaText(meta, MediaMetadata.METADATA_KEY_ARTIST, MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
         if (title.isBlank() && artist.isBlank()) {
-            artworkCoordinator.invalidate()
-            synchronized(cacheLock) { pendingTrackKey = null }
-            _activeTrack.value = null
+            clearActiveTrack()
             return
         }
-        val pb = chosen.playbackState
-        val duration = (meta?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L).coerceAtLeast(0L)
-        val rawPos = pb?.position ?: 0L
-        val pos = if (duration > 0L) rawPos.coerceIn(0L, duration) else rawPos.coerceAtLeast(0L)
+        activeController = chosen
+        val playback = extractPlaybackSnapshot(meta, chosen.playbackState)
         val pkgName = chosen.packageName.orEmpty()
         val displayTitle = title.ifBlank { "正在播放" }
-        val rawBmp = meta?.let { it.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART) ?: it.getBitmap(MediaMetadata.METADATA_KEY_ART) }
-            ?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
-        val artBytes = resolveOrEnqueueArtwork(rawBmp, pkgName, displayTitle, artist)
+        val trackIdentity = MediaTrackIdentity(pkgName, displayTitle, artist)
+        val rawBmp = readTrackArtworkBitmap(meta)
+        val artResolution = prepareArtworkForTrack(rawBmp, trackIdentity)
+        val current = _activeTrack.value
+        val retainedArt = artResolution.immediateBytes ?: current?.takeIf {
+            artResolution.sameActiveKey && it.packageName == pkgName && it.title == displayTitle && it.artist == artist
+        }?.artBytes
         _activeTrack.value = ActiveMediaTrack(
             title = displayTitle, artist = artist, packageName = pkgName,
-            isPlaying = isPlayingPlayback(pb?.state), positionMs = pos, durationMs = duration, artBytes = artBytes
+            isPlaying = playback.isPlaying, positionMs = playback.positionMs, durationMs = playback.durationMs,
+            artBytes = retainedArt, positionUpdatedAtElapsedMs = playback.updatedAtMs, playbackSpeed = playback.speed
         )
+        if (artResolution.pendingKey != null && rawBmp != null) {
+            artworkCoordinator.enqueue(artResolution.pendingKey, ArtworkEncodeRequest(rawBmp, trackIdentity))
+        }
     }
 
-    private fun resolveOrEnqueueArtwork(
+    fun estimateTrackPositionMs(track: ActiveMediaTrack, nowElapsedMs: Long): Long {
+        val base = track.positionMs.coerceAtLeast(0L)
+        val canExtrapolate = track.isPlaying &&
+            track.positionUpdatedAtElapsedMs > 0L &&
+            nowElapsedMs > track.positionUpdatedAtElapsedMs
+        val validSpeed = track.playbackSpeed.isFinite() && track.playbackSpeed >= 0f
+        val estimated = if (canExtrapolate && validSpeed) {
+            val deltaMs = ((nowElapsedMs - track.positionUpdatedAtElapsedMs) * track.playbackSpeed.toDouble())
+                .toLong()
+                .coerceAtLeast(0L)
+            base + deltaMs
+        } else {
+            base
+        }
+        return if (track.durationMs > 0L) estimated.coerceIn(0L, track.durationMs) else estimated.coerceAtLeast(0L)
+    }
+
+    fun dispatchTransportAction(action: MediaTransportAction): Boolean {
+        val ctrl = activeController ?: return false
+        return runCatching {
+            val controls = ctrl.transportControls
+            when (action) {
+                MediaTransportAction.PREVIOUS -> controls.skipToPrevious()
+                MediaTransportAction.NEXT -> controls.skipToNext()
+                MediaTransportAction.PLAY_PAUSE -> {
+                    if (isPlayingPlaybackState(ctrl.playbackState?.state)) controls.pause() else controls.play()
+                }
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    private data class ArtworkResolution(
+        val immediateBytes: ByteArray? = null,
+        val pendingKey: String? = null,
+        val sameActiveKey: Boolean = false
+    )
+
+    private fun prepareArtworkForTrack(
         rawBmp: Bitmap?,
-        pkgName: String,
-        displayTitle: String,
-        artist: String
-    ): ByteArray? {
+        track: MediaTrackIdentity
+    ): ArtworkResolution {
         if (rawBmp == null) {
             artworkCoordinator.invalidate()
-            synchronized(cacheLock) { cachedArtKey = ""; cachedArtBytes = null }
-            return null
+            synchronized(cacheLock) { activeArtKey = ""; cachedArtKey = ""; cachedArtBytes = null }
+            return ArtworkResolution()
         }
-        val artKey = "$pkgName|$displayTitle|$artist|${rawBmp.width}x${rawBmp.height}|${rawBmp.generationId}"
+        val artKey = "${track.packageName}|${track.title}|${track.artist}|${rawBmp.width}x${rawBmp.height}|${rawBmp.generationId}"
         val cached = synchronized(cacheLock) { if (artKey == cachedArtKey) cachedArtBytes else null }
         if (cached != null) {
             artworkCoordinator.invalidate()
-            return cached
+            synchronized(cacheLock) { activeArtKey = artKey }
+            return ArtworkResolution(immediateBytes = cached, sameActiveKey = true)
         }
-        synchronized(cacheLock) { pendingTrackKey = Triple(pkgName, displayTitle, artist) }
-        artworkCoordinator.enqueue(artKey, rawBmp)
-        return null
+        val sameKey = synchronized(cacheLock) {
+            val matched = activeArtKey == artKey
+            activeArtKey = artKey
+            matched
+        }
+        if (!sameKey) artworkCoordinator.invalidate()
+        return ArtworkResolution(pendingKey = artKey, sameActiveKey = sameKey)
     }
 
     fun formatMediaTimeMs(rawMs: Long): String {

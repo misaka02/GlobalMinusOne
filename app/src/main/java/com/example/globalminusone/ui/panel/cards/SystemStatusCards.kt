@@ -448,8 +448,8 @@ fun StatUptimeComponent() {
 }
 
 @Composable
-fun StatScreenTimeComponent() {
-    RealScreenTime()
+fun StatScreenTimeComponent(onRequestClose: () -> Unit = {}) {
+    RealScreenTime(onRequestClose = onRequestClose)
 }
 
 @Composable

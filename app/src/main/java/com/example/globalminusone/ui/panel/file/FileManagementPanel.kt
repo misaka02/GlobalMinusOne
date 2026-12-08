@@ -45,6 +45,7 @@ import com.example.globalminusone.system.file.FileCategory
 import com.example.globalminusone.system.file.FileChecksums
 import com.example.globalminusone.system.file.FileManagerIo
 import com.example.globalminusone.system.file.FileProperties
+import com.example.globalminusone.system.file.FileRenameRemapper
 import com.example.globalminusone.system.file.StorageVolumeInfo
 import com.example.globalminusone.system.file.bookmark
 import com.example.globalminusone.system.file.entry
@@ -488,14 +489,7 @@ internal fun FileManagementPanel(
                             fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         TextButton(onClick = {
                             runTask(mutates = true) {
-                                var complete = 0; val failures = mutableListOf<String>()
-                                for (entry in clip.entries) {
-                                    try { currentTaskIO { manager.transfer(entry, clip.parent, current, clip.move) { currentTaskProgress("${if (clip.move) "移动" else "复制"}：$it") } }; complete++ }
-                                    catch (e: CancellationException) { throw e }
-                                    catch (e: Exception) { failures += "${entry.name}：${e.message}" }
-                                }
-                                notice = "完成 $complete/${clip.entries.size} 项" + if (failures.isEmpty()) "" else "\n" + failures.joinToString("\n")
-                                clipboard = null
+                                executePanelClipboardPaste(clip, current, manager) { nextClip, msg -> clipboard = nextClip; notice = msg }
                             }
                         }, enabled = !busy && writable) { Text("粘贴") }
                         IconButton(onClick = { clipboard = null }, enabled = !busy) { Icon(Icons.Close, "取消待粘贴") }
@@ -702,11 +696,9 @@ private fun ColumnScope.FileManagementFormAndPropertiesPane(
                     } else if (mode == "rename") {
                         val old = work.single()
                         val renamed = currentTaskIO { manager.rename(old, directory, value) }
-                        repository.updateFileBrowserConfig { previous ->
-                            fun replace(items: List<FileBrowserBookmark>) = items.map { saved ->
-                                if (saved.location().key == old.location.key) renamed.bookmark(old.isDirectory, old.mimeType) else saved
-                            }
-                            previous.copy(favorites = replace(previous.favorites), recent = replace(previous.recent))
+                        repository.updateFileBrowserConfig { p ->
+                            p.copy(favorites = FileRenameRemapper.remapBookmarksAfterRename(p.favorites, old, renamed),
+                                recent = FileRenameRemapper.remapBookmarksAfterRename(p.recent, old, renamed))
                         }
                         onSetNotice("已重命名")
                     } else {

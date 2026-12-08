@@ -96,6 +96,7 @@ class GlobalMinusOneApplication : Application(), PanelVisibilityRequestsOwner, S
         // No WebView initialization when no private profile is registered. A previous
         // crash is cleaned at the process entry shared by activities and services.
         runCatching { com.example.globalminusone.browser.PrivateWebProfile.cleanupStaleOnStartup(this) }
+        runCatching { com.example.globalminusone.ui.panel.tools.initGlobalCountdownTimerRuntime(this) }
         publishDynamicShortcuts()
     }
 

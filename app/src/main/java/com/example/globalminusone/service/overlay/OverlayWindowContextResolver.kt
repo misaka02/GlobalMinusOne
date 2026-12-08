@@ -18,6 +18,8 @@ import com.example.globalminusone.data.OverlayLayerStatus
 import com.example.globalminusone.data.OverlayWindowLayer
 import com.example.globalminusone.data.TriggerPosition
 import com.example.globalminusone.data.TriggerWay
+import com.example.globalminusone.data.policy.ScreenFormFactorPolicy
+import com.example.globalminusone.data.policy.TriggerModeProfilePolicy
 import com.example.globalminusone.service.GlobalAccessibilityService
 
 internal data class AccessibilityWindowTarget(
@@ -176,20 +178,34 @@ internal fun formatOverlayFailureReason(error: Throwable?): String? {
     return if (msg.isNotEmpty()) "$name: $msg" else name
 }
 
+internal fun isLargeScreenConfiguration(config: android.content.res.Configuration): Boolean =
+    ScreenFormFactorPolicy.isLargeScreen(config.smallestScreenWidthDp.toFloat())
+
+internal fun isSystemAdvancedProtectionEnabled(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA) return false
+    return runCatching {
+        context.getSystemService(android.security.advancedprotection.AdvancedProtectionManager::class.java)
+            ?.isAdvancedProtectionEnabled == true
+    }.getOrDefault(false)
+}
+
 internal fun collectOverlayLayerStatus(
     state: GlobalMinusOneState,
     panelHost: PanelWindowHost<*, *>,
     triggerSlots: Map<TriggerPosition, AndroidManagedOverlaySlot<EdgeTriggerView>>,
-    ballSlot: AndroidManagedOverlaySlot<SuspensionBallView>
+    ballSlot: AndroidManagedOverlaySlot<SuspensionBallView>,
+    advancedProtectionActive: Boolean = false
 ): OverlayLayerStatus {
     val accConnected = GlobalAccessibilityService.connectedState.value && GlobalAccessibilityService.instance != null
     val activeTriggerTypes = if (!state.triggerConfig.serviceEnabled) emptyList() else when (state.triggerConfig.triggerWay) {
         TriggerWay.NONE -> emptyList()
         TriggerWay.SUSPENSION_BALL -> listOf(ballSlot.registeredType)
-        else -> if (state.triggerConfig.triggerPosition == TriggerPosition.BOTH) {
-            listOf(triggerSlots[TriggerPosition.LEFT]?.registeredType, triggerSlots[TriggerPosition.RIGHT]?.registeredType)
-        } else {
-            listOf(triggerSlots[state.triggerConfig.triggerPosition]?.registeredType)
+        else -> when (val pos = TriggerModeProfilePolicy.effectiveTriggerPosition(state.triggerConfig)) {
+            TriggerPosition.BOTH -> listOf(
+                triggerSlots[TriggerPosition.LEFT]?.registeredType,
+                triggerSlots[TriggerPosition.RIGHT]?.registeredType
+            )
+            else -> listOf(triggerSlots[pos]?.registeredType)
         }
     }
     val lastError = panelHost.lastAccessibilityError
@@ -200,7 +216,8 @@ internal fun collectOverlayLayerStatus(
         accessibilityConnected = accConnected,
         panelWindowType = panelHost.activeType,
         activeTriggerTypes = activeTriggerTypes,
-        lastError = lastError
+        lastError = lastError,
+        advancedProtectionActive = advancedProtectionActive
     )
 }
 
@@ -209,7 +226,8 @@ internal fun buildOverlayLayerStatus(
     accessibilityConnected: Boolean,
     panelWindowType: Int?,
     activeTriggerTypes: List<Int?>,
-    lastError: String?
+    lastError: String?,
+    advancedProtectionActive: Boolean = false
 ): OverlayLayerStatus {
     val panelLayer = when (panelWindowType) {
         WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY -> OverlayWindowLayer.ACCESSIBILITY
@@ -227,6 +245,7 @@ internal fun buildOverlayLayerStatus(
         accessibilityConnected = accessibilityConnected,
         panelLayer = panelLayer,
         triggerLayer = triggerLayer,
-        lastError = lastError
+        lastError = lastError,
+        advancedProtectionActive = advancedProtectionActive
     )
 }

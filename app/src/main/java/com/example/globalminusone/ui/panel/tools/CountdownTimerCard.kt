@@ -1,6 +1,13 @@
 package com.example.globalminusone.ui.panel.tools
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.Handler
+import android.os.Looper
 import android.widget.Toast
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -32,12 +39,72 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.policy.CountdownTimerController
+import com.example.globalminusone.data.policy.CountdownTimerScheduler
 import com.example.globalminusone.data.policy.GlobalCountdownTimer
 import com.example.globalminusone.ui.panel.cards.LocalCardColors
+import com.example.globalminusone.ui.panel.cards.LocalIsEditMode
+import com.example.globalminusone.ui.panel.gesture.PanelGestureAxis
+import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
+import com.example.globalminusone.ui.panel.gesture.shouldEnableChildHorizontalScroll
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 
 private val COUNTDOWN_PRESETS_MIN = listOf(1, 3, 5, 15, 25)
+private val countdownRuntimeInitialized = AtomicBoolean(false)
+
+internal fun initGlobalCountdownTimerRuntime(context: Context) {
+    if (!countdownRuntimeInitialized.compareAndSet(false, true)) return
+    val appCtx = context.applicationContext ?: context
+    val mainHandler = Handler(Looper.getMainLooper())
+    val scheduler = object : CountdownTimerScheduler {
+        private var dueRunnable: Runnable? = null
+        private var screenOnRegistered = false
+        private val screenOnReceiver = object : BroadcastReceiver() {
+            override fun onReceive(c: Context?, intent: Intent?) {
+                GlobalCountdownTimer.controller.refresh()
+            }
+        }
+
+        override fun schedule(delayMs: Long, onDue: () -> Unit) {
+            mainHandler.post {
+                dueRunnable?.let { mainHandler.removeCallbacks(it) }
+                if (!screenOnRegistered) {
+                    screenOnRegistered = runCatching {
+                        ContextCompat.registerReceiver(
+                            appCtx,
+                            screenOnReceiver,
+                            IntentFilter(Intent.ACTION_SCREEN_ON),
+                            ContextCompat.RECEIVER_NOT_EXPORTED
+                        )
+                        true
+                    }.getOrDefault(false)
+                }
+                val runnable = Runnable { onDue() }
+                dueRunnable = runnable
+                mainHandler.postDelayed(runnable, delayMs.coerceAtLeast(1L))
+            }
+        }
+
+        override fun cancel() {
+            mainHandler.post {
+                dueRunnable?.let { mainHandler.removeCallbacks(it) }
+                dueRunnable = null
+                if (screenOnRegistered) {
+                    screenOnRegistered = false
+                    runCatching { appCtx.unregisterReceiver(screenOnReceiver) }
+                }
+            }
+        }
+    }
+    GlobalCountdownTimer.controller.setOnFinishedListener {
+        mainHandler.post {
+            Toast.makeText(appCtx, "倒计时结束", Toast.LENGTH_SHORT).show()
+        }
+        true
+    }
+    GlobalCountdownTimer.controller.setScheduler(scheduler)
+}
 
 internal fun resolveCountdownTickDelayMs(running: Boolean, expanded: Boolean, remainingMs: Long): Long? = when {
     !running -> null
@@ -83,6 +150,7 @@ internal fun CountdownTimerCardContent(expandedState: (() -> StateFlow<Boolean>)
     val context = LocalContext.current
     val palette = LocalCardColors.current
     val controller = GlobalCountdownTimer.controller
+    LaunchedEffect(context) { initGlobalCountdownTimerRuntime(context) }
     val timerState by controller.state.collectAsState()
     val isExpanded = if (expandedState != null) expandedState().collectAsState().value else true
 
@@ -137,8 +205,13 @@ private fun CountdownPresetsRow(
     textPrimary: Color,
     onSelectMinutes: (Int) -> Unit
 ) {
+    val scroll = rememberScrollState()
+    val scrollEnabled = shouldEnableChildHorizontalScroll(!LocalIsEditMode.current, scroll.maxValue)
     Row(
-        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        modifier = Modifier
+            .fillMaxWidth()
+            .ownPanelScrollGestures(scrollEnabled, axis = PanelGestureAxis.Horizontal)
+            .horizontalScroll(scroll, enabled = scrollEnabled),
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         COUNTDOWN_PRESETS_MIN.forEach { mins ->

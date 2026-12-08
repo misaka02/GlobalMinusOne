@@ -39,6 +39,45 @@ import com.example.globalminusone.ui.panel.PanelAlertDialog
 
 internal typealias FileWindowCloseRequest = (allowed: () -> Unit, cancelled: () -> Unit) -> Unit
 
+internal fun remainingTransferClipboard(
+    clipboard: TransferClipboard,
+    completedKeys: Set<String>
+): TransferClipboard? = clipboard.entries
+    .filterNot { it.location.key in completedKeys }
+    .takeIf { it.isNotEmpty() }
+    ?.let { clipboard.copy(entries = it) }
+
+internal suspend fun FileManagementTaskSession.Task.executePanelClipboardPaste(
+    clip: TransferClipboard,
+    destination: BrowserLocation,
+    manager: FileManagerIo,
+    onDone: (remaining: TransferClipboard?, notice: String) -> Unit
+) {
+    val completed = linkedSetOf<String>(); val failures = mutableListOf<String>()
+    var cancelled = true
+    val verb = if (clip.move) "移动" else "复制"
+    try {
+        for (entry in clip.entries) {
+            try {
+                currentTaskIO {
+                    manager.transfer(entry, entry.parentLocation ?: clip.parent, destination, clip.move) {
+                        currentTaskProgress("$verb：$it")
+                    }
+                }
+                completed += entry.location.key
+            } catch (expected: Exception) {
+                if (expected is CancellationException) throw expected
+                failures += "${entry.name}：${expected.message}"
+            }
+        }
+        cancelled = false
+    } finally {
+        val head = "${if (cancelled) "已取消；" else ""}完成 ${completed.size}/${clip.entries.size} 项"
+        val tail = if (failures.isEmpty()) "" else "\n" + failures.joinToString("\n")
+        onDone(remainingTransferClipboard(clip, completed), head + tail)
+    }
+}
+
 /** Both panes stay composed across width changes, keeping real paths, selection and list positions. */
 @Composable
 fun FileBrowserPanel(
@@ -379,8 +418,7 @@ fun FileBrowserPanel(
                         }
                     } catch (e: CancellationException) { cancelled = true; throw e }
                     finally {
-                        val remaining = plan.clipboard.entries.filterNot { it.location.key in completed }
-                        val unfinished = remaining.takeIf { it.isNotEmpty() }?.let { plan.clipboard.copy(entries = it) }
+                        val unfinished = remainingTransferClipboard(plan.clipboard, completed)
                         ownedClipboard = unfinished; clipboard.value = unfinished
                         receipt = FileWorkspaceTransferReceipt(System.nanoTime(), plan.sourcePane, completed)
                         notice = "${if (cancelled) "已取消；" else ""}本次完成 ${completed.size}/${plan.clipboard.entries.size} 项" + errors.take(2).joinToString("；", prefix = if (errors.isEmpty()) "" else "；")

@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.provider.Settings
+import android.util.Log
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -79,6 +80,53 @@ internal fun shouldFinishSettingsOnReturn(
     receipt: OverlayStartReceipt?,
     windowsReady: Boolean = true
 ): Boolean = canOpen && receipt?.accepted == true && windowsReady
+
+internal fun isOverlayCoreWindowsReady(
+    windowHostReady: Boolean,
+    panelRegistered: Boolean,
+    serviceEnabled: Boolean,
+    canDrawOverlays: Boolean,
+    triggerReady: Boolean
+): Boolean {
+    if (!windowHostReady || !panelRegistered || !triggerReady) return false
+    return serviceEnabled && canDrawOverlays
+}
+
+internal fun reportOverlayStartRejected(
+    context: Context,
+    tag: String,
+    failure: RuntimeException,
+    silentOnReject: Boolean = false,
+    onClearRunning: () -> Unit
+) {
+    Log.e(tag, "System rejected overlay foreground start", failure)
+    com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.warn(
+        com.example.globalminusone.data.diagnostics.RuntimeLogCategory.OVERLAY,
+        "FGS_START_REJECTED",
+        "${failure.javaClass.simpleName}: ${failure.message.orEmpty().take(120)}"
+    )
+    onClearRunning()
+    if (!silentOnReject) {
+        val appContext = context.applicationContext
+        ContextCompat.getMainExecutor(appContext).execute {
+            Toast.makeText(appContext, "系统未允许启动悬浮服务，请回到应用后重试", Toast.LENGTH_LONG).show()
+        }
+    }
+}
+
+internal fun stopOverlayAfterRequestRejected(
+    context: Context,
+    tag: String,
+    serviceClass: Class<*>,
+    failure: RuntimeException,
+    onClearRunning: () -> Unit
+) {
+    Log.w(tag, "System rejected ordered stop; stopping own service directly", failure)
+    // A rejected foreground request has no startId to acknowledge. Preserve
+    // the ability to stop our own service without starting/restarting it.
+    context.stopService(Intent(context, serviceClass))
+    onClearRunning()
+}
 
 internal data class OverlayCommandOutcome(val sequence: Long = 0L, val ready: Boolean = false)
 
@@ -195,4 +243,18 @@ internal fun dispatchOverlayForegroundCommand(
         onRejected(failure, silentOnReject)
         OverlayStartReceipt.REQUEST_REJECTED
     }
+}
+
+internal fun isOverlayNotificationAllowed(
+    sdkInt: Int,
+    postNotificationsGranted: Boolean,
+    notificationsEnabled: Boolean
+): Boolean = notificationsEnabled && (sdkInt < android.os.Build.VERSION_CODES.TIRAMISU || postNotificationsGranted)
+
+internal fun hasOverlayNotificationPermission(context: Context): Boolean {
+    val notificationsEnabled = androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled()
+    val runtimeGranted = android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU ||
+        ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) ==
+        android.content.pm.PackageManager.PERMISSION_GRANTED
+    return isOverlayNotificationAllowed(android.os.Build.VERSION.SDK_INT, runtimeGranted, notificationsEnabled)
 }

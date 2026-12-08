@@ -985,10 +985,11 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
     fun updateTriggerConfig(transform: (TriggerConfig) -> TriggerConfig): Boolean {
         return updateState { current ->
             val updated = transform(current.triggerConfig)
-            current.copy(triggerConfig = updated.copy(
-                minimumSwipeDistanceDp = updated.minimumSwipeDistanceDp.coerceIn(16, 160),
-                sidePullHorizontalOffsetDp = updated.sidePullHorizontalOffsetDp.coerceIn(-1, 160)
-            ))
+            current.copy(
+                triggerConfig = com.example.globalminusone.data.policy.TriggerModeProfilePolicy.normalizeTriggerConfig(
+                    updated.copy(minimumSwipeDistanceDp = updated.minimumSwipeDistanceDp.coerceIn(16, 160))
+                )
+            )
         }
     }
 

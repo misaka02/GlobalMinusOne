@@ -9,6 +9,7 @@ import com.example.globalminusone.data.CURRENT_STATE_SCHEMA_VERSION
 import com.example.globalminusone.data.GlobalMinusOneState
 import com.example.globalminusone.data.operations.checkConfigurationJsonEnvelope
 import com.example.globalminusone.data.migrateLegacyRowGapSentinels
+import com.example.globalminusone.data.policy.TriggerModeProfilePolicy
 import com.example.globalminusone.data.policy.normalizedPanelGeometry
 import com.example.globalminusone.data.operations.validateComponentTrees
 
@@ -102,9 +103,7 @@ internal object ConfigurationCodec {
         validateComponentTrees(parsed.pages)
         val bounded = parsed.copy(
             themeConfig = parsed.themeConfig.normalizedPanelGeometry(),
-            triggerConfig = parsed.triggerConfig.copy(
-                sidePullHorizontalOffsetDp = parsed.triggerConfig.sidePullHorizontalOffsetDp.coerceIn(-1, 160)
-            )
+            triggerConfig = TriggerModeProfilePolicy.normalizeTriggerConfig(parsed.triggerConfig)
         )
         // A process restart never resumes an unconfirmed editing gesture/session.
         return bounded.copy(editMode = false, selectedComponentId = null)

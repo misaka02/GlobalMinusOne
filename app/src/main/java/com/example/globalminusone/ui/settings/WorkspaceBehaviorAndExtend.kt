@@ -86,9 +86,12 @@ private fun BehaviorLaunchCard(
             selectedIndex = behaviors.indexOf(adv.iconClickBehavior).coerceAtLeast(0),
             onSelect = { idx -> repository.updateAdvancedConfig { it.copy(iconClickBehavior = behaviors[idx]) } }
         )
-        WorkspaceSwitchRow("横屏自动关闭", adv.autoCloseInLandscape, { v ->
-            repository.updateAdvancedConfig { it.copy(autoCloseInLandscape = v) }
-        })
+        WorkspaceSwitchRow(
+            title = "横屏自动关闭",
+            checked = adv.autoCloseInLandscape,
+            onCheckedChange = { v -> repository.updateAdvancedConfig { it.copy(autoCloseInLandscape = v) } },
+            subtitle = "仅在手机横屏时自动收起，平板横屏保持可用"
+        )
         WorkspaceSwitchRow("点击小部件自动收起", adv.autoCloseOnWidgetClick, { v ->
             repository.updateAdvancedConfig { it.copy(autoCloseOnWidgetClick = v) }
         })

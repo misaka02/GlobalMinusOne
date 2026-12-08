@@ -276,6 +276,7 @@ internal fun AppContextMenuTarget(
                         val uri = Uri.parse("package:$packageName")
                         val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, uri)
                         context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        closePanel?.invoke()
                     } catch (_: Exception) {
                         Toast.makeText(context, "无法打开应用详情", Toast.LENGTH_SHORT).show()
                     }

@@ -1,6 +1,15 @@
 package com.example.globalminusone.system.file
 
-/** No path components, NULs or empty names may reach any filesystem/provider mutation. */
+import com.example.globalminusone.data.FileBrowserBookmark
+import com.example.globalminusone.data.FileBrowserPolicy
+import com.example.globalminusone.system.file.BrowserEntry
+import com.example.globalminusone.system.file.BrowserLocation
+import com.example.globalminusone.system.file.DuplicateFileGroup
+import com.example.globalminusone.system.file.FileCategory
+import com.example.globalminusone.system.file.FileCategoryUsage
+import com.example.globalminusone.system.file.FileScanResult
+import com.example.globalminusone.system.file.bookmark
+import com.example.globalminusone.system.file.location
 internal fun validatedFileName(name: String): String = name.trim().also {
     require(it.isNotBlank() && it !in setOf(".", "..") && '/' !in it && '\\' !in it && '\u0000' !in it) { "名称不能为空或包含路径分隔符" }
     require(it.length <= 255) { "名称过长" }
@@ -74,10 +83,19 @@ internal fun FileScanResult.withoutDeleted(
     )
 }
 
-/** Updates a cached FileScanResult in-place after renaming a file (including extension/category transitions). */
+/** Updates a cached FileScanResult in-place after renaming a file or directory (including descendant entries). */
 internal fun FileScanResult.withRenamed(oldEntry: BrowserEntry, updatedEntry: BrowserEntry): FileScanResult {
     if (oldEntry.isDirectory) {
-        return copy(emptyDirectories = emptyDirectories.map { if (it.key == oldEntry.location.key) updatedEntry.location else it })
+        return copy(
+            largeFiles = largeFiles.map { FileRenameRemapper.remapEntryAfterRename(it, oldEntry, updatedEntry) },
+            apkFiles = apkFiles.map { FileRenameRemapper.remapEntryAfterRename(it, oldEntry, updatedEntry) },
+            emptyDirectories = emptyDirectories.map {
+                FileRenameRemapper.remapLocationAfterRename(it, oldEntry, updatedEntry.location)
+            },
+            categoryFiles = categoryFiles.mapValues { (_, list) ->
+                list.map { FileRenameRemapper.remapEntryAfterRename(it, oldEntry, updatedEntry) }
+            }
+        )
     }
     val oldKey = oldEntry.location.key
     val oldCat = FileCategory.of(oldEntry)
@@ -162,16 +180,98 @@ internal fun List<DuplicateFileGroup>.withoutDeletedKeys(deletedKeys: Set<String
     }.sortedByDescending { it.wastedBytes }
 }
 
-internal fun List<DuplicateFileGroup>.withRenamed(oldKey: String, updatedEntry: BrowserEntry): List<DuplicateFileGroup> =
-    map { group ->
-        if (group.entries.any { it.location.key == oldKey }) {
-            group.copy(
-                entries = orderDuplicateEntriesKeepingOriginal(
-                    group.entries.map { if (it.location.key == oldKey) updatedEntry else it }
-                )
-            )
-        } else group
+internal object FileRenameRemapper {
+    fun canRemapDirectoryCacheInPlace(oldEntry: BrowserEntry, renamedLocation: BrowserLocation): Boolean =
+        !oldEntry.isDirectory || (oldEntry.location.path != null && renamedLocation.path != null)
+
+    fun canRemapCacheKeyInPlace(cacheRootKey: String, oldEntry: BrowserEntry): Boolean = when {
+        oldEntry.location.rootAccess -> cacheRootKey.startsWith("root:")
+        oldEntry.location.path != null -> !cacheRootKey.startsWith("root:") && !cacheRootKey.startsWith("content://")
+        oldEntry.location.rootUri != null -> cacheRootKey.startsWith("${oldEntry.location.rootUri}|")
+        oldEntry.location.singleDocumentUri != null -> cacheRootKey == oldEntry.location.singleDocumentUri
+        else -> false
     }
+
+    internal fun <T> remapOrEvictCacheMap(
+        cache: MutableMap<String, T>,
+        oldEntry: BrowserEntry,
+        remap: (T) -> T
+    ) {
+        synchronized(cache) {
+            for (k in cache.keys.toList()) {
+                val existing = cache[k] ?: continue
+                if (canRemapCacheKeyInPlace(k, oldEntry)) cache[k] = remap(existing) else cache.remove(k)
+            }
+        }
+    }
+
+    private fun remapPathPrefix(candidate: String, oldPrefix: String, newPrefix: String): String? {
+        val cleanOld = oldPrefix.trimEnd('/')
+        val cleanNew = newPrefix.trimEnd('/')
+        if (cleanOld.isEmpty() || !candidate.startsWith("$cleanOld/")) return null
+        return cleanNew + candidate.removePrefix(cleanOld)
+    }
+
+    fun remapLocationAfterRename(
+        location: BrowserLocation,
+        oldEntry: BrowserEntry,
+        renamedLocation: BrowserLocation
+    ): BrowserLocation {
+        if (location.key == oldEntry.location.key) return renamedLocation
+        if (!oldEntry.isDirectory) return location
+        val oldPath = oldEntry.location.path
+        val newPath = renamedLocation.path
+        val locPath = location.path
+        if (locPath != null && oldPath != null && newPath != null && location.rootAccess == oldEntry.location.rootAccess) {
+            val nextPath = remapPathPrefix(locPath, oldPath, newPath)
+            if (nextPath != null) return location.copy(path = nextPath)
+        }
+        return location
+    }
+
+    fun remapEntryAfterRename(
+        entry: BrowserEntry,
+        oldEntry: BrowserEntry,
+        updatedEntry: BrowserEntry
+    ): BrowserEntry {
+        if (entry.location.key == oldEntry.location.key) return updatedEntry
+        if (!oldEntry.isDirectory) return entry
+        val nextLoc = remapLocationAfterRename(entry.location, oldEntry, updatedEntry.location)
+        val nextParent = entry.parentLocation?.let { remapLocationAfterRename(it, oldEntry, updatedEntry.location) }
+        return if (nextLoc != entry.location || nextParent != entry.parentLocation) {
+            entry.copy(location = nextLoc, parentLocation = nextParent)
+        } else entry
+    }
+
+    fun remapBookmarksAfterRename(
+        items: List<FileBrowserBookmark>,
+        oldEntry: BrowserEntry,
+        renamedLocation: BrowserLocation
+    ): List<FileBrowserBookmark> = items.map { saved ->
+        val savedLoc = saved.location()
+        when {
+            savedLoc.key == oldEntry.location.key -> renamedLocation.bookmark(saved.directory, saved.mimeType)
+            oldEntry.isDirectory -> {
+                val nextLoc = remapLocationAfterRename(savedLoc, oldEntry, renamedLocation)
+                if (nextLoc != savedLoc) nextLoc.bookmark(saved.directory, saved.mimeType).copy(title = saved.title) else saved
+            }
+            else -> saved
+        }
+    }
+}
+
+internal fun List<DuplicateFileGroup>.withRenamed(
+    oldEntry: BrowserEntry,
+    updatedEntry: BrowserEntry
+): List<DuplicateFileGroup> = map { group ->
+    var changed = false
+    val mapped = group.entries.map { item ->
+        val next = FileRenameRemapper.remapEntryAfterRename(item, oldEntry, updatedEntry)
+        if (next !== item) changed = true
+        next
+    }
+    if (changed) group.copy(entries = orderDuplicateEntriesKeepingOriginal(mapped)) else group
+}
 
 /** Selects all redundant copies while keeping the best original copy of each duplicate group untouched. */
 internal fun selectRedundantDuplicateKeys(groups: List<DuplicateFileGroup>): Set<String> =

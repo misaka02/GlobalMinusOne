@@ -161,7 +161,10 @@ private fun queryUsageTransitions(manager: UsageStatsManager, midnight: Long, no
             UsageEvents.Event.ACTIVITY_RESUMED ->
                 transitions += AppUsageTransition(event.packageName, event.timeStamp, true, event.className)
             UsageEvents.Event.ACTIVITY_PAUSED, UsageEvents.Event.ACTIVITY_STOPPED ->
-                transitions += AppUsageTransition(event.packageName, event.timeStamp, false, event.className)
+                transitions += AppUsageTransition(
+                    event.packageName, event.timeStamp, false, event.className,
+                    isStopEvent = event.eventType == UsageEvents.Event.ACTIVITY_STOPPED
+                )
             16, 17, 26 -> transitions += AppUsageTransition(null, event.timeStamp, false)
         }
     }
@@ -220,22 +223,34 @@ private fun rememberUsageData(): UsageData {
 }
 
 @Composable
-private fun UsagePermissionPrompt(isEditMode: Boolean, label: String = "需授权查看最近使用") {
+private fun UsagePermissionPrompt(
+    isEditMode: Boolean,
+    label: String = "需授权查看最近使用",
+    onRequestClose: () -> Unit = {}
+) {
     val context = LocalContext.current
     TextButton(enabled = !isEditMode, onClick = {
-        try { context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-        catch (_: Exception) { Toast.makeText(context, "无法打开使用情况授权页面", Toast.LENGTH_SHORT).show() }
+        try {
+            context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            onRequestClose()
+        } catch (_: Exception) {
+            Toast.makeText(context, "无法打开使用情况授权页面", Toast.LENGTH_SHORT).show()
+        }
     }) { Text(label, color = LocalCardColors.current.accent, fontSize = 11.sp) }
 }
 
 @Composable
-internal fun RealRecentApps(isEditMode: Boolean, onRequestClose: () -> Unit) {
+internal fun RealRecentApps(
+    isEditMode: Boolean,
+    onRequestClose: () -> Unit,
+    onAppLaunchClose: () -> Unit = onRequestClose
+) {
     val data = rememberUsageData()
     val context = LocalContext.current
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         when {
             !data.loaded -> Text("读取中…", color = LocalCardColors.current.textSecondary, fontSize = 11.sp)
-            !data.allowed -> UsagePermissionPrompt(isEditMode)
+            !data.allowed -> UsagePermissionPrompt(isEditMode, onRequestClose = onRequestClose)
             data.failed -> Text("使用记录暂不可用", color = LocalCardColors.current.textSecondary, fontSize = 11.sp)
             data.recent.isEmpty() -> Text("暂无最近使用记录", color = LocalCardColors.current.textSecondary, fontSize = 11.sp)
             else -> {
@@ -249,7 +264,7 @@ internal fun RealRecentApps(isEditMode: Boolean, onRequestClose: () -> Unit) {
                 data.recent.forEach { app ->
                     Box(Modifier.width(52.dp)) {
                         AppIconComponent(packageName = app.packageName, title = app.label, enabled = !isEditMode,
-                            onClick = { if (!isEditMode) { AppAndIntentLauncher.launchApp(context, app.packageName); onRequestClose() } })
+                            onClick = { if (!isEditMode) { AppAndIntentLauncher.launchApp(context, app.packageName); onAppLaunchClose() } })
                     }
                 }
                 }
@@ -259,7 +274,7 @@ internal fun RealRecentApps(isEditMode: Boolean, onRequestClose: () -> Unit) {
 }
 
 @Composable
-internal fun RealScreenTime(isEditMode: Boolean = LocalIsEditMode.current) {
+internal fun RealScreenTime(isEditMode: Boolean = LocalIsEditMode.current, onRequestClose: () -> Unit = {}) {
     val data = rememberUsageData()
     Box(Modifier.fillMaxSize()) {
         Column(
@@ -268,7 +283,7 @@ internal fun RealScreenTime(isEditMode: Boolean = LocalIsEditMode.current) {
             verticalArrangement = Arrangement.Center
         ) {
             if (data.loaded && !data.allowed) {
-                UsagePermissionPrompt(isEditMode, label = "授权使用情况")
+                UsagePermissionPrompt(isEditMode, label = "授权使用情况", onRequestClose = onRequestClose)
             } else {
                 Text(
                     when {

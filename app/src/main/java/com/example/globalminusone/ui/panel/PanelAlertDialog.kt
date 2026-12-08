@@ -18,6 +18,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
+import com.example.globalminusone.data.policy.TabletAdaptiveUiPolicy
 import com.example.globalminusone.data.resolvedModalMenuMs
 import com.example.globalminusone.theme.SettingsTheme
 import com.example.globalminusone.ui.motion.AnimatedOverlayTarget
@@ -128,7 +129,8 @@ private fun PanelDialogContent(dark: Boolean, onDismissRequest: () -> Unit, titl
     dismissButton: (@Composable () -> Unit)?) {
     val configuration = LocalConfiguration.current
     val tokens = panelOverlayTokens(LocalPanelPalette.current)
-    val dialogWidth = (configuration.screenWidthDp.dp * .92f).coerceAtMost(480.dp)
+    val maxDialogWidth = TabletAdaptiveUiPolicy.resolveInspectorSheetMaxWidthDp(configuration.screenWidthDp.toFloat()).dp
+    val dialogWidth = (configuration.screenWidthDp.dp * .92f).coerceAtMost(maxDialogWidth)
     val dialogHeight = configuration.screenHeightDp.dp * .86f
     SettingsTheme(darkTheme = dark) {
         Box(

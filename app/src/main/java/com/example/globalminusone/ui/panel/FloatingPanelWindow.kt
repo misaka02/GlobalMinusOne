@@ -41,6 +41,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
@@ -57,6 +62,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.globalminusone.data.policy.TabletAdaptiveUiPolicy
 import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.motion.overlayDialogMotion
 import com.example.globalminusone.ui.panel.file.FLOATING_WINDOW_MIN_HEIGHT_DP
@@ -97,23 +103,35 @@ internal fun FloatingPanelWindow(
     content: @Composable () -> Unit
 ) {
     val palette = opaqueFilePalette(LocalPanelPalette.current)
+    val configuration = LocalConfiguration.current
+    val initialGeo = TabletAdaptiveUiPolicy.resolveFloatingWindowInitialGeometry(
+        configuration.screenWidthDp.toFloat(),
+        configuration.screenHeightDp.toFloat(),
+        initialWidthFraction,
+        initialHeightFraction,
+        initialXFraction,
+        initialYFraction
+    )
     val state = remember(windowId) {
         FloatingWindowGeometryState(
-            finiteOr(initialWidthFraction, 0.9f), finiteOr(initialHeightFraction, 0.68f),
-            finiteOr(initialXFraction, 0.05f), finiteOr(initialYFraction, 0.14f)
+            initialGeo.widthFraction, initialGeo.heightFraction,
+            initialGeo.xFraction, initialGeo.yFraction
         )
     }
+    var userAdjusted by remember(windowId) { mutableStateOf(false) }
     var savedCollapsed by rememberSaveable(windowId) { mutableStateOf(false) }
     state.collapsed = savedCollapsed
     val contentVisible = !allowCollapse || !savedCollapsed
     FloatingWindowEffects(
         windowId, state, contentVisible, initialWidthFraction, initialHeightFraction,
-        initialXFraction, initialYFraction, onContentVisibilityChanged
+        initialXFraction, initialYFraction,
+        configuration.screenWidthDp.toFloat(), configuration.screenHeightDp.toFloat(),
+        userAdjusted, onContentVisibilityChanged
     )
     FloatingWindowMeasurer(
         state, palette, title, minHeightDp, headerHeightDp,
         allowCollapse, contentVisible, onClose, { savedCollapsed = !savedCollapsed },
-        onGeometryCommitted, customHeader, content
+        { userAdjusted = true }, onGeometryCommitted, customHeader, content
     )
 }
 
@@ -129,6 +147,7 @@ private fun FloatingWindowMeasurer(
     contentVisible: Boolean,
     onClose: (() -> Unit)?,
     onToggleCollapse: () -> Unit,
+    onUserAdjust: () -> Unit,
     onCommitGeometry: (Float, Float, Float, Float) -> Unit,
     customHeader: (@Composable RowScope.(Modifier, Boolean, () -> Unit) -> Unit)?,
     content: @Composable () -> Unit
@@ -149,7 +168,8 @@ private fun FloatingWindowMeasurer(
         val availableW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
         val availableH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
         val visibleH = visibleFileWindowHeight(availableH, containerTop, screenHeight, imeBottom)
-        val minW = with(density) { 220.dp.toPx() }.coerceAtMost(availableW)
+        val minWidthDp = TabletAdaptiveUiPolicy.resolveFloatingWindowMinWidthDp(availableW / density.density)
+        val minW = with(density) { minWidthDp.dp.toPx() }.coerceAtMost(availableW)
         val minH = with(density) { minHeightDp.dp.toPx() }.coerceAtMost(availableH)
         val window = workspaceWindowBounds(
             availableW, availableH, visibleH, minW, minH,
@@ -158,6 +178,7 @@ private fun FloatingWindowMeasurer(
         val headerPx = with(density) { headerHeightDp.coerceIn(36, 56).dp.toPx() }
         val shown = floatingWindowPresentationBounds(window, availableH, visibleH, headerPx, state.yFraction, contentVisible)
         val saveGeo: () -> Unit = {
+            onUserAdjust()
             if (imeBottom <= 0) {
                 val sw = state.widthFraction.coerceIn(minW / availableW, 1f)
                 val sh = state.heightFraction.coerceIn(minH / availableH, 1f)
@@ -189,6 +210,9 @@ private fun FloatingWindowEffects(
     initH: Float,
     initX: Float,
     initY: Float,
+    screenWidthDp: Float,
+    screenHeightDp: Float,
+    userAdjusted: Boolean,
     onVisibilityChange: (Boolean) -> Unit
 ) {
     val visibilityChanged by rememberUpdatedState(onVisibilityChange)
@@ -196,12 +220,22 @@ private fun FloatingWindowEffects(
         visibilityChanged(contentVisible)
         onDispose { visibilityChanged(false) }
     }
-    LaunchedEffect(initW, initH, initX, initY) {
+    LaunchedEffect(initW, initH, initX, initY, screenWidthDp, screenHeightDp, userAdjusted) {
         if (!state.activelyManipulating) {
-            state.widthFraction = finiteOr(initW, 0.9f)
-            state.heightFraction = finiteOr(initH, 0.68f)
-            state.xFraction = finiteOr(initX, 0.05f)
-            state.yFraction = finiteOr(initY, 0.14f)
+            if (userAdjusted) {
+                state.widthFraction = finiteOr(initW, 0.9f)
+                state.heightFraction = finiteOr(initH, 0.68f)
+                state.xFraction = finiteOr(initX, 0.05f)
+                state.yFraction = finiteOr(initY, 0.14f)
+            } else {
+                val adapted = TabletAdaptiveUiPolicy.resolveFloatingWindowInitialGeometry(
+                    screenWidthDp, screenHeightDp, initW, initH, initX, initY
+                )
+                state.widthFraction = adapted.widthFraction
+                state.heightFraction = adapted.heightFraction
+                state.xFraction = adapted.xFraction
+                state.yFraction = adapted.yFraction
+            }
         }
     }
     val focusManager = LocalFocusManager.current
@@ -246,12 +280,25 @@ private fun FloatingWindowShell(
     content: @Composable () -> Unit
 ) {
     val density = LocalDensity.current
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
     val shape = RoundedCornerShape(FLOATING_WINDOW_CORNER_DP.dp)
     val offsetX = (shown.x + state.dragTranslation.x).roundToInt()
     val offsetY = (shown.y + state.dragTranslation.y).roundToInt()
+    val escapeMod = if (onClose != null) {
+        Modifier.onPreviewKeyEvent { event ->
+            if (event.type == KeyEventType.KeyUp && event.key == Key.Escape) {
+                focusManager.clearFocus(force = true)
+                keyboard?.hide()
+                onClose()
+                true
+            } else false
+        }
+    } else Modifier
     Column(
         Modifier.offset { IntOffset(offsetX, offsetY) }
             .width(with(density) { shown.width.toDp() }).height(with(density) { shown.height.toDp() })
+            .then(escapeMod)
             .overlayDialogMotion(minScale = 0.94f)
             .clip(shape).background(palette.cardBackground)
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { }

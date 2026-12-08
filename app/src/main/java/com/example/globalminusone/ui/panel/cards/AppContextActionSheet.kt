@@ -41,6 +41,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.ComponentItem
+import com.example.globalminusone.data.ComponentType
 import com.example.globalminusone.data.ContainerLayoutType
 import com.example.globalminusone.data.PageLayoutType
 import com.example.globalminusone.data.isContainerType
@@ -401,15 +402,17 @@ private fun buildContainerSecondaryActions(
     } else {
         "内部排列：切换网格布局"
     }
-    return listOf(
-        AppContextSheetAction("添加子卡片", Icons.Rounded.Add, enabled = canAddChild && layoutActions != null) {
+    return buildList {
+        add(AppContextSheetAction("添加子卡片", Icons.Rounded.Add, enabled = canAddChild && layoutActions != null) {
             onDismiss(); onAddChild()
-        },
-        AppContextSheetAction(compactLabel, Icons.Rounded.Dashboard) {
-            onDismiss()
-            layoutActions?.updateComponent(pageIndex, item.id) { it.copy(containerCompact = !it.containerCompact) }
-        },
-        AppContextSheetAction(layoutLabel, Icons.Rounded.SwapHoriz) {
+        })
+        if (item.type == ComponentType.CONTAINER_BOX) {
+            add(AppContextSheetAction(compactLabel, Icons.Rounded.Dashboard) {
+                onDismiss()
+                layoutActions?.updateComponent(pageIndex, item.id) { it.copy(containerCompact = !it.containerCompact) }
+            })
+        }
+        add(AppContextSheetAction(layoutLabel, Icons.Rounded.SwapHoriz) {
             onDismiss()
             layoutActions?.updateComponent(pageIndex, item.id) { cur ->
                 val nextLayout = if (cur.containerLayout == ContainerLayoutType.GRID) {
@@ -419,8 +422,8 @@ private fun buildContainerSecondaryActions(
                 }
                 cur.copy(containerLayout = nextLayout)
             }
-        }
-    )
+        })
+    }
 }
 
 private fun buildCardDestructiveActions(

@@ -5,6 +5,8 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -66,19 +68,17 @@ internal fun PermissionsHeaderCard(
     isUsageAccessGranted: Boolean,
     isBatteryOptIgnored: Boolean,
     permissionsExpanded: Boolean,
-    onToggleExpand: () -> Unit
+    onToggleExpand: () -> Unit,
+    isNotificationGranted: Boolean = true
 ) {
     val darkTheme = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val a11yNeedRestart = !isAccessibilityEnabled && isAccessibilityEnabledInSettings
     val coreGranted = listOf(canDrawOverlays, isAccessibilityEnabled).count { it }
     val optionalGranted = listOf(
-        isStorageGranted,
-        canWriteSettings,
-        isUsageAccessGranted,
-        isBatteryOptIgnored
+        isStorageGranted, canWriteSettings, isUsageAccessGranted, isBatteryOptIgnored, isNotificationGranted
     ).count { it }
     val statusSummary = if (coreGranted == 2) {
-        "必选已就绪 · 可选 $optionalGranted/4"
+        "必选已就绪 · 可选 $optionalGranted/5"
     } else {
         "必选 $coreGranted/2"
     }
@@ -221,9 +221,13 @@ internal fun PermissionsChecklistContent(
         if (isStorageGranted) FileAccessCapability.ALL_FILES else FileAccessCapability.NONE,
     safCapability: FileAccessCapability = fileCapability.takeIf {
         it == FileAccessCapability.SAF_READ_ONLY || it == FileAccessCapability.SAF_READ_WRITE
-    } ?: FileAccessCapability.NONE
+    } ?: FileAccessCapability.NONE,
+    isNotificationGranted: Boolean = true
 ) {
     val context = LocalContext.current
+    val notificationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        handleNotificationPermissionResult(context, granted)
+    }
     Surface(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
         shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -311,6 +315,12 @@ internal fun PermissionsChecklistContent(
                         Toast.makeText(context, "无法打开电池优化设置", Toast.LENGTH_SHORT).show()
                     }
                 }
+            )
+            PermissionCircleItem(
+                title = "常驻通知（快捷呼出）",
+                icon = Icons.Notifications,
+                granted = isNotificationGranted,
+                onClick = { handleNotificationPermissionClick(context, isNotificationGranted) { notificationLauncher.launch(it) } }
             )
             PermissionCircleItem(
                 title = "设备管理（锁屏备用）",

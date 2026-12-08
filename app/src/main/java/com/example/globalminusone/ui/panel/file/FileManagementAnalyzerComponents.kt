@@ -38,6 +38,7 @@ import com.example.globalminusone.system.file.FileBrowserIo
 import com.example.globalminusone.system.file.FileCategory
 import com.example.globalminusone.system.file.FileCategoryUsage
 import com.example.globalminusone.system.file.FileManagerIo
+import com.example.globalminusone.system.file.FileRenameRemapper
 import com.example.globalminusone.system.file.FileScanResult
 import com.example.globalminusone.system.file.bookmark
 import com.example.globalminusone.system.file.entry
@@ -88,10 +89,7 @@ internal fun FileManagementAnalyzerInspectorOverlay(
         renameMode = inspector.renameMode.value,
         renameInput = inspector.renameInput.value,
         onRenameInputChange = { inspector.renameInput.value = it },
-        onToggleRename = {
-            onFinishInput()
-            inspector.toggleRename(activeInspector.name)
-        },
+        onToggleRename = { onFinishInput(); inspector.toggleRename(activeInspector.name) },
         onConfirmRename = {
             val targetName = inspector.renameInput.value.trim()
             if (!busy && targetName.isBlank()) onSetNotice("名称不能为空")
@@ -100,16 +98,21 @@ internal fun FileManagementAnalyzerInspectorOverlay(
                 inspector.renameMode.value = false
                 onRunTask(true) {
                     val updated = currentTaskIO { manager.renameKeepingAnalyzerCache(activeInspector, current, targetName) }
-                    analyzer.statistics.value = analyzer.statistics.value?.withRenamed(activeInspector, updated)
-                    analyzer.duplicateGroups.value = analyzer.duplicateGroups.value?.withRenamed(activeInspector.location.key, updated)
-                    analyzer.results.value = analyzer.results.value?.let { r ->
-                        r.copy(entries = r.entries.map { if (it.location.key == activeInspector.location.key) updated else it })
-                    }
-                    repository.updateFileBrowserConfig { previous ->
-                        fun replace(items: List<FileBrowserBookmark>) = items.map { saved ->
-                            if (saved.location().key == activeInspector.location.key) updated.location.bookmark(updated.isDirectory, updated.mimeType) else saved
+                    val loc = updated.location
+                    if (!FileRenameRemapper.canRemapDirectoryCacheInPlace(activeInspector, loc)) {
+                        analyzer.statistics.value = null; analyzer.duplicateGroups.value = null; analyzer.results.value = null
+                    } else {
+                        analyzer.statistics.value = analyzer.statistics.value?.withRenamed(activeInspector, updated)
+                        analyzer.duplicateGroups.value = analyzer.duplicateGroups.value?.withRenamed(activeInspector, updated)
+                        val remap = FileRenameRemapper::remapEntryAfterRename
+                        analyzer.results.value = analyzer.results.value?.let { r ->
+                            r.copy(entries = r.entries.map { remap(it, activeInspector, updated) })
                         }
-                        previous.copy(favorites = replace(previous.favorites), recent = replace(previous.recent))
+                    }
+                    val remapMarks = FileRenameRemapper::remapBookmarksAfterRename
+                    repository.updateFileBrowserConfig { prev ->
+                        val favs = remapMarks(prev.favorites, activeInspector, loc)
+                        prev.copy(favorites = favs, recent = remapMarks(prev.recent, activeInspector, loc))
                     }
                     inspector.entry.value = updated
                     inspector.properties.value = currentTaskIO { runCatching { manager.properties(updated) }.getOrNull() }
@@ -118,10 +121,7 @@ internal fun FileManagementAnalyzerInspectorOverlay(
             }
         },
         deleteConfirmMode = inspector.deleteConfirm.value,
-        onToggleDeleteConfirm = {
-            onFinishInput()
-            inspector.toggleDelete()
-        },
+        onToggleDeleteConfirm = { onFinishInput(); inspector.toggleDelete() },
         onConfirmDelete = {
             if (!busy) {
                 onFinishInput()

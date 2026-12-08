@@ -528,17 +528,11 @@ class FileManagerIo(context: Context, private val browser: FileBrowserIo) {
             mimeType = inferredMime,
             parentLocation = actualParent
         )
-        synchronized(scans) {
-            for (k in scans.keys.toList()) {
-                val c = scans[k] ?: continue
-                scans[k] = c.copy(value = c.value.withRenamed(entry, updated))
-            }
-        }
-        synchronized(duplicates) {
-            for (k in duplicates.keys.toList()) {
-                val c = duplicates[k] ?: continue
-                duplicates[k] = c.copy(value = c.value.withRenamed(entry.location.key, updated))
-            }
+        if (!FileRenameRemapper.canRemapDirectoryCacheInPlace(entry, renamedLoc)) {
+            clearScanCache()
+        } else {
+            FileRenameRemapper.remapOrEvictCacheMap(scans, entry) { c -> c.copy(value = c.value.withRenamed(entry, updated)) }
+            FileRenameRemapper.remapOrEvictCacheMap(duplicates, entry) { c -> c.copy(value = c.value.withRenamed(entry, updated)) }
         }
         updated
     }

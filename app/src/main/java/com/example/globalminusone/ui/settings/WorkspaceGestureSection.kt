@@ -39,7 +39,7 @@ internal fun WorkspaceGestureSection(
     var ballTarget by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
     LaunchedEffect(initialGroup, jumpNonce) {
-        resolveGestureScrollIndex(initialGroup)?.let { listState.animateScrollToItem(it) }
+        resolveGestureScrollIndex(initialGroup, cfg.triggerWay)?.let { listState.animateScrollToItem(it) }
     }
 
     LazyColumn(
@@ -69,12 +69,22 @@ internal fun WorkspaceGestureSection(
     )
 }
 
-private fun resolveGestureScrollIndex(group: String): Int? = when (group) {
-    "触发", "位置" -> 1
-    "区域" -> 2
-    "反馈与避让" -> 3
-    "手势条动作" -> 4
-    else -> null
+private val SLIDE_SCROLL_INDICES = mapOf(
+    "触发" to 2, "位置" to 2, "区域" to 3, "反馈与避让" to 4, "手势条动作" to 5, "悬浮球" to 6
+)
+
+private val SIDE_PULLDOWN_SCROLL_INDICES = mapOf(
+    "触发" to 2, "位置" to 2, "区域" to 3, "反馈与避让" to 4, "悬浮球" to 5
+)
+
+internal fun resolveGestureScrollIndex(
+    group: String,
+    triggerWay: TriggerWay = TriggerWay.SLIDE
+): Int? = when (triggerWay) {
+    TriggerWay.NONE -> if (group == "悬浮球") 2 else null
+    TriggerWay.SUSPENSION_BALL -> null
+    TriggerWay.SIDE_PULLDOWN -> SIDE_PULLDOWN_SCROLL_INDICES[group]
+    TriggerWay.SLIDE, TriggerWay.SECOND_SLIDE -> SLIDE_SCROLL_INDICES[group]
 }
 
 private fun androidx.compose.foundation.lazy.LazyListScope.triggerSectionListItems(
@@ -195,8 +205,9 @@ private fun TriggerPlacementCard(cfg: TriggerConfig, sidePullOnly: Boolean, repo
         listOf(TriggerPosition.LEFT, TriggerPosition.RIGHT, TriggerPosition.BOTH)
     } else TriggerPosition.entries
     val sideModes = ShowSideMode.entries
+    val effectivePosition = TriggerModeProfilePolicy.effectiveTriggerPosition(cfg)
     WorkspaceSectionCard(title = if (sidePullOnly) "侧边下滑位置与灵敏度" else "手势条位置与灵敏度") {
-        WorkspaceOptionStrip("触发位置", positions.map { it.label }, positions.indexOf(cfg.triggerPosition).coerceAtLeast(0), { idx ->
+        WorkspaceOptionStrip("触发位置", positions.map { it.label }, positions.indexOf(effectivePosition).coerceAtLeast(0), { idx ->
             updateEdgeMode(repository) { it.withPosition(positions[idx]) }
         })
         WorkspaceOptionStrip("面板默认呼出侧", sideModes.map { it.label }, sideModes.indexOf(cfg.defaultShowSide).coerceAtLeast(0), { idx ->

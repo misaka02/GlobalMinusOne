@@ -133,7 +133,7 @@ class V2111HardeningAndProxyTest {
                     proxySelector = null
                 )
             }.exceptionOrNull()
-            assertTrue(blocked is IllegalStateException)
+            assertTrue("expected IllegalStateException, actual=$blocked", blocked is IllegalStateException)
             assertEquals(0, evilHits.get())
         } finally {
             davHandle.stop()

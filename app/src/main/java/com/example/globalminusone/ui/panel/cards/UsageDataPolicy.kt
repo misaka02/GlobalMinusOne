@@ -1,12 +1,15 @@
 package com.example.globalminusone.ui.panel.cards
 
+import com.example.globalminusone.system.ForegroundSessionTracker
 import com.example.globalminusone.system.mergeIntervalUnionMillis
 
 internal data class AppUsageTransition(
     val packageName: String?,
     val time: Long,
     val foreground: Boolean,
-    val className: String? = null
+    val className: String? = null,
+    val instanceId: Int? = null,
+    val isStopEvent: Boolean = false
 )
 
 internal data class AppUsageEntry(
@@ -37,7 +40,7 @@ internal fun summarizeAppUsage(events: List<AppUsageTransition>, start: Long, en
 }
 
 private class UsageAccumulator(private val start: Long, private val end: Long) {
-    private val activeClasses = mutableMapOf<String, MutableSet<String>>()
+    private val tracker = ForegroundSessionTracker()
     private val activeStartedAt = mutableMapOf<String, Long>()
     private val lastUsed = mutableMapOf<String, Long>()
     private val appTotals = mutableMapOf<String, Long>()
@@ -49,9 +52,10 @@ private class UsageAccumulator(private val start: Long, private val end: Long) {
         val pkg = event.packageName
         when {
             pkg == null -> closeAll(event.time)
-            event.foreground -> openClass(pkg, event.className.orEmpty(), event.time)
-            event.className == null -> closePackage(pkg, event.time)
-            else -> closeClass(pkg, event.className, event.time)
+            event.foreground -> openInstance(pkg, event.className.orEmpty(), event.instanceId, event.time)
+            else -> if (tracker.close(pkg, event.className, event.instanceId, event.isStopEvent)) {
+                closePackage(pkg, event.time)
+            }
         }
     }
 
@@ -71,28 +75,22 @@ private class UsageAccumulator(private val start: Long, private val end: Long) {
         )
     }
 
-    private fun openClass(pkg: String, cls: String, time: Long) {
-        activeClasses.getOrPut(pkg) { mutableSetOf() }.add(cls)
+    private fun openInstance(pkg: String, cls: String, instanceId: Int?, time: Long) {
+        tracker.open(pkg, cls, instanceId)
         if (activeStartedAt.putIfAbsent(pkg, time) == null && time >= start) {
             appLaunches[pkg] = (appLaunches[pkg] ?: 0) + 1
         }
         lastUsed[pkg] = maxOf(lastUsed[pkg] ?: 0L, time)
     }
 
-    private fun closeClass(pkg: String, cls: String, time: Long) {
-        val classes = activeClasses[pkg] ?: return
-        classes.remove(cls)
-        if (classes.isEmpty()) closePackage(pkg, time)
-    }
-
     private fun closeAll(atTime: Long) {
         activeStartedAt.forEach { (pkg, resumed) -> recordDuration(pkg, resumed, atTime) }
-        activeClasses.clear()
+        tracker.clearAll()
         activeStartedAt.clear()
     }
 
     private fun closePackage(pkg: String, atTime: Long) {
-        activeClasses.remove(pkg)
+        tracker.clearPackage(pkg)
         activeStartedAt.remove(pkg)?.let { resumed -> recordDuration(pkg, resumed, atTime) }
     }
 

@@ -79,6 +79,9 @@ private val POD_TEXT_PRESETS = listOf<Pair<String, Long?>>(
     "琥珀金字" to 0xFFF59E0BL
 )
 
+internal fun isFloatingPodHexInputInvalid(input: String): Boolean =
+    input.isNotBlank() && parseRgbHexColor(input) == null
+
 @Composable
 internal fun FloatingPodStyleDialog(
     item: ComponentItem,
@@ -173,9 +176,14 @@ internal fun FloatingPodStyleDialog(
                     }
                 )
             }
-            PodStyleFooterRow(palette.accent, tokens, onReset = {
-                draft = FloatingPodStyleSpec(); bgHexInput = ""; textHexInput = ""
-            }, onDismiss = onDismiss, onSave = { onSave(draft) })
+            val saveEnabled = !isFloatingPodHexInputInvalid(bgHexInput) && !isFloatingPodHexInputInvalid(textHexInput)
+            PodStyleFooterRow(
+                palette.accent, tokens,
+                onReset = { draft = FloatingPodStyleSpec(); bgHexInput = ""; textHexInput = "" },
+                onDismiss = onDismiss,
+                saveEnabled = saveEnabled,
+                onSave = { onSave(draft) }
+            )
         }
     }
 }
@@ -278,6 +286,7 @@ private fun PodStyleFooterRow(
     tokens: PanelOverlayTokens,
     onReset: () -> Unit,
     onDismiss: () -> Unit,
+    saveEnabled: Boolean = true,
     onSave: () -> Unit
 ) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -286,6 +295,7 @@ private fun PodStyleFooterRow(
         OutlinedButton(onClick = onDismiss, shape = RoundedCornerShape(10.dp)) { Text("取消") }
         FilledTonalButton(
             onClick = onSave,
+            enabled = saveEnabled,
             shape = RoundedCornerShape(10.dp),
             colors = ButtonDefaults.filledTonalButtonColors(containerColor = accent, contentColor = Color.White)
         ) { Text("保存样式", fontWeight = FontWeight.SemiBold) }
@@ -377,7 +387,7 @@ private fun PodColorPresetAndHexBlock(
     onHexTextChange: (String) -> Unit,
     columns: Int = 4
 ) {
-    val hexInvalid = hexInput.isNotBlank() && parseRgbHexColor(hexInput) == null
+    val hexInvalid = isFloatingPodHexInputInvalid(hexInput)
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Text(title, color = accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
         presets.chunked(columns.coerceAtLeast(1)).forEach { rowItems ->

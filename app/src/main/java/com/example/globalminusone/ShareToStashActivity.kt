@@ -72,18 +72,34 @@ internal fun formatStashIngestToast(outcome: StashIngestOutcome): String {
 
 /** Receives system share intents and stashes durable copies/URIs into [TransferStashStore]. */
 class ShareToStashActivity : ComponentActivity() {
+    private var ingestCompleted = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState?.getBoolean(STATE_INGEST_COMPLETED) == true) {
+            ingestCompleted = true
+            finishAndRemoveTask()
+            return
+        }
         val incomingIntent = intent
         lifecycleScope.launch {
             try {
                 val outcome = ingestOnIo(incomingIntent)
+                ingestCompleted = true
                 Toast.makeText(this@ShareToStashActivity, formatStashIngestToast(outcome), Toast.LENGTH_SHORT).show()
             } finally {
                 if (!isFinishing) finishAndRemoveTask()
             }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean(STATE_INGEST_COMPLETED, ingestCompleted)
+        super.onSaveInstanceState(outState)
+    }
+
+    private companion object {
+        const val STATE_INGEST_COMPLETED = "ingest_completed"
     }
 
     private suspend fun ingestOnIo(

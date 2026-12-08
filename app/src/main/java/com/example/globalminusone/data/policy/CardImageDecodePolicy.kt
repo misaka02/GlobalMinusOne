@@ -1,11 +1,45 @@
 package com.example.globalminusone.data.policy
 
 import java.io.ByteArrayOutputStream
+import java.io.Closeable
 import java.io.InputStream
+import java.io.InterruptedIOException
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlin.math.roundToInt
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeout
 
 internal const val CARD_IMAGE_MAX_ENCODED_BYTES = 32 * 1024 * 1024
 internal const val CARD_IMAGE_MAX_EDGE = 1440
+internal const val CARD_IMAGE_DECODE_TIMEOUT_MS = 10_000L
+
+internal suspend fun <T> runWithInterruptibleDecodeTimeout(
+    executor: ExecutorService,
+    timeoutMs: Long,
+    activeCloseable: AtomicReference<Closeable?>,
+    block: () -> T
+): T = withTimeout(timeoutMs) {
+    suspendCancellableCoroutine { cont ->
+        val future = executor.submit {
+            runCatching { block() }.fold(
+                onSuccess = { result ->
+                    if (cont.isActive) cont.resume(result)
+                },
+                onFailure = { err ->
+                    if (err is InterruptedException) Thread.currentThread().interrupt()
+                    if (cont.isActive) cont.resumeWithException(err)
+                }
+            )
+        }
+        cont.invokeOnCancellation {
+            runCatching { activeCloseable.getAndSet(null)?.close() }
+            future.cancel(true)
+        }
+    }
+}
 
 internal enum class EncodedImageStrategy { DIRECT_DECODE, READ_BOUNDED }
 
@@ -34,6 +68,7 @@ internal fun readCardImageBytes(input: InputStream, limit: Int = CARD_IMAGE_MAX_
     val output = ByteArrayOutputStream(minOf(limit, 16 * 1024))
     val buffer = ByteArray(16 * 1024)
     while (true) {
+        if (Thread.currentThread().isInterrupted) throw InterruptedIOException("图片读取已取消")
         val count = input.read(buffer, 0, minOf(buffer.size.toLong(), limit.toLong() - output.size() + 1).toInt())
         if (count < 0) return output.toByteArray()
         if (count == 0) {

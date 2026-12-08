@@ -12,6 +12,7 @@ internal interface PanelWindowBackend<V : Any, M : Any> {
     fun update(view: V)
     fun removeImmediate(view: V)
     fun add(view: V)
+    fun rollbackFailedAttach() {}
 }
 
 internal class PanelWindowHost<V : Any, M : Any>(
@@ -92,6 +93,7 @@ internal class PanelWindowHost<V : Any, M : Any>(
             if (useAccessibilityLayer) lastAccessibilityError = null
             return
         }
+        backend.rollbackFailedAttach()
         if (!useAccessibilityLayer) return
 
         accessibilityLayerFailed = true
@@ -105,5 +107,6 @@ internal class PanelWindowHost<V : Any, M : Any>(
             add = { backend.add(it) },
             onFailure = { onFailure("Cannot restore ordinary panel overlay", it) }
         ) != null
+        if (!registered) backend.rollbackFailedAttach()
     }
 }

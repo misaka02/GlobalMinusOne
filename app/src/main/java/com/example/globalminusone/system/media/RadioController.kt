@@ -43,7 +43,9 @@ class RadioController(context: Context) {
     }.getOrDefault(Backend.PUBLIC))
     val backend = selectedBackend.asStateFlow()
     private val shizuku = ShizukuRadioSession(app)
+    private val backendEpoch = java.util.concurrent.atomic.AtomicLong(0L)
     fun selectBackend(value: Backend) {
+        backendEpoch.incrementAndGet()
         cancelBluetoothObservationRefresh()
         selectedBackend.value = value
         preferences.edit().putString("backend", value.name).apply()
@@ -124,7 +126,7 @@ class RadioController(context: Context) {
         unregisterReceivers()
         observers = 0; shizuku.close()
     }
-    private fun refreshWifi(): RadioState {
+    private fun refreshWifi(commit: Boolean = true): RadioState {
         val state = if (!supported(RadioKind.WIFI)) RadioState.Unsupported else runCatching {
             when (wifiManager?.wifiState) {
                 WifiManager.WIFI_STATE_ENABLED -> RadioState.On
@@ -134,7 +136,7 @@ class RadioController(context: Context) {
                 else -> RadioState.Unknown
             }
         }.getOrDefault(RadioState.Unknown)
-        wifiMutable.value = state
+        if (commit) wifiMutable.value = state
         return state
     }
     @Suppress("MissingPermission")
@@ -181,17 +183,29 @@ class RadioController(context: Context) {
         bluetoothRefreshJob?.cancel()
         bluetoothRefreshJob = null
     }
-    suspend fun refresh(kind: RadioKind): RadioState {
+    suspend fun refresh(
+        kind: RadioKind,
+        route: Backend = backend.value,
+        expectedEpoch: Long = backendEpoch.get()
+    ): RadioState {
         if (!supported(kind)) return RadioState.Unsupported.also { update(kind, it) }
         if (observers > 0) ensureReceiversRegistered()
-        var state = if (kind == RadioKind.WIFI) refreshWifi() else readBluetoothPublic()
-        if (state == RadioState.Unknown && (backend.value == Backend.SHIZUKU && shizuku.authorized() ||
-                    backend.value == Backend.ROOT && UserRootSession.authorizedEpoch() != null)) {
-            val result = command(if (kind == RadioKind.WIFI) PrivilegeAction.WIFI_STATE else PrivilegeAction.BLUETOOTH_STATE)
-            if (result.first == 0) state = if (kind == RadioKind.WIFI) parseWifiShellState(result.second) else parseBluetoothManagerState(result.second)
+        var state = if (kind == RadioKind.WIFI) refreshWifi(commit = false) else readBluetoothPublic()
+        val action = if (kind == RadioKind.WIFI) PrivilegeAction.WIFI_STATE else PrivilegeAction.BLUETOOTH_STATE
+        val routeAuthorized = when (route) {
+            Backend.SHIZUKU -> shizuku.authorized()
+            Backend.ROOT -> UserRootSession.authorizedEpoch() != null
+            Backend.PUBLIC -> false
         }
-        update(kind, state)
-        return state
+        if (state == RadioState.Unknown && routeAuthorized) {
+            val result = command(action, route = route)
+            if (result.first == 0) state = parseRadioShellState(kind, result.second)
+        }
+        return if (shouldCommitRadioRefresh(expectedEpoch, backendEpoch.get())) {
+            state.also { update(kind, it) }
+        } else {
+            if (kind == RadioKind.WIFI) wifiMutable.value else bluetoothMutable.value
+        }
     }
     private fun update(kind: RadioKind, state: RadioState) { if (kind == RadioKind.WIFI) wifiMutable.value = state else bluetoothMutable.value = state }
     private suspend fun command(action: PrivilegeAction, route: Backend = backend.value): Pair<Int, String> = try {
@@ -222,6 +236,7 @@ class RadioController(context: Context) {
 
     suspend fun setEnabled(kind: RadioKind, enabled: Boolean): RadioControlResult = operation.withLock {
         val route = backend.value
+        val expectedEpoch = backendEpoch.get()
         if (!supported(kind)) return@withLock RadioControlResult(false, "设备没有此控制能力")
         if (route == Backend.ROOT && UserRootSession.authorizedEpoch() == null)
             return@withLock RadioControlResult(false, "请先主动授权本次Root会话")
@@ -251,13 +266,18 @@ class RadioController(context: Context) {
         }
         var commandFailure = ""
         withTimeoutOrNull(16_000L) {
-            val verified = verifyRadioChange(enabled, command = {
-                if (route == Backend.PUBLIC) true else {
-                    val result = command(action, route)
-                    if (result.first != 0) commandFailure = result.second
-                    result.first == 0
-                }
-            }, observe = { refresh(kind) })
+            val verified = verifyRadioChange(
+                enabled,
+                command = {
+                    if (route == Backend.PUBLIC) true else {
+                        val result = command(action, route)
+                        if (result.first != 0) commandFailure = result.second
+                        result.first == 0
+                    }
+                },
+                observe = { refresh(kind, route = route, expectedEpoch = expectedEpoch) },
+                shouldContinue = { shouldCommitRadioRefresh(expectedEpoch, backendEpoch.get()) }
+            )
             if (!verified.succeeded && commandFailure.isNotBlank()) verified.copy(message = commandFailure) else verified
         } ?: RadioControlResult(false, "控制等待超时，请刷新系统状态")
     }

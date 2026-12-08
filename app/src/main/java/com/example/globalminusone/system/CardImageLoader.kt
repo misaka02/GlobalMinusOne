@@ -9,26 +9,41 @@ import android.os.Build
 import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import com.example.globalminusone.data.policy.CARD_IMAGE_DECODE_TIMEOUT_MS
 import com.example.globalminusone.data.policy.CARD_IMAGE_MAX_EDGE
 import com.example.globalminusone.data.policy.EncodedImageStrategy
 import com.example.globalminusone.data.policy.cardImageCacheKey
 import com.example.globalminusone.data.policy.cardImageTargetSize
 import com.example.globalminusone.data.policy.classifyEncodedImageLength
 import com.example.globalminusone.data.policy.readCardImageBytes
+import com.example.globalminusone.data.policy.runWithInterruptibleDecodeTimeout
+import java.io.Closeable
 import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
-import kotlinx.coroutines.Dispatchers
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
-import kotlinx.coroutines.withContext
 import com.example.globalminusone.system.file.entry
 
 private data class CachedCardImage(val bitmap: Bitmap, val imageBitmap: ImageBitmap)
 
 private val imageDecodeSlots = Semaphore(2)
+private val imageDecodeExecutor = ThreadPoolExecutor(
+    6,
+    6,
+    30L,
+    TimeUnit.SECONDS,
+    LinkedBlockingQueue()
+) { runnable ->
+    Thread(runnable, "card-img-decode").apply { isDaemon = true }
+}.apply { allowCoreThreadTimeOut(true) }
 private val cardImageStripes = Array(8) { Mutex() }
 private val cardImageMemoryCache = object : LruCache<String, CachedCardImage>(
     (Runtime.getRuntime().maxMemory() / 16L).coerceIn(8L * 1024 * 1024, 24L * 1024 * 1024).toInt()
@@ -59,9 +74,20 @@ private suspend fun loadCardImageEntry(context: Context, rawUri: String, maxEdge
     return stripe.withLock {
         cardImageMemoryCache.get(key)?.let { return@withLock it }
         val entry = imageDecodeSlots.withPermit {
-            withContext(Dispatchers.IO) {
-                val bitmap = decodeCardImage(context, rawUri, maxEdge)
+            val activeCloseable = AtomicReference<Closeable?>(null)
+            try {
+                val bitmap = runWithInterruptibleDecodeTimeout(
+                    executor = imageDecodeExecutor,
+                    timeoutMs = CARD_IMAGE_DECODE_TIMEOUT_MS,
+                    activeCloseable = activeCloseable
+                ) {
+                    decodeCardImage(context, rawUri, maxEdge, activeCloseable)
+                }
                 CachedCardImage(bitmap = bitmap, imageBitmap = bitmap.asImageBitmap())
+            } catch (_: TimeoutCancellationException) {
+                throw IOException("图片读取超时")
+            } finally {
+                runCatching { activeCloseable.getAndSet(null)?.close() }
             }
         }
         cardImageMemoryCache.put(key, entry)
@@ -77,19 +103,42 @@ internal fun trimCardImageCache(clearAll: Boolean) {
     }
 }
 
-/** Worker-thread decoder. Never retain a provider stream or an activity after decoding. */
-private fun decodeCardImage(context: Context, rawUri: String, maxEdge: Int): Bitmap {
-    require(maxEdge in 1..CARD_IMAGE_MAX_EDGE)
-    val uri = Uri.parse(rawUri)
-    fun openStream() = when (uri.scheme?.lowercase()) {
+private fun ensureDecodeNotInterrupted() {
+    if (Thread.currentThread().isInterrupted) throw IOException("图片读取已取消")
+}
+
+private fun openRawCardStream(context: Context, uri: Uri, rawUri: String): java.io.InputStream {
+    val stream = when (uri.scheme?.lowercase()) {
         null, "", "file" -> File(uri.path ?: rawUri).inputStream()
         "content", "android.resource" -> context.contentResolver.openInputStream(uri)
         else -> throw IOException("不支持的图片来源")
-    } ?: throw IOException("图片提供方未返回内容")
+    }
+    return stream ?: throw IOException("图片提供方未返回内容")
+}
+
+/** Worker-thread decoder. Never retain a provider stream or an activity after decoding. */
+private fun decodeCardImage(
+    context: Context,
+    rawUri: String,
+    maxEdge: Int,
+    activeCloseable: AtomicReference<Closeable?>
+): Bitmap {
+    require(maxEdge in 1..CARD_IMAGE_MAX_EDGE)
+    val uri = Uri.parse(rawUri)
+    fun openStream(): java.io.InputStream {
+        ensureDecodeNotInterrupted()
+        val stream = openRawCardStream(context, uri, rawUri)
+        activeCloseable.getAndSet(stream)?.let { prev -> runCatching { prev.close() } }
+        if (Thread.currentThread().isInterrupted) {
+            runCatching { stream.close() }
+            throw IOException("图片读取已取消")
+        }
+        return stream
+    }
 
     if (Build.VERSION.SDK_INT >= 28) {
         try {
-            val source = createApi28ImageSource(context, rawUri, uri, ::openStream)
+            val source = createApi28ImageSource(context, rawUri, uri, activeCloseable, ::openStream)
             return ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
                 val (width, height) = cardImageTargetSize(info.size.width, info.size.height, maxEdge)
                 decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
@@ -119,24 +168,63 @@ private fun createApi28ImageSource(
     context: Context,
     rawUri: String,
     uri: Uri,
+    activeCloseable: AtomicReference<Closeable?>,
     openStream: () -> java.io.InputStream
 ): ImageDecoder.Source {
-    if (Build.VERSION.SDK_INT < 28) throw IOException("API < 28")
+    ensureDecodeNotInterrupted()
     fun boundedSource() = ImageDecoder.createSource(ByteBuffer.wrap(openStream().use { readCardImageBytes(it) }))
     return when (uri.scheme?.lowercase()) {
         null, "", "file" -> {
             val file = File(uri.path ?: rawUri)
-            if (classifyEncodedImageLength(if (file.isFile) file.length() else -1L) == EncodedImageStrategy.DIRECT_DECODE) {
+            val len = if (file.isFile) file.length() else -1L
+            if (classifyEncodedImageLength(len) == EncodedImageStrategy.DIRECT_DECODE) {
                 ImageDecoder.createSource(file)
             } else boundedSource()
         }
-        "content" -> {
-            val len = context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
-            if (classifyEncodedImageLength(len) == EncodedImageStrategy.DIRECT_DECODE) {
-                ImageDecoder.createSource(context.contentResolver, uri)
-            } else boundedSource()
-        }
+        "content" -> createApi28ContentSource(context, uri, activeCloseable, ::boundedSource)
         "android.resource" -> ImageDecoder.createSource(context.contentResolver, uri)
         else -> throw IOException("不支持的图片来源")
+    }
+}
+
+@androidx.annotation.RequiresApi(28)
+private fun createApi28ContentSource(
+    context: Context,
+    uri: Uri,
+    activeCloseable: AtomicReference<Closeable?>,
+    boundedSource: () -> ImageDecoder.Source
+): ImageDecoder.Source {
+    val afd = context.contentResolver.openAssetFileDescriptor(uri, "r")
+    if (afd != null) activeCloseable.getAndSet(afd)?.let { prev -> runCatching { prev.close() } }
+    ensureDecodeNotInterrupted()
+    val strategy = classifyEncodedImageLength(afd?.length ?: -1L)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && afd != null && strategy == EncodedImageStrategy.DIRECT_DECODE) {
+        return createApi29CallableContentSource(context, uri, afd, activeCloseable)
+    }
+    if (afd != null) {
+        activeCloseable.compareAndSet(afd, null)
+        runCatching { afd.close() }
+    }
+    return boundedSource()
+}
+
+@androidx.annotation.RequiresApi(29)
+private fun createApi29CallableContentSource(
+    context: Context,
+    uri: Uri,
+    initialDescriptor: android.content.res.AssetFileDescriptor,
+    activeCloseable: AtomicReference<Closeable?>
+): ImageDecoder.Source {
+    var initialAfd: android.content.res.AssetFileDescriptor? = initialDescriptor
+    return ImageDecoder.createSource {
+        ensureDecodeNotInterrupted()
+        val current = initialAfd ?: context.contentResolver.openAssetFileDescriptor(uri, "r")
+            ?: throw IOException("图片提供方未返回内容")
+        initialAfd = null
+        activeCloseable.getAndSet(current)?.let { prev ->
+            if (prev !== current) runCatching { prev.close() }
+        }
+        ensureDecodeNotInterrupted()
+        current
     }
 }

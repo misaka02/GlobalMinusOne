@@ -92,7 +92,9 @@ import com.example.globalminusone.ui.panel.editor.cardLongPressToEdit
 import com.example.globalminusone.ui.panel.container.compactCurtainFractions
 import com.example.globalminusone.ui.panel.editor.detectStationaryDragGestures
 import com.example.globalminusone.ui.panel.cards.isAppContextMenuCardType
+import com.example.globalminusone.ui.panel.gesture.PanelGestureAxis
 import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
+import com.example.globalminusone.ui.panel.gesture.shouldEnableChildHorizontalScroll
 import com.example.globalminusone.ui.panel.editor.rememberEditDragViewport
 import com.example.globalminusone.ui.panel.gesture.rememberPanelFlingBehavior
 import com.example.globalminusone.ui.panel.gesture.rememberPanelScrollTarget
@@ -782,10 +784,11 @@ private fun PageGridSelectedCardBar(
                             .padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
+                        val posScroll = rememberScrollState()
+                        val posScrollEnabled = shouldEnableChildHorizontalScroll(true, posScroll.maxValue)
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
+                            modifier = Modifier.fillMaxWidth().ownPanelScrollGestures(posScrollEnabled, axis = PanelGestureAxis.Horizontal)
+                                .horizontalScroll(posScroll, enabled = posScrollEnabled),
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -796,10 +799,11 @@ private fun PageGridSelectedCardBar(
                             GridQuickChip(label = "→", selected = false, enabled = placement.col + placement.spanX < totalColumns) { onNudgeCell(1, 0) }
                             GridQuickChip(label = "紧凑对齐", selected = false, onClick = onCompactGrid)
                         }
+                        val spanScroll = rememberScrollState()
+                        val spanScrollEnabled = shouldEnableChildHorizontalScroll(true, spanScroll.maxValue)
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
+                            modifier = Modifier.fillMaxWidth().ownPanelScrollGestures(spanScrollEnabled, axis = PanelGestureAxis.Horizontal)
+                                .horizontalScroll(spanScroll, enabled = spanScrollEnabled),
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {

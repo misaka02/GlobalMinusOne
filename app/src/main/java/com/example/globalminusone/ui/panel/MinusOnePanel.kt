@@ -277,24 +277,6 @@ internal fun MinusOneOverlayContainer(
             }
         }
     }
-    LaunchedEffect(!isPanelOpen) {
-        if (!isPanelOpen) {
-            overlayPortal.clear()
-            modalHost.dismiss()
-            keyboardCandidateHost.dismiss()
-            keyboardCandidateHost.clearAutoOpenPod()
-            folderReturnState.clear()
-            cardDragTrashState.cancelDrag()
-            PanelFileBrowser.consumeReturnToBrowser()
-            showQuickToolsPopup = false
-            val preserveContext = com.example.globalminusone.system.ai.ScreenCaptureAiBridge.shouldPreservePanelContext() ||
-                com.example.globalminusone.system.ai.ScreenCaptureAiBridge.peekPendingRequest() != null
-            if (!preserveContext) {
-                com.example.globalminusone.system.ai.ScreenCaptureAiBridge.closePanelAiWindow()
-                subPanelNav.onPanelClosed()
-            }
-        }
-    }
 
     var showFileBrowser by remember { mutableStateOf(false) }
     var showBrowser by remember { mutableStateOf(false) }
@@ -352,6 +334,26 @@ internal fun MinusOneOverlayContainer(
     var editingComponent by remember { mutableStateOf<ComponentItem?>(null) }
     var showEditExitConfirmation by remember { mutableStateOf(false) }
     var afterEditExit by remember { mutableStateOf<(() -> Unit)?>(null) }
+    LaunchedEffect(!isPanelOpen) {
+        if (!isPanelOpen) {
+            overlayPortal.clear(); modalHost.dismiss()
+            keyboardCandidateHost.dismiss(); keyboardCandidateHost.clearAutoOpenPod()
+            folderReturnState.clear(); cardDragTrashState.cancelDrag()
+            PanelFileBrowser.consumeReturnToBrowser(); showQuickToolsPopup = false
+            showNineKeyMenu = false; showAddComponent = false
+            addTargetContainerId = null; addBeforeComponentId = null; addTargetGridCell = null
+            CustomCardPanelImportBridge.clear(); editingComponent = null
+            showThemeAppearance = false; themeInitialSection = ""
+            showDeletePageConfirm = false; showNewPageTypeDialog = false
+            pendingBackupPageImport = null; showEditExitConfirmation = false; afterEditExit = null
+            val preserveContext = com.example.globalminusone.system.ai.ScreenCaptureAiBridge.shouldPreservePanelContext() ||
+                com.example.globalminusone.system.ai.ScreenCaptureAiBridge.peekPendingRequest() != null
+            if (!preserveContext) {
+                com.example.globalminusone.system.ai.ScreenCaptureAiBridge.closePanelAiWindow()
+                subPanelNav.onPanelClosed()
+            }
+        }
+    }
     fun finishEditing(save: Boolean): Boolean {
         if (!repository.finishPanelEdit(save)) return false
         pageViewports.finishEditing(save)
@@ -713,7 +715,10 @@ internal fun MinusOneOverlayContainer(
             // 2. 负一屏面板主体（按 activeSide 靠左或靠右，支持亮度拖动临时半透明）
             val isRightSide = activeSide == TriggerSide.RIGHT
             val geometryTheme = previewPanelTheme ?: themeConfig
-            val geometry = panelBounds(constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat(), geometryTheme, isRightSide)
+            val swDp = androidx.compose.ui.platform.LocalConfiguration.current.smallestScreenWidthDp.toFloat()
+            val geometry = panelBounds(
+                constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat(), geometryTheme, isRightSide, panelDensity.density, swDp
+            )
             val screenWidthPx = constraints.maxWidth.toFloat()
             val screenHeightPx = constraints.maxHeight.toFloat()
             val containerPresentation = LocalContainerPresentation.current

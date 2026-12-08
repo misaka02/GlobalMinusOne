@@ -1,6 +1,7 @@
 package com.example.globalminusone.data.policy
 
 import java.math.BigDecimal
+import java.math.MathContext
 import java.math.RoundingMode
 
 internal data class CalcHistoryEntry(val expression: String, val result: String)
@@ -10,6 +11,7 @@ internal object QuickCalculatorEngine {
 
     private const val MAX_EXPR_LENGTH = 80
     private val OPERATORS = setOf('+', '-', '*', '/', '×', '÷', '%')
+    private val MUL_DIV_MOD = setOf('*', '/', '×', '÷', '%')
 
     fun appendToken(current: String, token: String): String = when (token) {
         "C" -> ""
@@ -20,19 +22,39 @@ internal object QuickCalculatorEngine {
         else -> if (current.length < MAX_EXPR_LENGTH) current + token else current
     }
 
+    private fun isProtectedUnaryMinus(s: String): Boolean =
+        s == "-" || (s.length >= 2 && s.last() == '-' && s[s.length - 2] == '(')
+
+    private fun endsWithBinaryThenMinus(s: String): Boolean =
+        s.length >= 2 && s.last() == '-' && s[s.length - 2] in MUL_DIV_MOD
+
     private fun appendOperator(current: String, op: Char): String {
         if (current.length >= MAX_EXPR_LENGTH) return current
         if (current.isEmpty()) return if (op == '-') "-" else ""
         val last = current.last()
-        if (last in OPERATORS) return current.dropLast(1) + op
-        if (last == '(' && op != '-') return current
-        return current + op
+        return when {
+            last == '(' -> if (op == '-') "$current-" else current
+            last in MUL_DIV_MOD && op == '-' -> "$current-"
+            isProtectedUnaryMinus(current) -> current
+            endsWithBinaryThenMinus(current) -> if (op == '-') current else current.dropLast(2) + op
+            last in OPERATORS -> current.dropLast(1) + op
+            else -> current + op
+        }
+    }
+
+    private fun hasScientificExponentPrefix(current: String, segLen: Int): Boolean {
+        val idx = current.length - segLen - 1
+        if (idx < 0) return false
+        val ch = current[idx]
+        if (ch == 'E' || ch == 'e') return true
+        val isSign = ch == '+' || ch == '-'
+        return isSign && idx >= 1 && (current[idx - 1] == 'E' || current[idx - 1] == 'e')
     }
 
     private fun appendDot(current: String): String {
         if (current.length >= MAX_EXPR_LENGTH) return current
         val segment = current.takeLastWhile { it.isDigit() || it == '.' }
-        if ('.' in segment) return current
+        if ('.' in segment || hasScientificExponentPrefix(current, segment.length)) return current
         return if (segment.isEmpty()) "${current}0." else "$current."
     }
 
@@ -57,11 +79,22 @@ internal object QuickCalculatorEngine {
         return Parser(cleaned).parseAll()?.let(::formatResult)
     }
 
-    fun formatResult(value: Double): String? {
+    fun commitExpression(rawExpression: String): String? {
+        val cleaned = rawExpression.trim()
+            .replace('×', '*')
+            .replace('÷', '/')
+            .filterNot { it.isWhitespace() }
+        if (cleaned.isEmpty()) return null
+        return Parser(cleaned).parseAll()?.let { formatDouble(it, precisionDigits = 14) }
+    }
+
+    fun formatResult(value: Double): String? = formatDouble(value, precisionDigits = 12)
+
+    private fun formatDouble(value: Double, precisionDigits: Int): String? {
         if (!value.isFinite()) return null
         val normalized = if (value == 0.0) 0.0 else value
         val bd = BigDecimal.valueOf(normalized)
-            .setScale(10, RoundingMode.HALF_UP)
+            .round(MathContext(precisionDigits, RoundingMode.HALF_UP))
             .stripTrailingZeros()
         val plain = bd.toPlainString()
         return if (plain.length <= 16) plain else bd.toString()
@@ -122,17 +155,31 @@ internal object QuickCalculatorEngine {
 
         private fun parseNumber(): Double? {
             val start = pos
+            var hasDigit = false
             var hasDot = false
             while (pos < src.length) {
                 val ch = src[pos]
-                if (ch.isDigit()) pos++
-                else if (ch == '.' && !hasDot) { hasDot = true; pos++ }
-                else break
+                when {
+                    ch.isDigit() -> { hasDigit = true; pos++ }
+                    ch == '.' && !hasDot -> { hasDot = true; pos++ }
+                    else -> break
+                }
             }
-            if (pos == start) return null
-            val slice = src.substring(start, pos)
-            if (slice == ".") return null
-            return slice.toDoubleOrNull()
+            if (!hasDigit || !consumeExponentIfPresent()) return null
+            return src.substring(start, pos).toDoubleOrNull()
+        }
+
+        private fun consumeExponentIfPresent(): Boolean {
+            if (pos >= src.length || (src[pos] != 'e' && src[pos] != 'E')) return true
+            val expMarker = pos++
+            if (pos < src.length && (src[pos] == '+' || src[pos] == '-')) pos++
+            val expDigitsStart = pos
+            while (pos < src.length && src[pos].isDigit()) pos++
+            if (pos == expDigitsStart) {
+                pos = expMarker
+                return false
+            }
+            return true
         }
     }
 }

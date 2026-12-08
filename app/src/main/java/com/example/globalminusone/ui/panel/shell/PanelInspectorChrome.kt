@@ -53,6 +53,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.globalminusone.data.policy.TabletAdaptiveUiPolicy
 import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.motion.overlayScrim
 import com.example.globalminusone.ui.motion.overlaySheetMotion
@@ -180,6 +181,7 @@ internal fun InspectorSheetContainer(
                 config = config,
                 dockTop = dockTop,
                 expanded = expanded,
+                maxWidthLimit = TabletAdaptiveUiPolicy.resolveInspectorSheetMaxWidthDp(maxWidth.value).dp,
                 maxHeightLimit = metrics.maxHeightDp.dp.coerceAtMost((maxHeight - 20.dp).coerceAtLeast(180.dp)),
                 animatedAlpha = animatedAlpha,
                 tokens = tokens,
@@ -203,6 +205,7 @@ private fun InspectorSheetBodyCard(
     config: InspectorSheetConfig,
     dockTop: Boolean,
     expanded: Boolean,
+    maxWidthLimit: Dp,
     maxHeightLimit: Dp,
     animatedAlpha: Float,
     tokens: PanelOverlayTokens,
@@ -217,7 +220,7 @@ private fun InspectorSheetBodyCard(
     val cardPad = if (dockTop) Modifier.padding(top = 10.dp) else Modifier.padding(bottom = 10.dp)
     Surface(
         modifier = Modifier
-            .widthIn(max = 480.dp)
+            .widthIn(max = maxWidthLimit)
             .fillMaxWidth(0.95f)
             .heightIn(max = maxHeightLimit)
             .then(cardPad)

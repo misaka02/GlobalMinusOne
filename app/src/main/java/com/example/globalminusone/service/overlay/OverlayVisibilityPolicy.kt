@@ -13,6 +13,7 @@ internal object OverlayVisibilityPolicy {
     fun isBlacklisted(state: GlobalMinusOneState, foregroundPackage: String): Boolean =
         foregroundPackage.isNotBlank() && foregroundPackage in state.advancedConfig.blacklistPackages
 
+    @Suppress("LongParameterList")
     fun shouldShowTrigger(
         state: GlobalMinusOneState,
         foregroundPackage: String,
@@ -20,28 +21,31 @@ internal object OverlayVisibilityPolicy {
         panelVisible: Boolean,
         now: Long = System.currentTimeMillis(),
         signals: ScenarioRuntimeSignals? = null,
-        isTempPaused: Boolean? = null
+        isTempPaused: Boolean? = null,
+        isLargeScreen: Boolean = false
     ): Boolean = state.triggerConfig.run {
         val effectiveSignals = signals ?: ScenarioRuntimeSignals(
             foregroundPackage = foregroundPackage,
             isLandscape = isLandscape
         )
         val paused = isTempPaused ?: isTempDisabled(now)
-        serviceEnabled && !isBlacklisted(state, foregroundPackage) &&
-            !resolveScenarioTriggerProtection(state, foregroundPackage, effectiveSignals).hideTrigger &&
-            !(isLandscape && hideInLandscape) && !panelVisible && !paused
+        val scenarioHidden = resolveScenarioTriggerProtection(state, foregroundPackage, effectiveSignals).hideTrigger
+        val hiddenByLandscape = isLandscape && hideInLandscape && !isLargeScreen
+        val blocked = isBlacklisted(state, foregroundPackage) || scenarioHidden || hiddenByLandscape
+        serviceEnabled && !blocked && !panelVisible && !paused
     }
 
     /**
      * BUG-002 fix: When `advancedConfig.autoCloseInLandscape` is enabled and the device
      * enters or is in landscape orientation while the panel is open or opening, the panel
-     * must automatically close.
+     * must automatically close on phones (tablets use landscape as their primary orientation).
      */
     fun shouldAutoClosePanelInLandscape(
         state: GlobalMinusOneState,
         isLandscape: Boolean,
-        panelOpenOrOpening: Boolean
-    ): Boolean = isLandscape && panelOpenOrOpening && state.advancedConfig.autoCloseInLandscape
+        panelOpenOrOpening: Boolean,
+        isLargeScreen: Boolean = false
+    ): Boolean = isLandscape && !isLargeScreen && panelOpenOrOpening && state.advancedConfig.autoCloseInLandscape
 
     /**
      * BUG-003 fix: Optional horizontal edge-snap for the suspension ball after a drag gesture.

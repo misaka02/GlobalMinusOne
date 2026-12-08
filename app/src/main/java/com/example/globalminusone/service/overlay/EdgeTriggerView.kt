@@ -32,7 +32,7 @@ internal interface EdgeTriggerHost {
     fun setOpenProgress(progress: Float)
     fun getScreenSize(): Pair<Int, Int>
     fun resolveTriggerOpenSide(position: TriggerPosition, action: GestureAction? = null): TriggerSide
-    fun preparePanelForDragging()
+    fun preparePanelForDragging(): Boolean
     fun animateOpenPanel(side: TriggerSide, initialVelocity: Float = 0f)
     fun animateClosePanel(initialVelocity: Float = 0f)
     fun performTickHaptic(useSystemVibrate: Boolean = false)
@@ -297,8 +297,11 @@ internal class EdgeTriggerView(
                             host.activeSide = host.resolveTriggerOpenSide(position)
                             dragStartProjectedPx = dy.coerceAtLeast(0f)
                             dragStartDx = dx
+                            if (!host.preparePanelForDragging()) {
+                                gestureMode = GestureMode.IGNORED
+                                return true
+                            }
                             gestureMode = GestureMode.FOLLOW_PANEL_DRAG
-                            host.preparePanelForDragging()
                             host.setOpenProgress(0f)
                             if (config.vibrate && !hasVibrated) { host.performTickHaptic(config.useSystemVibrate); hasVibrated = true }
                         }
@@ -335,12 +338,15 @@ internal class EdgeTriggerView(
                         host.activeSide = side
                         followDirection = dir
                         dragStartProjectedPx = TriggerGesturePolicy.projectedDistance(dir, dx, dy).coerceAtLeast(0f)
-                        gestureMode = GestureMode.FOLLOW_PANEL_DRAG
-                        host.preparePanelForDragging()
-                        host.setOpenProgress(0f)
-                        if (config.vibrate && !hasVibrated) {
-                            host.performTickHaptic(config.useSystemVibrate)
-                            hasVibrated = true
+                        if (!host.preparePanelForDragging()) {
+                            gestureMode = GestureMode.IGNORED
+                        } else {
+                            gestureMode = GestureMode.FOLLOW_PANEL_DRAG
+                            host.setOpenProgress(0f)
+                            if (config.vibrate && !hasVibrated) {
+                                host.performTickHaptic(config.useSystemVibrate)
+                                hasVibrated = true
+                            }
                         }
                     } else if (TriggerGesturePolicy.reachesSwipeDistance(distance, config.minimumSwipeDistanceDp, density)) {
                         if (action != GestureAction.NONE) {

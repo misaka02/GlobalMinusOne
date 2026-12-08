@@ -29,6 +29,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.example.globalminusone.data.policy.Android17CompatPolicy
 import com.example.globalminusone.system.copyTextWithToast
 import com.example.globalminusone.ui.AppIcons
 import java.io.ByteArrayInputStream
@@ -171,7 +172,6 @@ internal fun IndependentBrowser(
     fun navigationState(view: WebView) { canForward = view.canGoForward() }
 
     fun leaveEditor() { keyboard?.hide(); focus.clearFocus(); editingAddress = false }
-
     fun togglePrivateMode() {
         leaveEditor()
         if (privateMode) {
@@ -200,7 +200,6 @@ internal fun IndependentBrowser(
         tabsOpen = false; libraryPane = null; confirmDataClear = false; confirmHistoryClear = false; pendingExternalOpenUrl = null
         error = null; progress = 100
     }
-
     fun extractReaderContent(view: WebView?) {
         val targetView = view ?: return
         if (!tab.readerMode || tab.url == "about:blank") return
@@ -630,7 +629,10 @@ internal fun IndependentBrowser(
 
                                                     override fun onReceivedError(web: WebView, request: WebResourceRequest, problem: WebResourceError) {
                                                         if (request.isForMainFrame && tab.callbacks.accepts(token)) {
-                                                            error = "网页加载失败（${problem.errorCode}）：${problem.description}"
+                                                            error = Android17CompatPolicy.formatBrowserMainFrameError(
+                                                                android.os.Build.VERSION.SDK_INT, request.url?.toString(),
+                                                                problem.errorCode, problem.description
+                                                            )
                                                             progress = 100
                                                         }
                                                     }

@@ -168,8 +168,10 @@ internal fun BrightnessBarContent(
             actual.percent == null -> "范围未知"
             else -> "切手动"
         }
-        val actionable = !actual.permitted || (actual.automatic && actual.percent != null)
+        val isEditMode = LocalIsEditMode.current
+        val actionable = !isEditMode && (!actual.permitted || (actual.automatic && actual.percent != null))
         fun onAction() {
+            if (isEditMode) return
             if (!actual.permitted) control.requestWriteSettingsPermission()
             else if (!control.useManualBrightness())
                 Toast.makeText(context, "未切换亮度模式", Toast.LENGTH_SHORT).show()

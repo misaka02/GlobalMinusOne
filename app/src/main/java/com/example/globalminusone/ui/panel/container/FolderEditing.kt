@@ -48,6 +48,22 @@ internal class FolderReturnState {
         return true
     }
 
+    private val folderEditSetters = LinkedHashMap<String, (Boolean) -> Unit>()
+
+    fun registerFolderEditSetter(folderId: String, setter: (Boolean) -> Unit) {
+        folderEditSetters[folderId] = setter
+    }
+
+    fun unregisterFolderEditSetter(folderId: String) {
+        folderEditSetters.remove(folderId)
+    }
+
+    fun setFolderEditing(folderId: String, editing: Boolean): Boolean {
+        val setter = folderEditSetters[folderId] ?: return false
+        setter(editing)
+        return true
+    }
+
     fun clear() {
         pendingFolderId = null
         reopenFolderId = null

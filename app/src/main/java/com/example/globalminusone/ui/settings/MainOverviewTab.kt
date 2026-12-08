@@ -288,7 +288,7 @@ private fun OverviewPermissionsHealthCard(
                     Spacer(Modifier.width(10.dp))
                     Text("运行环境与权限", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                     Text(
-                        "必选 ${permissions.coreReadyCount}/2 · 可选 ${permissions.optionalReadyCount}/4",
+                        "必选 ${permissions.coreReadyCount}/2 · 可选 ${permissions.optionalReadyCount}/5",
                         fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = statusColor
                     )
                     Spacer(Modifier.width(4.dp))
@@ -308,6 +308,7 @@ private fun OverviewPermissionsHealthCard(
                 isBatteryOptIgnored = permissions.isBatteryOptIgnored,
                 fileCapability = permissions.fileCapability,
                 safCapability = permissions.safCapability,
+                isNotificationGranted = permissions.isNotificationGranted,
                 onCollapse = onCollapse
             )
         }

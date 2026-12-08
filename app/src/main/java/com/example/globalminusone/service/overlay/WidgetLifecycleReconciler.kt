@@ -136,22 +136,25 @@ internal class WidgetLifecycleReconciler(
         return drainEligibleRemovalsLocked()
     }
 
+    @Synchronized
+    fun drainPendingRemovals(): List<Int> = drainEligibleRemovalsLocked()
+
     private fun drainEligibleRemovalsLocked(): List<Int> {
         if (pendingRemovals.isEmpty()) return emptyList()
         val deleted = ArrayList<Int>()
         val iter = pendingRemovals.entries.iterator()
         while (iter.hasNext()) {
             val entry = iter.next()
-            if (latestCommittedRevision < entry.value) continue
-            val widgetId = entry.key
-            val stillNeeded = widgetId in latestCommittedDiskIds ||
-                widgetId in latestMemoryRetainedIds ||
-                WidgetAuthorizationGuard.isAuthorizing(widgetId)
-            if (stillNeeded) {
-                iter.remove()
-            } else if (tryDeleteSafely(widgetId)) {
-                iter.remove()
-                deleted += widgetId
+            if (latestCommittedRevision >= entry.value) {
+                val widgetId = entry.key
+                val stillReferenced = widgetId in latestCommittedDiskIds ||
+                    widgetId in latestMemoryRetainedIds
+                if (stillReferenced) {
+                    iter.remove()
+                } else if (!WidgetAuthorizationGuard.isAuthorizing(widgetId) && tryDeleteSafely(widgetId)) {
+                    iter.remove()
+                    deleted += widgetId
+                }
             }
         }
         return deleted

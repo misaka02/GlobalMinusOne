@@ -18,6 +18,9 @@ import android.view.ViewGroup
 import android.widget.RemoteViews
 import com.example.globalminusone.R
 import com.example.globalminusone.data.WidgetHostContract
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
+import com.example.globalminusone.data.policy.Android17CompatPolicy
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 
@@ -70,6 +73,9 @@ class WidgetHostManager private constructor(context: Context) {
         @Volatile
         var onHostLongPress: (() -> Unit)? = null
 
+        @Volatile
+        var activeHostOwner: Any? = null
+
         private var reportedSize: SizeF? = null
         private var loggedFirstRemoteViews = false
         private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
@@ -101,10 +107,16 @@ class WidgetHostManager private constructor(context: Context) {
             callback()
         }
 
-        fun clearHostCallbacks() {
+        fun clearHostCallbacks(expectedOwner: Any? = null): Boolean {
+            if (expectedOwner != null) {
+                val current = activeHostOwner
+                if (current != null && current !== expectedOwner) return false
+            }
+            activeHostOwner = null
             onHostLongPress = null
             cancelPendingLongPress()
             resetTouchRouting()
+            return true
         }
 
         private fun cancelPendingLongPress() {
@@ -255,8 +267,10 @@ class WidgetHostManager private constructor(context: Context) {
             val contentWidth = width - paddingLeft - paddingRight
             val contentHeight = height - paddingTop - paddingBottom
             if (contentWidth <= 0 || contentHeight <= 0) return
-            val density = resources.displayMetrics.density
-            val size = SizeF(contentWidth / density, contentHeight / density)
+            val clamped = Android17CompatPolicy.sanitizeWidgetReportedSizeDp(
+                contentWidth, contentHeight, resources.displayMetrics.density
+            ) ?: return
+            val size = SizeF(clamped.first, clamped.second)
             if (size == reportedSize) return
 
             // This host removes framework widget padding. Report the actual content area
@@ -278,6 +292,8 @@ class WidgetHostManager private constructor(context: Context) {
                 updateAppWidgetOptions(options)
                 reportedSize = size
                 Log.d(TAG, "Widget $appWidgetId size reported: $size dp")
+            } catch (e: IllegalArgumentException) {
+                AppRuntimeLogStore.warn(RuntimeLogCategory.OVERLAY, "WIDGET_SIZE_REJECTED", "widget=$appWidgetId size=$size: ${e.message}")
             } catch (e: Exception) {
                 Log.w(TAG, "Failed to report size for widget $appWidgetId", e)
             }
@@ -293,6 +309,13 @@ class WidgetHostManager private constructor(context: Context) {
                     loggedFirstRemoteViews = true
                     Log.d(TAG, "Widget $appWidgetId received RemoteViews, children=$childCount")
                 }
+            } catch (e: IllegalArgumentException) {
+                Log.e(TAG, "SafeAppWidgetHostView: RemoteViews rejected (API 37 limit)", e)
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.OVERLAY,
+                    "WIDGET_REMOTEVIEWS_LIMIT",
+                    "widget=$appWidgetId: ${e.message ?: "IllegalArgumentException"}"
+                )
             } catch (e: Throwable) {
                 Log.e(TAG, "SafeAppWidgetHostView: updateAppWidget caught exception", e)
             }

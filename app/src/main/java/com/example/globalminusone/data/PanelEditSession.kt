@@ -6,7 +6,8 @@ import com.example.globalminusone.data.operations.savedWidgetIds
 internal data class PanelEditSnapshot(private val saved: GlobalMinusOneState) {
     fun widgetIds(): Set<Int> = saved.savedWidgetIds()
     fun restore(current: GlobalMinusOneState): GlobalMinusOneState = current.copy(
-        pages = saved.pages, themeConfig = saved.themeConfig, advancedConfig = saved.advancedConfig,
+        pages = saved.pages, themeConfig = saved.themeConfig,
+        advancedConfig = current.advancedConfig.copy(gridColumns = saved.advancedConfig.gridColumns),
         appearanceConfig = saved.appearanceConfig, appAppearanceOverrides = saved.appAppearanceOverrides,
         triggerConfig = saved.triggerConfig, suspensionBallConfig = saved.suspensionBallConfig,
         subPanels = saved.subPanels, subPanelLibrary = saved.subPanelLibrary,

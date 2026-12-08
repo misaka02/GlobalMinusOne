@@ -34,16 +34,48 @@ fun parseWifiShellState(output: String): RadioState {
     }
 }
 
+internal fun parseRadioShellState(kind: RadioKind, output: String): RadioState =
+    if (kind == RadioKind.WIFI) parseWifiShellState(output) else parseBluetoothManagerState(output)
+
+internal fun shouldCommitRadioRefresh(startedEpoch: Long, currentEpoch: Long): Boolean =
+    startedEpoch == currentEpoch
+
 /** A command's exit status cannot confirm or disprove the final hardware state. */
-internal suspend fun verifyRadioChange(targetOn: Boolean, command: suspend () -> Boolean,
-    observe: suspend () -> RadioState, attempts: Int = 16, waitStep: suspend () -> Unit = { delay(400) }): RadioControlResult {
+internal suspend fun verifyRadioChange(
+    targetOn: Boolean,
+    command: suspend () -> Boolean,
+    observe: suspend () -> RadioState,
+    attempts: Int = 16,
+    waitStep: suspend () -> Unit = { delay(400) },
+    shouldContinue: () -> Boolean = { true }
+): RadioControlResult {
+    if (!shouldContinue()) return RadioControlResult(false, "控制后端已切换，请重试")
     val accepted = command()
-    repeat(attempts) { index ->
-        val state = observe()
-        if (state == if (targetOn) RadioState.On else RadioState.Off)
-            return RadioControlResult(true, if (accepted) "已由系统状态确认" else "命令返回异常；系统状态已核对")
-        if (state == RadioState.Unsupported) return RadioControlResult(false, "设备没有此控制能力")
+    var outcome: RadioControlResult? = null
+    for (index in 0 until attempts) {
+        outcome = evaluateRadioPollStep(targetOn, accepted, observe, shouldContinue)
+        if (outcome != null) break
         if (index < attempts - 1) waitStep()
     }
-    return RadioControlResult(false, if (accepted) "未在时限内确认系统状态，请刷新检查" else "系统命令返回异常，且未确认目标状态，请刷新检查")
+    return outcome ?: RadioControlResult(
+        false,
+        if (accepted) "未在时限内确认系统状态，请刷新检查" else "系统命令返回异常，且未确认目标状态，请刷新检查"
+    )
+}
+
+private suspend fun evaluateRadioPollStep(
+    targetOn: Boolean,
+    accepted: Boolean,
+    observe: suspend () -> RadioState,
+    shouldContinue: () -> Boolean
+): RadioControlResult? {
+    if (!shouldContinue()) return RadioControlResult(false, "控制后端已切换，请重试")
+    val state = observe()
+    return when {
+        !shouldContinue() -> RadioControlResult(false, "控制后端已切换，请重试")
+        state == if (targetOn) RadioState.On else RadioState.Off ->
+            RadioControlResult(true, if (accepted) "已由系统状态确认" else "命令返回异常；系统状态已核对")
+        state == RadioState.Unsupported -> RadioControlResult(false, "设备没有此控制能力")
+        else -> null
+    }
 }

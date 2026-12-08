@@ -2,6 +2,7 @@ package com.example.globalminusone.ui.panel.editor
 
 import com.example.globalminusone.data.policy.PanelBounds
 import com.example.globalminusone.data.ThemeConfig
+import com.example.globalminusone.data.policy.movedPanelTheme
 import com.example.globalminusone.data.policy.normalizedPanelGeometry
 import com.example.globalminusone.data.policy.panelBounds
 import kotlin.math.roundToInt
@@ -10,28 +11,39 @@ internal enum class PanelGeometryHandle { MOVE, TOP_LEFT, TOP_RIGHT, BOTTOM_LEFT
 internal data class PanelGeometryFinish(val theme: ThemeConfig, val persist: Boolean)
 
 /** Screen-space deltas from the initial pointer, independent of the moving handle's layout. */
-internal class PanelGeometryGesture(private val start: ThemeConfig, private val screenWidth: Float,
-    private val screenHeight: Float, private val right: Boolean, private val handle: PanelGeometryHandle) {
-    private val bounds = panelBounds(screenWidth, screenHeight, start, right)
+internal class PanelGeometryGesture(
+    private val start: ThemeConfig,
+    private val screenWidth: Float,
+    private val screenHeight: Float,
+    private val right: Boolean,
+    private val handle: PanelGeometryHandle,
+    private val density: Float = 0f,
+    private val smallestWidthDp: Float = 0f
+) {
+    private val bounds = panelBounds(screenWidth, screenHeight, start, right, density, smallestWidthDp)
     private var latest = start
     private var finished = false
     fun update(dx: Float, dy: Float): ThemeConfig? {
         if (finished || screenWidth <= 0 || screenHeight <= 0 || !dx.isFinite() || !dy.isFinite()) return null
+        if (handle == PanelGeometryHandle.MOVE) {
+            latest = movedPanelTheme(start, screenWidth, screenHeight, right, dx, dy, density, smallestWidthDp)
+            return latest
+        }
         val minW = screenWidth * .3f
         val minH = screenHeight * .3f
-        var left = bounds.x; var top = bounds.y
-        var end = bounds.x + bounds.width; var bottom = bounds.y + bounds.height
-        if (handle == PanelGeometryHandle.MOVE) {
-            left = (bounds.x + dx).coerceIn(0f, screenWidth - bounds.width)
-            top = (bounds.y + dy).coerceIn(0f, screenHeight - bounds.height)
-            end = left + bounds.width; bottom = top + bounds.height
+        var left = bounds.x
+        var top = bounds.y
+        var end = bounds.x + bounds.width
+        var bottom = bounds.y + bounds.height
+        if (handle == PanelGeometryHandle.TOP_LEFT || handle == PanelGeometryHandle.BOTTOM_LEFT) {
+            left = (bounds.x + dx).coerceIn(0f, end - minW)
         } else {
-            if (handle == PanelGeometryHandle.TOP_LEFT || handle == PanelGeometryHandle.BOTTOM_LEFT)
-                left = (bounds.x + dx).coerceIn(0f, end - minW)
-            else end = (end + dx).coerceIn(left + minW, screenWidth)
-            if (handle == PanelGeometryHandle.TOP_LEFT || handle == PanelGeometryHandle.TOP_RIGHT)
-                top = (bounds.y + dy).coerceIn(0f, bottom - minH)
-            else bottom = (bottom + dy).coerceIn(top + minH, screenHeight)
+            end = (end + dx).coerceIn(left + minW, screenWidth)
+        }
+        if (handle == PanelGeometryHandle.TOP_LEFT || handle == PanelGeometryHandle.TOP_RIGHT) {
+            top = (bounds.y + dy).coerceIn(0f, bottom - minH)
+        } else {
+            bottom = (bottom + dy).coerceIn(top + minH, screenHeight)
         }
         latest = themeForPanelBounds(start, PanelBounds(left, top, end - left, bottom - top), screenWidth, screenHeight, right)
         return latest

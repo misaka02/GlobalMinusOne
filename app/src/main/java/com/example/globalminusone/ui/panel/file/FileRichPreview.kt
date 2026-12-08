@@ -9,6 +9,8 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
+import android.os.Build
+import com.example.globalminusone.data.policy.Android17CompatPolicy
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -215,6 +217,8 @@ private fun AudioFilePreview(preview: BrowserPreview.Media) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val audioManager = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }
+    val windowContentVisible = LocalFloatingWindowContentVisible.current
+    val latestWindowVisible by rememberUpdatedState(windowContentVisible)
     var player by remember(preview.uri) { mutableStateOf<MediaPlayer?>(null) }
     var ready by remember(preview.uri) { mutableStateOf(false) }
     var preparing by remember(preview.uri) { mutableStateOf(false) }
@@ -248,13 +252,16 @@ private fun AudioFilePreview(preview: BrowserPreview.Media) {
     }
     fun startPrepared(mp: MediaPlayer) {
         try {
+            Android17CompatPolicy.resolveAudioPreviewVisibilityError(Build.VERSION.SDK_INT, latestWindowVisible)?.let {
+                error = it; playing = false; return
+            }
             val manager = audioManager ?: run {
                 error = "设备暂不支持音频播放"
                 playing = false
                 return
             }
             if (manager.requestAudioFocus(focusRequest) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
-                error = "暂时无法取得音频播放焦点，请稍后重试"
+                error = Android17CompatPolicy.formatAudioFocusDeniedMessage(Build.VERSION.SDK_INT)
                 playing = false
                 return
             }
@@ -328,9 +335,14 @@ private fun AudioFilePreview(preview: BrowserPreview.Media) {
             runCatching { context.unregisterReceiver(receiver) }
         }
     }
-    val windowContentVisible = LocalFloatingWindowContentVisible.current
     LaunchedEffect(playing, player, windowContentVisible) {
-        if (!windowContentVisible) return@LaunchedEffect
+        if (!windowContentVisible) {
+            if (playing) {
+                runCatching { player?.pause() }; playing = false
+                runCatching { audioManager?.abandonAudioFocusRequest(focusRequest) }
+            }
+            return@LaunchedEffect
+        }
         position = runCatching { player?.currentPosition ?: position }.getOrDefault(position).coerceIn(0, duration.coerceAtLeast(0))
         while (playing) {
             position = runCatching { player?.currentPosition ?: position }.getOrDefault(position).coerceIn(0, duration.coerceAtLeast(0))

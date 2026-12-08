@@ -19,6 +19,8 @@ import androidx.compose.runtime.getValue
 import androidx.lifecycle.lifecycleScope
 import com.example.globalminusone.data.IconClickBehavior
 import com.example.globalminusone.data.MinusOneRepository
+import com.example.globalminusone.data.policy.Android17CompatPolicy
+import com.example.globalminusone.data.policy.TabletAdaptiveUiPolicy
 import com.example.globalminusone.data.state.SettingsThemeSlice
 import com.example.globalminusone.service.OverlayService
 import com.example.globalminusone.service.overlay.OverlayStartOutcomeBus
@@ -39,10 +41,22 @@ class MainActivity : ComponentActivity() {
             android.os.Build.VERSION.SDK_INT, keyCode, event.action
         ) || super.onKeyDown(keyCode, event)
 
-    override fun onKeyUp(keyCode: Int, event: android.view.KeyEvent): Boolean =
-        com.example.globalminusone.service.overlay.isAndroid12CallFallback(
-            android.os.Build.VERSION.SDK_INT, keyCode, event.action
-        ) || super.onKeyUp(keyCode, event)
+    override fun onKeyUp(keyCode: Int, event: android.view.KeyEvent): Boolean {
+        if (com.example.globalminusone.service.overlay.isAndroid12CallFallback(
+                android.os.Build.VERSION.SDK_INT, keyCode, event.action
+            )
+        ) {
+            return true
+        }
+        if (TabletAdaptiveUiPolicy.shouldDismissOnEscapeKeyUp(keyCode, isKeyUp = true, isCanceled = event.isCanceled)) {
+            currentFocus?.clearFocus()
+            if (onBackPressedDispatcher.hasEnabledCallbacks()) {
+                onBackPressedDispatcher.onBackPressed()
+                return true
+            }
+        }
+        return super.onKeyUp(keyCode, event)
+    }
 
     private lateinit var repository: MinusOneRepository
     private val navigationNonceGenerator = java.util.concurrent.atomic.AtomicLong(0L)
@@ -118,6 +132,16 @@ class MainActivity : ComponentActivity() {
     }
     companion object {
         const val ACTION_REQUEST_BLUETOOTH_PERMISSION = "com.example.globalminusone.action.REQUEST_BLUETOOTH_PERMISSION"
+        private const val STATE_PENDING_NAV_SCREEN = "pending_nav_screen"
+        private const val STATE_PENDING_NAV_NONCE = "pending_nav_nonce"
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        navigationRequestState.value?.let { req ->
+            outState.putString(STATE_PENDING_NAV_SCREEN, req.screen)
+            outState.putLong(STATE_PENDING_NAV_NONCE, req.nonce)
+        }
+        super.onSaveInstanceState(outState)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -137,14 +161,28 @@ class MainActivity : ComponentActivity() {
             )?.let { request ->
                 navigationRequestState.value = request
             }
+        } else {
+            val savedScreen = savedInstanceState.getString(STATE_PENDING_NAV_SCREEN)?.takeIf { it.isNotBlank() }
+            val savedNonce = savedInstanceState.getLong(STATE_PENDING_NAV_NONCE, 0L)
+            if (savedScreen != null && savedNonce > 0L) {
+                navigationNonceGenerator.accumulateAndGet(savedNonce, ::maxOf)
+                navigationRequestState.value = com.example.globalminusone.ui.settings.SettingsNavigationRequest(
+                    screen = savedScreen,
+                    nonce = savedNonce
+                )
+            }
         }
         val forceSettings = (intent?.getBooleanExtra("force_settings", false) ?: false) || requestedScreen != null
         val state = repository.state.value
         val hasOverlayPermission = Settings.canDrawOverlays(this)
 
-        // 支持点击桌面图标行为：直接呼出负一屏或进入设置
-        val directOpenEnabled = !permissionRequest && !forceSettings &&
-            state.advancedConfig.iconClickBehavior == IconClickBehavior.OPEN_NOS
+        // 支持点击桌面图标行为：直接呼出负一屏或进入设置（配置重建时不重复触发）
+        val directOpenEnabled = Android17CompatPolicy.shouldTriggerDirectOverlayOpen(
+            isFreshCreate = savedInstanceState == null,
+            isPermissionRequest = permissionRequest,
+            forceSettings = forceSettings,
+            iconClickBehavior = state.advancedConfig.iconClickBehavior
+        )
         val canOpenOverlay = hasOverlayPermission && state.triggerConfig.serviceEnabled
         var directOpenAccepted = false
         if (directOpenEnabled && canOpenOverlay) {

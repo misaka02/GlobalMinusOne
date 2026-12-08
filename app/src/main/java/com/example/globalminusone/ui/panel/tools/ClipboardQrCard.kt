@@ -39,6 +39,10 @@ import com.example.globalminusone.data.policy.CompactQrEncoder
 import com.example.globalminusone.data.policy.QrMatrix
 import com.example.globalminusone.ui.panel.cards.ClipboardTextAccess
 import com.example.globalminusone.ui.panel.cards.LocalCardColors
+import com.example.globalminusone.ui.panel.cards.LocalIsEditMode
+import com.example.globalminusone.ui.panel.gesture.PanelGestureAxis
+import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
+import com.example.globalminusone.ui.panel.gesture.shouldEnableChildHorizontalScroll
 
 @Composable
 internal fun ClipboardQrCardContent(
@@ -130,8 +134,13 @@ private fun QrHistoryChipsRow(
     textPrimary: Color,
     onSelect: (String) -> Unit
 ) {
+    val scroll = rememberScrollState()
+    val scrollEnabled = shouldEnableChildHorizontalScroll(!LocalIsEditMode.current, scroll.maxValue)
     Row(
-        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        modifier = Modifier
+            .fillMaxWidth()
+            .ownPanelScrollGestures(scrollEnabled, axis = PanelGestureAxis.Horizontal)
+            .horizontalScroll(scroll, enabled = scrollEnabled),
         horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         history.take(5).forEach { rec ->

@@ -26,8 +26,8 @@ public final class ChromeLaunchPlan {
         this.flags = 0x10000000 | (initial ? 0x08000000 | 0x00800000 : 0x20000000);
     }
     public static void requireBrowser(int sdk, int chromeMajor, int launchMode, boolean exported, boolean resizable) {
-        if (sdk < 31 || sdk > 36 || chromeMajor < 120 || launchMode != 4 || !exported || !resizable)
-            throw new IllegalStateException("需要 Android 12–16 与支持独立多窗口的 Chrome 120+；未启动 Chrome");
+        if (sdk < 31 || sdk > 37 || chromeMajor < 120 || launchMode != 4 || !exported || !resizable)
+            throw new IllegalStateException("需要 Android 12–17 与支持独立多窗口的 Chrome 120+；未启动 Chrome");
     }
     public static ChromeLaunchPlan create(boolean initial, int displayId, int ownedTaskId, boolean nativeRootVerified) {
         return checked(initial, displayId, ownedTaskId, nativeRootVerified, false);

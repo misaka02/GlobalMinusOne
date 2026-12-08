@@ -143,6 +143,24 @@ internal object TriggerModeProfilePolicy {
             config
         }
 
+    fun effectiveTriggerPosition(config: TriggerConfig): TriggerPosition =
+        sanitizeForWay(config, config.triggerWay).triggerPosition
+
+    fun normalizeTriggerConfig(config: TriggerConfig): TriggerConfig {
+        val sidePullKey = TriggerWay.SIDE_PULLDOWN.name
+        val sidePullProfile = config.modeProfiles[sidePullKey]
+        val normalizedProfiles = if (sidePullProfile != null &&
+            sidePullProfile.triggerPosition !in setOf(TriggerPosition.LEFT, TriggerPosition.RIGHT, TriggerPosition.BOTH)
+        ) {
+            config.modeProfiles + (sidePullKey to sidePullProfile.copy(triggerPosition = TriggerPosition.LEFT))
+        } else {
+            config.modeProfiles
+        }
+        return sanitizeForWay(config.copy(modeProfiles = normalizedProfiles), config.triggerWay).copy(
+            sidePullHorizontalOffsetDp = config.sidePullHorizontalOffsetDp.coerceIn(-1, 160)
+        )
+    }
+
     fun resolveBallOpenSide(ball: SuspensionBallConfig): TriggerSide = when (ball.defaultShowSide) {
         ShowSideMode.LEFT -> TriggerSide.LEFT
         ShowSideMode.RIGHT -> TriggerSide.RIGHT

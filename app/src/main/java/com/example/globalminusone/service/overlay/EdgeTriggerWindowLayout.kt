@@ -1,12 +1,17 @@
 package com.example.globalminusone.service.overlay
 
+import android.graphics.PixelFormat
 import android.os.Build
+import android.view.Gravity
+import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.example.globalminusone.data.TriggerConfig
 import com.example.globalminusone.data.TriggerPosition
 import com.example.globalminusone.data.TriggerWay
+import com.example.globalminusone.data.policy.ScreenFormFactorPolicy
 import com.example.globalminusone.data.policy.effectiveTriggerWidthPercent
 import kotlin.math.roundToInt
 
@@ -76,8 +81,9 @@ internal fun calculateEdgeTriggerWindowLayout(
     val widthPercent = effectiveTriggerWidthPercent(config.touchWidthPercent, narrowEdgeWidth)
     return when (position) {
         TriggerPosition.LEFT, TriggerPosition.RIGHT -> {
-            val widthPx = (screenWidth * (widthPercent / 100f)).roundToInt()
-                .coerceAtLeast((10 * density).roundToInt())
+            val widthPx = ScreenFormFactorPolicy.resolveEdgeTriggerThicknessPx(
+                screenWidth, widthPercent, screenWidth, screenHeight, density, narrowEdgeWidth
+            )
             val heightPx = (screenHeight * (config.touchHeightPercent.coerceIn(5, 100) / 100f)).roundToInt()
                 .coerceAtLeast((36 * density).roundToInt())
                 .coerceAtMost(availableVerticalHeight)
@@ -98,8 +104,9 @@ internal fun calculateEdgeTriggerWindowLayout(
         TriggerPosition.TOP, TriggerPosition.BOTTOM -> {
             val widthPx = (screenWidth * (config.touchHeightPercent.coerceIn(5, 100) / 100f)).roundToInt()
                 .coerceAtLeast((36 * density).roundToInt())
-            val heightPx = (screenHeight * (widthPercent / 100f)).roundToInt()
-                .coerceAtLeast((10 * density).roundToInt())
+            val heightPx = ScreenFormFactorPolicy.resolveEdgeTriggerThicknessPx(
+                screenHeight, widthPercent, screenWidth, screenHeight, density, narrowEdgeWidth
+            )
             val xPos = ((screenWidth - widthPx) * (config.touchOffsetPercent.coerceIn(0, 100) / 100f)).roundToInt()
             val yPos = if (position == TriggerPosition.BOTTOM && imeBottomPx > 0) {
                 imeBottomPx.coerceAtMost((screenHeight - heightPx).coerceAtLeast(0))
@@ -111,5 +118,54 @@ internal fun calculateEdgeTriggerWindowLayout(
         TriggerPosition.BOTH -> {
             throw IllegalArgumentException("BOTH is handled as separate LEFT and RIGHT triggers")
         }
+    }
+}
+
+@Suppress("LongParameterList")
+internal fun buildEdgeTriggerWindowLayoutParams(
+    position: TriggerPosition,
+    screenWidth: Int,
+    screenHeight: Int,
+    density: Float,
+    config: TriggerConfig,
+    windowManager: WindowManager,
+    panelAttachedView: View?,
+    callbackInsets: WindowInsetsCompat?,
+    narrowEdgeWidth: Boolean
+): WindowManager.LayoutParams {
+    val sidePull = config.triggerWay == TriggerWay.SIDE_PULLDOWN
+    val systemGestureInsets = if (sidePull) runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val insets = windowManager.currentWindowMetrics.windowInsets
+                .getInsets(WindowInsets.Type.systemGestures())
+            insets.left to insets.right
+        } else {
+            val insets = panelAttachedView?.let { ViewCompat.getRootWindowInsets(it) }
+                ?.getInsets(WindowInsetsCompat.Type.systemGestures())
+            (insets?.left ?: 0) to (insets?.right ?: 0)
+        }
+    }.getOrDefault(0 to 0) else (0 to 0)
+    val imeBottomPx = resolveEffectiveImeBottomPx(
+        config.avoidInputMethod,
+        callbackInsets?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0,
+        queryWindowMetricsImeBottomPx(windowManager)
+    )
+    val layout = calculateEdgeTriggerWindowLayout(
+        position, screenWidth, screenHeight, density, config, systemGestureInsets, imeBottomPx, narrowEdgeWidth
+    )
+    val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+    return WindowManager.LayoutParams(
+        layout.width, layout.height, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, flags, PixelFormat.TRANSLUCENT
+    ).apply {
+        gravity = when (position) {
+            TriggerPosition.LEFT, TriggerPosition.RIGHT -> Gravity.LEFT or Gravity.TOP
+            TriggerPosition.TOP -> Gravity.START or Gravity.TOP
+            TriggerPosition.BOTTOM -> Gravity.START or Gravity.BOTTOM
+            TriggerPosition.BOTH -> throw IllegalArgumentException("BOTH is handled as separate LEFT and RIGHT triggers")
+        }
+        x = layout.x
+        y = layout.y
     }
 }

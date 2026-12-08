@@ -31,7 +31,7 @@ internal object NativeOcrStageCommand {
             "[ ! -x $lib ] || [ -L $lib ] || ! ($verifyChecksums); then " +
             "rm -f $bin $lib $dir/.stamp && " +
             "cp -f '$execPath' $bin && cp -f '$ortPath' $lib && " +
-            "chown 0:0 $bin $lib && chmod 0700 $bin $lib && " +
+            "chown 0:0 $bin $lib && chmod 0500 $bin $lib && " +
             "(chcon u:object_r:shell_data_file:s0 $dir $bin $lib 2>/dev/null || true) && " +
             "printf '%s' '$stamp' > $dir/.stamp && chmod 0600 $dir/.stamp; fi"
     }

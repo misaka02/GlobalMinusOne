@@ -7,7 +7,6 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.IntentSender
-import android.content.pm.PackageManager
 import android.graphics.drawable.Drawable
 import android.os.Build
 import android.os.Bundle
@@ -51,18 +50,22 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -70,25 +73,13 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.globalminusone.data.BoundWidgetInfo
 import com.example.globalminusone.data.MinusOneRepository
+import com.example.globalminusone.data.policy.TabletAdaptiveUiPolicy
 import com.example.globalminusone.service.WidgetHostManager
 import com.example.globalminusone.service.overlay.WidgetAuthorizationGuard
 import com.example.globalminusone.theme.GlobalMinusOneTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
-/**
- * 小部件条目展示模型
- */
-private data class WidgetItem(
-    val providerInfo: AppWidgetProviderInfo,
-    val widgetLabel: String,
-    val appName: String,
-    val packageName: String,
-    val iconDrawable: Drawable?,
-    val minWidthDp: Int,
-    val minHeightDp: Int
-)
 
 class WidgetPickerActivity : ComponentActivity() {
 
@@ -99,7 +90,6 @@ class WidgetPickerActivity : ComponentActivity() {
     private var pendingProviderInfo: AppWidgetProviderInfo? = null
     private var systemPickerAllocatedId: Int? = null
     private var isReconfigureMode: Boolean = false
-    private var committingWidgetSave: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -111,25 +101,24 @@ class WidgetPickerActivity : ComponentActivity() {
 
         if (savedInstanceState != null) {
             isReconfigureMode = savedInstanceState.getBoolean("reconfigure_mode", false)
-            if (savedInstanceState.containsKey("pending_app_widget_id")) {
+            if (savedInstanceState.containsKey("pending_app_widget_id"))
                 pendingAppWidgetId = savedInstanceState.getInt("pending_app_widget_id")
-            }
-            if (savedInstanceState.containsKey("pending_system_picker_id")) {
+            if (savedInstanceState.containsKey("pending_system_picker_id"))
                 systemPickerAllocatedId = savedInstanceState.getInt("pending_system_picker_id")
-            }
             pendingProviderInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 savedInstanceState.getParcelable("pending_provider_info", AppWidgetProviderInfo::class.java)
-            } else {
-                @Suppress("DEPRECATION")
-                savedInstanceState.getParcelable("pending_provider_info")
-            }
+            } else @Suppress("DEPRECATION") { savedInstanceState.getParcelable("pending_provider_info") }
             val restoredId = pendingAppWidgetId
-            if (pendingProviderInfo == null && restoredId != null) {
+            if (pendingProviderInfo == null && restoredId != null)
                 pendingProviderInfo = widgetHostManager.appWidgetManager.getAppWidgetInfo(restoredId)
+            restoredId?.takeUnless(WidgetSaveCoordinator::isTracked)?.let {
+                WidgetAuthorizationGuard.markAuthorizing(this, it)
             }
-            restoredId?.let { WidgetAuthorizationGuard.markAuthorizing(this, it) }
             systemPickerAllocatedId?.let { WidgetAuthorizationGuard.markAuthorizing(this, it) }
         }
+        lifecycleScope.launch { observeWidgetSaveOutcomes(this@WidgetPickerActivity, { pendingAppWidgetId }) {
+            pendingAppWidgetId = null; pendingProviderInfo = null; finishAndRemoveTask()
+        } }
 
         val reconfigureId = intent.getIntExtra(EXTRA_RECONFIGURE_WIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
         if (reconfigureId > 0) {
@@ -138,11 +127,9 @@ class WidgetPickerActivity : ComponentActivity() {
                 val info = runCatching { widgetHostManager.appWidgetManager.getAppWidgetInfo(reconfigureId) }.getOrNull()
                 if (info == null || !WidgetBindingPolicy.canReconfigureWidget(reconfigureId, info.configure != null)) {
                     Toast.makeText(this, "该小部件不支持重新配置", Toast.LENGTH_SHORT).show()
-                    finishAndRemoveTask()
-                    return
+                    finishAndRemoveTask(); return
                 }
-                pendingAppWidgetId = reconfigureId
-                pendingProviderInfo = info
+                pendingAppWidgetId = reconfigureId; pendingProviderInfo = info
                 launchWidgetConfigureActivity(reconfigureId, info)
             }
             return
@@ -150,18 +137,24 @@ class WidgetPickerActivity : ComponentActivity() {
 
         setContent {
             GlobalMinusOneTheme {
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = MaterialTheme.colorScheme.background
-                ) {
+                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     WidgetPickerScreen(
                         onNavigateBack = { finishAndRemoveTask() },
-                        onWidgetSelected = { info -> handleWidgetSelection(info) },
-                        onUseSystemPicker = { launchSystemWidgetPicker() }
+                        onWidgetSelected = ::handleWidgetSelection,
+                        onUseSystemPicker = ::launchSystemWidgetPicker
                     )
                 }
             }
         }
+    }
+
+    override fun onKeyUp(keyCode: Int, event: android.view.KeyEvent): Boolean {
+        if (TabletAdaptiveUiPolicy.shouldDismissOnEscapeKeyUp(keyCode, isKeyUp = true, isCanceled = event.isCanceled)) {
+            currentFocus?.clearFocus()
+            onBackPressedDispatcher.onBackPressed()
+            return true
+        }
+        return super.onKeyUp(keyCode, event)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -174,7 +167,10 @@ class WidgetPickerActivity : ComponentActivity() {
 
     override fun onDestroy() {
         // Configuration changes retain ownership for the restored result callback.
-        if (isFinishing) releasePendingWidgetIds()
+        if (isFinishing) {
+            pendingAppWidgetId?.let(WidgetSaveCoordinator::consume)
+            releasePendingWidgetIds()
+        }
         super.onDestroy()
     }
 
@@ -197,7 +193,9 @@ class WidgetPickerActivity : ComponentActivity() {
         val id = pendingAppWidgetId
         val provider = pendingProviderInfo
         if (result.resultCode == RESULT_OK && id != null && provider != null) {
-            checkConfigureAndSave(id, provider)
+            val verified = WidgetBindingPolicy.resolveVerifiedBoundProvider(widgetHostManager.appWidgetManager, id, provider)
+            if (verified != null) checkConfigureAndSave(id, verified)
+            else { releasePendingWidgetIds(); Toast.makeText(this, "小部件绑定状态已失效，请重新添加", Toast.LENGTH_SHORT).show() }
         } else {
             releasePendingWidgetIds()
             Toast.makeText(this, "小部件授权已取消", Toast.LENGTH_SHORT).show()
@@ -244,7 +242,9 @@ class WidgetPickerActivity : ComponentActivity() {
             return
         }
         if (resultCode == RESULT_OK && id != null && provider != null) {
-            saveWidgetAndFinish(id, provider)
+            val verified = WidgetBindingPolicy.resolveVerifiedBoundProvider(widgetHostManager.appWidgetManager, id, provider)
+            if (verified != null) saveWidgetAndFinish(id, verified)
+            else { releasePendingWidgetIds(); Toast.makeText(this, "小部件绑定信息已变化，未保存空卡片", Toast.LENGTH_SHORT).show() }
         } else {
             releasePendingWidgetIds()
             Toast.makeText(this, "小部件配置已取消", Toast.LENGTH_SHORT).show()
@@ -294,7 +294,9 @@ class WidgetPickerActivity : ComponentActivity() {
         }
 
         if (bindSuccess) {
-            checkConfigureAndSave(appWidgetId, providerInfo)
+            val verified = WidgetBindingPolicy.resolveVerifiedBoundProvider(appWidgetManager, appWidgetId, providerInfo)
+            if (verified != null) checkConfigureAndSave(appWidgetId, verified)
+            else { releasePendingWidgetIds(); Toast.makeText(this, "小部件绑定状态已失效，请重新添加", Toast.LENGTH_SHORT).show() }
         } else {
             val bindIntent = Intent(AppWidgetManager.ACTION_APPWIDGET_BIND).apply {
                 putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
@@ -364,41 +366,43 @@ class WidgetPickerActivity : ComponentActivity() {
     }
 
     private fun saveWidgetAndFinish(appWidgetId: Int, providerInfo: AppWidgetProviderInfo) {
-        val label = try {
-            providerInfo.loadLabel(packageManager).ifBlank { "桌面小部件" }
-        } catch (_: Exception) {
-            null
-        } ?: "桌面小部件"
-
-        val widgetInfo = BoundWidgetInfo(
-            appWidgetId = appWidgetId,
-            providerPackage = providerInfo.provider.packageName,
-            providerClass = providerInfo.provider.className,
-            label = label.ifBlank { "桌面小部件" },
-            heightDp = 180
-        )
-
-        val gc = intent.getIntExtra("target_grid_col", -1); val gr = intent.getIntExtra("target_grid_row", -1)
-        val saved = repository.addBoundWidget(widgetInfo, intent.getStringExtra("target_page_id"), intent.getStringExtra("container_id"),
-            intent.getStringExtra("before_component_id"), if (gc >= 0 && gr >= 0) gc to gr else null)
-        if (!saved) {
-            releasePendingWidgetIds()
-            Toast.makeText(this, "布局已锁定或目标容器已删除，未添加小部件", Toast.LENGTH_SHORT).show()
-            finishAndRemoveTask(); return
-        }
-        if (committingWidgetSave) return
-        committingWidgetSave = true
-        lifecycleScope.launch {
-            val flushed = withContext(Dispatchers.IO) { repository.flushPendingPersistence() }
-            if (flushed) {
-                WidgetAuthorizationGuard.unmarkAuthorizing(this@WidgetPickerActivity, appWidgetId)
-                Toast.makeText(this@WidgetPickerActivity, "已添加小部件", Toast.LENGTH_SHORT).show()
-                pendingAppWidgetId = null; pendingProviderInfo = null; finishAndRemoveTask()
-            } else {
-                committingWidgetSave = false
-                Toast.makeText(this@WidgetPickerActivity, "小部件配置落盘失败，请检查存储空间后重试", Toast.LENGTH_LONG).show()
+        if (!WidgetSaveCoordinator.isTracked(appWidgetId)) {
+            val verifiedInfo = WidgetBindingPolicy.resolveVerifiedBoundProvider(
+                widgetHostManager.appWidgetManager, appWidgetId, providerInfo
+            )
+            if (verifiedInfo == null) {
+                releasePendingWidgetIds()
+                Toast.makeText(this, "小部件绑定已失效，未添加小部件", Toast.LENGTH_SHORT).show()
+                finishAndRemoveTask(); return
+            }
+            val label = try {
+                verifiedInfo.loadLabel(packageManager).ifBlank { "桌面小部件" }
+            } catch (_: Exception) {
+                null
+            } ?: "桌面小部件"
+            val widgetInfo = BoundWidgetInfo(
+                appWidgetId = appWidgetId,
+                providerPackage = verifiedInfo.provider.packageName,
+                providerClass = verifiedInfo.provider.className,
+                label = label.ifBlank { "桌面小部件" },
+                heightDp = 180
+            )
+            val gc = intent.getIntExtra("target_grid_col", -1)
+            val gr = intent.getIntExtra("target_grid_row", -1)
+            val saved = repository.addBoundWidget(
+                widgetInfo,
+                intent.getStringExtra("target_page_id"),
+                intent.getStringExtra("container_id"),
+                intent.getStringExtra("before_component_id"),
+                if (gc >= 0 && gr >= 0) gc to gr else null
+            )
+            if (!saved) {
+                releasePendingWidgetIds()
+                Toast.makeText(this, "布局已锁定或目标容器已删除，未添加小部件", Toast.LENGTH_SHORT).show()
+                finishAndRemoveTask(); return
             }
         }
+        startWidgetSaveFlush(this, repository, appWidgetId)
     }
 
     private fun launchSystemWidgetPicker() {
@@ -426,40 +430,13 @@ class WidgetPickerActivity : ComponentActivity() {
         onWidgetSelected: (AppWidgetProviderInfo) -> Unit,
         onUseSystemPicker: () -> Unit
     ) {
-        var searchQuery by remember { mutableStateOf("") }
-        var widgetItems by remember { mutableStateOf<List<WidgetItem>>(emptyList()) }
+        var searchQuery by rememberSaveable { mutableStateOf("") }
+        var widgetItems by remember { mutableStateOf<List<WidgetPickerEntry>>(emptyList()) }
         var isLoading by remember { mutableStateOf(true) }
+        val saveStatus by WidgetSaveCoordinator.status.collectAsState()
 
         LaunchedEffect(Unit) {
-            val items = withContext(Dispatchers.IO) {
-                val appWidgetManager = AppWidgetManager.getInstance(this@WidgetPickerActivity)
-                val installed = try {
-                    appWidgetManager.installedProviders ?: emptyList()
-                } catch (e: Exception) {
-                    emptyList<AppWidgetProviderInfo>()
-                }
-
-                val items = installed.mapNotNull { provider ->
-                    val features = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) provider.widgetFeatures else 0
-                    if (WidgetBindingPolicy.shouldHideFromWidgetPicker(Build.VERSION.SDK_INT, features)) return@mapNotNull null
-                    try {
-                        val pkgName = provider.provider.packageName
-                        val appInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            packageManager.getApplicationInfo(pkgName, PackageManager.ApplicationInfoFlags.of(0L))
-                        } else {
-                            @Suppress("DEPRECATION")
-                            packageManager.getApplicationInfo(pkgName, 0)
-                        }
-                        val appName = packageManager.getApplicationLabel(appInfo).toString()
-                        val widgetLabel = try { provider.loadLabel(packageManager).ifBlank { appName } } catch (_: Exception) { appName }
-                        WidgetItem(provider, widgetLabel, appName, pkgName, null, provider.minWidth, provider.minHeight)
-                    } catch (_: Exception) {
-                        null
-                    }
-                }.sortedWith(compareBy({ it.appName }, { it.widgetLabel }))
-                items
-            }
-            widgetItems = items
+            widgetItems = withContext(Dispatchers.IO) { loadInstalledWidgetEntries(this@WidgetPickerActivity) }
             isLoading = false
         }
 
@@ -477,6 +454,27 @@ class WidgetPickerActivity : ComponentActivity() {
             }
         ) { innerPadding ->
             Column(Modifier.fillMaxSize().padding(innerPadding)) {
+                if (saveStatus.appWidgetId > 0 && saveStatus.phase == WidgetSavePhase.FAILED) {
+                    Surface(color = MaterialTheme.colorScheme.errorContainer, modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "小部件落盘失败，请重试保存",
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = { startWidgetSaveFlush(this@WidgetPickerActivity, repository, saveStatus.appWidgetId) }
+                            ) { Text("重试保存") }
+                            TextButton(
+                                onClick = { WidgetSaveCoordinator.consume(saveStatus.appWidgetId); finishAndRemoveTask() }
+                            ) { Text("关闭") }
+                        }
+                    }
+                }
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
                     OutlinedTextField(
                         value = searchQuery, onValueChange = { searchQuery = it }, modifier = Modifier.fillMaxWidth(),
@@ -529,53 +527,54 @@ class WidgetPickerActivity : ComponentActivity() {
             }
         }
     }
+}
 
-    @Composable
-    private fun WidgetListItemCard(
-        item: WidgetItem,
-        onClick: () -> Unit
+@Composable
+private fun WidgetListItemCard(
+    item: WidgetPickerEntry,
+    onClick: () -> Unit
+) {
+    val context = LocalContext.current
+    var iconDrawable by remember(item.packageName) { mutableStateOf<Drawable?>(null) }
+    LaunchedEffect(item.packageName) {
+        iconDrawable = com.example.globalminusone.system.AppAndIntentLauncher.getAppInfoCached(context, item.packageName)?.icon
+    }
+    Card(
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable { onClick() },
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
     ) {
-        var iconDrawable by remember(item.packageName) { mutableStateOf<Drawable?>(null) }
-        LaunchedEffect(item.packageName) {
-            iconDrawable = com.example.globalminusone.system.AppAndIntentLauncher.getAppInfoCached(this@WidgetPickerActivity, item.packageName)?.icon
-        }
-        Card(
-            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable { onClick() },
-            shape = RoundedCornerShape(14.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-        ) {
-            Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surface),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (iconDrawable != null) {
-                        AndroidView(
-                            factory = { context -> ImageView(context).apply { scaleType = ImageView.ScaleType.FIT_CENTER } },
-                            update = { imageView -> imageView.setImageDrawable(iconDrawable) },
-                            modifier = Modifier.size(32.dp)
-                        )
-                    } else {
-                        Icon(Icons.Default.Widgets, null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.primary)
-                    }
+        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surface),
+                contentAlignment = Alignment.Center
+            ) {
+                if (iconDrawable != null) {
+                    AndroidView(
+                        factory = { ctx -> ImageView(ctx).apply { scaleType = ImageView.ScaleType.FIT_CENTER } },
+                        update = { imageView -> imageView.setImageDrawable(iconDrawable) },
+                        modifier = Modifier.size(32.dp)
+                    )
+                } else {
+                    Icon(Icons.Default.Widgets, null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.primary)
                 }
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(item.widgetLabel, fontWeight = FontWeight.SemiBold, fontSize = 15.sp,
-                        color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Spacer(Modifier.height(2.dp))
-                    Text(item.appName, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Spacer(Modifier.height(2.dp))
-                    Text(item.packageName, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                Spacer(Modifier.width(8.dp))
-                Box(Modifier.clip(RoundedCornerShape(6.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
-                    .padding(horizontal = 6.dp, vertical = 3.dp)) {
-                    Text("${item.minWidthDp}×${item.minHeightDp}dp", fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary)
-                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(item.widgetLabel, fontWeight = FontWeight.SemiBold, fontSize = 15.sp,
+                    color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(2.dp))
+                Text(item.appName, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(2.dp))
+                Text(item.packageName, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Spacer(Modifier.width(8.dp))
+            Box(Modifier.clip(RoundedCornerShape(6.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
+                .padding(horizontal = 6.dp, vertical = 3.dp)) {
+                Text("${item.minWidthDp}×${item.minHeightDp}dp", fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary)
             }
         }
     }

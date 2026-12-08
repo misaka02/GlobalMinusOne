@@ -48,29 +48,58 @@ internal fun Modifier.cardLongPressToEdit(
             }
             if (!active || blockedByOwnership || !claimed) return@awaitEachGesture
             try {
-            // Permit small finger/sensor jitter; an intentional swipe or consumed
-            // scroll still cancels immediately, even if it later returns here.
-            val policy = StationaryHoldPolicy(3.dp.toPx(), 12.dp.toPx())
-            val ended = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
-                while (true) {
-                    val event = awaitPointerEvent(PointerEventPass.Final)
-                    val point = event.changes.firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull true
-                    val delta = point.movementForHold()
-                    if (!policy.observe(delta.x, delta.y, event.changes.count { it.pressed }, point.pressed,
-                            point.isConsumed && delta != Offset.Zero)) return@withTimeoutOrNull true
+                val triggered = awaitSecondaryClickOrLongPress(
+                    down = down,
+                    longPressTimeoutMs = viewConfiguration.longPressTimeoutMillis,
+                    touchSlopPx = 12.dp.toPx(),
+                    minDriftPx = 3.dp.toPx(),
+                    isActive = { active }
+                )
+                if (triggered) {
+                    haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                    edit()
+                    if (currentEvent.changes.any { it.pressed }) {
+                        do {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            event.changes.forEach { it.consume() }
+                        } while (event.changes.any { it.pressed })
+                    }
                 }
-            }
-            if (ended == null && !policy.cancelled && active) {
-                haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                edit()
-                do {
-                    val event = awaitPointerEvent(PointerEventPass.Initial)
-                    event.changes.forEach { it.consume() }
-                } while (event.changes.any { it.pressed })
-            }
             } finally { ownership.releaseHold(owner) }
         }
     }
+}
+
+private suspend fun AwaitPointerEventScope.awaitSecondaryClickOrLongPress(
+    down: PointerInputChange,
+    longPressTimeoutMs: Long,
+    touchSlopPx: Float,
+    minDriftPx: Float,
+    isActive: () -> Boolean
+): Boolean {
+    if (currentEvent.buttons.isSecondaryPressed) {
+        down.consume()
+        do {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            event.changes.forEach { it.consume() }
+        } while (event.changes.any { it.pressed } || event.buttons.isSecondaryPressed)
+        return isActive()
+    }
+    // Permit small finger/sensor jitter; an intentional swipe or consumed scroll still cancels immediately.
+    val policy = StationaryHoldPolicy(minDriftPx, touchSlopPx)
+    val ended = withTimeoutOrNull(longPressTimeoutMs) {
+        while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Final)
+            val point = event.changes.firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull true
+            val delta = point.movementForHold()
+            val shouldContinue = policy.observe(
+                delta.x, delta.y, event.changes.count { it.pressed }, point.pressed,
+                point.isConsumed && delta != Offset.Zero
+            )
+            if (!shouldContinue) return@withTimeoutOrNull true
+        }
+    }
+    return ended == null && !policy.cancelled && isActive()
 }
 
 /** Reserve only the hold while waiting; scroll exclusion starts at explicit confirmation.

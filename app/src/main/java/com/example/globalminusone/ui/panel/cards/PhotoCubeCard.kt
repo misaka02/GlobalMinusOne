@@ -44,7 +44,7 @@ fun PhotoCubeCard(item: ComponentItem, active: Boolean, onChoose: () -> Unit, on
     val revisionKeys = remember(uris, revisions) { uris.map { revisions[it] ?: 0L } }
     val requestedUri = uris.getOrNull(index.coerceIn(0, (uris.size - 1).coerceAtLeast(0)))
     val currentRevision = requestedUri?.let { revisions[it] ?: 0L } ?: 0L
-    val cachedBitmap = remember(requestedUri, currentRevision) {
+    val cachedBitmap = remember(running, requestedUri, currentRevision) {
         if (running && requestedUri != null) {
             com.example.globalminusone.system.peekCardImageBitmap(requestedUri, maxEdge = 1024, revision = currentRevision)
         } else null
@@ -84,7 +84,7 @@ fun PhotoCubeCard(item: ComponentItem, active: Boolean, onChoose: () -> Unit, on
         value = loaded?.let { requestedUri to it }
         failed = if (loaded == null) failed + index else failed - index
     }
-    val bitmap = cachedBitmap ?: frame?.second
+    val bitmap = if (running) (cachedBitmap ?: frame?.second) else null
     LaunchedEffect(running, playing, uris, index, interval, failed, bitmap) {
         if (running && playing && uris.size > 1 && failed.size < uris.size && (bitmap != null || index in failed)) {
             delay(if (index in failed) 500L else interval * 1000L)

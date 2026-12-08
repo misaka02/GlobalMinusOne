@@ -14,18 +14,30 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import com.example.globalminusone.data.policy.TabletAdaptiveUiPolicy
+import com.example.globalminusone.data.policy.WORKSPACE_EXPANDED_CONTENT_MAX_WIDTH_DP
+import com.example.globalminusone.data.policy.WorkspaceNavChromeMode
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -41,6 +53,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -68,7 +81,10 @@ internal fun EditDraftBlockingScreen(repository: MinusOneRepository, onReturnToP
         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding().padding(24.dp),
         contentAlignment = Alignment.Center
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(
+            modifier = Modifier.widthIn(max = 520.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
             Text("先结束面板编辑", style = MaterialTheme.typography.titleLarge)
             Text("设置会立即保存。请先保存或放弃当前面板草稿，再修改设置。")
             Button(onClick = { repository.finishPanelEdit(save = true) }) { Text("保存草稿并进入设置") }
@@ -159,6 +175,82 @@ private fun WorkspaceBottomNavTabItem(
 }
 
 @Composable
+internal fun WorkspaceNavigationRail(
+    activeTab: MainWorkspaceTab,
+    railWidthDp: Int,
+    onSelectTab: (MainWorkspaceTab) -> Unit
+) {
+    Row(Modifier.fillMaxHeight()) {
+        Column(
+            modifier = Modifier
+                .width(railWidthDp.dp)
+                .fillMaxHeight()
+                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                .padding(horizontal = 8.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            MainWorkspaceTab.entries.forEach { tab ->
+                WorkspaceBottomNavTabItem(
+                    tab = tab,
+                    selected = tab == activeTab,
+                    onClick = { onSelectTab(tab) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+        Box(Modifier.fillMaxHeight().width(0.6.dp).background(MaterialTheme.colorScheme.outlineVariant))
+    }
+}
+
+@Composable
+internal fun WorkspaceAdaptiveScaffoldHost(
+    activeTab: MainWorkspaceTab,
+    onSelectTab: (MainWorkspaceTab) -> Unit,
+    onOpenSearch: () -> Unit,
+    body: @Composable () -> Unit
+) {
+    BoxWithConstraints(
+        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding()
+    ) {
+        val adaptive = TabletAdaptiveUiPolicy.resolveWorkspaceAdaptiveLayout(maxWidth.value)
+        val movableBody = remember(body) { movableContentOf(body) }
+        if (adaptive.navMode == WorkspaceNavChromeMode.BOTTOM_BAR) {
+            Column(Modifier.fillMaxSize()) {
+                WorkspaceTopHeader(activeTab = activeTab, onOpenSearch = onOpenSearch)
+                Box(Modifier.weight(1f).fillMaxWidth()) { movableBody() }
+                WorkspaceBottomNavBar(activeTab = activeTab, onSelectTab = onSelectTab)
+            }
+        } else {
+            val contentCapDp = (adaptive.contentMaxWidthDp ?: WORKSPACE_EXPANDED_CONTENT_MAX_WIDTH_DP).dp
+            Row(Modifier.fillMaxSize()) {
+                WorkspaceNavigationRail(
+                    activeTab = activeTab,
+                    railWidthDp = adaptive.railWidthDp,
+                    onSelectTab = onSelectTab
+                )
+                Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.TopCenter) {
+                    Column(Modifier.fillMaxHeight().widthIn(max = contentCapDp).fillMaxWidth()) {
+                        WorkspaceTopHeader(activeTab = activeTab, onOpenSearch = onOpenSearch)
+                        Box(Modifier.weight(1f).fillMaxWidth()) { movableBody() }
+                    }
+                }
+            }
+        }
+    }
+}
+
+internal fun Modifier.workspaceEscapeKeyHandler(enabled: Boolean, onEscape: () -> Unit): Modifier =
+    onPreviewKeyEvent { event ->
+        if (enabled && event.type == KeyEventType.KeyUp && event.key == Key.Escape) {
+            onEscape()
+            true
+        } else {
+            false
+        }
+    }
+
+@Composable
 internal fun WorkspaceSearchOverlay(
     query: String,
     onQueryChange: (String) -> Unit,
@@ -166,32 +258,39 @@ internal fun WorkspaceSearchOverlay(
     onSelectEntry: (SettingsSearchEntry) -> Unit
 ) {
     val results = remember(query) { SettingsSearchIndex.search(query, PlatformPinyinProvider.instance) }
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding()) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            IconButton(onClick = onClose) { Icon(Icons.ArrowBack, "返回") }
-            OutlinedTextField(
-                value = query,
-                onValueChange = onQueryChange,
-                modifier = Modifier.weight(1f),
-                singleLine = true,
-                placeholder = { Text("输入关键词或拼音缩写（如 xfq、护眼、备份）", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                trailingIcon = if (query.isNotEmpty()) {
-                    { IconButton(onClick = { onQueryChange("") }) { Icon(Icons.Close, "清空") } }
-                } else null,
-                shape = RoundedCornerShape(14.dp)
-            )
-        }
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 24.dp)) {
-            items(results, key = { it.id }) { entry ->
-                PreferenceItem(
-                    title = "${entry.title}  ·  ${entry.category}",
-                    summary = entry.subtitle,
-                    onClick = { onSelectEntry(entry) }
+    BoxWithConstraints(
+        modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding(),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        val adaptive = TabletAdaptiveUiPolicy.resolveWorkspaceAdaptiveLayout(maxWidth.value)
+        val widthModifier = adaptive.contentMaxWidthDp?.let { Modifier.widthIn(max = it.dp) } ?: Modifier
+        Column(Modifier.fillMaxSize().then(widthModifier)) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                IconButton(onClick = onClose) { Icon(Icons.ArrowBack, "返回") }
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    modifier = Modifier.weight(1f),
+                    singleLine = true,
+                    placeholder = { Text("输入关键词或拼音缩写（如 xfq、护眼、备份）", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    trailingIcon = if (query.isNotEmpty()) {
+                        { IconButton(onClick = { onQueryChange("") }) { Icon(Icons.Close, "清空") } }
+                    } else null,
+                    shape = RoundedCornerShape(14.dp)
                 )
+            }
+            LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 24.dp)) {
+                items(results, key = { it.id }) { entry ->
+                    PreferenceItem(
+                        title = "${entry.title}  ·  ${entry.category}",
+                        summary = entry.subtitle,
+                        onClick = { onSelectEntry(entry) }
+                    )
+                }
             }
         }
     }
@@ -290,6 +389,42 @@ private fun readPermissionsSnapshot(context: Context): OverviewPermissionStatus 
         isUsageAccessGranted = usageMode == AppOpsManager.MODE_ALLOWED,
         isBatteryOptIgnored = pm?.isIgnoringBatteryOptimizations(context.packageName) == true,
         fileCapability = fileCap,
-        safCapability = safCap
+        safCapability = safCap,
+        isNotificationGranted = com.example.globalminusone.service.overlay.hasOverlayNotificationPermission(context)
     )
+}
+
+internal fun openAppNotificationSettings(context: Context) {
+    val pkgUri = android.net.Uri.parse("package:${context.packageName}")
+    val appSettings = android.content.Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri)
+    val notifIntent = android.content.Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+    com.example.globalminusone.system.startActivitySafely(context, notifIntent, fallbackIntent = appSettings)
+}
+
+internal fun handleNotificationPermissionClick(
+    context: Context,
+    isGranted: Boolean,
+    launchRuntimeRequest: (String) -> Unit
+) {
+    val runtimeMissing = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        androidx.core.content.ContextCompat.checkSelfPermission(
+            context, android.Manifest.permission.POST_NOTIFICATIONS
+        ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+    if (!isGranted && runtimeMissing) {
+        launchRuntimeRequest(android.Manifest.permission.POST_NOTIFICATIONS)
+    } else {
+        openAppNotificationSettings(context)
+    }
+}
+
+internal fun handleNotificationPermissionResult(context: Context, granted: Boolean) {
+    if (granted) return
+    android.widget.Toast.makeText(
+        context, "未授予通知权限，可在通知设置中开启以显示常驻快捷入口", android.widget.Toast.LENGTH_LONG
+    ).show()
+    val activity = context as? android.app.Activity
+    val shouldOpenSettings = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        activity?.shouldShowRequestPermissionRationale(android.Manifest.permission.POST_NOTIFICATIONS) == false
+    if (shouldOpenSettings) openAppNotificationSettings(context)
 }

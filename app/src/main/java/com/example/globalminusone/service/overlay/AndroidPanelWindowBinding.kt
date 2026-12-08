@@ -72,6 +72,12 @@ internal class AndroidPanelWindowBinding : PanelWindowBackend<FrameLayout, Windo
     override fun removeImmediate(view: FrameLayout) = manager.removeViewImmediate(view)
     override fun add(view: FrameLayout) = manager.addView(view, params)
 
+    override fun rollbackFailedAttach() {
+        val current = instance ?: return
+        instance = null
+        disposeInstance(current)
+    }
+
     fun updateLayout() {
         val current = instance ?: return
         manager.updateViewLayout(current.root, current.params)

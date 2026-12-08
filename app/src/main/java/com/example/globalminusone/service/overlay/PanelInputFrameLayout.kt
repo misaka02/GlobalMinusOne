@@ -7,6 +7,7 @@ import android.view.KeyEvent
 import android.widget.FrameLayout
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import com.example.globalminusone.data.policy.TabletAdaptiveUiPolicy
 
 internal interface PanelInputHost {
     val remoteOwnsInput: Boolean
@@ -45,7 +46,7 @@ internal class PanelInputFrameLayout(context: Context, private val host: PanelIn
     private val imeBackState = PanelImeBackState()
 
     private fun handleHostImeBack(event: KeyEvent): Boolean {
-        if (event.keyCode != KeyEvent.KEYCODE_BACK) return false
+        if (!TabletAdaptiveUiPolicy.isDismissKeyCode(event.keyCode)) return false
         if (host.remoteOwnsInput || host.authorizationPending) {
             imeBackState.reset()
             return false
@@ -82,13 +83,17 @@ internal class PanelInputFrameLayout(context: Context, private val host: PanelIn
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (handleHostImeBack(event)) return true
-        if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
+        val blocked = host.remoteOwnsInput || host.authorizationPending
+        val isActionDown = event.action == KeyEvent.ACTION_DOWN
+        if (TabletAdaptiveUiPolicy.shouldConsumeEscapeKeyDown(event.keyCode, isActionDown, blocked)) return true
+        if (TabletAdaptiveUiPolicy.isDismissKeyCode(event.keyCode) && event.action == KeyEvent.ACTION_UP) {
             if (event.isCanceled) return true
-            if (host.handleModalBack()) return true
-            if (host.handleBrowserBack()) return true
-            if (host.handleFileBack()) return true
-            if (host.handleEditorBack()) return true
-            host.animateClosePanel()
+            if (event.keyCode == KeyEvent.KEYCODE_ESCAPE) host.clearComposeInputFocus()
+            val handled = host.handleModalBack() ||
+                host.handleBrowserBack() ||
+                host.handleFileBack() ||
+                host.handleEditorBack()
+            if (!handled) host.animateClosePanel()
             return true
         }
         return dispatchWithCallFallbackGuard(Build.VERSION.SDK_INT, event.keyCode, event.action) {

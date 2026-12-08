@@ -547,8 +547,13 @@ internal fun NestedContainerContent(
                         "open" -> folderReturn?.openNow(target.id)
                         "props" -> openProperties(target)
                         "edit" -> {
-                            if (folderEditAction != null) folderEditAction() else layoutActions.setEditMode(!editing)
-                            layoutActions.selectComponent(target.id)
+                            val nextEditing = !editing
+                            when {
+                                folderEditAction == null -> layoutActions.setEditMode(nextEditing)
+                                nextEditing -> folderEditAction()
+                                else -> folderReturn?.setFolderEditing(container.id, false)
+                            }
+                            layoutActions.selectComponent(if (nextEditing) target.id else null)
                         }
                         "copy" -> transferChildRequest = target.id to false
                         "move" -> transferChildRequest = target.id to true

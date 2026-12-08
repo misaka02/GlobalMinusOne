@@ -24,11 +24,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.ThemeConfig
 import com.example.globalminusone.data.policy.normalizedPanelGeometry
+import com.example.globalminusone.data.policy.resolveDefaultLargeScreenPanelWidthCapDp
 import com.example.globalminusone.ui.panel.LocalPanelPalette
 import com.example.globalminusone.ui.panel.PanelOverlayTokens
 import com.example.globalminusone.ui.panel.panelOverlayTokens
@@ -80,10 +82,24 @@ private fun GeometrySliderList(
     onEditField: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val config = LocalConfiguration.current
+    val capDp = resolveDefaultLargeScreenPanelWidthCapDp(
+        screenWidthDp = config.screenWidthDp.toFloat(),
+        screenHeightDp = config.screenHeightDp.toFloat(),
+        smallestWidthDp = config.smallestScreenWidthDp.toFloat(),
+        panelWidthPercent = current.panelWidthPercent
+    )
     Column(modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         GeometrySliderRow("宽度", current.panelWidthPercent, 30..100, accent, tokens,
             onSlide = { onCommit(current.copy(panelWidthPercent = it).normalizedPanelGeometry()) },
             onTapExact = { onEditField("宽度") })
+        if (capDp != null) {
+            Text(
+                "大屏默认宽度已保护至 ${capDp.toInt()}dp（调整或输入精确 % 将按设定生效）",
+                color = tokens.textPrimary.copy(alpha = 0.72f),
+                fontSize = 11.sp
+            )
+        }
         GeometrySliderRow("高度", current.panelHeightPercent, 30..100, accent, tokens,
             onSlide = { onCommit(current.copy(panelHeightPercent = it).normalizedPanelGeometry()) },
             onTapExact = { onEditField("高度") })

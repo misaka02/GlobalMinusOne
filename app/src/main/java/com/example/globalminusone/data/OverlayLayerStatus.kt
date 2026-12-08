@@ -21,7 +21,8 @@ data class OverlayLayerStatus(
     val accessibilityConnected: Boolean = false,
     val panelLayer: OverlayWindowLayer = OverlayWindowLayer.UNREGISTERED,
     val triggerLayer: OverlayWindowLayer = OverlayWindowLayer.NONE,
-    val lastError: String? = null
+    val lastError: String? = null,
+    val advancedProtectionActive: Boolean = false
 ) {
     fun summaryText(): String = when {
         !requestedAccessibilityLayer ->
@@ -31,8 +32,10 @@ data class OverlayLayerStatus(
         panelLayer == OverlayWindowLayer.ACCESSIBILITY &&
             (triggerLayer == OverlayWindowLayer.ACCESSIBILITY || triggerLayer == OverlayWindowLayer.NONE) ->
             "当前：无障碍悬浮层已生效（面板与触发区均已切换，可在电话本等受保护界面呼出）"
-        !lastError.isNullOrBlank() ->
-            "当前：无障碍层挂载失败，已自动回退普通悬浮层（$lastError）"
+        !lastError.isNullOrBlank() -> {
+            val aapmHint = if (advancedProtectionActive) "，检测到系统已开启高级保护模式" else ""
+            "当前：无障碍层挂载失败$aapmHint，已自动回退普通悬浮层（$lastError）"
+        }
         else ->
             "当前：部分窗口回退普通悬浮层（面板=${panelLayer.label()}，触发区=${triggerLayer.label()}）"
     }

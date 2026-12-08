@@ -65,87 +65,181 @@ import com.example.globalminusone.ui.panel.cards.RadioControlSettings
 import com.example.globalminusone.ui.panel.shell.InspectorSheetConfig
 import com.example.globalminusone.ui.panel.shell.InspectorSheetContainer
 
-internal class ComponentEditDraft(item: ComponentItem) {
-    var containerLayout by mutableStateOf(item.containerLayout)
-    var containerColumns by mutableIntStateOf(item.containerColumns)
-    var popupWidth by mutableIntStateOf(item.containerPopupWidthDp)
-    var popupHeight by mutableIntStateOf(item.containerPopupHeightDp)
-    var itemSize by mutableIntStateOf(item.containerItemSizeDp)
-    var iconSize by mutableIntStateOf(item.containerIconSizeDp)
-    private val initialSavedRowGap = item.containerRowGapDp
-    private val initialEffectiveRowGap = containerRowGapDp(item)
-    var itemGap by mutableIntStateOf(item.containerItemGapDp)
-    var rowGap by mutableIntStateOf(initialEffectiveRowGap)
-    var itemPaddingVertical by mutableIntStateOf(item.containerItemPaddingVerticalDp)
-    var iconLabelGap by mutableIntStateOf(item.containerIconLabelGapDp)
-    var spacing by mutableStateOf(listOf(item.paddingTopDp, item.paddingBottomDp, item.paddingLeftDp,
-        item.paddingRightDp, item.marginTopDp, item.marginBottomDp, item.marginLeftDp, item.marginRightDp))
-    var x by mutableIntStateOf(item.x)
-    var y by mutableIntStateOf(item.y)
-    var w by mutableIntStateOf(item.w)
-    var h by mutableIntStateOf(item.h)
-    var gridSpanX by mutableIntStateOf(item.gridSpanX)
-    var gridSpanY by mutableIntStateOf(item.gridSpanY)
-    var cornerRadius by mutableIntStateOf(item.cornerRadiusDp)
-    var rotation by mutableIntStateOf(item.rotationDeg)
-    var showTitle by mutableStateOf(item.showTitle)
-    var containerCompact by mutableStateOf(item.containerCompact)
-    var autoHeight by mutableStateOf(item.autoHeight)
-    var titleText by mutableStateOf(item.title)
-    var textContent by mutableStateOf(item.textContent)
-    var intentUri by mutableStateOf(item.intentUri)
-    var markdownUri by mutableStateOf(item.markdownUri)
-    var markdownFileTemplate by mutableStateOf(item.markdownFileTemplate)
-    var markdownEntryTemplate by mutableStateOf(item.markdownEntryTemplate)
-    var subPanelId by mutableStateOf(item.subPanelId)
-    var customCardId by mutableStateOf(item.customCardId)
-    var customCardPropsJson by mutableStateOf(item.customCardPropsJson)
-    var appLaunchMode by mutableStateOf(item.appLaunchMode)
-    var orientation by mutableStateOf(item.orientation)
-    var selectedBgColor by mutableStateOf(item.bgColorHex)
-    var bgAlphaPercent by mutableIntStateOf(item.bgAlphaPercent)
-    var selectedTextColor by mutableStateOf(item.textColorHex)
-    var textAlphaPercent by mutableIntStateOf(item.textAlphaPercent)
+import kotlin.properties.ReadWriteProperty
+import kotlin.reflect.KProperty
+
+internal class ComponentEditDraft(private val baseline: ComponentItem) {
+    private val touched = mutableSetOf<String>()
+
+    private fun <T> tracked(key: String, initial: T): ReadWriteProperty<Any?, T> = object : ReadWriteProperty<Any?, T> {
+        private var state by mutableStateOf(initial)
+        override fun getValue(thisRef: Any?, property: KProperty<*>): T = state
+        override fun setValue(thisRef: Any?, property: KProperty<*>, value: T) {
+            if (value != state) {
+                touched += key
+                state = value
+            }
+        }
+    }
+
+    private fun trackedInt(key: String, initial: Int): ReadWriteProperty<Any?, Int> = object : ReadWriteProperty<Any?, Int> {
+        private var state by mutableIntStateOf(initial)
+        override fun getValue(thisRef: Any?, property: KProperty<*>): Int = state
+        override fun setValue(thisRef: Any?, property: KProperty<*>, value: Int) {
+            if (value != state) {
+                touched += key
+                state = value
+            }
+        }
+    }
+
+    private val spacingState = mutableStateOf(
+        listOf(
+            baseline.paddingTopDp, baseline.paddingBottomDp, baseline.paddingLeftDp, baseline.paddingRightDp,
+            baseline.marginTopDp, baseline.marginBottomDp, baseline.marginLeftDp, baseline.marginRightDp
+        )
+    )
+    var spacing: List<Int>
+        get() = spacingState.value
+        set(next) {
+            val prev = spacingState.value
+            for (i in 0 until 8) {
+                if (next.getOrNull(i) != prev.getOrNull(i)) touched += "spacing_$i"
+            }
+            spacingState.value = next
+        }
+
+    var containerLayout by tracked("containerLayout", baseline.containerLayout)
+    var containerColumns by trackedInt("containerColumns", baseline.containerColumns)
+    var popupWidth by trackedInt("popupWidth", baseline.containerPopupWidthDp)
+    var popupHeight by trackedInt("popupHeight", baseline.containerPopupHeightDp)
+    var itemSize by trackedInt("itemSize", baseline.containerItemSizeDp)
+    var iconSize by trackedInt("iconSize", baseline.containerIconSizeDp)
+    private val initialSavedRowGap = baseline.containerRowGapDp
+    private val initialEffectiveRowGap = containerRowGapDp(baseline)
+    var itemGap by trackedInt("itemGap", baseline.containerItemGapDp)
+    var rowGap by trackedInt("rowGap", initialEffectiveRowGap)
+    var itemPaddingVertical by trackedInt("itemPaddingVertical", baseline.containerItemPaddingVerticalDp)
+    var iconLabelGap by trackedInt("iconLabelGap", baseline.containerIconLabelGapDp)
+    var x by trackedInt("x", baseline.x)
+    var y by trackedInt("y", baseline.y)
+    var w by trackedInt("w", baseline.w)
+    var h by trackedInt("h", baseline.h)
+    var gridSpanX by trackedInt("gridSpanX", baseline.gridSpanX)
+    var gridSpanY by trackedInt("gridSpanY", baseline.gridSpanY)
+    var cornerRadius by trackedInt("cornerRadius", baseline.cornerRadiusDp)
+    var rotation by trackedInt("rotation", baseline.rotationDeg)
+    var showTitle by tracked("showTitle", baseline.showTitle)
+    var containerCompact by tracked("containerCompact", baseline.containerCompact)
+    var autoHeight by tracked("autoHeight", baseline.autoHeight)
+    var titleText by tracked("titleText", baseline.title)
+    var textContent by tracked("textContent", baseline.textContent)
+    var intentUri by tracked("intentUri", baseline.intentUri)
+    var markdownUri by tracked("markdownUri", baseline.markdownUri)
+    var markdownFileTemplate by tracked("markdownFileTemplate", baseline.markdownFileTemplate)
+    var markdownEntryTemplate by tracked("markdownEntryTemplate", baseline.markdownEntryTemplate)
+    var subPanelId by tracked("subPanelId", baseline.subPanelId)
+    var customCardId by tracked("customCardId", baseline.customCardId)
+    var customCardPropsJson by tracked("customCardPropsJson", baseline.customCardPropsJson)
+    var appLaunchMode by tracked("appLaunchMode", baseline.appLaunchMode)
+    var orientation by tracked("orientation", baseline.orientation)
+    var selectedBgColor by tracked("selectedBgColor", baseline.bgColorHex)
+    var bgAlphaPercent by trackedInt("bgAlphaPercent", baseline.bgAlphaPercent)
+    var selectedTextColor by tracked("selectedTextColor", baseline.textColorHex)
+    var textAlphaPercent by trackedInt("textAlphaPercent", baseline.textAlphaPercent)
+
+    private fun <T> pick(key: String, edited: T, current: T): T = if (key in touched) edited else current
 
     fun applyTo(comp: ComponentItem): ComponentItem = comp.copy(
-        x = x,
-        y = y,
-        w = w,
-        h = h,
-        cornerRadiusDp = cornerRadius,
-        rotationDeg = rotation,
-        showTitle = showTitle,
-        containerCompact = containerCompact,
-        containerColumns = containerColumns,
-        containerLayout = containerLayout,
-        containerPopupWidthDp = popupWidth,
-        containerPopupHeightDp = popupHeight,
-        containerItemSizeDp = itemSize,
-        containerIconSizeDp = iconSize,
-        containerItemGapDp = itemGap,
-        containerRowGapDp = if (rowGap == initialEffectiveRowGap) initialSavedRowGap else rowGap,
-        containerItemPaddingVerticalDp = itemPaddingVertical,
-        containerIconLabelGapDp = iconLabelGap,
-        gridSpanX = gridSpanX,
-        gridSpanY = gridSpanY,
-        paddingTopDp = spacing[0], paddingBottomDp = spacing[1], paddingLeftDp = spacing[2], paddingRightDp = spacing[3],
-        marginTopDp = spacing[4], marginBottomDp = spacing[5], marginLeftDp = spacing[6], marginRightDp = spacing[7],
-        autoHeight = autoHeight,
-        title = titleText,
-        textContent = textContent,
-        intentUri = intentUri,
-        markdownUri = markdownUri,
-        markdownFileTemplate = markdownFileTemplate,
-        markdownEntryTemplate = markdownEntryTemplate,
-        subPanelId = subPanelId,
-        customCardId = customCardId,
-        customCardPropsJson = customCardPropsJson,
-        appLaunchMode = appLaunchMode,
-        orientation = orientation,
-        bgColorHex = selectedBgColor,
-        bgAlphaPercent = bgAlphaPercent,
-        textColorHex = selectedTextColor,
-        textAlphaPercent = textAlphaPercent
+        x = pick("x", x, comp.x), y = pick("y", y, comp.y), w = pick("w", w, comp.w), h = pick("h", h, comp.h),
+        cornerRadiusDp = pick("cornerRadius", cornerRadius, comp.cornerRadiusDp),
+        rotationDeg = pick("rotation", rotation, comp.rotationDeg),
+        showTitle = pick("showTitle", showTitle, comp.showTitle),
+        containerCompact = pick("containerCompact", containerCompact, comp.containerCompact),
+        containerColumns = pick("containerColumns", containerColumns, comp.containerColumns),
+        containerLayout = pick("containerLayout", containerLayout, comp.containerLayout),
+        containerPopupWidthDp = pick("popupWidth", popupWidth, comp.containerPopupWidthDp),
+        containerPopupHeightDp = pick("popupHeight", popupHeight, comp.containerPopupHeightDp),
+        containerItemSizeDp = pick("itemSize", itemSize, comp.containerItemSizeDp),
+        containerIconSizeDp = pick("iconSize", iconSize, comp.containerIconSizeDp),
+        containerItemGapDp = pick("itemGap", itemGap, comp.containerItemGapDp),
+        containerRowGapDp = if ("rowGap" in touched) {
+            if (rowGap == initialEffectiveRowGap) initialSavedRowGap else rowGap
+        } else comp.containerRowGapDp,
+        containerItemPaddingVerticalDp = pick("itemPaddingVertical", itemPaddingVertical, comp.containerItemPaddingVerticalDp),
+        containerIconLabelGapDp = pick("iconLabelGap", iconLabelGap, comp.containerIconLabelGapDp),
+        gridSpanX = pick("gridSpanX", gridSpanX, comp.gridSpanX), gridSpanY = pick("gridSpanY", gridSpanY, comp.gridSpanY),
+        paddingTopDp = pick("spacing_0", spacing[0], comp.paddingTopDp),
+        paddingBottomDp = pick("spacing_1", spacing[1], comp.paddingBottomDp),
+        paddingLeftDp = pick("spacing_2", spacing[2], comp.paddingLeftDp),
+        paddingRightDp = pick("spacing_3", spacing[3], comp.paddingRightDp),
+        marginTopDp = pick("spacing_4", spacing[4], comp.marginTopDp),
+        marginBottomDp = pick("spacing_5", spacing[5], comp.marginBottomDp),
+        marginLeftDp = pick("spacing_6", spacing[6], comp.marginLeftDp),
+        marginRightDp = pick("spacing_7", spacing[7], comp.marginRightDp),
+        autoHeight = pick("autoHeight", autoHeight, comp.autoHeight),
+        title = pick("titleText", titleText, comp.title), textContent = pick("textContent", textContent, comp.textContent),
+        intentUri = pick("intentUri", intentUri, comp.intentUri), markdownUri = pick("markdownUri", markdownUri, comp.markdownUri),
+        markdownFileTemplate = pick("markdownFileTemplate", markdownFileTemplate, comp.markdownFileTemplate),
+        markdownEntryTemplate = pick("markdownEntryTemplate", markdownEntryTemplate, comp.markdownEntryTemplate),
+        subPanelId = pick("subPanelId", subPanelId, comp.subPanelId),
+        customCardId = pick("customCardId", customCardId, comp.customCardId),
+        customCardPropsJson = pick("customCardPropsJson", customCardPropsJson, comp.customCardPropsJson),
+        appLaunchMode = pick("appLaunchMode", appLaunchMode, comp.appLaunchMode),
+        orientation = pick("orientation", orientation, comp.orientation),
+        bgColorHex = pick("selectedBgColor", selectedBgColor, comp.bgColorHex),
+        bgAlphaPercent = pick("bgAlphaPercent", bgAlphaPercent, comp.bgAlphaPercent),
+        textColorHex = pick("selectedTextColor", selectedTextColor, comp.textColorHex),
+        textAlphaPercent = pick("textAlphaPercent", textAlphaPercent, comp.textAlphaPercent)
+    )
+
+    fun revertOn(comp: ComponentItem): ComponentItem = comp.copy(
+        x = pick("x", baseline.x, comp.x), y = pick("y", baseline.y, comp.y),
+        w = pick("w", baseline.w, comp.w), h = pick("h", baseline.h, comp.h),
+        cornerRadiusDp = pick("cornerRadius", baseline.cornerRadiusDp, comp.cornerRadiusDp),
+        rotationDeg = pick("rotation", baseline.rotationDeg, comp.rotationDeg),
+        showTitle = pick("showTitle", baseline.showTitle, comp.showTitle),
+        containerCompact = pick("containerCompact", baseline.containerCompact, comp.containerCompact),
+        containerColumns = pick("containerColumns", baseline.containerColumns, comp.containerColumns),
+        containerLayout = pick("containerLayout", baseline.containerLayout, comp.containerLayout),
+        containerPopupWidthDp = pick("popupWidth", baseline.containerPopupWidthDp, comp.containerPopupWidthDp),
+        containerPopupHeightDp = pick("popupHeight", baseline.containerPopupHeightDp, comp.containerPopupHeightDp),
+        containerItemSizeDp = pick("itemSize", baseline.containerItemSizeDp, comp.containerItemSizeDp),
+        containerIconSizeDp = pick("iconSize", baseline.containerIconSizeDp, comp.containerIconSizeDp),
+        containerItemGapDp = pick("itemGap", baseline.containerItemGapDp, comp.containerItemGapDp),
+        containerRowGapDp = pick("rowGap", initialSavedRowGap, comp.containerRowGapDp),
+        containerItemPaddingVerticalDp = pick(
+            "itemPaddingVertical", baseline.containerItemPaddingVerticalDp, comp.containerItemPaddingVerticalDp
+        ),
+        containerIconLabelGapDp = pick("iconLabelGap", baseline.containerIconLabelGapDp, comp.containerIconLabelGapDp),
+        gridSpanX = pick("gridSpanX", baseline.gridSpanX, comp.gridSpanX),
+        gridSpanY = pick("gridSpanY", baseline.gridSpanY, comp.gridSpanY),
+        paddingTopDp = pick("spacing_0", baseline.paddingTopDp, comp.paddingTopDp),
+        paddingBottomDp = pick("spacing_1", baseline.paddingBottomDp, comp.paddingBottomDp),
+        paddingLeftDp = pick("spacing_2", baseline.paddingLeftDp, comp.paddingLeftDp),
+        paddingRightDp = pick("spacing_3", baseline.paddingRightDp, comp.paddingRightDp),
+        marginTopDp = pick("spacing_4", baseline.marginTopDp, comp.marginTopDp),
+        marginBottomDp = pick("spacing_5", baseline.marginBottomDp, comp.marginBottomDp),
+        marginLeftDp = pick("spacing_6", baseline.marginLeftDp, comp.marginLeftDp),
+        marginRightDp = pick("spacing_7", baseline.marginRightDp, comp.marginRightDp),
+        autoHeight = pick("autoHeight", baseline.autoHeight, comp.autoHeight),
+        title = pick("titleText", baseline.title, comp.title),
+        textContent = pick("textContent", baseline.textContent, comp.textContent),
+        intentUri = pick("intentUri", baseline.intentUri, comp.intentUri),
+        markdownUri = pick("markdownUri", baseline.markdownUri, comp.markdownUri),
+        markdownFileTemplate = pick(
+            "markdownFileTemplate", baseline.markdownFileTemplate, comp.markdownFileTemplate
+        ),
+        markdownEntryTemplate = pick("markdownEntryTemplate", baseline.markdownEntryTemplate, comp.markdownEntryTemplate),
+        subPanelId = pick("subPanelId", baseline.subPanelId, comp.subPanelId),
+        customCardId = pick("customCardId", baseline.customCardId, comp.customCardId),
+        customCardPropsJson = pick("customCardPropsJson", baseline.customCardPropsJson, comp.customCardPropsJson),
+        appLaunchMode = pick("appLaunchMode", baseline.appLaunchMode, comp.appLaunchMode),
+        orientation = pick("orientation", baseline.orientation, comp.orientation),
+        bgColorHex = pick("selectedBgColor", baseline.bgColorHex, comp.bgColorHex),
+        bgAlphaPercent = pick("bgAlphaPercent", baseline.bgAlphaPercent, comp.bgAlphaPercent),
+        textColorHex = pick("selectedTextColor", baseline.textColorHex, comp.textColorHex),
+        textAlphaPercent = pick("textAlphaPercent", baseline.textAlphaPercent, comp.textAlphaPercent)
     )
 }
 
@@ -244,7 +338,8 @@ fun ComponentEditModal(
     }
 
     fun applyPresentationModeChoice(mode: LauncherCardPresentationMode) {
-        val next = withCardPresentationMode(draft.applyTo(item), mode)
+        val liveItem = liveChildren.findComponent(item.id) ?: item
+        val next = withCardPresentationMode(draft.applyTo(liveItem), mode)
         draft.w = next.w
         draft.h = next.h
         draft.gridSpanX = next.gridSpanX
@@ -389,8 +484,7 @@ fun ComponentEditModal(
                     if (hasChanges) {
                         OutlinedButton(
                             onClick = {
-                                val revertDraft = ComponentEditDraft(initialSnapshot)
-                                val res = repository.tryUpdateComponent(originalPageId, item.id, revertDraft::applyTo)
+                                val res = repository.tryUpdateComponent(originalPageId, item.id, draft::revertOn)
                                 reportWriteResult(res)
                                 if (res == LayoutMutationResult.APPLIED) onDismiss()
                             },

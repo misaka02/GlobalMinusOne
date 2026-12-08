@@ -433,9 +433,8 @@ public final class ShizukuPrivilegedService extends Binder {
                 throw new IllegalStateException("Failed to commit OCR asset");
             }
             target.setReadable(true, false);
-            if (executable) {
-                target.setExecutable(true, false);
-            }
+            target.setExecutable(executable, false);
+            target.setWritable(false, false);
             reply.writeNoException();
         }
     }

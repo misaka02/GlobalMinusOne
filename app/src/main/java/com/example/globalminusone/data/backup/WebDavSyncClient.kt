@@ -1,7 +1,9 @@
 package com.example.globalminusone.data.backup
 
 import android.content.Context
+import android.os.Build
 import com.example.globalminusone.data.MinusOneRepository
+import com.example.globalminusone.data.policy.Android17CompatPolicy
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -26,7 +28,7 @@ internal object WebDavSyncClient {
             .getOrElse { return@withContext Result.failure(it) }
         WebDavEncryptedArchiveCodec.resolveWebDavRemoteFileUrl(config.serverUrl, config.remotePath, true)
             .getOrElse { return@withContext Result.failure(it) }
-        runCatchingIo {
+        runCatchingIo(baseUrl.host) {
             val collectionUrl = ensureTrailingSlashUrl(baseUrl)
             val code = executeWithSameOriginRedirects(collectionUrl, "OPTIONS", config) { _, status, _ -> status }
             classifyOptionsStatus(code)
@@ -62,7 +64,7 @@ internal object WebDavSyncClient {
         if (config.encryptionPassphrase.length < 6) {
             return@withContext Result.failure(IllegalArgumentException("请先设置至少 6 位端到端加密口令"))
         }
-        runCatchingIo {
+        runCatchingIo(targetUrl.host) {
             executeVerifiedUpload(
                 context, repository, baseUrl, targetUrl, config, forceOverwrite, preCapturedSnapshot,
                 expectedGeneration, expectedRemoteEtag, expectedRemoteValidator, copyPath,
@@ -175,7 +177,7 @@ internal object WebDavSyncClient {
             return@withContext Result.failure(IllegalArgumentException("请先填写至少 6 位端到端解密口令"))
         }
         val primaryPath = config.remotePath.trim().ifBlank { DEFAULT_WEB_DAV_REMOTE_PATH }
-        runCatchingIo {
+        runCatchingIo(targetUrl.host) {
             val (encrypted, validator) = downloadBoundedBytes(targetUrl, config)
             val plainZip = WebDavEncryptedArchiveCodec.decryptSnapshot(encrypted, config.encryptionPassphrase)
             val preview = NativeBackupStore(context, repository).preview(ByteArrayInputStream(plainZip))
@@ -475,8 +477,9 @@ private fun finalizePrimaryPut(
     )
     return WebDavUploadOutcome.Success(summary)
 }
-private inline fun <T> runCatchingIo(block: () -> T): Result<T> = try {
+private inline fun <T> runCatchingIo(host: String = "", block: () -> T): Result<T> = try {
     Result.success(block())
 } catch (e: WebDavHttpException) { Result.failure(e) } catch (e: IOException) {
-    Result.failure(IllegalStateException("网络读写失败：${e.localizedMessage ?: "连接超时或服务器不可达"}", e))
+    val msg = Android17CompatPolicy.formatWebDavIoFailure(Build.VERSION.SDK_INT, host, e)
+    Result.failure(IllegalStateException(msg, e))
 } catch (e: IllegalArgumentException) { Result.failure(e) } catch (e: IllegalStateException) { Result.failure(e) }

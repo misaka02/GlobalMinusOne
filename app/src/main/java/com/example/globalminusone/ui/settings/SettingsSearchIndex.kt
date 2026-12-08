@@ -88,7 +88,7 @@ object SettingsSearchIndex {
             subtitle = "防止 ColorOS/小米等系统后台杀进程，保障边缘触发常驻响应",
             category = "权限检查",
             targetScreen = "PERMISSIONS",
-            keywords = listOf("后台弹出", "电池优化", "省电白名单", "杀后台", "保活", "自启动", "coloros")
+            keywords = listOf("后台弹出", "电池优化", "省电白名单", "杀后台", "保活", "自启动", "coloros", "通知权限", "常驻通知")
         ),
         // 2. Operation & Edge Trigger Settings (OPERATION)
         SettingsSearchEntry(
@@ -319,12 +319,12 @@ object SettingsSearchIndex {
         ),
         SettingsSearchEntry(
             id = "adv_icon_click_behavior",
-            title = "点击应用图标行为（自动收起或保持面板）",
-            subtitle = "设置从负一屏打开应用后是否自动关闭负一屏浮窗",
+            title = "桌面图标点击行为（进入设置 / 直接呼出负一屏）",
+            subtitle = "设置点击桌面本应用图标时进入设置界面还是直接呼出负一屏",
             category = "高级设置",
             targetScreen = "ADVANCE",
             targetGroup = "启动与自动收起",
-            keywords = listOf("点击应用", "图标行为", "打开后收起", "自动关闭面板")
+            keywords = listOf("桌面图标", "图标行为", "点击图标", "直接呼出", "进入设置", "启动行为")
         ),
         SettingsSearchEntry(
             id = "adv_landscape_close",

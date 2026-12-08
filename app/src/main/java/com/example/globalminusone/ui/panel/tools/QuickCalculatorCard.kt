@@ -73,7 +73,7 @@ internal fun QuickCalculatorCardContent() {
                         accent = palette.accent,
                         textPrimary = palette.textPrimary,
                         onClick = {
-                            if (token == "=") preview?.let { expression = it }
+                            if (token == "=") QuickCalculatorEngine.commitExpression(expression)?.let { expression = it }
                             else expression = QuickCalculatorEngine.appendToken(expression, token)
                         },
                         modifier = Modifier.weight(1f).fillMaxSize()

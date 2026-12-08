@@ -9,15 +9,15 @@ plugins {
 
 android {
     namespace = "com.example.globalminusone"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "com.example.globalminusone"
         minSdk = 26
-        targetSdk = 36
+        targetSdk = 37
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 174
-        versionName = "2.34.0"
+        versionCode = 175
+        versionName = "2.35.0"
     }
 
     androidResources {

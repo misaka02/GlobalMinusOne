@@ -13,6 +13,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -23,6 +24,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import com.example.globalminusone.data.policy.TabletAdaptiveUiPolicy
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -212,7 +215,7 @@ fun AddComponentModal(
     PropertyModalBack { if (activeSubPage != null) activeSubPage = null else onDismiss() }
 
     com.example.globalminusone.theme.SettingsTheme(darkTheme = palette.isDark) {
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .overlayScrim(Color.Black, 0.36f)
@@ -222,8 +225,10 @@ fun AddComponentModal(
             ) { onDismiss() },
         contentAlignment = Alignment.BottomCenter
     ) {
+        val modalMaxWidthDp = TabletAdaptiveUiPolicy.resolveModalSheetMaxWidthDp(maxWidth.value)
         Surface(
             modifier = Modifier
+                .then(if (modalMaxWidthDp != null) Modifier.widthIn(max = modalMaxWidthDp.dp) else Modifier)
                 .fillMaxWidth()
                 .fillMaxHeight(0.82f)
                 .overlaySheetMotion()

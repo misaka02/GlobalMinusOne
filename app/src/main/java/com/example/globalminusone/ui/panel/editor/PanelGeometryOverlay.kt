@@ -18,6 +18,7 @@ import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -103,13 +104,17 @@ private fun Modifier.geometryDragHandle(
     val cancel by rememberUpdatedState(onCancel)
     val dragActiveChange by rememberUpdatedState(onDragActiveChange)
     val ownership = LocalPanelGestureOwnership.current
+    val density = LocalDensity.current.density
+    val smallestWidthDp = LocalConfiguration.current.smallestScreenWidthDp.toFloat()
     val owner = remember { Any() }
     DisposableEffect(ownership, owner) { onDispose { ownership.release(owner) } }
-    return onGloballyPositioned { coordinates = it }.pointerInput(handle, width, height, right, ownership) {
+    return onGloballyPositioned { coordinates = it }.pointerInput(
+        handle, width, height, right, ownership, density, smallestWidthDp
+    ) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = true)
             val origin = coordinates?.takeIf { it.isAttached }?.localToRoot(down.position) ?: return@awaitEachGesture
-            val gesture = PanelGeometryGesture(current, width, height, right, handle)
+            val gesture = PanelGeometryGesture(current, width, height, right, handle, density, smallestWidthDp)
             down.consume()
             ownership.acquire(owner)
             var dragMoved = false

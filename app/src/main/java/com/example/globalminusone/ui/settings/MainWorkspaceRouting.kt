@@ -80,13 +80,14 @@ internal data class OverviewPermissionStatus(
         if (isStorageGranted) FileAccessCapability.ALL_FILES else FileAccessCapability.NONE,
     val safCapability: FileAccessCapability = fileCapability.takeIf {
         it == FileAccessCapability.SAF_READ_ONLY || it == FileAccessCapability.SAF_READ_WRITE
-    } ?: FileAccessCapability.NONE
+    } ?: FileAccessCapability.NONE,
+    val isNotificationGranted: Boolean = true
 ) {
     val coreReadyCount: Int
         get() = listOf(canDrawOverlays, isAccessibilityEnabled).count { it }
 
     val optionalReadyCount: Int
-        get() = listOf(isStorageGranted, canWriteSettings, isUsageAccessGranted, isBatteryOptIgnored).count { it }
+        get() = listOf(isStorageGranted, canWriteSettings, isUsageAccessGranted, isBatteryOptIgnored, isNotificationGranted).count { it }
 
     val readyCount: Int
         get() = coreReadyCount + optionalReadyCount

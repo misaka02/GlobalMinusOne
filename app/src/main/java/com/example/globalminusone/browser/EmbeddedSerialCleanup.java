@@ -34,7 +34,7 @@ public final class EmbeddedSerialCleanup {
             while (!done.get()) {
                 long remMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
                 if (remMs <= 0L) break;
-                try { Thread.sleep(Math.min(remMs, 40L)); } catch (InterruptedException ignored) { break; }
+                try { Thread.sleep(Math.min(remMs, 40L)); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); break; }
             }
             once.run();
         }, "GmoBoundedRelease");

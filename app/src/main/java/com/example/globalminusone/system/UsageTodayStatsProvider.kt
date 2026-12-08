@@ -17,8 +17,81 @@ internal data class TodayUsageTransition(
     val packageName: String?,
     val time: Long,
     val foreground: Boolean,
-    val className: String? = null
+    val className: String? = null,
+    val instanceId: Int? = null,
+    val isStopEvent: Boolean = false
 )
+
+internal class ForegroundSessionTracker {
+    private val instanceKeys = mutableMapOf<String, MutableSet<String>>()
+    private val classCounts = mutableMapOf<String, MutableMap<String, Int>>()
+    private val pendingPauses = mutableMapOf<String, MutableMap<String, Int>>()
+
+    fun open(pkg: String, cls: String, instanceId: Int?) {
+        val validId = instanceId?.takeIf { it != 0 }
+        if (validId != null) {
+            instanceKeys.getOrPut(pkg) { mutableSetOf() }.add("$cls#$validId")
+        } else {
+            val counts = classCounts.getOrPut(pkg) { mutableMapOf() }
+            counts[cls] = (counts[cls] ?: 0) + 1
+        }
+    }
+
+    fun close(pkg: String, cls: String?, instanceId: Int?, isStopEvent: Boolean): Boolean {
+        val validId = instanceId?.takeIf { it != 0 }
+        return when {
+            validId != null -> closeByInstance(pkg, cls.orEmpty(), validId)
+            cls == null -> {
+                val shouldClose = !isStopEvent || pendingPauses[pkg].isNullOrEmpty()
+                if (shouldClose) clearPackage(pkg)
+                shouldClose
+            }
+            else -> closeByClass(pkg, cls, isStopEvent)
+        }
+    }
+
+    private fun closeByInstance(pkg: String, cls: String, validId: Int): Boolean {
+        val keys = instanceKeys[pkg] ?: return false
+        val removed = keys.remove("$cls#$validId")
+        if (keys.isEmpty()) instanceKeys.remove(pkg)
+        return removed && isEmpty(pkg)
+    }
+
+    private fun closeByClass(pkg: String, cls: String, isStopEvent: Boolean): Boolean {
+        if (isStopEvent) {
+            if (consumePendingPause(pkg, cls)) return false
+        } else {
+            val pauses = pendingPauses.getOrPut(pkg) { mutableMapOf() }
+            pauses[cls] = (pauses[cls] ?: 0) + 1
+        }
+        val counts = classCounts[pkg] ?: return false
+        val next = (counts[cls] ?: 0) - 1
+        if (next <= 0) counts.remove(cls) else counts[cls] = next
+        if (counts.isEmpty()) classCounts.remove(pkg)
+        return isEmpty(pkg)
+    }
+
+    private fun consumePendingPause(pkg: String, cls: String): Boolean {
+        val pauses = pendingPauses[pkg] ?: return false
+        val pending = pauses[cls] ?: return false
+        if (pending <= 1) pauses.remove(cls) else pauses[cls] = pending - 1
+        if (pauses.isEmpty()) pendingPauses.remove(pkg)
+        return true
+    }
+
+    fun clearPackage(pkg: String) {
+        instanceKeys.remove(pkg)
+        classCounts.remove(pkg)
+    }
+
+    fun clearAll() {
+        instanceKeys.clear()
+        classCounts.clear()
+    }
+
+    private fun isEmpty(pkg: String): Boolean =
+        instanceKeys[pkg].isNullOrEmpty() && classCounts[pkg].isNullOrEmpty()
+}
 
 internal data class TodayAppUsageSummary(
     val packageName: String,
@@ -120,7 +193,10 @@ internal object UsageTodayStatsProvider {
                 UsageEvents.Event.ACTIVITY_RESUMED ->
                     transitions += TodayUsageTransition(event.packageName, event.timeStamp, true, event.className)
                 UsageEvents.Event.ACTIVITY_PAUSED, UsageEvents.Event.ACTIVITY_STOPPED ->
-                    transitions += TodayUsageTransition(event.packageName, event.timeStamp, false, event.className)
+                    transitions += TodayUsageTransition(
+                        event.packageName, event.timeStamp, false, event.className,
+                        isStopEvent = event.eventType == UsageEvents.Event.ACTIVITY_STOPPED
+                    )
                 16, 17, 26 -> transitions += TodayUsageTransition(null, event.timeStamp, false)
             }
         }
@@ -132,7 +208,7 @@ internal object UsageTodayStatsProvider {
         startMs: Long,
         endMs: Long
     ): TodayUsageSnapshot {
-        val activeClasses = mutableMapOf<String, MutableSet<String>>()
+        val tracker = ForegroundSessionTracker()
         val activeStartedAt = mutableMapOf<String, Long>()
         val totals = mutableMapOf<String, Long>()
         val foregroundIntervals = mutableListOf<Pair<Long, Long>>()
@@ -148,7 +224,7 @@ internal object UsageTodayStatsProvider {
         }
 
         fun closePkg(pkg: String, atTime: Long) {
-            activeClasses.remove(pkg)
+            tracker.clearPackage(pkg)
             activeStartedAt.remove(pkg)?.let { record(pkg, it, atTime) }
         }
 
@@ -157,18 +233,15 @@ internal object UsageTodayStatsProvider {
             when {
                 pkg == null -> {
                     activeStartedAt.forEach { (p, from) -> record(p, from, ev.time) }
-                    activeClasses.clear(); activeStartedAt.clear()
+                    tracker.clearAll(); activeStartedAt.clear()
                 }
                 ev.foreground -> {
-                    activeClasses.getOrPut(pkg) { mutableSetOf() }.add(ev.className.orEmpty())
+                    tracker.open(pkg, ev.className.orEmpty(), ev.instanceId)
                     activeStartedAt.putIfAbsent(pkg, ev.time)
                 }
-                ev.className == null -> closePkg(pkg, ev.time)
                 else -> {
-                    val classes = activeClasses[pkg]
-                    if (classes != null) {
-                        classes.remove(ev.className)
-                        if (classes.isEmpty()) closePkg(pkg, ev.time)
+                    if (tracker.close(pkg, ev.className, ev.instanceId, ev.isStopEvent)) {
+                        closePkg(pkg, ev.time)
                     }
                 }
             }

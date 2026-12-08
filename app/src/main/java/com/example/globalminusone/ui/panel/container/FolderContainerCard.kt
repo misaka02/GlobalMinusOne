@@ -298,21 +298,19 @@ internal fun FolderContainerContent(
             val latestEditingInside by rememberUpdatedState(editingInside)
             val latestMenuExpanded by rememberUpdatedState(menuExpanded)
             val innerBackOwner = remember(item.id) { Any() }
-            DisposableEffect(innerBackOwner) {
+            DisposableEffect(innerBackOwner, folderReturn, item.id) {
+                folderReturn?.registerFolderEditSetter(item.id) { editingInside = it }
                 PanelModalBackHandler.register(innerBackOwner, PanelModalBackHandler.PRIORITY_FOLDER_INNER) {
                     when {
-                        latestMenuExpanded -> {
-                            menuExpanded = false
-                            true
-                        }
-                        latestEditingInside -> {
-                            editingInside = false
-                            true
-                        }
+                        latestMenuExpanded -> { menuExpanded = false; true }
+                        latestEditingInside -> { editingInside = false; true }
                         else -> false
                     }
                 }
-                onDispose { PanelModalBackHandler.unregister(innerBackOwner) }
+                onDispose {
+                    folderReturn?.unregisterFolderEditSetter(item.id)
+                    PanelModalBackHandler.unregister(innerBackOwner)
+                }
             }
 
             ContainerAnchoredPopup(

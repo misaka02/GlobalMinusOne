@@ -88,7 +88,7 @@ object EmbeddedAppTargets {
 
     private fun validateAppLaunchCompatibility(info: ActivityInfo, resizable: Boolean) {
         val sdk = Build.VERSION.SDK_INT
-        check(sdk in 31..36) { "需 Android 12–16 系统" }
+        check(sdk in 31..37) { "需 Android 12–17 系统" }
         check(resizable) { "应用声明不支持调整窗口大小" }
         check(info.launchMode in setOf(0, 1, 4)) {
             "应用主界面为 singleTask/singleInstance 模式，不支持独立小窗任务"

@@ -18,16 +18,22 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isTertiaryPressed
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Constraints
 import com.example.globalminusone.data.PageTransition
+import com.example.globalminusone.data.policy.TabletAdaptiveUiPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -273,6 +279,7 @@ internal fun ResidentLoopPager(
                 reverseDirection = reverseDirection,
                 flingBehavior = flingBehavior
             )
+            .pagerMouseWheelAndMiddleClick(state, userScrollEnabled && state.pageCount > 1) { latestAnimMs }
     ) { measurables, constraints ->
         val width = constraints.maxWidth.coerceAtLeast(1)
         val height = constraints.maxHeight.coerceAtLeast(1)
@@ -373,4 +380,53 @@ internal fun BindResidentLoopPagerReconciler(
             }
         }
     }
+}
+
+@Composable
+private fun Modifier.pagerMouseWheelAndMiddleClick(
+    state: ResidentLoopPagerState,
+    enabled: Boolean,
+    animMsProvider: () -> Int
+): Modifier {
+    if (!enabled || state.pageCount <= 1) return this
+    val scope = rememberCoroutineScope()
+    val latestAnimMs by rememberUpdatedState(animMsProvider)
+    return pointerInput(state) {
+        var lastFlipMs = 0L
+        awaitPointerEventScope {
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Main)
+                val now = event.changes.firstOrNull()?.uptimeMillis ?: 0L
+                if (state.isScrollInProgress || now - lastFlipMs < 180L) continue
+                val step = resolvePagerEventStep(event)
+                if (step != 0) {
+                    event.changes.forEach { it.consume() }
+                    lastFlipMs = now
+                    val next = Math.floorMod(state.currentRealPage + step, state.pageCount)
+                    scope.launch { state.animateToRealPage(next, direction = step, animMs = latestAnimMs()) }
+                }
+            }
+        }
+    }
+}
+
+private fun resolvePagerEventStep(event: androidx.compose.ui.input.pointer.PointerEvent): Int {
+    var dx = 0f
+    var dy = 0f
+    var allConsumed = true
+    event.changes.forEach { change ->
+        if (!change.isConsumed) {
+            allConsumed = false
+            dx += change.scrollDelta.x
+            dy += change.scrollDelta.y
+        }
+    }
+    return TabletAdaptiveUiPolicy.resolvePagerPointerStep(
+        isScroll = event.type == PointerEventType.Scroll,
+        isPress = event.type == PointerEventType.Press,
+        isTertiaryPressed = event.buttons.isTertiaryPressed,
+        allConsumed = allConsumed,
+        scrollDeltaX = dx,
+        scrollDeltaY = dy
+    )
 }

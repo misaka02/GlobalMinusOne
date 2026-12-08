@@ -15,11 +15,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -40,6 +43,12 @@ import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.service.WidgetHostManager
 import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.panel.LocalPanelPalette
+
+internal fun shouldDetachWidgetHostFromPreviousParent(previousParent: Any?, targetContainer: Any): Boolean =
+    previousParent != null && previousParent !== targetContainer
+
+internal fun shouldReleaseWidgetHostCallbacks(currentParent: Any?, releasingContainer: Any): Boolean =
+    currentParent == null || currentParent === releasingContainer
 
 @Composable
 internal fun AppWidgetCardContent(
@@ -62,54 +71,78 @@ internal fun AppWidgetCardContent(
     }
     val context = LocalContext.current
     val isEditMode = LocalIsEditMode.current
+    val panelOpen = LocalPanelOpen.current
     val currentOnLongPressEdit by rememberUpdatedState(onLongPressEdit)
+    var retryToken by remember(item.widgetId) { mutableIntStateOf(0) }
 
-    val hostView = remember(factory, context, item.widgetId) {
-        if (item.widgetId > 0) {
-            factory.createHostView(context, item.widgetId)
-        } else null
+    val hostView = remember(factory, context, item.widgetId, retryToken) {
+        if (item.widgetId > 0) factory.createHostView(context, item.widgetId) else null
+    }
+    LaunchedEffect(panelOpen, item.widgetId) {
+        if (panelOpen && item.widgetId > 0 && hostView == null) retryToken++
     }
 
     if (hostView != null) {
-        val theme = LocalPanelPalette.current.themeConfig
-        val provider = hostView.appWidgetInfo?.provider
-        val inheritedBackground = Color((theme.defaultCardBgColorHex and 0x00FFFFFFL) or 0xFF000000L)
-        // AOSP's legacy analog clock uses transparent white dial/hand resources.
-        // Limit the contrast backing to this provider on an inherited opaque light
-        // surface; explicit card color or opacity always remains the user's choice.
-        val needsClockBacking = provider?.packageName == "com.android.deskclock" &&
-            provider?.className == "com.android.alarmclock.AnalogAppWidgetProvider" &&
-            item.bgColorHex == null && item.bgAlphaPercent !in 0..100 &&
-            theme.cardBackground && theme.cardBgAlphaPercent == 100 &&
-            inheritedBackground.luminance() >= 0.8f
-        AndroidView(
-            factory = { ctx ->
-                android.widget.FrameLayout(ctx).also { container ->
-                    syncAndAttachWidgetHostView(container, hostView, isEditMode) {
-                        currentOnLongPressEdit?.invoke()
-                    }
-                }
-            },
-            update = { container ->
-                syncAndAttachWidgetHostView(container, hostView, isEditMode) {
-                    currentOnLongPressEdit?.invoke()
-                }
-            },
-            onRelease = { container ->
-                (hostView as? WidgetHostManager.SafeAppWidgetHostView)?.clearHostCallbacks()
-                container.removeAllViews()
-            },
-            modifier = Modifier.fillMaxSize()
-                .background(if (needsClockBacking) Color(0xFF202124) else Color.Transparent)
-        )
+        AppWidgetAndroidViewContainer(hostView, item, isEditMode) { currentOnLongPressEdit?.invoke() }
     } else {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text(
-                text = "未绑定小部件",
-                color = cardColors.textSecondary,
-                fontSize = 11.sp
-            )
-        }
+        AppWidgetPlaceholderBox(item.widgetId > 0, isEditMode, cardColors) { retryToken++ }
+    }
+}
+
+@Composable
+private fun AppWidgetAndroidViewContainer(
+    hostView: android.appwidget.AppWidgetHostView,
+    item: ComponentItem,
+    isEditMode: Boolean,
+    onLongPressEdit: () -> Unit
+) {
+    val theme = LocalPanelPalette.current.themeConfig
+    val provider = hostView.appWidgetInfo?.provider
+    val inheritedBackground = Color((theme.defaultCardBgColorHex and 0x00FFFFFFL) or 0xFF000000L)
+    val needsClockBacking = provider?.packageName == "com.android.deskclock" &&
+        provider?.className == "com.android.alarmclock.AnalogAppWidgetProvider" &&
+        item.bgColorHex == null && item.bgAlphaPercent !in 0..100 &&
+        theme.cardBackground && theme.cardBgAlphaPercent == 100 &&
+        inheritedBackground.luminance() >= 0.8f
+    AndroidView(
+        factory = { ctx ->
+            android.widget.FrameLayout(ctx).also { container ->
+                syncAndAttachWidgetHostView(container, hostView, isEditMode, onLongPressEdit)
+            }
+        },
+        update = { container ->
+            syncAndAttachWidgetHostView(container, hostView, isEditMode, onLongPressEdit)
+        },
+        onRelease = { container ->
+            if (shouldReleaseWidgetHostCallbacks(hostView.parent, container)) {
+                (hostView as? WidgetHostManager.SafeAppWidgetHostView)?.clearHostCallbacks(container)
+            }
+            if (hostView.parent === container) container.removeView(hostView)
+            container.removeAllViews()
+        },
+        modifier = Modifier.fillMaxSize().background(if (needsClockBacking) Color(0xFF202124) else Color.Transparent)
+    )
+}
+
+@Composable
+private fun AppWidgetPlaceholderBox(
+    canRetry: Boolean,
+    isEditMode: Boolean,
+    cardColors: CardColorPalette,
+    onRetry: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .then(if (canRetry) Modifier.clickable(enabled = !isEditMode, onClick = onRetry) else Modifier),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = if (canRetry) "小部件加载失败 · 点击重试" else "未绑定小部件",
+            color = if (canRetry && !isEditMode) cardColors.accent else cardColors.textSecondary,
+            fontSize = 11.sp,
+            textAlign = TextAlign.Center
+        )
     }
 }
 
@@ -120,11 +153,12 @@ private fun syncAndAttachWidgetHostView(
     onLongPressEdit: () -> Unit
 ) {
     (hostView as? WidgetHostManager.SafeAppWidgetHostView)?.apply {
+        activeHostOwner = container
         blockInteractionForEdit = isEditMode
         onHostLongPress = if (!isEditMode) onLongPressEdit else null
     }
     val previousParent = hostView.parent as? android.view.ViewGroup
-    if (previousParent != null && previousParent !== container && !previousParent.isAttachedToWindow) {
+    if (previousParent != null && shouldDetachWidgetHostFromPreviousParent(previousParent, container)) {
         previousParent.removeView(hostView)
     }
     if (hostView.parent == null) {

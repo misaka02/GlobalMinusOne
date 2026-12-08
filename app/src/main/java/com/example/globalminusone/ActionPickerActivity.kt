@@ -12,6 +12,7 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -22,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.core.content.res.ResourcesCompat
 import com.example.globalminusone.data.*
+import com.example.globalminusone.data.policy.TabletAdaptiveUiPolicy
 import com.example.globalminusone.data.state.SettingsThemeSlice
 import com.example.globalminusone.service.OverlayService
 import com.example.globalminusone.system.DeviceShortcutDiscovery
@@ -69,6 +71,7 @@ class ActionPickerActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         pendingShortcutProviderPkg = savedInstanceState?.getString(STATE_PENDING_SHORTCUT_PKG)
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() { finishPicker() }
@@ -105,7 +108,7 @@ class ActionPickerActivity : ComponentActivity() {
                         loading = false
                     }
                     Surface(Modifier.fillMaxSize()) {
-                        Column(Modifier.fillMaxSize().padding(16.dp)) {
+                        Column(Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp)) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text("创建本机应用快捷方式", style = MaterialTheme.typography.titleLarge)
                                 TextButton(onClick = { finishPicker() }) { Text("取消") }
@@ -165,7 +168,7 @@ class ActionPickerActivity : ComponentActivity() {
                     loading = false
                 }
                 Surface(Modifier.fillMaxSize()) {
-                    Column(Modifier.fillMaxSize().padding(16.dp)) {
+                    Column(Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("选择可启动活动", style = MaterialTheme.typography.titleLarge)
                             TextButton(onClick = { finishPicker() }) { Text("取消") }
@@ -340,6 +343,15 @@ class ActionPickerActivity : ComponentActivity() {
             OverlayService.start(this, OverlayService.ACTION_OPEN_PANEL)
         }
         finishAndRemoveTask()
+    }
+
+    override fun onKeyUp(keyCode: Int, event: android.view.KeyEvent): Boolean {
+        if (TabletAdaptiveUiPolicy.shouldDismissOnEscapeKeyUp(keyCode, isKeyUp = true, isCanceled = event.isCanceled)) {
+            currentFocus?.clearFocus()
+            onBackPressedDispatcher.onBackPressed()
+            return true
+        }
+        return super.onKeyUp(keyCode, event)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
