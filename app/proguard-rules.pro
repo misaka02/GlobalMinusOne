@@ -33,7 +33,12 @@
 
 # Optimization flags
 -allowaccessmodification
--repackageclasses 'com.example.globalminusone.internal'
+-repackageclasses 'g'
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+    public static int d(...);
+    public static int i(...);
+}
 
 # Explicit WebView @JavascriptInterface protection under aggressive R8 optimization
 -keepclassmembers class * {

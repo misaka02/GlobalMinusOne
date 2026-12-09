@@ -45,8 +45,14 @@ class V2351HotfixRegressionTest {
             .substringBefore("val showGridGuides")
         assertFalse(gridContentStart.contains("PageGridSelectedCardBar("))
         assertFalse(gridContentStart.contains("PageGridStyleControlCard("))
+        assertFalse(grid.contains("PageGridStyleControlCard("))
         assertTrue(grid.contains("PageGridSelectedCardBar("))
-        assertTrue(grid.contains("PageGridStyleControlCard("))
+
+        val gridStyleBar = readSource("ui/panel/shell/PanelEditGridStyleBar.kt")
+        assertTrue(gridStyleBar.contains("PanelEditGridStyleCard("))
+
+        val studioDock = readSource("ui/panel/shell/PanelEditStudioDock.kt")
+        assertTrue(studioDock.contains("gridBar?.invoke"))
 
         val linear = readSource("ui/panel/layout/EditableLinearPage.kt")
         val linearBeforeCanvas = linear.substringAfter("DisposableEffect(page.id)")

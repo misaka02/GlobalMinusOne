@@ -104,6 +104,7 @@ import com.example.globalminusone.ui.panel.shell.EditStudioActions
 import com.example.globalminusone.ui.panel.shell.EditStudioState
 import com.example.globalminusone.ui.panel.shell.PanelCommandSheet
 import com.example.globalminusone.ui.panel.shell.PanelCommandSheetActions
+import com.example.globalminusone.ui.panel.shell.PanelEditGridStyleCard
 import com.example.globalminusone.ui.panel.shell.PanelEditStudioDock
 import com.example.globalminusone.ui.panel.shell.PanelThumbDock
 import com.example.globalminusone.ui.panel.container.FolderReturnState
@@ -768,8 +769,7 @@ internal fun MinusOneOverlayContainer(
                 ) {
                     val animMs = themeConfig.resolvedModalMenuMs()
                     Column(
-                        modifier = Modifier
-                            .fillMaxSize()
+                        modifier = Modifier.fillMaxSize()
                             .then(if (themeConfig.coverStatusBar) Modifier else Modifier.statusBarsPadding())
                             .navigationBarsPadding()
                     ) {
@@ -1029,66 +1029,50 @@ internal fun MinusOneOverlayContainer(
                         },
                         onDone = { triggerZoneExpanded = false }
                     )
-            if (isEditMode && !cardDragTrashState.isDragging) {
-                val editLocalPage = pagerState.currentRealPage
-                val editTruePage = visibleTrueIndices.getOrNull(editLocalPage) ?: 0
-                val curPage = pageRenderState.pages.getOrNull(editTruePage)
-                val selectedCard = state.selectedComponentId?.let { selectedId -> curPage?.components?.findComponent(selectedId) }
-                PanelEditStudioDock(
-                    studioState = EditStudioState(
-                        currentPage = editLocalPage,
-                        totalPages = visiblePages.size.coerceAtLeast(1),
-                        pageName = curPage?.name.orEmpty(),
-                        layoutType = curPage?.layoutType ?: PageLayoutType.FREE,
-                        selectedCardTitle = selectedCard?.title?.takeIf { it.isNotBlank() } ?: selectedCard?.type?.label,
-                        subPanelTitle = activeSubPanel?.name,
-                        panelGeometryActive = panelGeometryExpanded,
-                        triggerZoneActive = triggerZoneExpanded,
-                        isDraggingGeometry = isDraggingPanelGeometry
-                    ),
-                    actions = EditStudioActions(
-                        onPrevPage = {
-                            if (pageCount > 1) navigatePage(Math.floorMod(editLocalPage - 1, pageCount), direction = -1)
-                        },
-                        onNextPage = {
-                            if (pageCount > 1) navigatePage((editLocalPage + 1) % pageCount, direction = 1)
-                        },
-                        onAdd = onOpenAddComponent,
-                        onDone = {
-                            if (triggerZoneExpanded) triggerZoneExpanded = false
-                            else requestFinishEditing()
-                        },
-                        onSelectLayoutType = { chosen ->
-                            if (allowLayoutEdit()) {
-                                val pageId = curPage?.id.orEmpty()
-                                reportLayoutMutation(context, repository.trySetPageLayoutType(pageId, chosen), "已切换为${chosen.label}")
-                            }
-                        },
-                        onNewPage = { if (allowLayoutEdit()) showNewPageTypeDialog = true },
-                        onCompactGrid = if (curPage?.layoutType == PageLayoutType.GRID) ({
-                            repository.compactPageGridPlacements(editTruePage)
-                        }) else null,
-                        onPanelGeometry = {
-                            panelGeometryExpanded = !panelGeometryExpanded
-                            if (panelGeometryExpanded) triggerZoneExpanded = false
-                            if (!panelGeometryExpanded) previewPanelTheme = null
-                        },
-                        onPanelNumbers = { panelNumbersOpen = true },
-                        onTriggerZone = {
-                            triggerZoneExpanded = !triggerZoneExpanded
-                            if (triggerZoneExpanded) {
-                                panelGeometryExpanded = false
-                                previewPanelTheme = null
-                            }
-                        },
-                        onGlobalProperties = { themeInitialSection = ""; showThemeAppearance = true },
-                        onCardProperties = selectedCard?.let { selected -> ({ editingComponent = selected }) },
-                        onClearSelection = { repository.selectComponent(null) },
-                        onExitSubPanel = activeSubPanel?.let { ({ subPanelNav.pop(activeScopeId) }) },
-                        onSubPanelSettings = activeSubPanel?.let { sp -> ({ subPanelNav.editingSubPanelId = sp.id }) }
+                if (isEditMode && !cardDragTrashState.isDragging) {
+                    val editLocalPage = pagerState.currentRealPage; val editTruePage = visibleTrueIndices.getOrNull(editLocalPage) ?: 0
+                    val curPage = pageRenderState.pages.getOrNull(editTruePage)
+                    val selectedCard = state.selectedComponentId?.let { selectedId -> curPage?.components?.findComponent(selectedId) }
+                    PanelEditStudioDock(
+                        studioState = EditStudioState(
+                            currentPage = editLocalPage, totalPages = visiblePages.size.coerceAtLeast(1),
+                            pageName = curPage?.name.orEmpty(), layoutType = curPage?.layoutType ?: PageLayoutType.FREE,
+                            selectedCardTitle = selectedCard?.title?.takeIf { it.isNotBlank() } ?: selectedCard?.type?.label,
+                            subPanelTitle = activeSubPanel?.name, panelGeometryActive = panelGeometryExpanded,
+                            triggerZoneActive = triggerZoneExpanded, isDraggingGeometry = isDraggingPanelGeometry
+                        ),
+                        actions = EditStudioActions(
+                            onPrevPage = { if (pageCount > 1) navigatePage(Math.floorMod(editLocalPage - 1, pageCount), direction = -1) },
+                            onNextPage = { if (pageCount > 1) navigatePage((editLocalPage + 1) % pageCount, direction = 1) },
+                            onAdd = onOpenAddComponent,
+                            onDone = { if (triggerZoneExpanded) triggerZoneExpanded = false else requestFinishEditing() },
+                            onSelectLayoutType = { chosen ->
+                                if (allowLayoutEdit()) reportLayoutMutation(
+                                    context, repository.trySetPageLayoutType(curPage?.id.orEmpty(), chosen), "已切换为${chosen.label}"
+                                )
+                            },
+                            onNewPage = { if (allowLayoutEdit()) showNewPageTypeDialog = true },
+                            onPanelGeometry = {
+                                panelGeometryExpanded = !panelGeometryExpanded
+                                if (panelGeometryExpanded) triggerZoneExpanded = false else previewPanelTheme = null
+                            },
+                            onPanelNumbers = { panelNumbersOpen = true },
+                            onTriggerZone = {
+                                triggerZoneExpanded = !triggerZoneExpanded
+                                if (triggerZoneExpanded) { panelGeometryExpanded = false; previewPanelTheme = null }
+                            },
+                            onGlobalProperties = { themeInitialSection = ""; showThemeAppearance = true },
+                            onCardProperties = selectedCard?.let { selected -> ({ editingComponent = selected }) },
+                            onClearSelection = { repository.selectComponent(null) },
+                            onExitSubPanel = activeSubPanel?.let { ({ subPanelNav.pop(activeScopeId) }) },
+                            onSubPanelSettings = activeSubPanel?.let { sp -> ({ subPanelNav.editingSubPanelId = sp.id }) }
+                        ),
+                        gridBar = if (curPage?.layoutType == PageLayoutType.GRID) ({ sColor, tks ->
+                            val w = (with(panelDensity) { geometry.width.toDp().value } - 20f).coerceAtLeast(64f)
+                            PanelEditGridStyleCard(curPage, editTruePage, w, pageRenderState, repository, sColor, tks)
+                        }) else null
                     )
-                )
-            }
+                }
 
                     if (panelNumbersOpen) PanelGeometryControls(geometryTheme,
                         onCommit = { commitPanelGeometry(it) }, onDismiss = { panelNumbersOpen = false })

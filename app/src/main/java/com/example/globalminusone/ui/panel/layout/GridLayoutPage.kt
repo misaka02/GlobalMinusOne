@@ -21,7 +21,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -52,7 +51,6 @@ import com.example.globalminusone.ui.motion.MotionTokens
 import com.example.globalminusone.data.policy.computeEmptyGridCells
 import com.example.globalminusone.data.policy.computeGridRowBands
 import com.example.globalminusone.data.policy.resolveGridDropCellWithHysteresis
-import com.example.globalminusone.ui.panel.editor.CardReorderAnimationSyncBlock
 import kotlin.math.roundToInt
 import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.ComponentType
@@ -72,7 +70,6 @@ import com.example.globalminusone.ui.panel.editor.CardResizeGripMark
 import com.example.globalminusone.ui.panel.editor.CardSlotBodyLayer
 import com.example.globalminusone.ui.panel.editor.ContainerDragHint
 import com.example.globalminusone.ui.panel.container.FolderItemInteraction
-import com.example.globalminusone.ui.panel.editor.GridDimensionControls
 import com.example.globalminusone.ui.panel.gesture.LocalAddAboveComponent
 import com.example.globalminusone.ui.panel.cards.LocalContainerGridIconCell
 import com.example.globalminusone.ui.panel.editor.LocalCardDragTrashState
@@ -99,7 +96,6 @@ import com.example.globalminusone.ui.panel.editor.rememberEditDragViewport
 import com.example.globalminusone.ui.panel.shell.LocalEditStudioInsets
 import com.example.globalminusone.ui.panel.gesture.rememberPanelFlingBehavior
 import com.example.globalminusone.ui.panel.gesture.rememberPanelScrollTarget
-import com.example.globalminusone.ui.panel.reportLayoutMutation
 import com.example.globalminusone.ui.panel.editor.stableScreenPositionFactory
 
 @Composable
@@ -514,26 +510,6 @@ fun GridLayoutPage(
                 }
 
                 if (isEditMode) {
-                    Spacer(Modifier.height(10.dp))
-                    PageGridStyleControlCard(
-                        page = page, metrics = metrics, occupiedRows = layoutResult.totalRows,
-                        themeConfig = state.themeConfig, repository = repository,
-                        onColumns = {
-                            val res = repository.tryFitPageGridColumnCount(page.id, it, availableWidthDp)
-                            reportLayoutMutation(commandContext, res)
-                        },
-                        onChangeSize = { repository.updatePageGridStyle(pageIndex, iconSizeDp = it) },
-                        onChangeGap = { repository.updatePageGridStyle(pageIndex, itemGapDp = it) },
-                        onChangeRowGap = { repository.updatePageGridStyle(pageIndex, rowGapDp = it) },
-                        onRowCount = { c -> repository.updatePageGridStyle(pageIndex, rowCount = c, autoRows = c <= 0) },
-                        onAutoRows = { auto ->
-                            val rows = if (auto) 0 else maxOf(layoutResult.totalRows, 1)
-                            repository.updatePageGridStyle(pageIndex, rowCount = rows, autoRows = auto)
-                        },
-                        onCompactGrid = {
-                            repository.compactPageGridPlacements(pageIndex, availableWidthDp, density.fontScale)
-                        }
-                    )
                     Spacer(Modifier.height(dockBottomClearance + if (selectedPlacement != null) 96.dp else 28.dp))
                 }
             }
@@ -564,139 +540,6 @@ fun GridLayoutPage(
                         .padding(bottom = dockBottomClearance + 6.dp)
                         .zIndex(10f)
                 )
-            }
-        }
-    }
-}
-
-@Composable
-private fun PageGridStyleControlCard(
-    page: PageConfig,
-    metrics: PageGridMetrics,
-    occupiedRows: Int,
-    themeConfig: ThemeConfig,
-    repository: MinusOneRepository,
-    onColumns: (Int) -> Unit,
-    onChangeSize: (Int) -> Unit,
-    onChangeGap: (Int) -> Unit,
-    onChangeRowGap: (Int) -> Unit,
-    onRowCount: (Int) -> Unit,
-    onAutoRows: (Boolean) -> Unit,
-    onCompactGrid: () -> Unit
-) {
-    val palette = LocalPanelPalette.current
-    var expanded by remember(page.id) { mutableStateOf(false) }
-    val cardBg = if (palette.isDark) Color(0xFF1F242E).copy(alpha = 0.96f) else Color(0xFFFCFDFF).copy(alpha = 0.96f)
-    val subChipBg = if (palette.isDark) Color(0xFF2B313D) else Color(0xFFF1F4F8)
-    val borderStroke = BorderStroke(0.8.dp, palette.cardBorder.copy(alpha = 0.65f))
-    val shownRows = resolveVisibleGridRows(occupiedRows, page.gridRowCount, page.gridAutoRows, isDragging = false)
-
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        color = cardBg,
-        border = borderStroke
-    ) {
-        Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { expanded = !expanded }
-                        .padding(horizontal = 4.dp, vertical = 2.dp)
-                ) {
-                    Text(
-                        text = "网格 ${metrics.columns}列 × ${shownRows}行" + if (page.gridAutoRows) "（自动）" else "（固定）",
-                        color = palette.textPrimary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
-                    )
-                    Text(
-                        text = "图标${metrics.iconRenderSizeDp}dp · 横${metrics.itemGapDp}/纵${metrics.rowGapDp}dp",
-                        color = palette.textSecondary,
-                        fontSize = 10.sp,
-                        maxLines = 1
-                    )
-                }
-
-                // 单行快速列数微调与一键对齐
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Surface(
-                        onClick = onCompactGrid,
-                        shape = RoundedCornerShape(7.dp),
-                        color = palette.accent.copy(alpha = 0.12f)
-                    ) {
-                        Text(
-                            text = "紧凑对齐",
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 6.dp),
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.accent,
-                            maxLines = 1
-                        )
-                    }
-                    Surface(
-                        onClick = { if (metrics.columns > 1) onColumns(metrics.columns - 1) },
-                        enabled = metrics.columns > 1,
-                        shape = RoundedCornerShape(7.dp),
-                        color = subChipBg
-                    ) {
-                        Box(Modifier.size(width = 28.dp, height = 28.dp), contentAlignment = Alignment.Center) {
-                            Text("−", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
-                        }
-                    }
-                    Surface(
-                        onClick = { if (metrics.columns < 12) onColumns(metrics.columns + 1) },
-                        enabled = metrics.columns < 12,
-                        shape = RoundedCornerShape(7.dp),
-                        color = subChipBg
-                    ) {
-                        Box(Modifier.size(width = 28.dp, height = 28.dp), contentAlignment = Alignment.Center) {
-                            Text("+", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
-                        }
-                    }
-                    Surface(
-                        onClick = { expanded = !expanded },
-                        shape = RoundedCornerShape(8.dp),
-                        color = if (expanded) palette.accent else palette.accent.copy(alpha = 0.12f)
-                    ) {
-                        Text(
-                            text = if (expanded) "收起参数 ▴" else "网格参数 ▾",
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (expanded) Color.White else palette.accent,
-                            maxLines = 1
-                        )
-                    }
-                }
-            }
-
-            if (expanded) {
-                GridDimensionControls(
-                    page.gridColumnCount,
-                    page.gridIconSizeDp,
-                    page.gridItemGapDp,
-                    onColumns,
-                    onChangeSize,
-                    onChangeGap,
-                    rowGapDp = metrics.rowGapDp,
-                    onRowGap = onChangeRowGap,
-                    rowCount = page.gridRowCount,
-                    autoRows = page.gridAutoRows,
-                    onRowCount = onRowCount,
-                    onAutoRows = onAutoRows
-                )
-                CardReorderAnimationSyncBlock(themeConfig, repository, palette)
             }
         }
     }

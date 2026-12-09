@@ -15,12 +15,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.globalminusone.data.PageLayoutType
 
-internal enum class EditStudioDrawer {
-    NONE,
-    PAGE,
-    CANVAS
-}
-
 @Immutable
 internal data class EditStudioState(
     val currentPage: Int,
@@ -42,7 +36,6 @@ internal data class EditStudioActions(
     val onDone: () -> Unit,
     val onSelectLayoutType: (PageLayoutType) -> Unit,
     val onNewPage: () -> Unit,
-    val onCompactGrid: (() -> Unit)?,
     val onPanelGeometry: () -> Unit,
     val onPanelNumbers: () -> Unit,
     val onTriggerZone: () -> Unit,
@@ -84,7 +77,7 @@ internal class EditStudioInsetsState {
         private set
     var bottomDp by mutableStateOf(0.dp)
         private set
-    var dockTop by mutableStateOf(false)
+    var dockTop by mutableStateOf(true)
         private set
 
     fun update(top: Dp, bottom: Dp, isTop: Boolean) {
@@ -93,7 +86,7 @@ internal class EditStudioInsetsState {
         if (dockTop != isTop) dockTop = isTop
     }
 
-    fun reset() = update(0.dp, 0.dp, false)
+    fun reset() = update(0.dp, 0.dp, true)
 }
 
 @Suppress("CompositionLocalAllowlist")
