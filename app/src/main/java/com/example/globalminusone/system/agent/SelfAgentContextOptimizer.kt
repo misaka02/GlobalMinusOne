@@ -5,8 +5,15 @@ import com.example.globalminusone.data.agent.AgentMessageRole
 import com.example.globalminusone.data.agent.AgentPrivacySettings
 import com.example.globalminusone.data.agent.AgentPromptBuilder
 import com.example.globalminusone.data.agent.AgentToolRegistry
+import com.example.globalminusone.data.agent.PendingAgentAction
 import com.example.globalminusone.system.ai.AiChatMessage
 import com.example.globalminusone.system.ai.CapturedScreenAttachment
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
 
 /**
  * Context and schema budget helpers for [SelfAgentStreamingRunner]:
@@ -17,7 +24,41 @@ internal object SelfAgentContextOptimizer {
     const val RECENT_FULL_MESSAGES = 4
     const val OLD_HISTORY_MAX_CHARS = 700
     private const val MAX_CACHED_ATTACHMENTS = 12
+    private const val MAX_HISTORY_TURNS = 10
     private const val TRUNCATE_HEAD_RATIO = 0.65f
+    private val argsJson = Json { ignoreUnknownKeys = true; isLenient = true }
+
+    fun hasStagedLayoutUnlock(actions: List<PendingAgentAction>): Boolean =
+        actions.any { action ->
+            if (action.toolName != AgentToolRegistry.TOOL_UPDATE_SETTINGS) return@any false
+            val obj = runCatching { argsJson.parseToJsonElement(action.argumentsJson).jsonObject }.getOrNull() ?: return@any false
+            val sec = (obj["section"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+            val locked = (obj["patch"] as? JsonObject)?.get("layoutLocked") as? JsonPrimitive
+            sec.equals("advanced", ignoreCase = true) && locked?.booleanOrNull == false
+        }
+
+    fun buildHistoryMessages(
+        allMessages: List<AgentChatUiMessage>,
+        systemPrompt: String,
+        latestAttachment: CapturedScreenAttachment?,
+        supportsVision: Boolean,
+        excludeMessageId: Long,
+        historyCutoffMessageId: Long = 0L
+    ): MutableList<AiChatMessage> {
+        val list = mutableListOf(AiChatMessage("system", systemPrompt))
+        val recent = allMessages
+            .filter { it.id != excludeMessageId && it.id > historyCutoffMessageId }
+            .takeLast(MAX_HISTORY_TURNS * 2)
+        val fullFromIdx = (recent.size - RECENT_FULL_MESSAGES).coerceAtLeast(0)
+        val lastUserIdx = recent.indexOfLast { it.role == AgentMessageRole.USER }
+        recent.forEachIndexed { idx, m ->
+            val isLastUser = idx == lastUserIdx
+            list += formatHistoryTurnMessage(
+                m, isLastUser, truncateOlder = idx < fullFromIdx, latestAttachment, supportsVision
+            )
+        }
+        return list
+    }
 
     fun shouldMountCustomCardTool(
         latestUserText: String,
@@ -91,6 +132,9 @@ internal object SelfAgentContextOptimizer {
         latestAttachment: CapturedScreenAttachment?,
         supportsVision: Boolean
     ): AiChatMessage {
+        if (m.role == AgentMessageRole.SYSTEM_NOTICE) {
+            return AiChatMessage("user", "[系统执行回执] ${truncateOlderHistoryText(m.text.trim(), 320)}")
+        }
         if (isLastUser && latestAttachment != null) {
             val prefix = AgentPromptBuilder.buildAttachmentContextPrefix(
                 latestAttachment.sourceLabel, latestAttachment.width, latestAttachment.height, latestAttachment.ocrText
@@ -105,7 +149,18 @@ internal object SelfAgentContextOptimizer {
         } else {
             m.text
         }
-        val bodyText = if (truncateOlder) truncateOlderHistoryText(raw) else raw
+        val baseBody = if (truncateOlder) truncateOlderHistoryText(raw) else raw
+        val bodyText = if (m.role == AgentMessageRole.ASSISTANT && m.pendingActions.isNotEmpty()) {
+            val statusLabel = when {
+                !m.actionsResolved -> "待用户确认"
+                m.actionsConfirmed -> "用户已确认执行"
+                else -> "用户已取消"
+            }
+            val names = m.pendingActions.joinToString("、") { it.title }
+            "$baseBody\n[操作状态: $statusLabel ($names)]"
+        } else {
+            baseBody
+        }
         return AiChatMessage(if (m.role == AgentMessageRole.USER) "user" else "assistant", bodyText)
     }
 }

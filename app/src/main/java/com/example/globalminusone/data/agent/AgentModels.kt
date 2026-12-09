@@ -153,3 +153,14 @@ internal data class PersistedAgentSession(
     val lastOutboundProviderKey: String = "",
     val providerIsolationCutoffMessageId: Long = 0L
 )
+
+internal enum class AgentNoticeTone { INFO, SUCCESS, ERROR }
+
+internal fun shouldRenderNoticeAsCard(text: String): Boolean =
+    text.contains('\n') || text.length > 28
+
+internal fun classifyNoticeTone(trimmed: String): AgentNoticeTone = when {
+    listOf("失败", "异常", "未恢复", "拒绝").any { it in trimmed } -> AgentNoticeTone.ERROR
+    trimmed.startsWith("已执行") || trimmed.startsWith("已恢复") -> AgentNoticeTone.SUCCESS
+    else -> AgentNoticeTone.INFO
+}

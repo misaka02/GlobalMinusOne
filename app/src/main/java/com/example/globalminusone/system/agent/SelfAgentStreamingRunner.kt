@@ -151,8 +151,7 @@ private val fallbackCardFenceRegex = Regex(
     """```(?:json|html)?\s*\r?\n(.*?)```""",
     setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
 )
-private const val STREAM_MAX_TOOL_STEPS = 6
-private const val STREAM_MAX_HISTORY_TURNS = 8
+private const val STREAM_MAX_TOOL_STEPS = 12
 
 internal suspend fun runStreamingAgentLoop(
     cfg: AgentStreamConfig,
@@ -166,7 +165,7 @@ internal suspend fun runStreamingAgentLoop(
         cfg.attachment != null,
         includeCustomCard
     )
-    val llmHistory = buildHistoryMessages(
+    val llmHistory = SelfAgentContextOptimizer.buildHistoryMessages(
         historySnapshot, prompt, cfg.attachment, cfg.profile.supportsVision, assistantId, cfg.historyCutoffMessageId
     )
     val traces = mutableListOf<AgentToolExecutionTrace>()
@@ -347,28 +346,6 @@ internal fun buildUserAttachSummary(attachment: CapturedScreenAttachment?): Agen
     }
 
 @Suppress("LongParameterList")
-private fun buildHistoryMessages(
-    allMessages: List<AgentChatUiMessage>,
-    systemPrompt: String,
-    latestAttachment: CapturedScreenAttachment?,
-    supportsVision: Boolean,
-    excludeMessageId: Long,
-    historyCutoffMessageId: Long = 0L
-): MutableList<AiChatMessage> {
-    val list = mutableListOf(AiChatMessage("system", systemPrompt))
-    val recent = allMessages
-        .filter { it.id != excludeMessageId && it.id > historyCutoffMessageId && it.role != AgentMessageRole.SYSTEM_NOTICE }
-        .takeLast(STREAM_MAX_HISTORY_TURNS * 2)
-    val fullFromIdx = (recent.size - SelfAgentContextOptimizer.RECENT_FULL_MESSAGES).coerceAtLeast(0)
-    recent.forEachIndexed { idx, m ->
-        val isLastUser = idx == recent.lastIndex && m.role == AgentMessageRole.USER
-        list += SelfAgentContextOptimizer.formatHistoryTurnMessage(
-            m, isLastUser, truncateOlder = idx < fullFromIdx, latestAttachment, supportsVision
-        )
-    }
-    return list
-}
-
 private fun joinReasoningSegments(prior: String, current: String): String = when {
     prior.isBlank() -> current.trimStart()
     current.isBlank() -> prior
@@ -411,7 +388,8 @@ private fun dispatchToolCall(
         } else {
             val filesDir = cfg.customCardFilesDir ?: checkNotNull(cfg.context) { "缺少 Context" }.filesDir
             val staged = SelfAgentWriteTools.stageWriteAction(
-                filesDir, cfg.repo, call.name, args, cfg.context
+                filesDir, cfg.repo, call.name, args, cfg.context,
+                stagedUnlocksLayout = SelfAgentContextOptimizer.hasStagedLayoutUnlock(loopState.stagedActions)
             )
             val action = staged.pendingAction
             if (action != null) {

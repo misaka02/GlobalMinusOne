@@ -32,26 +32,28 @@ internal object SelfAgentWriteTools {
         context: Context,
         repository: MinusOneRepository,
         toolName: String,
-        args: JsonObject
-    ): AgentActionStagingResult = stageWriteAction(context.filesDir, repository, toolName, args, context)
+        args: JsonObject,
+        stagedUnlocksLayout: Boolean = false
+    ): AgentActionStagingResult = stageWriteAction(context.filesDir, repository, toolName, args, context, stagedUnlocksLayout)
 
     fun stageWriteAction(
         filesDir: File,
         repository: MinusOneRepository,
         toolName: String,
         args: JsonObject,
-        context: Context? = null
+        context: Context? = null,
+        stagedUnlocksLayout: Boolean = false
     ): AgentActionStagingResult {
         val spec = AgentToolRegistry.findSpec(toolName)
             ?: return err("工具不在白名单内：$toolName")
         return when (toolName) {
             AgentToolRegistry.TOOL_MANAGE_CONTENT -> stageContentAction(args, spec.tier)
-            AgentToolRegistry.TOOL_UPDATE_LAYOUT -> stageLayoutAction(repository, args, spec.tier)
+            AgentToolRegistry.TOOL_UPDATE_LAYOUT -> stageLayoutAction(repository, args, spec.tier, stagedUnlocksLayout)
             AgentToolRegistry.TOOL_UPDATE_SETTINGS -> stageSettingsAction(args, spec.tier)
             AgentToolRegistry.TOOL_MANAGE_SCENARIO -> stageScenarioAction(repository, args, spec.tier)
             AgentToolRegistry.TOOL_BUILD_CUSTOM_CARD -> stageCustomCardAction(filesDir, repository, args, spec.tier)
             AgentToolRegistry.TOOL_INVOKE_FEATURE -> stageFeatureAction(args, spec.tier, context)
-            AgentToolRegistry.TOOL_DELETE_ITEM -> stageDeleteAction(repository, args, spec.tier)
+            AgentToolRegistry.TOOL_DELETE_ITEM -> stageDeleteAction(repository, args, spec.tier, stagedUnlocksLayout)
             AgentToolRegistry.TOOL_APPLY_PROFILE -> stageProfileAction(repository, args, spec.tier)
             else -> err("未知写入工具：$toolName")
         }
@@ -72,10 +74,17 @@ internal object SelfAgentWriteTools {
         return staged(AgentToolRegistry.TOOL_MANAGE_CONTENT, "工作区内容变更", summary, tier, args)
     }
 
-    private fun stageLayoutAction(repo: MinusOneRepository, args: JsonObject, tier: AgentSafetyTier): AgentActionStagingResult {
+    private fun stageLayoutAction(
+        repo: MinusOneRepository,
+        args: JsonObject,
+        tier: AgentSafetyTier,
+        stagedUnlocksLayout: Boolean
+    ): AgentActionStagingResult {
         val op = str(args, "operation")
-        if (op != "update_theme" && op != "update_trigger" && repo.state.value.advancedConfig.layoutLocked) {
-            return err("当前已开启「布局锁定」，请先解锁布局后再调整面板或卡片")
+        if (op != "update_theme" && op != "update_trigger" &&
+            repo.state.value.advancedConfig.layoutLocked && !stagedUnlocksLayout
+        ) {
+            return err("当前已开启「布局锁定」，请先在同一轮调用 update_app_settings(section=\"advanced\", patch={\"layoutLocked\":false}) 或让用户解锁")
         }
         val pageIdx = intArg(args, "pageIndex") ?: repo.state.value.currentPageIndex
         val summary = describeLayoutStageOp(op, pageIdx, args) ?: return err("无效或缺少参数的布局操作：$op")
@@ -217,9 +226,16 @@ internal object SelfAgentWriteTools {
         return staged(AgentToolRegistry.TOOL_INVOKE_FEATURE, "调用负一屏功能", desc, tier, effectiveArgs)
     }
 
-    private fun stageDeleteAction(repo: MinusOneRepository, args: JsonObject, tier: AgentSafetyTier): AgentActionStagingResult {
+    private fun stageDeleteAction(
+        repo: MinusOneRepository,
+        args: JsonObject,
+        tier: AgentSafetyTier,
+        stagedUnlocksLayout: Boolean
+    ): AgentActionStagingResult {
         val target = str(args, "target")
-        if ((target == "page" || target == "sub_panel") && repo.state.value.advancedConfig.layoutLocked) {
+        if ((target == "page" || target == "sub_panel") &&
+            repo.state.value.advancedConfig.layoutLocked && !stagedUnlocksLayout
+        ) {
             return err("当前已开启「布局锁定」，请先解锁布局后再删除页面或子面板")
         }
         val desc = when (target) {

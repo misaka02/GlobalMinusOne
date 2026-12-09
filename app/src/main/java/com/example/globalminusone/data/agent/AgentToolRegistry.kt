@@ -30,6 +30,7 @@ internal object AgentToolRegistry {
     const val TOOL_LOOKUP_CATALOG = "lookup_app_catalog"
     const val TOOL_INSPECT_CONTENT = "inspect_workspace_content"
     const val TOOL_GET_LATEST_CAPTURE = "get_latest_screen_capture"
+    const val TOOL_SEARCH_APPS = "search_installed_apps"
     const val TOOL_MANAGE_CONTENT = "manage_workspace_content"
     const val TOOL_UPDATE_LAYOUT = "update_panel_layout_and_cards"
     const val TOOL_UPDATE_SETTINGS = "update_app_settings"
@@ -100,6 +101,16 @@ internal object AgentToolRegistry {
         ),
         spec(TOOL_GET_LATEST_CAPTURE, AgentSafetyTier.READ_ONLY, "读最近识屏/截屏文字与元数据", objSchema(emptyMap(), emptyList())),
         spec(
+            TOOL_SEARCH_APPS, AgentSafetyTier.READ_ONLY, "搜索手机已安装应用名称与精确包名(添加APP_ICON或情景规则前先查)",
+            objSchema(
+                mapOf(
+                    "query" to strProp("应用名或包名关键字，空则返回常用列表"),
+                    "limit" to intProp("1..60，默认30")
+                ),
+                emptyList()
+            )
+        ),
+        spec(
             TOOL_MANAGE_CONTENT, AgentSafetyTier.WRITE_CONFIRM, "改待办、便签或清未置顶剪贴板/中转站",
             objSchema(
                 mapOf(
@@ -116,11 +127,17 @@ internal object AgentToolRegistry {
             objSchema(
                 mapOf(
                     "operation" to strProp(
-                        "add_card/update_card/delete_card/move_card/add_page/update_page/" +
+                        "add_card/update_card/batch_update_cards/reorder_card/delete_card/move_card/add_page/update_page/" +
                             "reorder_page/add_sub_panel/update_sub_panel/update_theme/update_trigger"
                     ),
                     "pageIndex" to intProp("0-based页码，默认当前页"),
-                    "cardId" to strProp("卡片ID(update_card/delete_card/move_card必填)"),
+                    "cardId" to strProp("卡片ID(update_card/reorder_card/delete_card/move_card必填)"),
+                    "cardIds" to buildJsonObject {
+                        put("type", "array")
+                        put("items", buildJsonObject { put("type", "string") })
+                        put("description", "batch_update_cards批量目标卡片ID列表")
+                    },
+                    "targetIndex" to intProp("reorder_card页内目标序号(0起)"),
                     "containerId" to strProp("目标容器ID"),
                     "targetPageIndex" to intProp("move_card/reorder_page目标页(0起)"),
                     "targetContainerId" to strProp("move_card目标容器ID"),
@@ -146,9 +163,16 @@ internal object AgentToolRegistry {
                     "y" to intProp("自由Y格"),
                     "w" to intProp("自由宽格"),
                     "h" to intProp("自由高格"),
+                    "autoHeight" to boolProp("线性页卡片是否自适应高度"),
                     "presentationMode" to strProp("INLINE_CARD/POPUP_ICON"),
                     "cornerRadiusDp" to intProp("圆角-1(默认)或0..32"),
                     "bgAlphaPercent" to intProp("底色alpha -1(默认)或0..100"),
+                    "bgColorHex" to strProp("卡片背景色如#202530，空串恢复默认"),
+                    "textColorHex" to strProp("卡片文字色如#FFFFFF，空串恢复默认"),
+                    "containerLayout" to strProp("容器内部布局 GRID/FREE"),
+                    "containerColumns" to intProp("容器列数0(自动)或1..8"),
+                    "containerItemSizeDp" to intProp("容器图标dp 0(自动)或24..140"),
+                    "containerItemGapDp" to intProp("容器间距-24..48"),
                     "darkMode" to boolProp("暗色模式"),
                     "touchWidthPercent" to intProp("热区宽1..20"),
                     "inheritGeometry" to boolProp("继承几何"),
@@ -165,7 +189,7 @@ internal object AgentToolRegistry {
             "按区改设置(先查settings_dictionary确认键名)",
             objSchema(
                 mapOf(
-                    "section" to strProp("theme/trigger/ball/advanced/screen_assistant"),
+                    "section" to strProp("theme/trigger/ball/advanced/screen_assistant/browser"),
                     "patch" to buildJsonObject {
                         put("type", "object"); put("description", "设置键值patch，如{\"layoutLocked\":false}")
                     }

@@ -4,6 +4,7 @@ import android.content.Context
 import com.example.globalminusone.data.AdvancedConfig
 import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.ComponentType
+import com.example.globalminusone.data.ContainerLayoutType
 import com.example.globalminusone.data.MAX_GRID_GAP_DP
 import com.example.globalminusone.data.MIN_GRID_GAP_DP
 import com.example.globalminusone.data.MinusOneRepository
@@ -26,11 +27,15 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.util.Locale
 
-private val SETTINGS_WRITABLE_SECTIONS = setOf("theme", "trigger", "ball", "advanced", "screen_assistant")
+private val SETTINGS_WRITABLE_SECTIONS = setOf("theme", "trigger", "ball", "advanced", "screen_assistant", "browser")
 
 private val LAYOUT_HANDLERS: Map<String, (MinusOneRepository, Int, JsonObject, Context?) -> String> = mapOf(
     "add_card" to ::execAddCard,
     "update_card" to { repo, pageIdx, args, _ -> execUpdateCard(repo, pageIdx, args) },
+    "batch_update_cards" to { repo, _, args, _ ->
+        SelfAgentLayoutExtraExecutors.execBatchUpdateCards(repo, args, ::applyCardFieldEdits)
+    },
+    "reorder_card" to { repo, _, args, _ -> SelfAgentLayoutExtraExecutors.execReorderCard(repo, args) },
     "delete_card" to { repo, _, args, _ -> execDeleteCard(repo, args) },
     "move_card" to { repo, _, args, _ -> SelfAgentLayoutExtraExecutors.execMoveCard(repo, args) },
     "reorder_page" to { repo, _, args, _ -> SelfAgentLayoutExtraExecutors.execReorderPage(repo, args) },
@@ -79,6 +84,7 @@ internal object SelfAgentMutationExecutors {
             "ball" -> runCatching { applyBallPatch(SuspensionBallConfig(), patch) }.exceptionOrNull()?.message
             "advanced" -> runCatching { applyAdvancedPatch(AdvancedConfig(), patch) }.exceptionOrNull()?.message
             "screen_assistant" -> runCatching { applyScreenAssistantPatch(ScreenAssistantConfig(), patch) }.exceptionOrNull()?.message
+            "browser" -> runCatching { validateBrowserPatch(patch) }.exceptionOrNull()?.message
             else -> null
         }
     }
@@ -94,6 +100,7 @@ internal object SelfAgentMutationExecutors {
             "screen_assistant" -> repo.updateAdvancedConfig { adv ->
                 adv.copy(screenAssistantConfig = applyScreenAssistantPatch(adv.screenAssistantConfig, patch))
             }
+            "browser" -> applyBrowserPatch(context, patch)
             else -> error("未知设置分区：$section")
         }
         check(ok) { "保存设置失败，请检查权限或存储状态" }
@@ -189,24 +196,38 @@ private fun execUpdateCard(repo: MinusOneRepository, fallbackPageIdx: Int, args:
     return "已更新卡片「$cardId」属性与位置"
 }
 
-private fun applyCardFieldEdits(cur: ComponentItem, args: JsonObject): ComponentItem {
+private fun applyCardFieldEdits(cur: ComponentItem, args: JsonObject): ComponentItem =
+    applyCardAppearanceEdits(applyCardGeometryEdits(cur, args), args)
+
+private fun applyCardGeometryEdits(cur: ComponentItem, args: JsonObject): ComponentItem = cur.copy(
+    title = str(args, "title").ifBlank { cur.title },
+    packageName = str(args, "packageName").ifBlank { cur.packageName },
+    gridCol = (args["gridCol"]?.jsonPrimitive?.intOrNull ?: cur.gridCol).coerceIn(-1, 64),
+    gridRow = (args["gridRow"]?.jsonPrimitive?.intOrNull ?: cur.gridRow).coerceIn(-1, 64),
+    gridSpanX = (args["gridSpanX"]?.jsonPrimitive?.intOrNull ?: cur.gridSpanX).coerceIn(0, 99),
+    gridSpanY = (args["gridSpanY"]?.jsonPrimitive?.intOrNull ?: cur.gridSpanY).coerceIn(0, 20),
+    x = (args["x"]?.jsonPrimitive?.intOrNull ?: cur.x).coerceIn(0, 200),
+    y = (args["y"]?.jsonPrimitive?.intOrNull ?: cur.y).coerceIn(0, 200),
+    w = args["w"]?.jsonPrimitive?.intOrNull?.coerceIn(2, 32) ?: cur.w,
+    h = args["h"]?.jsonPrimitive?.intOrNull?.coerceIn(2, 60) ?: cur.h,
+    autoHeight = args["autoHeight"]?.jsonPrimitive?.booleanOrNull ?: cur.autoHeight
+)
+
+private fun applyCardAppearanceEdits(cur: ComponentItem, args: JsonObject): ComponentItem {
     var next = cur.copy(
-        title = str(args, "title").ifBlank { cur.title },
-        gridCol = (args["gridCol"]?.jsonPrimitive?.intOrNull ?: cur.gridCol).coerceIn(-1, 64),
-        gridRow = (args["gridRow"]?.jsonPrimitive?.intOrNull ?: cur.gridRow).coerceIn(-1, 64),
-        gridSpanX = (args["gridSpanX"]?.jsonPrimitive?.intOrNull ?: cur.gridSpanX).coerceIn(0, 99),
-        gridSpanY = (args["gridSpanY"]?.jsonPrimitive?.intOrNull ?: cur.gridSpanY).coerceIn(0, 20),
-        x = (args["x"]?.jsonPrimitive?.intOrNull ?: cur.x).coerceIn(0, 200),
-        y = (args["y"]?.jsonPrimitive?.intOrNull ?: cur.y).coerceIn(0, 200),
-        w = args["w"]?.jsonPrimitive?.intOrNull?.coerceIn(2, 32) ?: cur.w,
-        h = args["h"]?.jsonPrimitive?.intOrNull?.coerceIn(2, 60) ?: cur.h,
         cornerRadiusDp = args["cornerRadiusDp"]?.jsonPrimitive?.intOrNull?.coerceIn(-1, 32) ?: cur.cornerRadiusDp,
-        bgAlphaPercent = args["bgAlphaPercent"]?.jsonPrimitive?.intOrNull?.coerceIn(-1, 100) ?: cur.bgAlphaPercent
+        bgAlphaPercent = args["bgAlphaPercent"]?.jsonPrimitive?.intOrNull?.coerceIn(-1, 100) ?: cur.bgAlphaPercent,
+        bgColorHex = if ("bgColorHex" in args) optColorLong("bgColorHex", args.getValue("bgColorHex")) else cur.bgColorHex,
+        textColorHex = if ("textColorHex" in args) optColorLong("textColorHex", args.getValue("textColorHex")) else cur.textColorHex,
+        containerColumns = args["containerColumns"]?.jsonPrimitive?.intOrNull?.coerceIn(0, 8) ?: cur.containerColumns,
+        containerItemSizeDp = args["containerItemSizeDp"]?.jsonPrimitive?.intOrNull?.coerceIn(0, 140) ?: cur.containerItemSizeDp,
+        containerItemGapDp = args["containerItemGapDp"]?.jsonPrimitive?.intOrNull?.coerceIn(-24, 48) ?: cur.containerItemGapDp
     )
     (args["customCardProps"] as? JsonObject)?.let { next = next.copy(customCardPropsJson = it.toString()) }
-    resolveAppLaunchMode(args)?.takeIf { next.type == ComponentType.APP_ICON }?.let {
-        next = next.copy(appLaunchMode = it)
+    ContainerLayoutType.entries.firstOrNull { it.name.equals(str(args, "containerLayout"), ignoreCase = true) }?.let {
+        next = next.copy(containerLayout = it)
     }
+    resolveAppLaunchMode(args)?.takeIf { next.type == ComponentType.APP_ICON }?.let { next = next.copy(appLaunchMode = it) }
     val presName = str(args, "presentationMode")
     LauncherCardPresentationMode.entries.firstOrNull { it.name.equals(presName, ignoreCase = true) }?.let {
         next = withCardPresentationMode(next, it)

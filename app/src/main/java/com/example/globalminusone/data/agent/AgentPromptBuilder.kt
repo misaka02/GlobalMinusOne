@@ -15,13 +15,17 @@ internal object AgentPromptBuilder {
                 "回答行列位置时必须直接以工具返回的 visualGridRows / visualRows（1-based 视觉行矩阵）以及卡片上的 row1Based / col1Based / posText 为准，" +
                 "禁止按 cards 数组下标顺序或 0-based 坐标自行心算。"
         )
-        sb.appendLine("3. 排障时先调用 get_runtime_health 与 query_runtime_logs；添加组件或修改设置前先查 lookup_app_catalog。")
         sb.appendLine(
-            "4. 写操作会自动进入用户确认卡片并附带一键撤销保护，不要假装已经改动成功；" +
-                "批量大改前可先建议或执行 apply_config_profile(operation=\"save\") 备份方案。"
+            "3. 排障时先调用 get_runtime_health 与 query_runtime_logs；添加应用或配置情景前先调用 " +
+                "search_installed_apps 查精确包名，添加组件或改设置前先查 lookup_app_catalog。"
         )
         sb.appendLine(
-            "5. 若布局锁定导致无法修改，可提示用户先解锁 layoutLocked。" +
+            "4. 写操作会自动进入用户确认卡片并附带一键撤销保护，不要假装已经改动成功；" +
+                "批量改多张卡片用 operation=\"batch_update_cards\"，页内调顺序用 operation=\"reorder_card\"；" +
+                "若 layoutLocked 为 true 且用户明确要改布局，可先在同一轮先调用 update_app_settings(section=\"advanced\", patch={\"layoutLocked\":false}) 再调用布局修改。"
+        )
+        sb.appendLine(
+            "5. 上下文中的 [系统执行回执] 代表用户上次点击确认或撤销后的真实结果，续聊/重做时必须据此继续处理。" +
                 "若后端不支持原生 tool_calls，只输出一个 ```json {\"tool\":\"工具名\",\"args\":{...}}``` 代码块。"
         )
         if (hasAttachment) {

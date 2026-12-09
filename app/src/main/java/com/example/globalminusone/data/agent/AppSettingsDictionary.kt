@@ -113,12 +113,18 @@ internal object AppSettingsDictionary {
         doc("screen_assistant", "breenoAutoFallbackToBuiltin", "小布失败转内置", "小布超时时回退内置识屏", "Boolean", "true/false"),
         doc("screen_assistant", "breenoUsePrivilegedShell", "特权拉起小布", "优先特权触发小布磁贴", "Boolean", "true/false", "Shizuku/Root"),
 
-        // layout_card
+        // layout_card & browser
         doc(
-            "layout_card", "appLaunchMode", "应用默认打开方式",
-            "APP_ICON卡片 NORMAL(普通)/FLOATING(面板小窗，长按图标也可点面板小窗)",
+            "update_panel_layout_and_cards", "appLaunchMode", "应用默认打开方式",
+            "通过 update_panel_layout_and_cards(update_card/add_card) 修改，勿传给 update_app_settings；可选 NORMAL(普通)/FLOATING(面板小窗)",
             "Enum", "NORMAL/FLOATING", "Shizuku/Root"
-        )
+        ),
+        doc("browser", "searchEngine", "内置浏览器搜索引擎", "BING/BAIDU/GOOGLE/DUCKDUCKGO/SOGOU等", "String", "引擎枚举名"),
+        doc("browser", "nightMode", "内置浏览器夜间模式", "强力暗色网页渲染", "Boolean", "true/false"),
+        doc("browser", "adBlock", "内置浏览器广告拦截", "拦截常见网页广告请求", "Boolean", "true/false"),
+        doc("browser", "bottomAddressBar", "内置浏览器底部地址栏", "地址栏置于小窗底部", "Boolean", "true/false"),
+        doc("browser", "noImageMode", "内置浏览器无图模式", "省流不加载图片", "Boolean", "true/false"),
+        doc("browser", "readerFontSp", "阅读模式字号 sp", "网页阅读器正文字号", "Int", "12..32")
     )
 
     val routes: List<SettingsRouteDocEntry> = listOf(

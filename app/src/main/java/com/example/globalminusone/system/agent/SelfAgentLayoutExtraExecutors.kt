@@ -10,6 +10,7 @@ import com.example.globalminusone.data.backup.WebDavSyncClient
 import com.example.globalminusone.data.backup.WebDavSyncCredentialsStore
 import com.example.globalminusone.data.backup.WebDavUploadOutcome
 import com.example.globalminusone.data.operations.findComponent
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -76,6 +77,15 @@ internal object SelfAgentLayoutExtraExecutors {
         val containerSuffix = if (targetContainerId != null) "的容器 $targetContainerId 内" else ""
         return "已将卡片「$cardId」移动到第 ${targetIdx + 1} 页$containerSuffix"
     }
+
+    fun execBatchUpdateCards(
+        repo: MinusOneRepository,
+        args: JsonObject,
+        applyEdits: (ComponentItem, JsonObject) -> ComponentItem
+    ): String = runBatchUpdateCards(repo, args, applyEdits)
+
+    fun execReorderCard(repo: MinusOneRepository, args: JsonObject): String =
+        runReorderCard(repo, args)
 
     fun execReorderPage(repo: MinusOneRepository, args: JsonObject): String {
         val state = repo.state.value
@@ -212,6 +222,10 @@ internal object SelfAgentLayoutExtraExecutors {
 
     fun describeExtraLayoutStageOp(op: String, pageIdx: Int, args: JsonObject): String? = when (op) {
         "add_card" -> describeAddCardStageOp(pageIdx, args)
+        "batch_update_cards" -> ((args["cardIds"] as? JsonArray)?.size ?: 0).takeIf { it > 0 }?.let { "批量修改 $it 张卡片属性/样式" }
+        "reorder_card" -> str(args, "cardId").takeIf { it.isNotBlank() }?.let { cid ->
+            intArg(args, "targetIndex")?.let { idx -> "将卡片「$cid」调至页内第 ${idx + 1} 位" }
+        }
         "move_card" -> str(args, "cardId").takeIf { it.isNotBlank() }?.let { cid ->
             val targetIdx = intArg(args, "targetPageIndex") ?: intArg(args, "pageIndex")
             val pageHint = if (targetIdx != null) "到第 ${targetIdx + 1} 页" else ""
@@ -220,27 +234,68 @@ internal object SelfAgentLayoutExtraExecutors {
         "reorder_page" -> describeReorderPageStageOp(args)
         else -> null
     }
+}
 
-    private fun describeAddCardStageOp(pageIdx: Int, args: JsonObject): String? {
-        val typeName = str(args, "componentType").uppercase(Locale.ROOT)
-        val type = ComponentType.entries.firstOrNull { it.name == typeName } ?: return null
-        val pkg = str(args, "packageName")
-        if (type == ComponentType.APP_ICON && pkg.isBlank()) return null
-        val defaultTitle = if (type == ComponentType.APP_ICON) pkg else type.label
-        return "向第 ${pageIdx + 1} 页添加「${str(args, "title").ifBlank { defaultTitle }}」"
+private fun runBatchUpdateCards(
+    repo: MinusOneRepository,
+    args: JsonObject,
+    applyEdits: (ComponentItem, JsonObject) -> ComponentItem
+): String {
+    val ids = (args["cardIds"] as? JsonArray)
+        ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { s -> s.isNotEmpty() } }
+        ?.distinct()
+        .orEmpty()
+    check(ids.isNotEmpty()) { "batch_update_cards 需要非空 cardIds 数组" }
+    var updated = 0
+    ids.forEach { cid ->
+        val pages = repo.state.value.pages
+        val pIdx = pages.indexOfFirst { it.components.findComponent(cid) != null }
+        if (pIdx >= 0 && repo.updateComponent(pIdx, cid) { cur -> applyEdits(cur, args) }) updated++
     }
+    check(updated > 0) { "批量更新卡片失败：未匹配到目标卡片或布局已锁定" }
+    return "已批量更新 $updated/${ids.size} 张卡片属性"
+}
 
-    private fun describeReorderPageStageOp(args: JsonObject): String? {
-        val idx = intArg(args, "pageIndex")
-        val pageText = if (idx != null) "第 ${idx + 1} 页" else "当前页"
-        val targetIdx = intArg(args, "targetPageIndex")
-        val dir = str(args, "direction").uppercase(Locale.ROOT)
-        return when {
-            targetIdx != null -> "将$pageText 调整至第 ${targetIdx + 1} 页"
-            dir == "LEFT" -> "将$pageText 左移一页"
-            dir == "RIGHT" -> "将$pageText 右移一页"
-            else -> null
-        }
+private fun runReorderCard(repo: MinusOneRepository, args: JsonObject): String {
+    val cardId = str(args, "cardId")
+    check(cardId.isNotBlank()) { "reorder_card 缺少 cardId" }
+    val targetIdx = intArg(args, "targetIndex") ?: error("reorder_card 缺少 targetIndex")
+    val pages = repo.state.value.pages
+    val pageIdx = pages.indexOfFirst { p -> p.components.any { it.id == cardId } }
+    check(pageIdx >= 0) { "未找到顶层卡片「$cardId」（容器内卡片请先移出或用格子坐标）" }
+    var finalIdx = targetIdx.coerceAtLeast(0)
+    val ok = repo.updatePageConfig(pageIdx) { page ->
+        val list = page.components.toMutableList()
+        val curIdx = list.indexOfFirst { it.id == cardId }
+        if (curIdx < 0) return@updatePageConfig page
+        val moved = list.removeAt(curIdx)
+        finalIdx = targetIdx.coerceIn(0, list.size)
+        list.add(finalIdx, moved)
+        page.copy(components = list)
+    }
+    check(ok) { "调整卡片顺序失败（布局可能已锁定）" }
+    return "已将第 ${pageIdx + 1} 页卡片「$cardId」调至第 ${finalIdx + 1} 位"
+}
+
+private fun describeAddCardStageOp(pageIdx: Int, args: JsonObject): String? {
+    val typeName = str(args, "componentType").uppercase(Locale.ROOT)
+    val type = ComponentType.entries.firstOrNull { it.name == typeName } ?: return null
+    val pkg = str(args, "packageName")
+    if (type == ComponentType.APP_ICON && pkg.isBlank()) return null
+    val defaultTitle = if (type == ComponentType.APP_ICON) pkg else type.label
+    return "向第 ${pageIdx + 1} 页添加「${str(args, "title").ifBlank { defaultTitle }}」"
+}
+
+private fun describeReorderPageStageOp(args: JsonObject): String? {
+    val idx = intArg(args, "pageIndex")
+    val pageText = if (idx != null) "第 ${idx + 1} 页" else "当前页"
+    val targetIdx = intArg(args, "targetPageIndex")
+    val dir = str(args, "direction").uppercase(Locale.ROOT)
+    return when {
+        targetIdx != null -> "将$pageText 调整至第 ${targetIdx + 1} 页"
+        dir == "LEFT" -> "将$pageText 左移一页"
+        dir == "RIGHT" -> "将$pageText 右移一页"
+        else -> null
     }
 }
 

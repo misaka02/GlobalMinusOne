@@ -222,13 +222,13 @@ class V2310Wave4AgentBrowserCustomCardTest {
         assertNotNull(overflow)
         assertEquals("data: ok", AiClientCompatPolicy.readBoundedSseLine(StringReader("data: ok\r\n"), 100))
 
-        // Reasoning token estimate matches 4000-char sanitized payload, not raw 20,000-char reasoning.
-        val hugeReasoning = "a".repeat(20_000)
+        // Reasoning token estimate matches 16,000-char sanitized payload, not raw 24,000-char reasoning.
+        val hugeReasoning = "a".repeat(24_000)
         val est = AiUsageParser.estimateUsageForRequest(
             messages = listOf(AiChatMessage("assistant", "ok", reasoningContent = hugeReasoning)),
             reasoning = "", answer = "done", model = "deepseek-reasoner"
         )
-        assertTrue("Expected truncated prompt estimate <= 1200, got ${est.promptTokens}", est.promptTokens <= 1_200)
+        assertTrue("Expected truncated prompt estimate <= 4200, got ${est.promptTokens}", est.promptTokens <= 4_200)
         AiClientCompatPolicy.resetForTests()
     }
 

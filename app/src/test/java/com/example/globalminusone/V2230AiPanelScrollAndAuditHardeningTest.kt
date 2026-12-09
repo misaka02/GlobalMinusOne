@@ -98,19 +98,19 @@ class V2230AiPanelScrollAndAuditHardeningTest {
                 { req, _ ->
                     capturedRequests += req
                     val step = callIndex++
-                    if (step < 5) {
+                    if (step < 11) {
                         val tc = AiToolCallChunk("call_$step", AgentToolRegistry.TOOL_INSPECT_PANEL, "{}")
                         Result.success(AiChatResponse("", listOf(tc), "{}", reasoning = "step$step-thought"))
                     } else {
                         val args = buildJsonObject { put("code", sampleCardObject("v2230.step6.card", "末步卡片")) }.toString()
-                        val tc = AiToolCallChunk("call_5", AgentToolRegistry.TOOL_BUILD_CUSTOM_CARD, args)
-                        Result.success(AiChatResponse("", listOf(tc), "{}", reasoning = "step5-thought"))
+                        val tc = AiToolCallChunk("call_11", AgentToolRegistry.TOOL_BUILD_CUSTOM_CARD, args)
+                        Result.success(AiChatResponse("", listOf(tc), "{}", reasoning = "step11-thought"))
                     }
                 }
             runStreamingAgentLoop(sampleStreamConfig(repo, tempDir), 2L, history, executor) { id, transform ->
                 if (id == 2L) bubble = transform(bubble)
             }
-            assertEquals(6, capturedRequests.size)
+            assertEquals(12, capturedRequests.size)
             val step1Payload = SharedAiLlmClient.buildChatPayload(capturedRequests[1])
             val assistantMsg = step1Payload["messages"]!!.jsonArray[2].jsonObject
             assertEquals("step0-thought", assistantMsg["reasoning_content"]?.jsonPrimitive?.content)

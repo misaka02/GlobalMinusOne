@@ -1,9 +1,9 @@
 package com.example.globalminusone.service.embedded
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.drawable.Drawable
@@ -21,12 +21,11 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.PopupMenu
+import android.widget.PopupWindow
 import android.widget.TextView
 import android.widget.Toast
-import android.window.OnBackInvokedCallback
-import android.window.OnBackInvokedDispatcher
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -273,15 +272,9 @@ internal class EmbeddedApplicationWindowHost(
         private var windowRetry: Job? = null
         private var recoveryAttempts = 0
         private var iconUpdateWarningShown = false
-        private var popup: PopupMenu? = null
+        private var popup: PopupWindow? = null
         private var latestPalette: PanelPalette? = null
-        private var frameDrawable: GradientDrawable? = null
-        private var borderDrawable: GradientDrawable? = null
-        private var columnLayout: LinearLayout? = null
-        private var headerLayout: LinearLayout? = null
-        private var titleLabel: TextView? = null
-        private var resizeHandleView: TextView? = null
-        private val chromeButtons = mutableListOf<TextView>()
+        private var chromeRefs: FloatingChromeViewRefs? = null
         private var pendingAnimatedLayoutSync = false
         private val animatedLayoutSync = Runnable {
             pendingAnimatedLayoutSync = false
@@ -291,10 +284,6 @@ internal class EmbeddedApplicationWindowHost(
             }
         }
         private var lastBackHandledUptimeMs = 0L
-        private var backCallbackRegistered = false
-        private val predictiveBackCallback: Any? = if (Build.VERSION.SDK_INT >= 33) {
-            OnBackInvokedCallback { dispatchBackAction() }
-        } else null
 
         private val owner = OverlayComposeLifecycleOwner()
         private val params = WindowManager.LayoutParams(
@@ -457,187 +446,94 @@ internal class EmbeddedApplicationWindowHost(
             }
         }
 
-        private fun syncPredictiveBackRegistration() {
-            if (Build.VERSION.SDK_INT < 33) return
-            val cb = predictiveBackCallback as? OnBackInvokedCallback ?: return
-            val shouldRegister = !disposed && isFocusedWindow() && root.isAttachedToWindow
-            if (shouldRegister == backCallbackRegistered) return
-            val dispatcher = root.findOnBackInvokedDispatcher() ?: return
-            runCatching {
-                if (shouldRegister) {
-                    dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb)
-                    backCallbackRegistered = true
-                } else {
-                    dispatcher.unregisterOnBackInvokedCallback(cb)
-                    backCallbackRegistered = false
-                }
-            }
-        }
-
         private fun updateVisualChrome() {
-            val palette = latestPalette
-            val isDark = palette?.isDark == true
-            val focused = isFocusedWindow()
-            val background = if (isDark) Color.rgb(28, 30, 36) else Color.rgb(247, 248, 250)
-            val headerBg = when {
-                isDark && focused -> Color.rgb(40, 46, 58)
-                isDark -> Color.rgb(32, 34, 40)
-                focused -> Color.rgb(230, 237, 248)
-                else -> Color.rgb(241, 243, 246)
-            }
-            val textColor = when {
-                isDark && focused -> Color.rgb(240, 244, 252)
-                isDark -> Color.argb(176, 210, 216, 226)
-                focused -> Color.rgb(22, 26, 34)
-                else -> Color.argb(176, 68, 76, 88)
-            }
-            val strokePx = if (focused) {
-                (2.4f * density).roundToInt().coerceAtLeast(2)
-            } else {
-                (1.2f * density).roundToInt().coerceAtLeast(1)
-            }
-            val strokeColor = if (focused) {
-                palette?.accent?.copy(alpha = 0.95f)?.toArgb() ?: Color.rgb(59, 130, 246)
-            } else {
-                if (isDark) Color.argb(115, 132, 142, 158) else Color.argb(125, 152, 162, 178)
-            }
-            frameDrawable?.setColor(background)
-            borderDrawable?.setStroke(strokePx, strokeColor)
-            columnLayout?.setBackgroundColor(background)
-            headerLayout?.setBackgroundColor(headerBg)
-            titleLabel?.text = if (focused) "● ${target.label}" else target.label
-            chromeButtons.forEach { it.setTextColor(textColor) }
-            resizeHandleView?.setTextColor(
-                if (focused) strokeColor else (if (isDark) Color.rgb(122, 132, 148) else Color.rgb(138, 148, 162))
+            val refs = chromeRefs ?: return
+            applyFloatingWindowChromeStyle(
+                refs = refs,
+                palette = latestPalette,
+                focused = isFocusedWindow(),
+                hidden = isHidden(),
+                appLabel = target.label,
+                density = density
             )
-            root.elevation = if (isHidden()) 0f else dp(if (focused) 12 else 3).toFloat()
+            icon.invalidate()
         }
 
         fun refreshFocusAndOutline() {
             if (disposed || updateFailed) return
             updateVisualChrome()
             applyWindowFlags()
-            syncPredictiveBackRegistration()
         }
 
         fun attach() {
-            val bg = Color.rgb(247, 248, 250)
-            val fg = Color.rgb(27, 30, 35)
-            val frame = GradientDrawable().apply {
-                cornerRadius = dp(FLOATING_WINDOW_CORNER_DP).toFloat()
-                setColor(bg)
-            }
-            val border = GradientDrawable().apply {
-                cornerRadius = dp(FLOATING_WINDOW_CORNER_DP).toFloat()
-                setColor(Color.TRANSPARENT)
-                setStroke((2.4f * density).roundToInt().coerceAtLeast(2), Color.rgb(59, 130, 246))
-            }
-            frameDrawable = frame
-            borderDrawable = border
-            root.background = frame
-            root.foreground = border
-            root.outlineProvider = ViewOutlineProvider.BACKGROUND
-            root.clipToOutline = true
-            root.clipChildren = true
-            root.setPadding(
-                dp(FLOATING_WINDOW_BORDER_DP),
-                dp(FLOATING_WINDOW_BORDER_DP),
-                dp(FLOATING_WINDOW_BORDER_DP),
-                dp(FLOATING_WINDOW_BORDER_DP)
-            )
+            val frame = GradientDrawable().apply { cornerRadius = dp(FLOATING_WINDOW_CORNER_DP).toFloat() }
+            val border = GradientDrawable().apply { cornerRadius = dp(FLOATING_WINDOW_CORNER_DP).toFloat(); setColor(Color.TRANSPARENT) }
+            root.background = frame; root.foreground = border
+            root.outlineProvider = ViewOutlineProvider.BACKGROUND; root.clipToOutline = true; root.clipChildren = true
+            val bPx = dp(FLOATING_WINDOW_BORDER_DP)
+            root.setPadding(bPx, bPx, bPx, bPx)
             val column = LinearLayout(themed).apply {
-                orientation = LinearLayout.VERTICAL
-                clipChildren = true
-                clipToPadding = true
-                outlineProvider = ViewOutlineProvider.BOUNDS
-                clipToOutline = true
-                setBackgroundColor(bg)
+                orientation = LinearLayout.VERTICAL; clipChildren = true; clipToPadding = true
+                outlineProvider = ViewOutlineProvider.BOUNDS; clipToOutline = true
             }
-            columnLayout = column
-            val header = LinearLayout(themed).apply {
-                gravity = Gravity.CENTER_VERTICAL
-                clipChildren = true
-                clipToPadding = true
-                setBackgroundColor(Color.rgb(230, 237, 248))
-            }
-            headerLayout = header
+            val header = LinearLayout(themed).apply { gravity = Gravity.CENTER_VERTICAL; clipChildren = true; clipToPadding = true }
+            val buttons = mutableListOf<ImageView>()
+            fun addHeaderBtn(iconKind: FloatingChromeIcon, wDp: Int, desc: String, click: (View) -> Unit) =
+                createFloatingChromeButton(themed, density, iconKind, wDp, HEADER_HEIGHT_DP, desc) {
+                    setActiveWindow(this@ApplicationWindow); click(it)
+                }.also { buttons += it; header.addView(it) }
 
-            fun addHeaderButton(text: String, fontSp: Float, widthDp: Int, description: String, click: (View) -> Unit): TextView {
-                val button = TextView(themed).apply {
-                    this.text = text
-                    textSize = fontSp
-                    gravity = Gravity.CENTER
-                    setTextColor(fg)
-                    contentDescription = description
-                    isFocusable = false
-                    setBackgroundResource(android.R.drawable.list_selector_background)
-                    setOnClickListener {
-                        setActiveWindow(this@ApplicationWindow)
-                        click(it)
-                    }
-                }
-                chromeButtons.add(button)
-                header.addView(button, LinearLayout.LayoutParams(dp(widthDp), dp(HEADER_HEIGHT_DP)))
-                return button
-            }
-
-            addHeaderButton("←", 17f, 34, "小窗内返回") { dispatchBackAction() }
-
+            val handleView = createFloatingHeaderHandle(themed, density)
+            header.addView(handleView)
+            addHeaderBtn(FloatingChromeIcon.BACK, 34, "小窗内返回") { dispatchBackAction() }
             val label = TextView(themed).apply {
-                text = "● ${target.label}"
-                setTextColor(fg)
-                textSize = 13f
-                maxLines = 1
-                ellipsize = android.text.TextUtils.TruncateAt.END
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(2), 0, dp(2), 0)
-                contentDescription = "拖动${target.label}小窗"
+                text = target.label; textSize = 13f; maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END; gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(4), 0, dp(4), 0); contentDescription = "拖动${target.label}小窗"
             }
-            titleLabel = label
-            chromeButtons.add(label)
             header.addView(label, LinearLayout.LayoutParams(0, dp(HEADER_HEIGHT_DP), 1f))
-            installDrag(label, resize = false)
+            installDrag(handleView, resize = false); installDrag(label, resize = false)
+            addHeaderBtn(FloatingChromeIcon.MINIMIZE, 34, "缩成悬浮图标") { minimize() }
+            addHeaderBtn(FloatingChromeIcon.MORE, 34, "小窗操作") { showMenu(it) }
+            addHeaderBtn(FloatingChromeIcon.CLOSE, 34, "关闭${target.label}小窗") { closeThis() }
 
-            addHeaderButton("−", 19f, 36, "缩成悬浮图标") { minimize() }
-            addHeaderButton("⋮", 17f, 34, "小窗操作") { showMenu(it) }
-            addHeaderButton("×", 19f, 36, "关闭${target.label}小窗") { closeThis() }
-
+            val headerDiv = View(themed)
+            val footerDiv = View(themed)
             column.addView(header, LinearLayout.LayoutParams(-1, dp(HEADER_HEIGHT_DP)))
+            column.addView(headerDiv, LinearLayout.LayoutParams(-1, (1f * density).roundToInt().coerceAtLeast(1)))
             column.addView(compose, LinearLayout.LayoutParams(-1, 0, 1f))
+            column.addView(footerDiv, LinearLayout.LayoutParams(-1, (1f * density).roundToInt().coerceAtLeast(1)))
 
             val footerBar = FrameLayout(themed)
             val hintLabel = TextView(themed).apply {
-                text = "按住右下角缩放"
-                textSize = 10.5f
-                gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                setPadding(dp(10), 0, dp(4), 0)
-                setTextColor(Color.argb(120, 110, 120, 135))
+                textSize = 10.5f; gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                setPadding(dp(10), 0, dp(4), 0); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+                setOnClickListener { if (movingContent) setMovingContent(false) }
             }
             contentHintLabel = hintLabel
-            hintLabel.maxLines = 1
-            hintLabel.ellipsize = android.text.TextUtils.TruncateAt.END
-            hintLabel.setOnClickListener { if (movingContent) setMovingContent(false) }
             installDrag(hintLabel, resize = false, enabled = { !movingContent })
             updateContentHint()
-            val resize = TextView(themed).apply {
-                text = "◢"
-                gravity = Gravity.END or Gravity.CENTER_VERTICAL
-                textSize = 15f
-                setTextColor(Color.rgb(59, 130, 246))
-                setPadding(dp(16), 0, dp(10), 0)
+            val resize = ImageView(themed).apply {
+                setImageDrawable(FloatingChromeIconDrawable(FloatingChromeIcon.RESIZE_GRIP, density))
+                scaleType = ImageView.ScaleType.FIT_END
+                setPadding(dp(16), dp(5), dp(10), dp(5))
                 contentDescription = "拖动调整小窗大小"
             }
-            resizeHandleView = resize
             installDrag(resize, resize = true)
-            footerBar.addView(hintLabel, FrameLayout.LayoutParams(-1, -1, Gravity.START or Gravity.CENTER_VERTICAL).apply {
-                rightMargin = dp(72)
-            })
-            footerBar.addView(resize, FrameLayout.LayoutParams(dp(72), -1, Gravity.END or Gravity.CENTER_VERTICAL))
+            val hintLp = FrameLayout.LayoutParams(-1, -1, Gravity.START or Gravity.CENTER_VERTICAL).apply {
+                rightMargin = dp(56)
+            }
+            footerBar.addView(hintLabel, hintLp)
+            footerBar.addView(resize, FrameLayout.LayoutParams(dp(56), -1, Gravity.END or Gravity.CENTER_VERTICAL))
             column.addView(footerBar, LinearLayout.LayoutParams(-1, dp(RESIZE_BAR_HEIGHT_DP)))
+            chromeRefs = FloatingChromeViewRefs(
+                root, frame, border, column, header, handleView,
+                label, buttons, headerDiv, footerBar, footerDiv, hintLabel, resize
+            )
 
             root.addView(column, FrameLayout.LayoutParams(-1, -1))
-            root.isFocusable = true
-            root.isFocusableInTouchMode = true
+            root.isFocusable = false
+            root.isFocusableInTouchMode = false
             owner.onCreate()
             owner.attachToView(root)
             owner.attachToView(compose)
@@ -705,7 +601,6 @@ internal class EmbeddedApplicationWindowHost(
             updateRoot(initialAttach = true)
             updateVisualChrome()
             applyWindowFlags()
-            syncPredictiveBackRegistration()
             iconJob = scope.launch {
                 val drawable = withContext(Dispatchers.IO) {
                     runCatching { context.packageManager.getActivityIcon(target.component) }.getOrNull()
@@ -817,15 +712,14 @@ internal class EmbeddedApplicationWindowHost(
             try {
                 if (isHidden()) {
                     if (rootRegistration.registered) {
-                        syncPredictiveBackRegistration()
                         rootRegistration.hide { wm.removeViewImmediate(root) }
                     }
                     rememberAppliedWindow(); return
                 }
                 val wasParked = rootParked
-                if (wasParked) { root.visibility = View.VISIBLE; root.alpha = 1f; columnLayout?.visibility = View.VISIBLE }
+                if (wasParked) { root.visibility = View.VISIBLE; root.alpha = 1f; chromeRefs?.columnLayout?.visibility = View.VISIBLE }
                 rootRegistration.show(add = { wm.addView(root, params) }, update = { wm.updateViewLayout(root, params) })
-                if (wasParked) { native?.setHostPresentationVisible(true); syncPredictiveBackRegistration() }
+                if (wasParked) { native?.setHostPresentationVisible(true) }
                 rememberAppliedWindow(); windowRetry?.cancel(); windowRetry = null; recoveryAttempts = 0
             } catch (err: Exception) {
                 if (shouldPropagateInitialAttachFailure(initialAttach, rootRegistration.registered)) throw err
@@ -917,13 +811,13 @@ internal class EmbeddedApplicationWindowHost(
             if (hidden) {
                 root.alpha = 0f
                 root.elevation = 0f
-                columnLayout?.visibility = View.GONE
+                chromeRefs?.columnLayout?.visibility = View.GONE
                 if (root.visibility != View.GONE) root.visibility = View.GONE
             } else {
-                columnLayout?.visibility = View.VISIBLE
+                chromeRefs?.columnLayout?.visibility = View.VISIBLE
                 if (root.visibility != View.VISIBLE) root.visibility = View.VISIBLE
                 root.alpha = 1f
-                root.elevation = dp(if (focused) 12 else 3).toFloat()
+                root.elevation = dp(if (focused) 12 else 4).toFloat()
             }
             root.importantForAccessibility = if (hidden) {
                 View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
@@ -931,10 +825,6 @@ internal class EmbeddedApplicationWindowHost(
                 View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
             }
             updateRoot()
-            syncPredictiveBackRegistration()
-            if (focused && !root.hasFocus()) {
-                root.post { if (!disposed && isFocusedWindow() && !root.hasFocus()) root.requestFocus() }
-            }
             if (awaitingAuthorization || authorizationUiHidden) removeIcon() else if (minimized) updateIcon()
         }
 
@@ -1022,81 +912,69 @@ internal class EmbeddedApplicationWindowHost(
             updateContentHint()
         }
 
-        private fun showMenu(anchor: View) {
-            popup?.dismiss()
-            if (minimized && iconRegistration.registered) {
-                iconParams.flags = iconParams.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
-                runCatching { wm.updateViewLayout(icon, iconParams) }
-                icon.isFocusableInTouchMode = true
-                icon.requestFocus()
+        private fun openFullscreenAndClose() {
+            val comp = target.component
+            closeThis()
+            val launch = Intent(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_LAUNCHER)
+                .setComponent(comp)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            val started = runCatching { context.startActivity(launch); true }.getOrDefault(false)
+            if (!started) {
+                runCatching {
+                    context.startActivity(Intent(Intent.ACTION_MAIN).setComponent(comp).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
             }
-            popup = PopupMenu(themed, anchor).apply {
-                setOnDismissListener {
-                    iconParams.flags = iconParams.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                    if (iconRegistration.registered) runCatching { wm.updateViewLayout(icon, iconParams) }
-                    icon.clearFocus()
-                }
-                menu.add(if (minimized) "还原小窗" else "缩成悬浮图标").setOnMenuItemClickListener {
-                    if (minimized) restore() else minimize()
-                    true
-                }
-                if (!minimized) {
-                    val display = menu.addSubMenu("内容显示")
-                    listOf(1f, 1.25f, 1.5f, 2f).forEach { zoom ->
-                        display.add(if (zoom == 1f) "完整适配" else "放大至${(zoom * 100).roundToInt()}%（可移动）").apply {
-                            isCheckable = true
-                            isChecked = contentViewport.zoom == zoom
-                            setOnMenuItemClickListener { setContentZoom(zoom); true }
-                        }
-                    }
-                    display.add(if (movingContent) "返回应用操作" else "移动画面").apply {
-                        isEnabled = contentViewport.zoom > 1f
-                        setOnMenuItemClickListener { setMovingContent(!movingContent); true }
-                    }
-                }
-                if (!minimized && (placement.hasContentAspectRatio || native?.canvasSize() != null)) {
-                    menu.add(if (placement.aspectRatioLocked) "自由比例（应用重排）" else "锁定比例（完整手机画布）").setOnMenuItemClickListener {
-                        val lockNow = !placement.aspectRatioLocked
-                        userUnlockedAspectRatio = !lockNow
-                        val view = native
-                        if (lockNow && view != null) {
-                            val fullCanvas = view.fullPhoneCanvasSize() ?: view.canvasSize()
-                            if (fullCanvas != null) {
-                                placement.lockContentAspectRatio(fullCanvas.first, fullCanvas.second,
-                                    if (view.width > 0) (placement.window.width - view.width).coerceAtLeast(0) else fixedChromeWidthPx(),
-                                    if (view.height > 0) (placement.window.height - view.height).coerceAtLeast(0) else fixedChromeHeightPx(),
-                                    snapWindow = false)
-                            }
-                        }
-                        placement.setAspectRatioLocked(lockNow, snapWindow = lockNow)
-                        native?.setContentReflowEnabled(!lockNow)
-                        if (lockNow) {
-                            applyWindowBounds()
-                            updateRoot()
-                        }
-                        saveCurrentGeometry()
-                        true
-                    }
-                }
-                if (minimized && placement.mode != ApplicationWindowMode.ICON) {
-                    menu.add("自由悬浮").setOnMenuItemClickListener {
-                        placement.floatIcon()
-                        updateIcon()
-                        true
-                    }
-                }
-                menu.add("贴到左侧").setOnMenuItemClickListener { dock(true); true }
-                menu.add("贴到右侧").setOnMenuItemClickListener { dock(false); true }
-                val closeTitle = android.text.SpannableString("关闭小窗").apply {
-                    setSpan(
-                        android.text.style.ForegroundColorSpan(Color.rgb(220, 53, 69)),
-                        0,
-                        length,
-                        android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+        }
+
+        private fun toggleAspectRatioLock() {
+            val lockNow = !placement.aspectRatioLocked
+            userUnlockedAspectRatio = !lockNow
+            val view = native
+            if (lockNow && view != null) {
+                val fullCanvas = view.fullPhoneCanvasSize() ?: view.canvasSize()
+                if (fullCanvas != null) {
+                    placement.lockContentAspectRatio(
+                        fullCanvas.first, fullCanvas.second,
+                        if (view.width > 0) (placement.window.width - view.width).coerceAtLeast(0) else fixedChromeWidthPx(),
+                        if (view.height > 0) (placement.window.height - view.height).coerceAtLeast(0) else fixedChromeHeightPx(),
+                        snapWindow = false
                     )
                 }
-                menu.add(closeTitle).setOnMenuItemClickListener { closeThis(); true }
-                show()
+            }
+            placement.setAspectRatioLocked(lockNow, snapWindow = lockNow)
+            native?.setContentReflowEnabled(!lockNow)
+            if (lockNow) { applyWindowBounds(); updateRoot() }
+            saveCurrentGeometry()
+        }
+
+        private fun showMenu(anchor: View) {
+            popup?.dismiss()
+            val canToggleRatio = !minimized && (placement.hasContentAspectRatio || native?.canvasSize() != null)
+            val menuState = FloatingMenuState(
+                appLabel = target.label,
+                minimized = minimized,
+                mode = placement.mode,
+                currentZoom = contentViewport.zoom,
+                movingContent = movingContent,
+                showAspectRatioToggle = canToggleRatio,
+                aspectRatioLocked = placement.aspectRatioLocked
+            )
+            val menuHandler = FloatingMenuHandler { action, zoom ->
+                when (action) {
+                    MENU_ACTION_TOGGLE_MINIMIZE -> if (minimized) restore() else minimize()
+                    MENU_ACTION_OPEN_FULLSCREEN -> openFullscreenAndClose()
+                    MENU_ACTION_SELECT_ZOOM -> setContentZoom(zoom)
+                    MENU_ACTION_TOGGLE_PAN -> setMovingContent(!movingContent)
+                    MENU_ACTION_TOGGLE_RATIO -> if (canToggleRatio) toggleAspectRatioLock()
+                    MENU_ACTION_FLOAT_ICON -> if (minimized) { placement.floatIcon(); updateIcon() } else minimize()
+                    MENU_ACTION_DOCK_LEFT -> dock(true)
+                    MENU_ACTION_DOCK_RIGHT -> dock(false)
+                    MENU_ACTION_CLOSE_WINDOW -> closeThis()
+                }
+            }
+            popup = showFloatingWindowActionMenu(themed, anchor, density, latestPalette, menuState, menuHandler).apply {
+                setOnDismissListener { if (popup === this) popup = null }
             }
         }
 
@@ -1171,13 +1049,6 @@ internal class EmbeddedApplicationWindowHost(
 
         fun dispose() {
             if (disposed) return
-            if (Build.VERSION.SDK_INT >= 33 && backCallbackRegistered) {
-                val cb = predictiveBackCallback as? OnBackInvokedCallback
-                if (cb != null) {
-                    runCatching { root.findOnBackInvokedDispatcher()?.unregisterOnBackInvokedCallback(cb) }
-                }
-                backCallbackRegistered = false
-            }
             disposed = true
             cancelCoalescedLayoutSync()
             placement.close()
@@ -1214,78 +1085,68 @@ internal class EmbeddedApplicationWindowHost(
 
         private inner class ApplicationIconView : View(themed) {
             var drawable: Drawable? = null
-            private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
             private var downX = 0f
             private var downY = 0f
             private var startX = 0
             private var startY = 0
             private var dragged = false
             private var longPressed = false
+            private var touchPressed = false
             private val slop = ViewConfiguration.get(context).scaledTouchSlop
             private val longPress = Runnable { if (!dragged) { longPressed = true; performLongClick() } }
 
             init {
                 isClickable = true
-                isFocusable = true
+                isFocusable = false
                 setOnClickListener { restore() }
                 setOnLongClickListener { showMenu(this); true }
                 elevation = dp(6).toFloat()
             }
 
             override fun onDraw(canvas: Canvas) {
-                val edge = placement.mode in setOf(ApplicationWindowMode.LEFT_EDGE, ApplicationWindowMode.RIGHT_EDGE)
-                val r = dp(if (edge) 12 else 28).toFloat()
-                paint.color = Color.rgb(242, 245, 250)
-                canvas.drawRoundRect(1f, 1f, width - 1f, height - 1f, r, r, paint)
-                paint.style = Paint.Style.STROKE; paint.strokeWidth = dp(1).toFloat(); paint.color = Color.rgb(115, 133, 157)
-                canvas.drawRoundRect(1f, 1f, width - 1f, height - 1f, r, r, paint)
-                paint.style = Paint.Style.FILL
-                val size = minOf(dp(if (edge) 22 else 36), width - dp(6), height - dp(6)).coerceAtLeast(1)
-                val x = (width - size) / 2; val y = (height - size) / 2
-                val image = drawable
-                if (image != null) { image.setBounds(x, y, x + size, y + size); image.draw(canvas) } else {
-                    paint.color = Color.rgb(38, 59, 86); paint.textSize = dp(18).toFloat(); paint.textAlign = Paint.Align.CENTER
-                    canvas.drawText(target.label.take(1), width / 2f, height / 2f - (paint.ascent() + paint.descent()) / 2, paint)
-                }
+                drawThemedFloatingAppIcon(
+                    canvas = canvas,
+                    width = width,
+                    height = height,
+                    density = density,
+                    mode = placement.mode,
+                    palette = latestPalette,
+                    appIcon = drawable,
+                    label = target.label,
+                    pressed = touchPressed
+                )
             }
 
             override fun onTouchEvent(event: MotionEvent): Boolean {
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
-                        downX = event.rawX
-                        downY = event.rawY
+                        touchPressed = true; invalidate()
+                        downX = event.rawX; downY = event.rawY
                         val bounds = placement.iconBounds()
-                        startX = bounds.x
-                        startY = bounds.y
-                        dragged = false
-                        longPressed = false
+                        startX = bounds.x; startY = bounds.y
+                        dragged = false; longPressed = false
                         postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
                     }
                     MotionEvent.ACTION_MOVE -> {
                         val dx = event.rawX - downX
                         val dy = event.rawY - downY
                         if (!longPressed && (dragged || hypot(dx, dy) > slop)) {
-                            dragged = true
+                            dragged = true; touchPressed = false; invalidate()
                             removeCallbacks(longPress)
                             placement.moveIcon(startX + dx.roundToInt(), startY + dy.roundToInt())
                             updateIcon()
                         }
                     }
                     MotionEvent.ACTION_UP -> {
+                        touchPressed = false; invalidate()
                         removeCallbacks(longPress)
-                        if (dragged) {
-                            placement.finishIconMove()
-                            updateIcon()
-                        } else if (!longPressed) {
-                            performClick()
-                        }
+                        if (dragged) { placement.finishIconMove(); updateIcon() }
+                        else if (!longPressed) performClick()
                     }
                     MotionEvent.ACTION_CANCEL -> {
+                        touchPressed = false; invalidate()
                         removeCallbacks(longPress)
-                        if (dragged) {
-                            placement.finishIconMove()
-                            updateIcon()
-                        }
+                        if (dragged) { placement.finishIconMove(); updateIcon() }
                     }
                 }
                 return true

@@ -168,8 +168,8 @@ class V2270AgentSavingsToolsAndCustomCardParityTest {
             assertTrue(AiClientCompatPolicy.shouldAttachReasoningContent("deepseek/deepseek-r1"))
             assertFalse(AiClientCompatPolicy.shouldAttachReasoningContent("gpt-4o"))
             assertNull(AiClientCompatPolicy.sanitizeReasoningContentForRequest("gpt-4o", "thoughts"))
-            val longThought = "x".repeat(5_000)
-            assertEquals(4_000, AiClientCompatPolicy.sanitizeReasoningContentForRequest("deepseek-reasoner", longThought)?.length)
+            val longThought = "x".repeat(20_000)
+            assertEquals(16_000, AiClientCompatPolicy.sanitizeReasoningContentForRequest("deepseek-reasoner", longThought)?.length)
 
             assertTrue(AiClientCompatPolicy.shouldRetryWithoutStreamOptions(IllegalStateException("HTTP 400: unknown parameter stream_options")))
             assertFalse(AiClientCompatPolicy.shouldRetryWithoutStreamOptions(IllegalStateException("HTTP 400: model_not_found")))

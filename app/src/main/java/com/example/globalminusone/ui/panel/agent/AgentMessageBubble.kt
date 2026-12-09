@@ -47,6 +47,9 @@ import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.agent.AgentBubbleActions
 import com.example.globalminusone.data.agent.AgentChatUiMessage
 import com.example.globalminusone.data.agent.AgentMessageRole
+import com.example.globalminusone.data.agent.AgentNoticeTone
+import com.example.globalminusone.data.agent.classifyNoticeTone
+import com.example.globalminusone.data.agent.shouldRenderNoticeAsCard
 import com.example.globalminusone.system.copyTextWithToast
 import com.example.globalminusone.ui.AppIcons as Icons
 import java.util.Locale
@@ -59,7 +62,7 @@ internal fun AgentMessageBubble(
 ) {
     Box(modifier = Modifier.fillMaxWidth()) {
         when (msg.role) {
-            AgentMessageRole.SYSTEM_NOTICE -> SystemNoticePill(msg.text)
+            AgentMessageRole.SYSTEM_NOTICE -> SystemNoticeItem(msg.text)
             AgentMessageRole.USER -> UserChatBubble(msg, actions.onEditPrompt)
             AgentMessageRole.ASSISTANT -> AssistantChatBubble(msg, repository, actions)
         }
@@ -67,16 +70,55 @@ internal fun AgentMessageBubble(
 }
 
 @Composable
-private fun SystemNoticePill(text: String) {
-    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        Surface(shape = RoundedCornerShape(999.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
-            SelectionContainer {
-                Text(
-                    text = text,
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-                )
+private fun SystemNoticeItem(text: String) {
+    val trimmed = text.trim()
+    if (!shouldRenderNoticeAsCard(trimmed)) {
+        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                SelectionContainer {
+                    Text(
+                        text = trimmed,
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                    )
+                }
+            }
+        }
+        return
+    }
+    val context = LocalContext.current
+    val cs = MaterialTheme.colorScheme
+    val tone = classifyNoticeTone(trimmed)
+    val bg = if (tone == AgentNoticeTone.ERROR) cs.errorContainer.copy(alpha = 0.45f) else cs.surfaceContainerLow
+    val border = if (tone == AgentNoticeTone.ERROR) cs.error.copy(alpha = 0.55f) else cs.outlineVariant
+    val fg = if (tone == AgentNoticeTone.ERROR) cs.onErrorContainer else cs.onSurface
+    val (icon, iconTint) = when (tone) {
+        AgentNoticeTone.ERROR -> Icons.Rounded.Warning to cs.error
+        AgentNoticeTone.SUCCESS -> Icons.Rounded.CheckCircle to cs.primary
+        AgentNoticeTone.INFO -> Icons.Rounded.Info to cs.onSurfaceVariant
+    }
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = bg,
+        border = BorderStroke(0.6.dp, border)
+    ) {
+        Column(Modifier.padding(horizontal = 11.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Top) {
+                Icon(icon, null, Modifier.padding(top = 2.dp).size(14.dp), tint = iconTint)
+                SelectionContainer(Modifier.weight(1f)) {
+                    Text(trimmed, fontSize = 11.5.sp, lineHeight = 17.sp, color = fg)
+                }
+            }
+            if (trimmed.contains('\n')) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    SmallCopyChip("复制日志") { copyTextWithToast(context, "AgentLog", trimmed, "已复制执行日志") }
+                }
             }
         }
     }

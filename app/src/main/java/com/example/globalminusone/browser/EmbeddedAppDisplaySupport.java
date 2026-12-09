@@ -170,11 +170,39 @@ final class EmbeddedAppDisplaySupport {
         return manager.getMethod("getService").invoke(null);
     }
 
+    static int findTopTaskIdOnDefaultDisplay(Context context, int excludeTaskId) {
+        ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+        if (am == null) return TASK_NONE;
+        List<ActivityManager.RunningTaskInfo> running = am.getRunningTasks(MAX_RUNNING_TASKS);
+        int firstFallbackId = TASK_NONE;
+        for (ActivityManager.RunningTaskInfo task : running) {
+            if (task == null || task.numActivities <= 0) continue;
+            if (readDisplayId(task) != Display.DEFAULT_DISPLAY) continue;
+            int id = EmbeddedTaskInfo.taskId(task);
+            if (id <= 0 || id == excludeTaskId) continue;
+            if (firstFallbackId == TASK_NONE) firstFallbackId = id;
+            try {
+                if (Boolean.TRUE.equals(task.getClass().getField("isVisible").get(task))) return id;
+            } catch (ReflectiveOperationException | RuntimeException ignored) {
+                return id;
+            }
+        }
+        return firstFallbackId;
+    }
+
     static boolean moveTaskToDisplay(int taskId, int targetDisplayId) {
+        return moveTaskToDisplay(taskId, targetDisplayId, true);
+    }
+
+    static boolean moveTaskToDisplay(int taskId, int targetDisplayId, boolean onTop) {
         if (taskId <= 0) return false;
         try {
             Object service = activityTaskManagerService();
-            for (String name : new String[]{"moveRootTaskToDisplay", "moveStackToDisplay", "moveTaskToDisplay"}) {
+            String[] names = new String[]{"moveRootTaskToDisplay", "moveStackToDisplay", "moveTaskToDisplay"};
+            if (!onTop && invokeMoveTaskWithOnTop(service, names, taskId, targetDisplayId, false)) {
+                return true;
+            }
+            for (String name : names) {
                 for (Method m : service.getClass().getMethods()) {
                     if (!name.equals(m.getName())) continue;
                     Class<?>[] p = m.getParameterTypes();
@@ -184,7 +212,7 @@ final class EmbeddedAppDisplaySupport {
                             m.invoke(service, taskId, targetDisplayId);
                             return true;
                         }
-                        if (p.length == 3 && p[0] == int.class && p[1] == int.class && p[2] == boolean.class) {
+                        if (onTop && p.length == 3 && p[0] == int.class && p[1] == int.class && p[2] == boolean.class) {
                             m.invoke(service, taskId, targetDisplayId, true);
                             return true;
                         }
@@ -193,6 +221,60 @@ final class EmbeddedAppDisplaySupport {
             }
         } catch (Exception ignored) { }
         return false;
+    }
+
+    private static boolean invokeMoveTaskWithOnTop(
+            Object service, String[] names, int taskId, int targetDisplayId, boolean onTop) {
+        for (String name : names) {
+            for (Method m : service.getClass().getMethods()) {
+                if (!name.equals(m.getName())) continue;
+                Class<?>[] p = m.getParameterTypes();
+                if (p.length != 3 || p[0] != int.class || p[1] == null || p[1] != int.class || p[2] != boolean.class) continue;
+                try {
+                    m.setAccessible(true);
+                    m.invoke(service, taskId, targetDisplayId, onTop);
+                    return true;
+                } catch (Exception ignored) { }
+            }
+        }
+        return false;
+    }
+
+    private static void restoreMainDisplayForegroundBestEffort(
+            Context context, int borrowedTaskId, int previousTopTaskId) {
+        if (findTopTaskIdOnDefaultDisplay(context, -1) != borrowedTaskId) return;
+        try {
+            Object service = activityTaskManagerService();
+            for (Method m : service.getClass().getMethods()) {
+                if (!"moveTaskToBack".equals(m.getName())) continue;
+                Class<?>[] p = m.getParameterTypes();
+                if (p.length == 1 && p[0] == int.class) {
+                    m.setAccessible(true);
+                    m.invoke(service, borrowedTaskId);
+                    break;
+                }
+            }
+        } catch (Exception ignored) { }
+        if (previousTopTaskId <= 0 || findTopTaskIdOnDefaultDisplay(context, -1) != borrowedTaskId) return;
+        try {
+            Object service = activityTaskManagerService();
+            for (Method m : service.getClass().getMethods()) {
+                if (!"moveTaskToFront".equals(m.getName())) continue;
+                Class<?>[] p = m.getParameterTypes();
+                if (p.length == 5 && p[1] == String.class && p[2] == int.class && p[3] == int.class && p[4] == Bundle.class) {
+                    m.setAccessible(true);
+                    m.invoke(service, null, "com.android.shell", previousTopTaskId, 0, null);
+                    return;
+                }
+            }
+        } catch (Exception ignored) { }
+        try {
+            ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+            if (am != null) {
+                Method moveFront = ActivityManager.class.getMethod("moveTaskToFront", int.class, int.class);
+                moveFront.invoke(am, previousTopTaskId, 0);
+            }
+        } catch (Exception ignored) { }
     }
 
     private static final int MAX_RUNNING_TASKS = 4096;
@@ -229,14 +311,21 @@ final class EmbeddedAppDisplaySupport {
             if (am == null) return false;
             TaskLookup current = lookupTaskById(am, taskId);
             if (isConfirmedOffVirtualDisplay(current, virtualDisplayId)) return true;
-            if (!moveTaskToDisplay(taskId, Display.DEFAULT_DISPLAY)) return false;
+            int previousTopTaskId = findTopTaskIdOnDefaultDisplay(context, taskId);
+            if (!moveTaskToDisplay(taskId, Display.DEFAULT_DISPLAY, false)) return false;
             long deadline = SystemClock.uptimeMillis() + 600;
+            boolean restored = false;
             while (SystemClock.uptimeMillis() < deadline) {
                 TaskLookup latest = lookupTaskById(am, taskId);
-                if (isConfirmedOffVirtualDisplay(latest, virtualDisplayId)) return true;
+                if (isConfirmedOffVirtualDisplay(latest, virtualDisplayId)) {
+                    restored = true;
+                    break;
+                }
                 SystemClock.sleep(20);
             }
-            return isConfirmedOffVirtualDisplay(lookupTaskById(am, taskId), virtualDisplayId);
+            if (!restored) restored = isConfirmedOffVirtualDisplay(lookupTaskById(am, taskId), virtualDisplayId);
+            if (restored) restoreMainDisplayForegroundBestEffort(context, taskId, previousTopTaskId);
+            return restored;
         } catch (Exception ignored) {
             return false;
         }

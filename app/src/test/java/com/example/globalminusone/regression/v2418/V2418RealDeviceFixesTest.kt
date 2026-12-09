@@ -61,26 +61,28 @@ class V2418RealDeviceFixesTest {
     fun focusedAppWindowReceivesBackGesturesWithoutStealingRemoteImeWhileUnfocusedWindowYieldsAllGestures() {
         val base = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
 
-        // Focused remote-input window: FLAG_NOT_FOCUSABLE == 0 (receives Back/OnBackInvokedCallback),
-        // FLAG_ALT_FOCUSABLE_IM == 1 (AOSP LayoutParams.mayUseInputMethod == false -> remote VirtualDisplay keeps IME!),
-        // FLAG_WATCH_OUTSIDE_TOUCH == 1 (detects touches outside all floating windows).
+        // Visible standalone floating windows ALWAYS retain FLAG_NOT_FOCUSABLE | FLAG_NOT_TOUCH_MODAL |
+        // FLAG_WATCH_OUTSIDE_TOUCH regardless of windowFocused, so the background screen stays fully interactive.
         val focusedRemote = applicationWindowFocusFlags(base, hidden = false, remoteInput = true, windowFocused = true)
-        assertEquals(0, focusedRemote and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+        assertNotEquals(0, focusedRemote and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+        assertNotEquals(0, focusedRemote and WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL)
         assertNotEquals(0, focusedRemote and WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
         assertNotEquals(0, focusedRemote and WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH)
-        assertFalse(aospMayUseInputMethod(focusedRemote))
+        assertTrue(aospMayUseInputMethod(focusedRemote))
 
-        // After user touches outside: windowFocused == false -> FLAG_NOT_FOCUSABLE == 1, ALT_FOCUSABLE_IM == 0,
-        // so 100% of system Back/edge gestures operate on the outside foreground app!
+        // After user touches outside: still retains FLAG_NOT_FOCUSABLE | FLAG_NOT_TOUCH_MODAL | FLAG_WATCH_OUTSIDE_TOUCH
         val unfocusedOutside = applicationWindowFocusFlags(focusedRemote, hidden = false, remoteInput = true, windowFocused = false)
         assertNotEquals(0, unfocusedOutside and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
-        assertEquals(0, unfocusedOutside and WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
-        assertEquals(0, unfocusedOutside and WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH)
-        assertFalse(aospMayUseInputMethod(unfocusedOutside))
+        assertNotEquals(0, unfocusedOutside and WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL)
+        assertNotEquals(0, unfocusedOutside and WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
+        assertNotEquals(0, unfocusedOutside and WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH)
+        assertTrue(aospMayUseInputMethod(unfocusedOutside))
 
-        // Local host input (e.g. searching/connecting before remote display attaches): focusable AND may use IME
+        // Non-remote-input window: FLAG_NOT_FOCUSABLE set and FLAG_ALT_FOCUSABLE_IM cleared -> never pops host IME
         val focusedLocal = applicationWindowFocusFlags(base, hidden = false, remoteInput = false, windowFocused = true)
-        assertTrue(aospMayUseInputMethod(focusedLocal))
+        assertNotEquals(0, focusedLocal and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+        assertEquals(0, focusedLocal and WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
+        assertFalse(aospMayUseInputMethod(focusedLocal))
 
         // Minimized/hidden window: both NOT_FOCUSABLE and NOT_TOUCHABLE
         val hiddenFlags = applicationWindowFocusFlags(focusedRemote, hidden = true, remoteInput = true, windowFocused = true)
@@ -166,6 +168,22 @@ class V2418RealDeviceFixesTest {
             shouldOutsideTouchDefocusWindow(
                 rawX = 540f,
                 rawY = 160f,
+                fullDisplayWidth = 1080,
+                fullDisplayHeight = 2400,
+                leftGestureEdgePx = 36,
+                rightGestureEdgePx = 36,
+                topSystemEdgePx = 48,
+                bottomGestureEdgePx = 36,
+                imeBottomPx = 0,
+                insideAnotherVisibleWindow = false
+            )
+        )
+
+        // Android InputDispatcher scrubs ACTION_OUTSIDE coordinates to (0, 0): MUST still defocus outside!
+        assertTrue(
+            shouldOutsideTouchDefocusWindow(
+                rawX = 0f,
+                rawY = 0f,
                 fullDisplayWidth = 1080,
                 fullDisplayHeight = 2400,
                 leftGestureEdgePx = 36,

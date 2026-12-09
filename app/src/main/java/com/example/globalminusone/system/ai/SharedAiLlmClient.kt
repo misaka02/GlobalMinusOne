@@ -52,7 +52,7 @@ data class AiChatRequest(
     val messages: List<AiChatMessage>,
     val tools: JsonArray? = null,
     val temperature: Double = 0.2,
-    val timeoutMs: Int = 35_000
+    val timeoutMs: Int = 90_000
 )
 
 data class AiChatResponse(
@@ -170,7 +170,7 @@ internal object SharedAiLlmClient {
             put("content", msg.text)
         }
         if (msg.role == "assistant") {
-            AiClientCompatPolicy.sanitizeReasoningContentForRequest(model, msg.reasoningContent)?.let {
+            AiClientCompatPolicy.sanitizeReasoningContentForRequest(model, msg.reasoningContent, msg.toolCalls.isNotEmpty())?.let {
                 put("reasoning_content", it)
             }
         }

@@ -3,6 +3,7 @@ package com.example.globalminusone.system.agent
 import android.app.AppOpsManager
 import android.app.NotificationManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Environment
@@ -120,6 +121,7 @@ internal object SelfAgentReadTools {
         AgentToolRegistry.TOOL_LOOKUP_CATALOG -> SelfAgentSettingsCatalog.lookupAppCatalog(args)
         AgentToolRegistry.TOOL_INSPECT_CONTENT -> inspectContentJson(context, repository, privacy, args)
         AgentToolRegistry.TOOL_GET_LATEST_CAPTURE -> getLatestCaptureJson(attachedCapture)
+        AgentToolRegistry.TOOL_SEARCH_APPS -> searchInstalledAppsJson(context, args)
         else -> "{\"error\":\"不支持的只读工具：$toolName\"}"
     }
 
@@ -206,6 +208,46 @@ internal object SelfAgentReadTools {
             put("available", true)
             put("summary", AgentPromptBuilder.buildAttachmentContextPrefix(snap.sourceLabel, snap.width, snap.height, snap.ocrText))
             put("hasImage", snap.imageBase64Jpeg.isNotBlank())
+        }.toString()
+    }
+
+    private fun searchInstalledAppsJson(context: Context, args: JsonObject): String {
+        val query = args["query"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val limit = (args["limit"]?.jsonPrimitive?.intOrNull ?: 30).coerceIn(1, 60)
+        val pm = context.packageManager
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val resolved = runCatching { pm.queryIntentActivities(intent, 0) }.getOrDefault(emptyList())
+        data class AppHit(val label: String, val pkg: String, val activity: String, val score: Int)
+        val seen = HashSet<String>()
+        val all = resolved.mapNotNull { ri ->
+            val info = ri.activityInfo ?: return@mapNotNull null
+            val pkg = info.packageName?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            if (!seen.add(pkg)) return@mapNotNull null
+            val label = runCatching { ri.loadLabel(pm).toString().trim() }.getOrDefault("").ifBlank { pkg }
+            val ll = label.lowercase(Locale.ROOT)
+            val pl = pkg.lowercase(Locale.ROOT)
+            val matchScore = when {
+                query.isEmpty() -> 2
+                ll == query -> 0
+                ll.startsWith(query) || pl.startsWith(query) -> 1
+                ll.contains(query) || pl.contains(query) -> 2
+                else -> -1
+            }
+            if (matchScore < 0) null else AppHit(label, pkg, info.name.orEmpty(), matchScore)
+        }.sortedWith(compareBy<AppHit> { it.score }.thenBy { it.label.lowercase(Locale.ROOT) })
+        val hits = all.take(limit)
+        return buildJsonObject {
+            put("count", hits.size)
+            put("totalMatched", all.size)
+            put("items", buildJsonArray {
+                hits.forEach { a ->
+                    add(buildJsonObject {
+                        put("label", a.label)
+                        put("packageName", a.pkg)
+                        if (a.activity.isNotBlank()) put("activityName", a.activity)
+                    })
+                }
+            })
         }.toString()
     }
 

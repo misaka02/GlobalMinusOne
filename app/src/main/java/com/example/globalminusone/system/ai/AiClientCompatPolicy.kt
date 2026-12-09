@@ -13,12 +13,14 @@ import java.util.Locale
  * 2) Narrows HTTP 400/422 stream_options retries and caches only verified unsupported endpoints.
  */
 internal object AiClientCompatPolicy {
-    private const val MAX_REASONING_CONTENT_CHARS = 4_000
+    private const val MAX_REASONING_CONTENT_CHARS = 16_000
     private const val MAX_CACHED_ENDPOINTS = 32
 
     private val REASONING_MODEL_TOKENS = listOf(
         "deepseek-reasoner",
         "deepseek-r1",
+        "deepseek-v3",
+        "thinking",
         "kimi-k2-thinking",
         "qwq",
         "qvq",
@@ -70,10 +72,17 @@ internal object AiClientCompatPolicy {
         return REASONING_MODEL_TOKENS.any { normalized.contains(it) }
     }
 
-    fun sanitizeReasoningContentForRequest(model: String, reasoningContent: String?): String? {
-        if (reasoningContent.isNullOrBlank() || !shouldAttachReasoningContent(model)) return null
-        return if (reasoningContent.length <= MAX_REASONING_CONTENT_CHARS) reasoningContent
-        else reasoningContent.take(MAX_REASONING_CONTENT_CHARS)
+    fun sanitizeReasoningContentForRequest(
+        model: String,
+        reasoningContent: String?,
+        hasToolCalls: Boolean = false
+    ): String? {
+        if (!reasoningContent.isNullOrBlank()) {
+            if (!hasToolCalls && !shouldAttachReasoningContent(model)) return null
+            return if (reasoningContent.length <= MAX_REASONING_CONTENT_CHARS) reasoningContent
+            else reasoningContent.take(MAX_REASONING_CONTENT_CHARS)
+        }
+        return if (hasToolCalls && shouldAttachReasoningContent(model)) "" else null
     }
 
     fun shouldRetryWithoutStreamOptions(error: Throwable?): Boolean {
