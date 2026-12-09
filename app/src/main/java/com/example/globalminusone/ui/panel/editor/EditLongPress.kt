@@ -18,6 +18,9 @@ import com.example.globalminusone.ui.panel.gesture.isSuccessfulDragRelease
 /** Observe consumed scrolling too, using both positions from the same layout event. */
 internal fun PointerInputChange.movementForHold(): Offset = position - previousPosition
 
+internal fun resolveHoldDriftPx(density: Float, touchSlopPx: Float): Float =
+    maxOf(6f * density, touchSlopPx * 0.85f)
+
 /** Observe child taps, but a hold must remain stationary even when a child consumes scrolling.
  * Set [requireIdleOwnership] to false when an interactive card (e.g. a slider) acquires axis lock on DOWN. */
 @Composable
@@ -50,7 +53,8 @@ internal fun Modifier.cardLongPressToEdit(
             try {
                 // Permit small finger/sensor jitter; an intentional swipe or consumed
                 // scroll still cancels immediately, even if it later returns here.
-                val policy = StationaryHoldPolicy(3.dp.toPx(), 12.dp.toPx())
+                val holdDrift = resolveHoldDriftPx(density, viewConfiguration.touchSlop)
+                val policy = StationaryHoldPolicy(holdDrift, holdDrift * 2.5f)
                 val ended = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Final)
@@ -131,7 +135,8 @@ internal suspend fun PointerInputScope.detectStationaryDragGestures(
         // the DOWN or release while a parent background observer is waiting for a hold.
         withStationaryDragHold(ownership, down.uptimeMillis) { confirmHold ->
         val stableMapper = positionInStableSpaceFactory?.invoke() ?: positionInStableSpace
-        val policy = StationaryHoldPolicy(3.dp.toPx(), 12.dp.toPx())
+        val holdDrift = resolveHoldDriftPx(density, viewConfiguration.touchSlop)
+        val policy = StationaryHoldPolicy(holdDrift, holdDrift * 2.5f)
         val tapPolicy = StationaryHoldPolicy(viewConfiguration.touchSlop, viewConfiguration.touchSlop * 2f)
         var previous = down.position
         val motion = stableMapper?.let { StableDragMotion(it(down.position)) }
@@ -162,7 +167,7 @@ internal suspend fun PointerInputScope.detectStationaryDragGestures(
         var completed = false
         var started = onStationaryLongPress == null
         var previewShown = false
-        val heldMovement = HeldDragIntent(viewConfiguration.touchSlop)
+        val heldMovement = HeldDragIntent(viewConfiguration.touchSlop * 0.75f)
         try {
             if (!started && onLongPressPreview != null) {
                 previewShown = true

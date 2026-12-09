@@ -88,6 +88,7 @@ import com.example.globalminusone.ui.panel.gesture.commitCardGeometry
 import com.example.globalminusone.ui.panel.container.compactCurtainFractions
 import com.example.globalminusone.ui.panel.editor.detectStationaryDragGestures
 import com.example.globalminusone.ui.panel.editor.rememberEditDragViewport
+import com.example.globalminusone.ui.panel.editor.resolveCardResizeHandleSpec
 import com.example.globalminusone.ui.panel.gesture.rememberPanelFlingBehavior
 import com.example.globalminusone.ui.panel.gesture.rememberPanelScrollTarget
 import com.example.globalminusone.ui.panel.gesture.resolveFreeCanvasBaseHeightPx
@@ -659,6 +660,14 @@ fun FreeLayoutComponentSlot(
             )
 
             if (allowResize) {
+                val cardWdp = with(density) { targetWidthPx.toDp().value }
+                val cardHdp = with(density) { targetHeightPx.toDp().value }
+                val savedWdp = with(density) { (item.w * stepX + displayWidthDelta).toDp().value }
+                val savedHdp = with(density) { (item.h * stepY + displayHeightDelta).toDp().value }
+                val handleSpec = resolveCardResizeHandleSpec(
+                    if (isResizing) maxOf(cardWdp, savedWdp) else cardWdp,
+                    if (isResizing) maxOf(cardHdp, savedHdp) else cardHdp
+                )
                 val startResize = {
                     isResizing = true
                     currentOnInteracting(true)
@@ -675,58 +684,79 @@ fun FreeLayoutComponentSlot(
                     resizeDx = 0f; resizeDy = 0f; resizeDw = 0f; resizeDh = 0f
                     currentOnInteracting(false)
                 }
+                if (handleSpec.showEdgeHandles) {
+                    FreeCardResizeHandle(
+                        alignment = Alignment.TopCenter,
+                        offsetY = (-2).dp,
+                        widthDp = handleSpec.edgeLengthDp.dp,
+                        heightDp = handleSpec.edgeThicknessDp.dp,
+                        description = "拖动调整卡片上下边缘",
+                        selectionColor = selectionColor,
+                        pillHorizontal = true,
+                        itemId = item.id,
+                        onStart = startResize,
+                        onDrag = { resizeDy += it.y },
+                        onEnd = finishResize,
+                        onCancel = cancelResize
+                    )
+                    FreeCardResizeHandle(
+                        alignment = Alignment.BottomCenter,
+                        offsetY = 2.dp,
+                        widthDp = handleSpec.edgeLengthDp.dp,
+                        heightDp = handleSpec.edgeThicknessDp.dp,
+                        description = "拖动调整卡片上下边缘",
+                        selectionColor = selectionColor,
+                        pillHorizontal = true,
+                        itemId = item.id,
+                        onStart = startResize,
+                        onDrag = { resizeDh += it.y },
+                        onEnd = finishResize,
+                        onCancel = cancelResize
+                    )
+                    FreeCardResizeHandle(
+                        alignment = Alignment.CenterStart,
+                        offsetX = (-2).dp,
+                        widthDp = handleSpec.edgeThicknessDp.dp,
+                        heightDp = handleSpec.edgeLengthDp.dp,
+                        description = "拖动调整卡片左右边缘",
+                        selectionColor = selectionColor,
+                        pillHorizontal = false,
+                        itemId = item.id,
+                        onStart = startResize,
+                        onDrag = { resizeDx += it.x },
+                        onEnd = finishResize,
+                        onCancel = cancelResize
+                    )
+                    FreeCardResizeHandle(
+                        alignment = Alignment.CenterEnd,
+                        offsetX = 2.dp,
+                        widthDp = handleSpec.edgeThicknessDp.dp,
+                        heightDp = handleSpec.edgeLengthDp.dp,
+                        description = "拖动调整卡片左右边缘",
+                        selectionColor = selectionColor,
+                        pillHorizontal = false,
+                        itemId = item.id,
+                        onStart = startResize,
+                        onDrag = { resizeDw += it.x },
+                        onEnd = finishResize,
+                        onCancel = cancelResize
+                    )
+                }
                 FreeCardResizeHandle(
-                    alignment = Alignment.TopCenter,
-                    offsetY = (-2).dp,
-                    description = "拖动调整卡片上下边缘",
+                    alignment = Alignment.BottomEnd,
+                    offsetX = handleSpec.cornerOutwardOffsetDp.dp,
+                    offsetY = handleSpec.cornerOutwardOffsetDp.dp,
+                    widthDp = handleSpec.cornerSizeDp.dp,
+                    heightDp = handleSpec.cornerSizeDp.dp,
+                    description = "拖动调整卡片宽高",
                     selectionColor = selectionColor,
-                    pillHorizontal = true,
+                    pillHorizontal = null,
                     itemId = item.id,
                     onStart = startResize,
-                    onDrag = { resizeDy += it.y },
+                    onDrag = { resizeDw += it.x; resizeDh += it.y },
                     onEnd = finishResize,
                     onCancel = cancelResize
-                )
-                FreeCardResizeHandle(
-                    alignment = Alignment.BottomCenter,
-                    offsetY = 2.dp,
-                    description = "拖动调整卡片上下边缘",
-                    selectionColor = selectionColor,
-                    pillHorizontal = true,
-                    itemId = item.id,
-                    onStart = startResize,
-                    onDrag = { resizeDh += it.y },
-                    onEnd = finishResize,
-                    onCancel = cancelResize
-                )
-                FreeCardResizeHandle(
-                    alignment = Alignment.CenterStart,
-                    offsetX = (-2).dp,
-                    description = "拖动调整卡片左右边缘",
-                    selectionColor = selectionColor,
-                    pillHorizontal = false,
-                    itemId = item.id,
-                    onStart = startResize,
-                    onDrag = { resizeDx += it.x },
-                    onEnd = finishResize,
-                    onCancel = cancelResize
-                )
-                FreeCardResizeHandle(
-                    alignment = Alignment.CenterEnd,
-                    offsetX = 2.dp,
-                    description = "拖动调整卡片左右边缘",
-                    selectionColor = selectionColor,
-                    pillHorizontal = false,
-                    itemId = item.id,
-                    onStart = startResize,
-                    onDrag = { resizeDw += it.x },
-                    onEnd = finishResize,
-                    onCancel = cancelResize
-                )
-                FreeCardResizeHandle(Alignment.BottomEnd, description = "拖动调整卡片宽高",
-                    selectionColor = selectionColor, pillHorizontal = null, itemId = item.id,
-                    onStart = startResize, onDrag = { resizeDw += it.x; resizeDh += it.y },
-                    onEnd = finishResize, onCancel = cancelResize) {
+                ) {
                     CardResizeGripMark(selectionColor)
                 }
             }

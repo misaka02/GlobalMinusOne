@@ -374,26 +374,22 @@ private fun buildFolderToolbarSheetModel(
     onEdit: () -> Unit,
     onAction: (String) -> Unit
 ): AppContextSheetModel {
-    val layoutLabel = if (item.containerLayout == ContainerLayoutType.GRID) {
-        "排列与间距（网格 · ${item.containerColumns}列）"
-    } else {
-        "排列与间距（自由摆放）"
-    }
-    val secondary = buildList {
-        add(AppContextSheetAction(if (editing) "完成内部编辑" else "编辑内部布局", Icons.Rounded.Edit) { onDismiss(); onEdit() })
-        add(AppContextSheetAction("文件夹属性", Icons.Rounded.Tune) { onDismiss(); onAction("") })
+    val primary = buildList {
+        add(AppContextSheetAction(if (editing) "完成编辑" else "编辑布局", Icons.Rounded.Edit) { onDismiss(); onEdit() })
         if (hasAdd) add(AppContextSheetAction("添加项目", Icons.Rounded.Add) { onDismiss(); onAction("add") })
-        add(AppContextSheetAction(layoutLabel, Icons.Rounded.GridView) { onDismiss(); onAction("内部排列") })
-        add(AppContextSheetAction("图标与文字留白", Icons.Rounded.TextFields) { onDismiss(); onAction("图标与文字留白") })
-        add(AppContextSheetAction("窗口大小", Icons.Rounded.OpenInNew) { onDismiss(); onAction("文件夹窗口") })
+        add(AppContextSheetAction("属性", Icons.Rounded.Tune) { onDismiss(); onAction("") })
     }
+    val secondary = listOf(
+        AppContextSheetAction("内部排列", Icons.Rounded.GridView) { onDismiss(); onAction("内部排列") },
+        AppContextSheetAction("图标留白", Icons.Rounded.TextFields) { onDismiss(); onAction("图标与文字留白") },
+        AppContextSheetAction("窗口大小", Icons.Rounded.OpenInNew) { onDismiss(); onAction("文件夹窗口") },
+        AppContextSheetAction("关闭文件夹", Icons.Rounded.Close) { onDismiss(); onAction("close") }
+    )
     return AppContextSheetModel(
         title = item.title.ifBlank { "文件夹" },
         subtitle = if (item.containerLayout == ContainerLayoutType.GRID) "网格 · ${item.containerColumns}列" else "自由摆放",
-        primaryTiles = emptyList(),
+        primaryTiles = primary,
         secondaryActions = secondary,
-        destructiveActions = listOf(
-            AppContextSheetAction("关闭文件夹", Icons.Rounded.Close, destructive = false) { onDismiss(); onAction("close") }
-        )
+        destructiveActions = emptyList()
     )
 }

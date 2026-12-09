@@ -4,11 +4,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.sp
 import com.example.globalminusone.ui.AppIcons as Icons
 import androidx.compose.ui.graphics.ImageBitmap
@@ -99,23 +102,26 @@ fun PhotoCubeCard(item: ComponentItem, active: Boolean, onChoose: () -> Unit, on
         model = AppContextSheetModel(
             title = "图片魔方",
             subtitle = "${uris.size} 张图片 · 每 ${interval} 秒切换",
-            primaryTiles = listOf(2, 5, 10, 30).map { seconds ->
-                AppContextSheetAction(
-                    label = if (interval == seconds) "✓ ${seconds}秒" else "每 ${seconds} 秒",
-                    icon = Icons.History
-                ) {
-                    interval = seconds
-                    onIntervalChange(seconds)
-                    menuOpen = false
-                }
-            },
-            secondaryActions = listOf(
-                AppContextSheetAction("选择 / 替换图片", Icons.Rounded.Image) {
+            primaryTiles = listOf(
+                AppContextSheetAction("选择图片", Icons.Rounded.Image) {
                     menuOpen = false
                     onChoose()
                 }
             ),
-            destructiveActions = emptyList()
+            secondaryActions = emptyList(),
+            destructiveActions = emptyList(),
+            segmentedGroups = listOf(
+                AppContextSheetSegmentGroup(
+                    title = "轮播间隔",
+                    options = listOf(2, 5, 10, 30).map { seconds ->
+                        AppContextSheetSegment("${seconds}秒", interval == seconds) {
+                            interval = seconds
+                            onIntervalChange(seconds)
+                            menuOpen = false
+                        }
+                    }
+                )
+            )
         ),
         onDismiss = { menuOpen = false }
     )
@@ -128,17 +134,43 @@ fun PhotoCubeCard(item: ComponentItem, active: Boolean, onChoose: () -> Unit, on
             if (bitmap == null) Text(if (uris.isEmpty()) "点击选择多张图片" else if (failed.size == uris.size) "图片不可读取，点击重选" else if (index in failed) "正在跳过坏图" else "图片载入中",
                 Modifier.padding(horizontal = 8.dp), fontSize = 11.sp)
         }
-        Box(Modifier.align(Alignment.TopEnd)) {
-            IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(36.dp).background(Color.Black.copy(alpha = .45f))) {
-                Icon(Icons.MoreVert, "图片魔方设置", tint = Color.White, modifier = Modifier.size(20.dp))
-            }
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(6.dp)
+                .size(28.dp)
+                .clip(CircleShape)
+                .background(Color.Black.copy(alpha = 0.38f))
+                .clickable { menuOpen = true },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.MoreVert, "图片魔方设置", tint = Color.White, modifier = Modifier.size(16.dp))
         }
-        if (uris.isNotEmpty()) Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-            .background(Color.Black.copy(alpha = .55f)).height(32.dp).padding(start = 8.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Text("${index + 1}/${uris.size}", color = Color.White, fontSize = 11.sp, modifier = Modifier.weight(1f))
-            IconButton(onClick = { index = nextPhotoCubeIndex(index, uris.size) }, enabled = active && uris.size > 1,
-                modifier = Modifier.size(32.dp)) { Icon(Icons.ArrowForward, "下一张图片", tint = Color.White, modifier = Modifier.size(18.dp)) }
+        if (uris.isNotEmpty()) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(6.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color.Black.copy(alpha = 0.42f))
+            ) {
+                Text("${index + 1}/${uris.size}", color = Color.White, fontSize = 10.5.sp,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
+            }
+            if (uris.size > 1) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(6.dp)
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.42f))
+                        .clickable(enabled = active) { if (active) index = nextPhotoCubeIndex(index, uris.size) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.ArrowForward, "下一张图片", tint = Color.White, modifier = Modifier.size(15.dp))
+                }
+            }
         }
     }
 }

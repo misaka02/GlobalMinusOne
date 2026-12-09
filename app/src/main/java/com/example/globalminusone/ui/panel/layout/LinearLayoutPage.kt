@@ -15,14 +15,12 @@ import com.example.globalminusone.service.WidgetHostManager
 import com.example.globalminusone.system.SystemController
 import kotlinx.coroutines.flow.collect
 import com.example.globalminusone.data.ComponentItem
-import com.example.globalminusone.data.ComponentType
 import com.example.globalminusone.data.GlobalMinusOneState
 import com.example.globalminusone.data.MAX_CARD_SPACING_DP
 import com.example.globalminusone.data.MIN_CARD_SPACING_DP
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.PageConfig
 import com.example.globalminusone.data.policy.componentDisplayHeightDp
-import com.example.globalminusone.data.isContainerType
 import com.example.globalminusone.data.policy.isSingleIconLauncherItem
 import com.example.globalminusone.data.policy.isSliderBarType
 import com.example.globalminusone.ui.panel.gesture.LocalPanelGestureOwnership
@@ -84,16 +82,7 @@ fun LinearLayoutPage(page: PageConfig, pageIndex: Int, state: GlobalMinusOneStat
                 val fraction = item.w.coerceIn(1, columns).toFloat() / columns
                 val expected = componentDisplayHeightDp(item, width * fraction, columns, state.advancedConfig.heightUnitDp, density.fontScale, compactExpansion = expansion)
                 Box(Modifier.fillMaxWidth(fraction).height(expected.dp)
-                    .cardLongPressToEdit(
-                        key = item.id,
-                        enabled = !state.advancedConfig.layoutLocked && !item.type.isContainerType() &&
-                            !com.example.globalminusone.data.policy.isSingleIconLauncherItem(item) &&
-                            item.type !in setOf(ComponentType.APP_ICON, ComponentType.APP_DRAWER_CARD, ComponentType.APP_KEYBOARD_LAUNCHER, ComponentType.RECENT_APPS_CARD),
-                        requireIdleOwnership = !com.example.globalminusone.data.policy.isSliderBarType(item.type) &&
-                            item.type != ComponentType.APP_WIDGET
-                    ) {
-                        repository.setEditMode(true); repository.selectComponent(item.id)
-                    }.ownPanelScrollGestures(
+                    .ownPanelScrollGestures(
                         item.type.ownsPanelScrolling() && !com.example.globalminusone.data.policy.isSingleIconLauncherItem(item),
                         lockFromDown = com.example.globalminusone.data.policy.isSliderBarType(item.type) &&
                             !com.example.globalminusone.data.policy.isSingleIconLauncherItem(item),

@@ -70,9 +70,11 @@ import com.example.globalminusone.ui.panel.editor.detectStationaryDragGestures
 import com.example.globalminusone.ui.panel.gesture.moveLinearPreview
 import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
 import com.example.globalminusone.ui.panel.editor.rememberEditDragViewport
+import com.example.globalminusone.ui.panel.editor.resolveCardResizeHandleSpec
 import com.example.globalminusone.ui.panel.gesture.rememberPanelFlingBehavior
 import com.example.globalminusone.ui.panel.gesture.rememberPanelScrollTarget
 import com.example.globalminusone.ui.panel.gesture.resizedCardSize
+import com.example.globalminusone.ui.panel.gesture.restoreDefaultCardSize
 
 /** Editing mounts every card once. A drag cannot disappear when a lazy row leaves the viewport. */
 @Composable
@@ -355,23 +357,21 @@ internal fun EditableLinearPage(page: PageConfig, pageIndex: Int, state: GlobalM
                     title = menuTarget?.title?.ifBlank { menuTarget.type.label } ?: "卡片操作",
                     subtitle = "线性布局快捷调整",
                     primaryTiles = listOf(
-                        AppContextSheetAction("上移", Icons.Rounded.KeyboardArrowUp) {
-                            menu = false
-                            menuTarget?.let { repository.moveComponentOrderInLinearPage(pageIndex, it.id, true) }
-                        },
-                        AppContextSheetAction("下移", Icons.Rounded.KeyboardArrowDown) {
-                            menu = false
-                            menuTarget?.let { repository.moveComponentOrderInLinearPage(pageIndex, it.id, false) }
-                        }
-                    ),
-                    secondaryActions = listOf(
-                        AppContextSheetAction("卡片属性", Icons.Rounded.Tune) {
+                        AppContextSheetAction("属性", Icons.Rounded.Tune) {
                             menu = false
                             menuTarget?.let(onProperties)
+                        },
+                        AppContextSheetAction("默认尺寸", Icons.Rounded.RestartAlt) {
+                            menu = false
+                            menuTarget?.let { target ->
+                                repository.updateComponent(pageIndex, target.id) { restoreDefaultCardSize(it, columns) }
+                                sizePreview = null
+                            }
                         }
                     ),
+                    secondaryActions = emptyList(),
                     destructiveActions = listOf(
-                        AppContextSheetAction("删除卡片…", Icons.Rounded.Delete, destructive = true) {
+                        AppContextSheetAction("删除卡片", Icons.Rounded.Delete, destructive = true) {
                             menu = false
                             deleting = menuTarget
                         }
@@ -397,7 +397,13 @@ private fun LinearCardResizeGrip(item: ComponentItem, sx: Float, sy: Float, colu
     val preview by rememberUpdatedState(onPreview)
     val commit by rememberUpdatedState(onCommit)
     val palette = LocalPanelPalette.current
-    Box(modifier.size(48.dp)
+    val density = LocalDensity.current
+    val cardWidthDp = with(density) { (item.w.coerceIn(1, columns) * sx).toDp().value }
+    val cardHeightDp = with(density) { (item.h.coerceAtLeast(1) * sy).toDp().value }
+    val handleSpec = resolveCardResizeHandleSpec(cardWidthDp, cardHeightDp)
+    Box(modifier
+        .offset(x = handleSpec.cornerOutwardOffsetDp.dp, y = handleSpec.cornerOutwardOffsetDp.dp)
+        .size(handleSpec.cornerSizeDp.dp)
         .semantics { contentDescription = "拖动调整卡片宽高" }
         .ownPanelScrollGestures(true, lockFromDown = true).pointerInput(item.id, sx, sy, columns) {
             var initial = 1 to 1; var delta = Offset.Zero; var final = initial

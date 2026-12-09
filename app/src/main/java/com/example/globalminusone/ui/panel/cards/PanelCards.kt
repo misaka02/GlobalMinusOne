@@ -45,6 +45,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -251,7 +252,7 @@ fun ComponentWrapper(
 ) {
     ComponentWrapperContent(item, modifier, pageIndex, repository?.let { rememberCardLayoutActions(it) },
         repository?.let { rememberAppCardMenuActions(it) }, repository?.let { rememberCardDestinationPicker(it) },
-        isEditMode, onOpenAddComponent, onOpenEditDialog, content)
+        isEditMode, onOpenAddComponent, onOpenEditDialog, content = content)
 }
 
 @Composable
@@ -259,7 +260,9 @@ internal fun ComponentWrapperContent(
     item: ComponentItem, modifier: Modifier = Modifier, pageIndex: Int = 0,
     layoutActions: CardLayoutActions?, menuActions: AppCardMenuActions?, destinationPicker: CardDestinationPicker?,
     isEditMode: Boolean = false, onOpenAddComponent: (() -> Unit)? = null,
-    onOpenEditDialog: ((ComponentItem) -> Unit)? = null, content: @Composable () -> Unit
+    onOpenEditDialog: ((ComponentItem) -> Unit)? = null,
+    externalMenuTrigger: Int = 0,
+    content: @Composable () -> Unit
 ) {
     val panelPalette = LocalPanelPalette.current
     val theme = panelPalette.themeConfig
@@ -306,6 +309,7 @@ internal fun ComponentWrapperContent(
     val layoutLocked = LocalLayoutLocked.current
     val panelOpen = LocalPanelOpen.current
     LaunchedEffect(panelOpen, layoutLocked) { if (!panelOpen || layoutLocked) showMenu = false }
+    LaunchedEffect(externalMenuTrigger) { if (externalMenuTrigger > 0 && !isEditMode && !layoutLocked) showMenu = true }
     val folderEdit = LocalFolderEditAction.current
     val insideContainerChild = LocalInContainerChild.current
     val ordinaryHoldEditsLayout = !isAppContextMenuCardType(item.type) &&
@@ -380,8 +384,7 @@ internal fun ComponentWrapperContent(
                     requireIdleOwnership = !com.example.globalminusone.data.policy.isSliderBarType(item.type) &&
                         item.type != ComponentType.APP_WIDGET
                 ) {
-                    if (folderEdit != null) folderEdit() else layoutActions?.setEditMode(true)
-                    layoutActions?.selectComponent(item.id)
+                    showMenu = true
                 },
             shape = shape,
             color = wrapperBgColor,
@@ -446,27 +449,6 @@ internal fun ComponentWrapperContent(
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
-
-                            val pageLayoutType = layoutActions?.observe()?.pages?.getOrNull(pageIndex)?.layoutType
-                            AppContextActionSheetHost(
-                                visible = showMenu && !layoutLocked,
-                                model = buildCardOptionsSheetModel(
-                                    item = item,
-                                    pageIndex = pageIndex,
-                                    pageLayoutType = pageLayoutType,
-                                    inFolderEdit = folderEdit != null,
-                                    layoutLocked = layoutLocked,
-                                    layoutActions = layoutActions,
-                                    canAddChild = addToContainer != null,
-                                    canAddAbove = addAboveComponent != null,
-                                    onDismiss = { showMenu = false },
-                                    onAddChild = { addToContainer?.invoke(item.id) },
-                                    onAddAbove = { addAboveComponent?.invoke(item.id) },
-                                    onOpenProperties = { onOpenEditDialog?.invoke(item) },
-                                    onRequestDestructive = ::requestDestructive
-                                ),
-                                onDismiss = { showMenu = false }
-                            )
                             }
                         }
                     }
@@ -507,6 +489,33 @@ internal fun ComponentWrapperContent(
         } else {
             surfaceCard()
         }
+        if (layoutActions != null) {
+            val pageLayoutType = layoutActions.observe().pages.getOrNull(pageIndex)?.layoutType
+            AppContextActionSheetHost(
+                visible = showMenu && !layoutLocked,
+                model = buildCardOptionsSheetModel(
+                    item = item,
+                    pageIndex = pageIndex,
+                    pageLayoutType = pageLayoutType,
+                    inFolderEdit = folderEdit != null,
+                    layoutLocked = layoutLocked,
+                    layoutActions = layoutActions,
+                    canAddChild = addToContainer != null,
+                    canAddAbove = addAboveComponent != null,
+                    onDismiss = { showMenu = false },
+                    onAddChild = { addToContainer?.invoke(item.id) },
+                    onAddAbove = { addAboveComponent?.invoke(item.id) },
+                    onOpenProperties = { onOpenEditDialog?.invoke(item) },
+                    onRequestDestructive = ::requestDestructive,
+                    isEditMode = isEditMode,
+                    onEnterEdit = {
+                        if (folderEdit != null) folderEdit() else layoutActions.setEditMode(true)
+                        layoutActions.selectComponent(item.id)
+                    }
+                ),
+                onDismiss = { showMenu = false }
+            )
+        }
     }
 }
 
@@ -543,6 +552,7 @@ fun RenderComponentItem(
     val addAbove = LocalAddAboveComponent.current
     val exitEdit = panelActions.exitPanelEdit
     val openNewPageModal = panelActions.openNewPageModal
+    var widgetMenuTrigger by remember(item.id) { mutableIntStateOf(0) }
 
     ComponentWrapperContent(
         item = item,
@@ -555,7 +565,8 @@ fun RenderComponentItem(
         onOpenEditDialog = { selected ->
             if (folderProperties != null) folderProperties(selected)
             else { if (folderEdit == null) closeContainerPopup(); onOpenEditDialog(selected) }
-        }
+        },
+        externalMenuTrigger = widgetMenuTrigger
     ) {
         when (item.type) {
             // --- 通知栏开关类 ---
@@ -743,10 +754,7 @@ fun RenderComponentItem(
                 val onWidgetLongPressEdit: (() -> Unit)? = if (
                     !isEditMode && !state.advancedConfig.layoutLocked && !insideContainerChild
                 ) {
-                    {
-                        if (folderEdit != null) folderEdit() else repository.setEditMode(true)
-                        repository.selectComponent(item.id)
-                    }
+                    { widgetMenuTrigger++ }
                 } else null
                 FunctionalCardPopOutWrapper(
                     item = item,
@@ -1270,19 +1278,28 @@ fun OperationBarComponent(
             .clickable(onClick = onOpenBottomNineKeyBar),
         contentAlignment = Alignment.Center
     ) {
-        Box(
-            modifier = Modifier
-                .size(32.dp)
-                .clip(CircleShape)
-                .background(cardColors.trackColor),
-            contentAlignment = Alignment.Center
+        Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = cardColors.iconBackground
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Add,
-                contentDescription = "底栏菜单",
-                tint = cardColors.textPrimary,
-                modifier = Modifier.size(20.dp)
-            )
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = "底栏菜单",
+                    tint = cardColors.textPrimary,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = "快捷菜单",
+                    color = cardColors.textPrimary,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
         }
     }
 }

@@ -229,7 +229,11 @@ fun CustomShortcutComponent(
         }
     }
 
-    val menuEditLabel = if (isPopOutLauncherIcon) LocalAppEditLabel.current else "编辑快捷方式卡片"
+    val menuEditLabel = when {
+        isPopOutLauncherIcon -> LocalAppEditLabel.current
+        item.type == ComponentType.SUB_PANEL_ENTRY -> "编辑子面板入口"
+        else -> "编辑快捷方式卡片"
+    }
     val targetPkg = if (isPopOutLauncherIcon) "" else effectivePkg.ifBlank { item.packageName }
     AppContextMenuTarget(
         packageName = targetPkg,

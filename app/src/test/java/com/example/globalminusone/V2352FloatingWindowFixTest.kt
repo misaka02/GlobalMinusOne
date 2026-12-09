@@ -121,8 +121,7 @@ class V2352FloatingWindowFixTest {
             "app/src/main/java/com/example/globalminusone/ui/panel/cards/AppContextMenu.kt"
         ).readText()
         assertFalse(menuSource.contains("无法以小窗打开："))
-        val disabledAction = "面板小窗（不可用：\$reason）"
-        assertTrue(menuSource.contains(disabledAction))
-        assertTrue(menuSource.contains("enabled = false"))
+        assertTrue(menuSource.contains("\"小窗\", Icons.Rounded.OpenInNew, embeddedComponent != null"))
+        assertTrue(menuSource.contains("小窗暂不可用："))
     }
 }

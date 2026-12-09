@@ -1,3 +1,5 @@
+@file:Suppress("MatchingDeclarationName")
+
 package com.example.globalminusone.ui.panel.editor
 
 import androidx.compose.foundation.background
@@ -27,22 +29,39 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.example.globalminusone.data.ComponentItem
-import com.example.globalminusone.data.ComponentType
 import com.example.globalminusone.data.policy.isSingleIconLauncherItem
 import com.example.globalminusone.data.policy.isSliderBarType
 import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
 import com.example.globalminusone.ui.panel.gesture.ownsPanelScrolling
 import com.example.globalminusone.ui.panel.gesture.panelScrollAxisForComponent
 
-private val nonLongPressCardTypes = setOf(
-    ComponentType.APP_ICON,
-    ComponentType.APP_DRAWER_CARD,
-    ComponentType.APP_KEYBOARD_LAUNCHER,
-    ComponentType.RECENT_APPS_CARD,
-    ComponentType.CONTAINER_BOX,
-    ComponentType.FOLDER
+internal class CardResizeHandleSpec(
+    val cornerSizeDp: Float,
+    val cornerOutwardOffsetDp: Float,
+    val showEdgeHandles: Boolean,
+    val edgeLengthDp: Float,
+    val edgeThicknessDp: Float
 )
 
+internal fun resolveCardResizeHandleSpec(cardWidthDp: Float, cardHeightDp: Float): CardResizeHandleSpec {
+    val minDim = minOf(cardWidthDp, cardHeightDp).coerceAtLeast(0f)
+    val corner = when {
+        minDim < 84f -> 24f
+        minDim < 140f -> 30f
+        else -> 36f
+    }
+    val outward = if (minDim < 84f) 4f else 2f
+    val showEdges = cardWidthDp >= 112f && cardHeightDp >= 96f
+    return CardResizeHandleSpec(
+        cornerSizeDp = corner,
+        cornerOutwardOffsetDp = outward,
+        showEdgeHandles = showEdges,
+        edgeLengthDp = 36f,
+        edgeThicknessDp = 20f
+    )
+}
+
+@Suppress("UnusedParameter")
 @Composable
 internal fun CardSlotBodyLayer(
     item: ComponentItem,
@@ -63,15 +82,6 @@ internal fun CardSlotBodyLayer(
                 lockFromDown = isSliderBarType(item.type) && !isSingleIconLauncherItem(item),
                 axis = panelScrollAxisForComponent(item, widthDp, heightDp)
             )
-            .cardLongPressToEdit(
-                key = item.id,
-                enabled = !dragEnabled && !layoutLocked && allowCardLongPress &&
-                    !isSingleIconLauncherItem(item) &&
-                    item.type !in nonLongPressCardTypes,
-                requireIdleOwnership = !isSliderBarType(item.type) && item.type != ComponentType.APP_WIDGET
-            ) {
-                onEnterEditMode()
-            }
     ) {
         content()
     }
@@ -104,6 +114,8 @@ internal fun BoxScope.FreeCardResizeHandle(
     alignment: Alignment,
     offsetX: Dp = 0.dp,
     offsetY: Dp = 0.dp,
+    widthDp: Dp = 36.dp,
+    heightDp: Dp = 36.dp,
     description: String,
     selectionColor: Color,
     pillHorizontal: Boolean?,
@@ -118,7 +130,7 @@ internal fun BoxScope.FreeCardResizeHandle(
         modifier = Modifier
             .align(alignment)
             .offset(x = offsetX, y = offsetY)
-            .size(48.dp)
+            .size(widthDp, heightDp)
             .semantics { contentDescription = description }
             .ownPanelScrollGestures(true, lockFromDown = true)
             .then(if (pillHorizontal != null) Modifier.drawSlimResizePill(selectionColor, pillHorizontal) else Modifier)

@@ -583,26 +583,28 @@ private fun buildNestedChildSheetModel(
         insideFolder && editing -> "完成整理"
         insideFolder -> "整理文件夹"
         editing -> "退出编辑"
-        else -> "进入编辑模式"
+        else -> "编辑布局"
     }
-    val secondary = buildList {
-        if (canOpenFolder) add(AppContextSheetAction("打开文件夹", Icons.Rounded.Folder) { onDismiss(); onAction("open") })
-        add(AppContextSheetAction("编辑卡片属性", Icons.Rounded.Tune) { onDismiss(); onAction("props") })
+    val primary = buildList {
+        if (canOpenFolder) add(AppContextSheetAction("打开", Icons.Rounded.Folder) { onDismiss(); onAction("open") })
         add(AppContextSheetAction(editLabel, Icons.Rounded.Edit) { onDismiss(); onAction("edit") })
-        add(AppContextSheetAction("复制到…", Icons.Rounded.ContentCopy) { onDismiss(); onAction("copy") })
-        add(AppContextSheetAction("移动到…", Icons.Rounded.SwapHoriz) { onDismiss(); onAction("move") })
+        add(AppContextSheetAction("属性", Icons.Rounded.Tune) { onDismiss(); onAction("props") })
     }
+    val secondary = listOf(
+        AppContextSheetAction("复制到", Icons.Rounded.ContentCopy) { onDismiss(); onAction("copy") },
+        AppContextSheetAction("移动到", Icons.Rounded.SwapHoriz) { onDismiss(); onAction("move") }
+    )
     val hasChildren = child.type.isContainerType() && (child.containerComponents.isNotEmpty() || child.containerActions.isNotEmpty())
     val destructive = buildList {
         if (hasChildren) {
-            add(AppContextSheetAction("清空容器内卡片", Icons.Rounded.DeleteOutline, destructive = true) { onDismiss(); onAction("clear") })
+            add(AppContextSheetAction("清空子项", Icons.Rounded.DeleteOutline, destructive = true) { onDismiss(); onAction("clear") })
         }
         add(AppContextSheetAction("删除卡片", Icons.Rounded.DeleteOutline, destructive = true) { onDismiss(); onAction("delete") })
     }
     return AppContextSheetModel(
         title = child.title.ifBlank { child.type.label },
         subtitle = child.type.label,
-        primaryTiles = emptyList(),
+        primaryTiles = primary,
         secondaryActions = secondary,
         destructiveActions = destructive
     )

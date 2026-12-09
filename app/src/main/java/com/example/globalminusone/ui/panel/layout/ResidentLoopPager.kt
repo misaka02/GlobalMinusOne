@@ -10,6 +10,7 @@ import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -125,6 +126,7 @@ internal class ResidentLoopPagerState(
     internal var pageWidthPx: Float = 1f
     internal var dragStartPage: Int = clampedInitial
     internal var dragActive: Boolean = false
+    internal var canScrollNow: () -> Boolean = { true }
 
     val currentRealPage: Int by derivedStateOf {
         if (pageCount <= 1) 0 else Math.floorMod(positionState.floatValue.roundToInt(), pageCount)
@@ -134,7 +136,7 @@ internal class ResidentLoopPagerState(
         get() = isAnimatingOrDragging || scrollableState.isScrollInProgress
 
     val scrollableState = ScrollableState { deltaPx ->
-        if (pageCount <= 1 || pageWidthPx <= 0f) return@ScrollableState 0f
+        if (pageCount <= 1 || pageWidthPx <= 0f || !canScrollNow()) return@ScrollableState 0f
         if (!dragActive) {
             dragActive = true
             dragStartPage = positionState.floatValue.roundToInt()
@@ -229,8 +231,10 @@ internal fun ResidentLoopPager(
     pageSwitchMs: Int,
     userScrollEnabled: Boolean,
     modifier: Modifier = Modifier,
+    canScrollNow: () -> Boolean = { userScrollEnabled },
     pageContent: @Composable (realPageIndex: Int) -> Unit
 ) {
+    SideEffect { state.canScrollNow = canScrollNow }
     val latestAnimMs by rememberUpdatedState(pageSwitchMs)
     val flingBehavior = remember(state) { ResidentLoopPagerFlingBehavior(state) { latestAnimMs } }
     val reverseDirection = ScrollableDefaults.reverseDirection(

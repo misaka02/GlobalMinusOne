@@ -160,11 +160,18 @@ internal fun ShellCommandCard(item: ComponentItem, enabled: Boolean) {
             }
         }
     } else {
+        AppContextMenuTarget(
+            packageName = "",
+            label = item.title.ifBlank { "Shell 命令" },
+            enabled = enabled,
+            onClick = ::triggerAction,
+            modifier = Modifier.fillMaxSize(),
+            editLabel = "编辑 Shell 命令卡片"
+        ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .clip(RoundedCornerShape(10.dp))
-                .clickable(enabled = enabled) { triggerAction() }
                 .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
@@ -291,6 +298,7 @@ internal fun ShellCommandCard(item: ComponentItem, enabled: Boolean) {
                     modifier = Modifier.clickable(enabled = enabled) { showOutputDialog = true }
                 )
             }
+        }
         }
     }
 

@@ -85,12 +85,9 @@ internal fun resolveAppContextRestoreVisibility(
 }
 
 internal fun isAppContextMenuCardType(type: ComponentType): Boolean = type in setOf(
-    ComponentType.APP_ICON,
-    ComponentType.CUSTOM_SHORTCUT,
-    ComponentType.STATIC_SHORTCUT,
-    ComponentType.SHELL_COMMAND,
-    ComponentType.WEBSITE_LINK,
-    ComponentType.FILE_SHORTCUT
+    ComponentType.APP_ICON, ComponentType.CUSTOM_SHORTCUT, ComponentType.STATIC_SHORTCUT,
+    ComponentType.SHELL_COMMAND, ComponentType.WEBSITE_LINK, ComponentType.FILE_SHORTCUT,
+    ComponentType.SUB_PANEL_ENTRY
 )
 
 @Composable
@@ -209,29 +206,32 @@ internal fun AppContextMenuTarget(
             }
         }
         val primaryTiles = listOfNotNull(
-            AppContextSheetAction(if (isPopOutLauncherIcon) "展开" else "打开", Icons.Rounded.OpenInNew, true) { openCardOrApp() },
-            if (onEdit != null) AppContextSheetAction("属性", Icons.Rounded.Edit, !locked) { expanded = false; onEdit.invoke() } else null,
-            if (actions != null) AppContextSheetAction("换图标", Icons.Rounded.Image, editable) { openIconPicker() } else null,
-            if (actions != null) AppContextSheetAction("布局", Icons.Rounded.GridView, editable) {
+            when {
+                isPopOutLauncherIcon -> AppContextSheetAction("展开", Icons.Rounded.OpenInNew, true) { openCardOrApp() }
+                openEmbedded != null && packageName.isNotBlank() -> AppContextSheetAction(
+                    "小窗", Icons.Rounded.OpenInNew, embeddedComponent != null
+                ) {
+                    expanded = false; embeddedComponent?.let { openEmbedded(EmbeddedApplicationTarget(it, label)) }
+                }
+                else -> AppContextSheetAction("打开", Icons.Rounded.OpenInNew, true) { openCardOrApp() }
+            },
+            onEdit?.let { AppContextSheetAction("属性", Icons.Rounded.Tune, !locked) { expanded = false; it() } },
+            actions?.let { AppContextSheetAction("换图标", Icons.Rounded.Image, editable) { openIconPicker() } },
+            actions?.let { AppContextSheetAction("调布局", Icons.Rounded.GridView, editable) {
                 expanded = false
-                val current = actions.currentLayout
-                val target = current.pages.firstOrNull { it.id == env?.pageId }?.components?.findComponent(env?.item?.id.orEmpty())
+                val current = it.currentLayout
+                val target = current.pages.firstOrNull { p -> p.id == env?.pageId }?.components?.findComponent(env?.item?.id.orEmpty())
                 if (target != null && !current.layoutLocked) {
-                    if (folderEdit != null) folderEdit() else actions.setEditMode(true)
-                    actions.selectComponent(target.id)
+                    if (folderEdit != null) folderEdit() else it.setEditMode(true)
+                    it.selectComponent(target.id)
                 } else failed()
-            } else null
+            } }
         )
         val secondaryActions = buildList {
-            if (openEmbedded != null && packageName.isNotBlank()) {
-                if (embeddedComponent != null) {
-                    add(AppContextSheetAction("面板小窗", Icons.Rounded.OpenInNew) {
-                        expanded = false; openEmbedded(EmbeddedApplicationTarget(embeddedComponent, label))
-                    })
-                } else if (!targets.resolving && targets.launch != null) {
-                    val reason = targets.embeddedReason ?: "此应用暂不支持面板小窗"
-                    add(AppContextSheetAction("面板小窗（不可用：$reason）", Icons.Rounded.OpenInNew, enabled = false) {})
-                }
+            if (openEmbedded != null && packageName.isNotBlank() &&
+                (card?.appLaunchMode == AppLaunchMode.FLOATING || embeddedComponent == null)
+            ) {
+                add(AppContextSheetAction("全屏打开", Icons.Rounded.OpenInNew) { openCardOrApp() })
             }
             if (actions != null) {
                 if (card != null && card.type in POPOUT_CAPABLE_CARD_TYPES) {
@@ -239,7 +239,8 @@ internal fun AppContextMenuTarget(
                     val nextMode = if (isSingleIconLauncherItem(card)) {
                         LauncherCardPresentationMode.INLINE_CARD
                     } else LauncherCardPresentationMode.POPUP_ICON
-                    add(AppContextSheetAction("切为${nextMode.label}", Icons.Rounded.SwapHoriz, editable) {
+                    val toggleText = if (nextMode == LauncherCardPresentationMode.POPUP_ICON) "切为图标" else "切为平铺"
+                    add(AppContextSheetAction(toggleText, Icons.Rounded.SwapHoriz, editable) {
                         if (mutateCard { withCardPresentationMode(it, nextMode) }) expanded = false else failed()
                     })
                 }
@@ -259,10 +260,10 @@ internal fun AppContextMenuTarget(
                         if (actions.updateAppAppearance(packageName, displayName = "")) expanded = false else failed()
                     })
                 }
-                add(AppContextSheetAction(if (card != null) "复制到…" else "添加到…", Icons.Rounded.ContentCopy, editable) {
+                add(AppContextSheetAction(if (card != null) "复制到" else "添加到", Icons.Rounded.ContentCopy, editable) {
                     expanded = false; dialog = "copy"
                 })
-                if (card != null) add(AppContextSheetAction("移动到…", Icons.Rounded.SwapHoriz, editable) {
+                if (card != null) add(AppContextSheetAction("移动到", Icons.Rounded.SwapHoriz, editable) {
                     expanded = false; dialog = "move"
                 })
             }
@@ -294,14 +295,25 @@ internal fun AppContextMenuTarget(
                 })
             }
         }
+        val subtitleLabel = when {
+            embeddedComponent != null -> "支持面板小窗"
+            card != null -> card.type.label
+            packageName.isNotBlank() -> "应用"
+            else -> editLabel
+        }
+        val canCheckEmbedded = openEmbedded != null && packageName.isNotBlank() && !targets.resolving
+        val unavailableNote = if (canCheckEmbedded && embeddedComponent == null && targets.launch != null) {
+            "小窗暂不可用：${targets.embeddedReason ?: "此应用不支持"}"
+        } else null
         AppContextActionSheetHost(
             visible = expanded && effectiveEnabled && panelOpen,
             model = AppContextSheetModel(
                 title = label,
-                subtitle = packageName.ifBlank { editLabel },
+                subtitle = subtitleLabel,
                 primaryTiles = primaryTiles,
                 secondaryActions = secondaryActions,
-                destructiveActions = destructiveActions
+                destructiveActions = destructiveActions,
+                statusNote = unavailableNote
             ),
             onDismiss = { expanded = false; heldMenu = false }
         )

@@ -1,7 +1,6 @@
 package com.example.globalminusone.ui.panel.cards
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -27,6 +26,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -43,6 +43,7 @@ import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.ComponentType
 import com.example.globalminusone.data.ContainerLayoutType
 import com.example.globalminusone.data.PageLayoutType
+import com.example.globalminusone.data.TriggerSide
 import com.example.globalminusone.data.isContainerType
 import com.example.globalminusone.data.policy.GRID_SPAN_FULL_ROW
 import com.example.globalminusone.data.policy.LauncherCardPresentationMode
@@ -50,7 +51,6 @@ import com.example.globalminusone.data.policy.POPOUT_CAPABLE_CARD_TYPES
 import com.example.globalminusone.data.policy.isSingleIconLauncherItem
 import com.example.globalminusone.data.policy.withCardPresentationMode
 import com.example.globalminusone.ui.AppIcons as Icons
-import com.example.globalminusone.ui.panel.editor.CardDestructiveAction
 import com.example.globalminusone.ui.motion.overlayScrim
 import com.example.globalminusone.ui.motion.overlaySheetMotion
 import com.example.globalminusone.ui.panel.LocalPanelOverlayPortal
@@ -58,6 +58,8 @@ import com.example.globalminusone.ui.panel.LocalPanelPalette
 import com.example.globalminusone.ui.panel.PanelModalBackHandler
 import com.example.globalminusone.ui.panel.PanelOverlayRadii
 import com.example.globalminusone.ui.panel.PanelOverlayTokens
+import com.example.globalminusone.ui.panel.editor.CardDestructiveAction
+import com.example.globalminusone.ui.panel.keyboard.LocalPanelActiveSide
 import com.example.globalminusone.ui.panel.panelOverlayTokens
 
 internal data class AppContextSheetAction(
@@ -68,13 +70,21 @@ internal data class AppContextSheetAction(
     val onClick: () -> Unit
 )
 
+internal class AppContextSheetSegment(val label: String, val selected: Boolean, val onClick: () -> Unit)
+internal class AppContextSheetSegmentGroup(val title: String, val options: List<AppContextSheetSegment>)
+
 internal data class AppContextSheetModel(
     val title: String,
     val subtitle: String,
     val primaryTiles: List<AppContextSheetAction>,
     val secondaryActions: List<AppContextSheetAction>,
-    val destructiveActions: List<AppContextSheetAction>
+    val destructiveActions: List<AppContextSheetAction>,
+    val segmentedGroups: List<AppContextSheetSegmentGroup> = emptyList(),
+    val statusNote: String? = null
 )
+
+internal fun resolveActionSheetAlignment(side: TriggerSide): Alignment =
+    if (side == TriggerSide.LEFT) Alignment.BottomStart else Alignment.BottomEnd
 
 @Composable
 internal fun AppContextActionSheetHost(
@@ -88,12 +98,13 @@ internal fun AppContextActionSheetHost(
     val latestDismiss by rememberUpdatedState(onDismiss)
     val palette = LocalPanelPalette.current
     val latestPalette by rememberUpdatedState(palette)
+    val activeSide = LocalPanelActiveSide.current
+    val latestSide by rememberUpdatedState(activeSide)
 
     DisposableEffect(visible, portalKey) {
         if (visible) {
             PanelModalBackHandler.register(portalKey, PanelModalBackHandler.PRIORITY_PROPERTY_MODAL) {
-                latestDismiss()
-                true
+                latestDismiss(); true
             }
         } else {
             PanelModalBackHandler.unregister(portalKey)
@@ -105,19 +116,16 @@ internal fun AppContextActionSheetHost(
         DisposableEffect(portal, portalKey, visible) {
             if (visible) {
                 portal.upsert(portalKey) {
-                    val currentPalette = latestPalette
-                    val tokens = panelOverlayTokens(currentPalette)
-                    AppContextActionSheetOverlay(latestModel, currentPalette.accent, tokens, latestDismiss)
+                    val p = latestPalette
+                    AppContextActionSheetOverlay(latestModel, p.accent, panelOverlayTokens(p), latestSide, latestDismiss)
                 }
             } else if (portal.contains(portalKey)) {
                 portal.remove(portalKey)
             }
-            onDispose {
-                if (portal.contains(portalKey)) portal.remove(portalKey)
-            }
+            onDispose { if (portal.contains(portalKey)) portal.remove(portalKey) }
         }
     } else if (visible) {
-        AppContextActionSheetOverlay(latestModel, palette.accent, panelOverlayTokens(palette), latestDismiss)
+        AppContextActionSheetOverlay(latestModel, palette.accent, panelOverlayTokens(palette), activeSide, latestDismiss)
     }
 }
 
@@ -126,22 +134,24 @@ private fun AppContextActionSheetOverlay(
     model: AppContextSheetModel,
     accent: Color,
     tokens: PanelOverlayTokens,
+    activeSide: TriggerSide,
     onDismiss: () -> Unit
 ) {
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .navigationBarsPadding()
-            .overlayScrim(Color.Black, 0.24f)
+            .overlayScrim(Color.Black, 0.20f)
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onDismiss() },
-        contentAlignment = Alignment.BottomCenter
+        contentAlignment = resolveActionSheetAlignment(activeSide)
     ) {
+        val widthFraction = if (maxWidth < 310.dp) 0.90f else 0.78f
         Surface(
             modifier = Modifier
-                .widthIn(max = 440.dp)
-                .fillMaxWidth(0.94f)
+                .padding(horizontal = 10.dp, vertical = 12.dp)
+                .widthIn(min = 236.dp, max = 288.dp)
+                .fillMaxWidth(widthFraction)
                 .heightIn(max = (maxHeight - 36.dp).coerceAtLeast(220.dp))
-                .padding(bottom = 12.dp)
                 .overlaySheetMotion()
                 .clip(RoundedCornerShape(PanelOverlayRadii.Sheet))
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
@@ -150,28 +160,34 @@ private fun AppContextActionSheetOverlay(
             border = BorderStroke(0.9.dp, tokens.border),
             shadowElevation = 12.dp
         ) {
-            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 ActionSheetHeader(model.title, model.subtitle, tokens, onDismiss)
-                if (model.primaryTiles.isNotEmpty()) {
-                    model.primaryTiles.chunked(5).forEach { rowTiles ->
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            rowTiles.forEach { tile -> ActionSheetPrimaryTile(tile, accent, tokens, Modifier.weight(1f)) }
-                        }
+                model.statusNote?.takeIf { it.isNotBlank() }?.let { note ->
+                    Surface(shape = RoundedCornerShape(8.dp), color = tokens.chipBg) {
+                        Text(note, color = tokens.textSecondary, fontSize = 10.5.sp, maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 5.dp))
+                    }
+                }
+                model.primaryTiles.chunked(4).forEach { rowTiles ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        rowTiles.forEach { tile -> ActionSheetPrimaryTile(tile, accent, tokens, Modifier.weight(1f)) }
                     }
                 }
                 Column(
                     Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    model.segmentedGroups.forEach { ActionSheetSegmentBar(it, accent, tokens) }
                     model.secondaryActions.chunked(2).forEach { pair ->
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             pair.forEach { act -> ActionSheetPillRow(act, tokens, Modifier.weight(1f)) }
                             if (pair.size == 1) Spacer(Modifier.weight(1f))
                         }
                     }
                     if (model.destructiveActions.isNotEmpty()) {
                         HorizontalDivider(color = tokens.divider, thickness = 0.7.dp)
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             model.destructiveActions.forEach { act -> ActionSheetPillRow(act, tokens, Modifier.weight(1f)) }
                         }
                     }
@@ -181,24 +197,26 @@ private fun AppContextActionSheetOverlay(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun ActionSheetHeader(title: String, subtitle: String, tokens: PanelOverlayTokens, onDismiss: () -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Column(Modifier.weight(1f)) {
-            Text(title, color = tokens.textPrimary, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold,
+            Text(title, color = tokens.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (subtitle.isNotBlank()) {
-                Text(subtitle, color = tokens.textSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(subtitle, color = tokens.textSecondary, fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        Surface(onClick = onDismiss, shape = CircleShape, color = tokens.chipBg, modifier = Modifier.size(30.dp)) {
+        Surface(onClick = onDismiss, shape = CircleShape, color = tokens.chipBg, modifier = Modifier.size(26.dp)) {
             Box(contentAlignment = Alignment.Center) {
-                Icon(Icons.Rounded.Close, "关闭菜单", tint = tokens.textSecondary, modifier = Modifier.size(16.dp))
+                Icon(Icons.Rounded.Close, "关闭菜单", tint = tokens.textSecondary, modifier = Modifier.size(14.dp))
             }
         }
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun ActionSheetPrimaryTile(
     action: AppContextSheetAction,
@@ -211,28 +229,60 @@ private fun ActionSheetPrimaryTile(
     Surface(
         onClick = action.onClick,
         enabled = action.enabled,
-        shape = RoundedCornerShape(13.dp),
+        shape = RoundedCornerShape(11.dp),
         color = tokens.chipBg,
         border = BorderStroke(0.6.dp, tokens.border),
-        modifier = modifier.heightIn(min = 56.dp)
+        modifier = modifier.heightIn(min = 48.dp)
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
-            Icon(action.icon, contentDescription = action.label, tint = tint, modifier = Modifier.size(18.dp))
-            Text(action.label, color = fg, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Icon(action.icon, contentDescription = action.label, tint = tint, modifier = Modifier.size(16.dp))
+            Text(action.label, color = fg, fontSize = 10.5.sp, fontWeight = FontWeight.Medium,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
 
+@NonRestartableComposable
 @Composable
-private fun ActionSheetPillRow(
-    action: AppContextSheetAction,
+private fun ActionSheetSegmentBar(group: AppContextSheetSegmentGroup, accent: Color, tokens: PanelOverlayTokens) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(group.title, color = tokens.textSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            group.options.forEach { option ->
+                ActionSheetSegmentChip(option, accent, tokens, Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@NonRestartableComposable
+@Composable
+private fun ActionSheetSegmentChip(
+    option: AppContextSheetSegment,
+    accent: Color,
     tokens: PanelOverlayTokens,
     modifier: Modifier = Modifier
 ) {
+    val selected = option.selected
+    val bg = if (selected) accent else tokens.chipBg
+    val fg = if (selected) Color.White else tokens.textPrimary
+    val border = if (selected) null else BorderStroke(0.6.dp, tokens.border)
+    Surface(onClick = option.onClick, shape = RoundedCornerShape(9.dp), color = bg, border = border,
+        modifier = modifier.heightIn(min = 30.dp)) {
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 3.dp, vertical = 5.dp)) {
+            Text(option.label, color = fg, fontSize = 10.5.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
+        }
+    }
+}
+
+@NonRestartableComposable
+@Composable
+private fun ActionSheetPillRow(action: AppContextSheetAction, tokens: PanelOverlayTokens, modifier: Modifier = Modifier) {
     val tint = when {
         !action.enabled -> tokens.textDisabled
         action.destructive -> tokens.danger
@@ -243,18 +293,18 @@ private fun ActionSheetPillRow(
     Surface(
         onClick = action.onClick,
         enabled = action.enabled,
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(10.dp),
         color = bg,
         border = BorderStroke(0.7.dp, border),
-        modifier = modifier.heightIn(min = 42.dp)
+        modifier = modifier.heightIn(min = 36.dp)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Icon(action.icon, null, tint = tint, modifier = Modifier.size(16.dp))
-            Text(action.label, color = tint, fontSize = 12.sp, fontWeight = FontWeight.Medium,
+            Icon(action.icon, null, tint = tint, modifier = Modifier.size(14.dp))
+            Text(action.label, color = tint, fontSize = 11.5.sp, fontWeight = FontWeight.Medium,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
@@ -274,79 +324,102 @@ internal fun buildCardOptionsSheetModel(
     onAddChild: () -> Unit,
     onAddAbove: () -> Unit,
     onOpenProperties: () -> Unit,
-    onRequestDestructive: (CardDestructiveAction) -> Unit
+    onRequestDestructive: (CardDestructiveAction) -> Unit,
+    isEditMode: Boolean = false,
+    onEnterEdit: (() -> Unit)? = null
 ): AppContextSheetModel {
-    val spanTiles = buildCardSpanTiles(
-        item = item,
-        pageIndex = pageIndex,
-        isGridPage = pageLayoutType == PageLayoutType.GRID && !inFolderEdit,
-        layoutActions = layoutActions,
-        onDismiss = onDismiss
+    val primaryTiles = buildCardPrimaryTiles(
+        item, pageIndex, isEditMode, layoutLocked, layoutActions, canAddChild,
+        onDismiss, onEnterEdit, onAddChild, onOpenProperties
     )
-    val containerColTiles = buildContainerColTiles(item, pageIndex, layoutActions, onDismiss)
+    val segmentedGroups = listOfNotNull(
+        buildCardSpanSegmentGroup(item, pageIndex, pageLayoutType == PageLayoutType.GRID && !inFolderEdit, layoutActions, onDismiss),
+        buildContainerColSegmentGroup(item, pageIndex, layoutActions, onDismiss)
+    )
     val secondary = buildCardSecondaryActions(
-        item = item,
-        pageIndex = pageIndex,
-        isFreePage = pageLayoutType == PageLayoutType.FREE,
-        inFolderEdit = inFolderEdit,
-        layoutLocked = layoutLocked,
-        layoutActions = layoutActions,
-        canAddChild = canAddChild,
-        canAddAbove = canAddAbove,
-        onDismiss = onDismiss,
-        onAddChild = onAddChild,
-        onAddAbove = onAddAbove,
-        onOpenProperties = onOpenProperties
+        item, pageIndex, pageLayoutType == PageLayoutType.FREE, inFolderEdit, layoutLocked, layoutActions,
+        canAddAbove, onDismiss, onAddAbove
     )
-    val destructive = buildCardDestructiveActions(item, onDismiss, onRequestDestructive)
     return AppContextSheetModel(
         title = item.title.ifBlank { item.type.label },
         subtitle = item.type.label,
-        primaryTiles = spanTiles + containerColTiles,
+        primaryTiles = primaryTiles,
         secondaryActions = secondary,
-        destructiveActions = destructive
+        destructiveActions = buildCardDestructiveActions(item, onDismiss, onRequestDestructive),
+        segmentedGroups = segmentedGroups
     )
 }
 
-private fun buildCardSpanTiles(
+@Suppress("LongParameterList")
+private fun buildCardPrimaryTiles(
+    item: ComponentItem,
+    pageIndex: Int,
+    isEditMode: Boolean,
+    layoutLocked: Boolean,
+    layoutActions: CardLayoutActions?,
+    canAddChild: Boolean,
+    onDismiss: () -> Unit,
+    onEnterEdit: (() -> Unit)?,
+    onAddChild: () -> Unit,
+    onOpenProperties: () -> Unit
+): List<AppContextSheetAction> = buildList {
+    if (!isEditMode && onEnterEdit != null) {
+        add(AppContextSheetAction("编辑布局", Icons.Rounded.Edit, !layoutLocked) { onDismiss(); onEnterEdit() })
+    }
+    add(AppContextSheetAction("属性", Icons.Rounded.Tune) { onDismiss(); onOpenProperties() })
+    if (item.type.isContainerType() && canAddChild) {
+        add(AppContextSheetAction("加子卡", Icons.Rounded.Add, layoutActions != null && !layoutLocked) {
+            onDismiss(); onAddChild()
+        })
+    }
+    if (item.type in POPOUT_CAPABLE_CARD_TYPES) {
+        val nextMode = if (isSingleIconLauncherItem(item)) LauncherCardPresentationMode.INLINE_CARD
+        else LauncherCardPresentationMode.POPUP_ICON
+        val shortLabel = if (nextMode == LauncherCardPresentationMode.POPUP_ICON) "切图标" else "切平铺"
+        add(AppContextSheetAction(shortLabel, Icons.Rounded.OpenInNew, layoutActions != null && !layoutLocked) {
+            onDismiss()
+            layoutActions?.updateComponent(pageIndex, item.id) { withCardPresentationMode(it, nextMode) }
+        })
+    }
+}
+
+private fun buildCardSpanSegmentGroup(
     item: ComponentItem,
     pageIndex: Int,
     isGridPage: Boolean,
     layoutActions: CardLayoutActions?,
     onDismiss: () -> Unit
-): List<AppContextSheetAction> {
-    if (!isGridPage) return emptyList()
-    return listOf(
-        Triple("1×1", 1, 1),
-        Triple("2×1", 2, 1),
-        Triple("2×2", 2, 2),
-        Triple("整行×1", GRID_SPAN_FULL_ROW, 1),
-        Triple("整行×2", GRID_SPAN_FULL_ROW, 2)
+): AppContextSheetSegmentGroup? {
+    if (!isGridPage) return null
+    val options = listOf(
+        Triple("1×1", 1, 1), Triple("2×1", 2, 1), Triple("2×2", 2, 2),
+        Triple("整行×1", GRID_SPAN_FULL_ROW, 1), Triple("整行×2", GRID_SPAN_FULL_ROW, 2)
     ).map { (label, sx, sy) ->
-        val selected = item.gridSpanX == sx && item.gridSpanY == sy
-        AppContextSheetAction(if (selected) "✓ 占格 $label" else "占格 $label", Icons.Rounded.GridView) {
+        AppContextSheetSegment(label, item.gridSpanX == sx && item.gridSpanY == sy) {
             onDismiss()
             layoutActions?.updateComponent(pageIndex, item.id) { cur -> applyGridSpanUpdate(cur, sx, sy) }
         }
     }
+    return AppContextSheetSegmentGroup("页面占格", options)
 }
 
-private fun buildContainerColTiles(
+private fun buildContainerColSegmentGroup(
     item: ComponentItem,
     pageIndex: Int,
     layoutActions: CardLayoutActions?,
     onDismiss: () -> Unit
-): List<AppContextSheetAction> {
-    if (!item.type.isContainerType()) return emptyList()
-    return listOf(2, 3, 4, 5, 6).map { cols ->
+): AppContextSheetSegmentGroup? {
+    if (!item.type.isContainerType()) return null
+    val options = listOf(2, 3, 4, 5, 6).map { cols ->
         val selected = item.containerLayout == ContainerLayoutType.GRID && item.containerColumns.coerceIn(1, 8) == cols
-        AppContextSheetAction(if (selected) "✓ 容器 ${cols}列" else "容器 ${cols}列", Icons.Rounded.ViewAgenda) {
+        AppContextSheetSegment("${cols}列", selected) {
             onDismiss()
             layoutActions?.updateComponent(pageIndex, item.id) {
                 it.copy(containerLayout = ContainerLayoutType.GRID, containerColumns = cols)
             }
         }
     }
+    return AppContextSheetSegmentGroup("内部列数", options)
 }
 
 @Suppress("LongParameterList")
@@ -357,74 +430,32 @@ private fun buildCardSecondaryActions(
     inFolderEdit: Boolean,
     layoutLocked: Boolean,
     layoutActions: CardLayoutActions?,
-    canAddChild: Boolean,
     canAddAbove: Boolean,
     onDismiss: () -> Unit,
-    onAddChild: () -> Unit,
-    onAddAbove: () -> Unit,
-    onOpenProperties: () -> Unit
-): List<AppContextSheetAction> = buildList {
+    onAddAbove: () -> Unit
+): List<AppContextSheetAction> {
+    val actions = mutableListOf<AppContextSheetAction>()
+    if (item.type == ComponentType.CONTAINER_BOX) {
+        val compactLabel = if (item.containerCompact) "切换为平铺展开" else "切换为紧凑气泡"
+        val nextCompact = !item.containerCompact
+        actions += AppContextSheetAction(compactLabel, Icons.Rounded.Dashboard) {
+            onDismiss()
+            layoutActions?.updateComponent(pageIndex, item.id) { it.copy(containerCompact = nextCompact) }
+        }
+    }
     if (item.type.isContainerType()) {
-        addAll(buildContainerSecondaryActions(item, pageIndex, layoutActions, canAddChild, onDismiss, onAddChild))
+        val isGrid = item.containerLayout == ContainerLayoutType.GRID
+        val layoutLabel = if (isGrid) "内部：自由布局" else "内部：网格布局"
+        val nextLayout = if (isGrid) ContainerLayoutType.FREE else ContainerLayoutType.GRID
+        actions += AppContextSheetAction(layoutLabel, Icons.Rounded.SwapHoriz) {
+            onDismiss()
+            layoutActions?.updateComponent(pageIndex, item.id) { it.copy(containerLayout = nextLayout) }
+        }
     }
     if (canAddAbove && !isFreePage && !inFolderEdit) {
-        add(AppContextSheetAction("在上方添加卡片", Icons.Rounded.Add, enabled = !layoutLocked) { onDismiss(); onAddAbove() })
+        actions += AppContextSheetAction("上方添加", Icons.Rounded.Add, !layoutLocked) { onDismiss(); onAddAbove() }
     }
-    add(AppContextSheetAction("卡片属性", Icons.Rounded.Tune) { onDismiss(); onOpenProperties() })
-    if (item.type in POPOUT_CAPABLE_CARD_TYPES) {
-        val nextMode = if (isSingleIconLauncherItem(item)) {
-            LauncherCardPresentationMode.INLINE_CARD
-        } else {
-            LauncherCardPresentationMode.POPUP_ICON
-        }
-        val popoutAction = AppContextSheetAction(
-            label = "切换为${nextMode.label}",
-            icon = Icons.Rounded.OpenInNew,
-            enabled = layoutActions != null && !layoutLocked
-        ) {
-            onDismiss()
-            layoutActions?.updateComponent(pageIndex, item.id) { withCardPresentationMode(it, nextMode) }
-        }
-        add(popoutAction)
-    }
-}
-
-private fun buildContainerSecondaryActions(
-    item: ComponentItem,
-    pageIndex: Int,
-    layoutActions: CardLayoutActions?,
-    canAddChild: Boolean,
-    onDismiss: () -> Unit,
-    onAddChild: () -> Unit
-): List<AppContextSheetAction> {
-    val compactLabel = if (item.containerCompact) "切换为平铺展开" else "切换为紧凑气泡"
-    val layoutLabel = if (item.containerLayout == ContainerLayoutType.GRID) {
-        "内部排列：切换自由布局"
-    } else {
-        "内部排列：切换网格布局"
-    }
-    return buildList {
-        add(AppContextSheetAction("添加子卡片", Icons.Rounded.Add, enabled = canAddChild && layoutActions != null) {
-            onDismiss(); onAddChild()
-        })
-        if (item.type == ComponentType.CONTAINER_BOX) {
-            add(AppContextSheetAction(compactLabel, Icons.Rounded.Dashboard) {
-                onDismiss()
-                layoutActions?.updateComponent(pageIndex, item.id) { it.copy(containerCompact = !it.containerCompact) }
-            })
-        }
-        add(AppContextSheetAction(layoutLabel, Icons.Rounded.SwapHoriz) {
-            onDismiss()
-            layoutActions?.updateComponent(pageIndex, item.id) { cur ->
-                val nextLayout = if (cur.containerLayout == ContainerLayoutType.GRID) {
-                    ContainerLayoutType.FREE
-                } else {
-                    ContainerLayoutType.GRID
-                }
-                cur.copy(containerLayout = nextLayout)
-            }
-        })
-    }
+    return actions
 }
 
 private fun buildCardDestructiveActions(
@@ -433,11 +464,11 @@ private fun buildCardDestructiveActions(
     onRequestDestructive: (CardDestructiveAction) -> Unit
 ): List<AppContextSheetAction> = buildList {
     if (item.type.isContainerType()) {
-        add(AppContextSheetAction("清空子项…", Icons.Rounded.DeleteOutline, destructive = true) {
+        add(AppContextSheetAction("清空子项", Icons.Rounded.DeleteOutline, destructive = true) {
             onDismiss(); onRequestDestructive(CardDestructiveAction.CLEAR_CHILDREN)
         })
     }
-    add(AppContextSheetAction("删除卡片…", Icons.Rounded.Delete, destructive = true) {
+    add(AppContextSheetAction("删除卡片", Icons.Rounded.Delete, destructive = true) {
         onDismiss(); onRequestDestructive(CardDestructiveAction.DELETE)
     })
 }

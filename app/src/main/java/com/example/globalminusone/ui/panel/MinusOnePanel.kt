@@ -844,6 +844,11 @@ internal fun MinusOneOverlayContainer(
                                 userScrollEnabled = pageCount > 1 && !showQuickToolsPopup &&
                                     !panelGeometryExpanded && !triggerZoneExpanded && !cardDragTrashState.isDragging &&
                                     modalHost.entry == null && !overlayPortal.hasEntries && !gestureOwnership.exclusiveHorizontalActive,
+                                canScrollNow = {
+                                    pageCount > 1 && !showQuickToolsPopup &&
+                                        !panelGeometryExpanded && !triggerZoneExpanded && !cardDragTrashState.isDragging &&
+                                        modalHost.entry == null && !overlayPortal.hasEntries && !gestureOwnership.exclusiveHorizontalActive
+                                },
                                 modifier = Modifier.fillMaxSize()
                             ) { localPageIndex ->
                                 val pageIndex = visibleTrueIndices.getOrNull(localPageIndex) ?: return@ResidentLoopPager

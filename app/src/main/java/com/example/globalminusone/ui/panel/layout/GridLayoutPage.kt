@@ -93,6 +93,7 @@ import com.example.globalminusone.ui.panel.gesture.PanelGestureAxis
 import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
 import com.example.globalminusone.ui.panel.gesture.shouldEnableChildHorizontalScroll
 import com.example.globalminusone.ui.panel.editor.rememberEditDragViewport
+import com.example.globalminusone.ui.panel.editor.resolveCardResizeHandleSpec
 import com.example.globalminusone.ui.panel.shell.LocalEditStudioInsets
 import com.example.globalminusone.ui.panel.gesture.rememberPanelFlingBehavior
 import com.example.globalminusone.ui.panel.gesture.rememberPanelScrollTarget
@@ -1019,10 +1020,12 @@ private fun PageGridComponentSlot(
                 )
 
                 // 右下角拖拽缩放手柄：可直接拖拽调整卡片占用 N列 × M行 多格跨度
+                val handleSpec = resolveCardResizeHandleSpec(placement.widthDp, placement.heightDp)
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .size(48.dp)
+                        .offset(x = handleSpec.cornerOutwardOffsetDp.dp, y = handleSpec.cornerOutwardOffsetDp.dp)
+                        .size(handleSpec.cornerSizeDp.dp)
                         .semantics { contentDescription = "拖动调整网格卡片跨度" }
                         .ownPanelScrollGestures(true, lockFromDown = true)
                         .pointerInput(placement.id) {
