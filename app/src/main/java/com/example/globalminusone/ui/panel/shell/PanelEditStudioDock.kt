@@ -49,10 +49,10 @@ import com.example.globalminusone.ui.panel.PanelOverlayRadii
 import com.example.globalminusone.ui.panel.PanelOverlayTokens
 import com.example.globalminusone.ui.panel.panelOverlayTokens
 
-private const val PREF_DOCK_TOP = "dock_top_v2"
+private const val PREF_DOCK_TOP = "dock_top_v3"
 private const val PREF_COLLAPSED = "collapsed"
 
-/** Flat top-first root-overlay editing studio without secondary drawers or panel squeezing. */
+/** Flat bottom-first root-overlay editing studio without secondary drawers or panel squeezing. */
 @Composable
 internal fun PanelEditStudioDock(
     studioState: EditStudioState,
@@ -64,7 +64,7 @@ internal fun PanelEditStudioDock(
     val context = LocalContext.current
     val prefs = remember(context) { context.applicationContext.getSharedPreferences("edit_tools", Context.MODE_PRIVATE) }
     var collapsed by remember(prefs) { mutableStateOf(runCatching { prefs.getBoolean(PREF_COLLAPSED, false) }.getOrDefault(false)) }
-    var dockTop by remember(prefs) { mutableStateOf(runCatching { prefs.getBoolean(PREF_DOCK_TOP, true) }.getOrDefault(true)) }
+    var dockTop by remember(prefs) { mutableStateOf(runCatching { prefs.getBoolean(PREF_DOCK_TOP, false) }.getOrDefault(false)) }
     val surfaceColor = tokens.elevatedSurface.copy(alpha = 0.96f)
     val onToggleDock = {
         dockTop = !dockTop
@@ -116,13 +116,13 @@ private fun EditStudioScaffoldColumn(
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         if (!dockTop && !collapsed) {
-            EditStudioSecondaryPanels(studioState, accent, surfaceColor, tokens, actions, gridBar, cardFirst = true)
+            EditStudioSecondaryPanels(studioState, accent, surfaceColor, tokens, actions, gridBar)
         }
         EditStudioMainBar(
             collapsed, dockTop, studioState, accent, surfaceColor, tokens, actions, onToggleDock, onToggleCollapse
         )
         if (dockTop && !collapsed) {
-            EditStudioSecondaryPanels(studioState, accent, surfaceColor, tokens, actions, gridBar, cardFirst = false)
+            EditStudioSecondaryPanels(studioState, accent, surfaceColor, tokens, actions, gridBar)
         }
     }
 }
@@ -135,16 +135,17 @@ private fun EditStudioSecondaryPanels(
     surfaceColor: Color,
     tokens: PanelOverlayTokens,
     actions: EditStudioActions,
-    gridBar: (@Composable (surfaceColor: Color, tokens: PanelOverlayTokens) -> Unit)?,
-    cardFirst: Boolean
+    gridBar: (@Composable (surfaceColor: Color, tokens: PanelOverlayTokens) -> Unit)?
 ) {
-    val cardProps = if (studioState.layoutType == PageLayoutType.FREE) actions.onCardProperties else null
-    if (cardFirst && cardProps != null) {
-        EditSelectionContextPill(studioState.selectedCardTitle, accent, surfaceColor, tokens, cardProps, actions.onClearSelection)
-    }
-    gridBar?.invoke(surfaceColor, tokens)
-    if (!cardFirst && cardProps != null) {
-        EditSelectionContextPill(studioState.selectedCardTitle, accent, surfaceColor, tokens, cardProps, actions.onClearSelection)
+    // Strict mutual exclusion in the single contextual slot above the dock:
+    // unselected GRID pages show the compact grid strip; selecting any card yields cleanly to the card bar.
+    if (studioState.selectedCardTitle == null) {
+        gridBar?.invoke(surfaceColor, tokens)
+    } else if (studioState.layoutType == PageLayoutType.FREE && actions.onCardProperties != null) {
+        EditSelectionContextPill(
+            studioState.selectedCardTitle, accent, surfaceColor, tokens,
+            actions.onCardProperties, actions.onClearSelection
+        )
     }
 }
 

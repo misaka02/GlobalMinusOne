@@ -1,5 +1,6 @@
 package com.example.globalminusone
 
+import com.example.globalminusone.ui.panel.shell.resolveInspectorViewportMetrics
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -14,7 +15,7 @@ class V2354EditTopBarAndDexDietTest {
     }
 
     @Test
-    fun `fx_01 edit studio eliminates secondary drawers defaults to top and places grid params bar at top`() {
+    fun `fx_01 edit studio eliminates drawers defaults bottom mutually excludes grid bar and uses spacious sheet`() {
         val drawersFile = resolveRepoFile(
             "app/src/main/java/com/example/globalminusone/ui/panel/shell/PanelEditStudioDrawers.kt"
         )
@@ -24,23 +25,21 @@ class V2354EditTopBarAndDexDietTest {
             "app/src/main/java/com/example/globalminusone/ui/panel/shell/PanelShellContracts.kt"
         ).readText()
         assertFalse(contracts.contains("EditStudioDrawer"))
-        assertTrue(contracts.contains("var dockTop by mutableStateOf(true)"))
-        assertTrue(contracts.contains("fun reset() = update(0.dp, 0.dp, true)"))
+        assertTrue(contracts.contains("var dockTop by mutableStateOf(false)"))
+        assertTrue(contracts.contains("fun reset() = update(0.dp, 0.dp, false)"))
 
         val dock = resolveRepoFile(
             "app/src/main/java/com/example/globalminusone/ui/panel/shell/PanelEditStudioDock.kt"
         ).readText()
         assertFalse(dock.contains("EditStudioDrawer"))
-        assertTrue(dock.contains("\"dock_top_v2\""))
-        assertTrue(dock.contains("getBoolean(PREF_DOCK_TOP, true)"))
+        assertTrue(dock.contains("\"dock_top_v3\""))
+        assertTrue(dock.contains("getBoolean(PREF_DOCK_TOP, false)"))
         assertTrue(dock.contains("EditStudioDirectToolRail"))
         assertTrue(dock.contains("StudioLayoutSegment"))
         for (chip in listOf("边框", "尺寸", "外观", "触发", "新建页")) {
             assertTrue("Missing direct edit chip: $chip", dock.contains("\"$chip\""))
         }
-        val mainBarIdx = dock.indexOf("EditStudioMainBar(")
-        val topGridIdx = dock.indexOf("if (dockTop && !collapsed)")
-        assertTrue(mainBarIdx in 1 until topGridIdx)
+        assertTrue(dock.contains("if (studioState.selectedCardTitle == null)"))
 
         val gridBar = resolveRepoFile(
             "app/src/main/java/com/example/globalminusone/ui/panel/shell/PanelEditGridStyleBar.kt"
@@ -48,8 +47,21 @@ class V2354EditTopBarAndDexDietTest {
         assertTrue(gridBar.contains("PanelEditGridStyleCard"))
         assertTrue(gridBar.contains("紧凑对齐"))
         assertTrue(gridBar.contains("网格参数 ▾"))
+        assertTrue(gridBar.contains("InspectorSheetPortalHost"))
+        assertTrue(gridBar.contains("InspectorSheetContainer"))
+        assertTrue(gridBar.contains("initialExpanded = true"))
+        assertFalse(gridBar.contains("heightIn(max = 300.dp)"))
         assertTrue(gridBar.contains("GridDimensionControls"))
         assertTrue(gridBar.contains("CardReorderAnimationSyncBlock"))
+
+        val inspectorChrome = resolveRepoFile(
+            "app/src/main/java/com/example/globalminusone/ui/panel/shell/PanelInspectorChrome.kt"
+        ).readText()
+        assertTrue(inspectorChrome.contains("val initialExpanded: Boolean = true"))
+        val spaciousExpanded = resolveInspectorViewportMetrics(
+            screenHeightDp = 800f, expanded = true, manualPeek = false, autoPeeking = false
+        )
+        assertTrue("Expanded inspector must be spacious: ${spaciousExpanded.maxHeightDp}", spaciousExpanded.maxHeightDp >= 600f)
 
         val panel = resolveRepoFile(
             "app/src/main/java/com/example/globalminusone/ui/panel/MinusOnePanel.kt"

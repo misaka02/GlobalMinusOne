@@ -109,6 +109,7 @@ internal data class InspectorSheetConfig(
     val subtitle: String = "",
     val peekLabel: String = "正在预览面板 · 点击恢复编辑",
     val initialDockTop: Boolean = false,
+    val initialExpanded: Boolean = true,
     val showExpandToggle: Boolean = true,
     val showPeekToggle: Boolean = true,
     val allowAutoPeek: Boolean = true
@@ -122,7 +123,7 @@ internal fun resolveInspectorViewportMetrics(
 ): InspectorViewportMetrics {
     val safeHeight = screenHeightDp.coerceAtLeast(240f)
     val maxHeightDp = if (expanded) {
-        (safeHeight * 0.72f).coerceIn(300f, 560f)
+        (safeHeight * 0.82f).coerceIn(420f, 760f)
     } else {
         (safeHeight * 0.44f).coerceIn(220f, 360f)
     }
@@ -154,7 +155,7 @@ internal fun InspectorSheetContainer(
     var dockTop by remember(prefs) {
         mutableStateOf(runCatching { prefs.getBoolean("inspector_dock_top", config.initialDockTop) }.getOrDefault(config.initialDockTop))
     }
-    var expanded by remember { mutableStateOf(false) }
+    var expanded by remember(config.initialExpanded) { mutableStateOf(config.initialExpanded) }
     var manualPeek by remember { mutableStateOf(false) }
     var autoPeeking by remember { mutableStateOf(false) }
 

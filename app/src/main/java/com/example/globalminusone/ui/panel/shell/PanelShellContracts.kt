@@ -77,7 +77,7 @@ internal class EditStudioInsetsState {
         private set
     var bottomDp by mutableStateOf(0.dp)
         private set
-    var dockTop by mutableStateOf(true)
+    var dockTop by mutableStateOf(false)
         private set
 
     fun update(top: Dp, bottom: Dp, isTop: Boolean) {
@@ -86,7 +86,7 @@ internal class EditStudioInsetsState {
         if (dockTop != isTop) dockTop = isTop
     }
 
-    fun reset() = update(0.dp, 0.dp, true)
+    fun reset() = update(0.dp, 0.dp, false)
 }
 
 @Suppress("CompositionLocalAllowlist")
