@@ -189,6 +189,10 @@ private class ResidentLoopPagerFlingBehavior(
     private val readAnimMs: () -> Int
 ) : FlingBehavior {
     override suspend fun ScrollScope.performFling(initialVelocity: Float): Float {
+        if (!state.canScrollNow()) {
+            state.normalizeSettled(state.dragStartPage)
+            return 0f
+        }
         val width = state.pageWidthPx.coerceAtLeast(1f)
         val startPage = if (state.dragActive) state.dragStartPage else state.positionState.floatValue.roundToInt()
         val velPages = initialVelocity / width

@@ -40,6 +40,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -94,6 +95,7 @@ import com.example.globalminusone.ui.panel.keyboard.FloatingPodKind
 import com.example.globalminusone.ui.panel.keyboard.FunctionalCardPopOutWrapper
 import com.example.globalminusone.ui.panel.gesture.LocalAddAboveComponent
 import com.example.globalminusone.ui.panel.container.LocalFolderEditAction
+import com.example.globalminusone.ui.panel.container.LocalFolderItemInteraction
 import com.example.globalminusone.ui.panel.tools.AppUsageDetailPod
 import com.example.globalminusone.ui.panel.tools.LiveSystemMonitorPod
 import com.example.globalminusone.ui.panel.container.LocalFolderEditing
@@ -312,8 +314,17 @@ internal fun ComponentWrapperContent(
     LaunchedEffect(externalMenuTrigger) { if (externalMenuTrigger > 0 && !isEditMode && !layoutLocked) showMenu = true }
     val folderEdit = LocalFolderEditAction.current
     val insideContainerChild = LocalInContainerChild.current
+    val slotInteraction = LocalFolderItemInteraction.current
     val ordinaryHoldEditsLayout = !isAppContextMenuCardType(item.type) &&
         !com.example.globalminusone.data.policy.isSingleIconLauncherItem(item)
+    val canBindOrdinaryHold = !isEditMode && !layoutLocked && ordinaryHoldEditsLayout && !insideContainerChild
+    if (slotInteraction != null && canBindOrdinaryHold) {
+        DisposableEffect(slotInteraction, item.id) {
+            val finish: () -> Unit = { showMenu = true }
+            slotInteraction.finishHoldMenu = finish
+            onDispose { if (slotInteraction.finishHoldMenu === finish) slotInteraction.finishHoldMenu = null }
+        }
+    }
     val slimVerticalCard = !bareGridIcon && !isWrap &&
         com.example.globalminusone.data.policy.resolveComponentVertical(item) &&
         com.example.globalminusone.data.policy.isSliderBarType(item.type) &&
@@ -380,7 +391,7 @@ internal fun ComponentWrapperContent(
                 .panelCardBounds(item.id)
                 .cardLongPressToEdit(
                     item.id,
-                    layoutActions != null && !isEditMode && !layoutLocked && ordinaryHoldEditsLayout && !insideContainerChild,
+                    slotInteraction == null && layoutActions != null && canBindOrdinaryHold,
                     requireIdleOwnership = !com.example.globalminusone.data.policy.isSliderBarType(item.type) &&
                         item.type != ComponentType.APP_WIDGET
                 ) {

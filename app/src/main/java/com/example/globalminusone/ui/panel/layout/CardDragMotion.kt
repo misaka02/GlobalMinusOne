@@ -40,6 +40,14 @@ internal class CardSlotMotionController(
         }
     }
 
+    fun snapToCurrent() {
+        if (offsetAnim.isRunning) {
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                offsetAnim.snapTo(offsetAnim.value)
+            }
+        }
+    }
+
     fun setDraggingLift(dragging: Boolean, animMs: Int, style: CardReorderMotionStyle) {
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             val target = if (dragging) 1f else 0f

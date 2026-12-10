@@ -127,10 +127,13 @@ internal suspend fun PointerInputScope.detectStationaryDragGestures(
     onLongPressCancel: (() -> Unit)? = null,
     positionInStableSpace: ((Offset) -> Offset)? = null,
     positionInStableSpaceFactory: (() -> ((Offset) -> Offset))? = null,
+    dragPass: PointerEventPass = PointerEventPass.Main,
+    onPointerDown: (() -> Unit)? = null,
     onDrag: (PointerInputChange, Offset) -> Unit
 ) {
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
+        onPointerDown?.invoke()
         // The same detector owns tap/hold/drag. A sibling tap detector must not consume
         // the DOWN or release while a parent background observer is waiting for a hold.
         withStationaryDragHold(ownership, down.uptimeMillis) { confirmHold ->
@@ -167,7 +170,7 @@ internal suspend fun PointerInputScope.detectStationaryDragGestures(
         var completed = false
         var started = onStationaryLongPress == null
         var previewShown = false
-        val heldMovement = HeldDragIntent(viewConfiguration.touchSlop * 0.75f)
+        val heldMovement = HeldDragIntent(viewConfiguration.touchSlop * 0.5f)
         try {
             if (!started && onLongPressPreview != null) {
                 previewShown = true
@@ -177,14 +180,16 @@ internal suspend fun PointerInputScope.detectStationaryDragGestures(
                 onDragStart(previous)
             }
             while (true) {
-                val event = awaitPointerEvent(PointerEventPass.Main)
+                val event = awaitPointerEvent(dragPass)
                 val point = event.changes.firstOrNull { it.id == down.id }
                 if (point == null || event.changes.count { it.pressed } > 1) break
                 val delta = if (motion != null && stableMapper != null)
                     motion.sample(stableMapper(point.position)) else point.positionChange()
                 if (!point.pressed) {
                     // Compose represents ACTION_CANCEL as an already-consumed release.
-                    if (isSuccessfulDragRelease(point.previousPressed, point.pressed, point.isConsumed)) {
+                    val successful = isSuccessfulDragRelease(point.previousPressed, point.pressed, point.isConsumed)
+                    if (dragPass == PointerEventPass.Initial) point.consume()
+                    if (successful) {
                         if (started) {
                             if (delta != Offset.Zero) onDrag(point, delta)
                             onDragEnd()

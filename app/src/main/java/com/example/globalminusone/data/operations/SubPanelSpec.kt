@@ -83,12 +83,32 @@ fun resolveSubPanelTheme(mainTheme: ThemeConfig, subPanel: SubPanelConfig): Them
         panelVerticalPositionPercent = subPanel.panelVerticalPositionPercent.coerceIn(0, 100),
         edgeMarginPercent = subPanel.edgeMarginPercent.coerceIn(0, 20)
     )
-    return if (subPanel.inheritAppearance) geom else geom.copy(
-        isDarkMode = subPanel.isDarkMode,
+    if (subPanel.inheritAppearance) return geom
+    return resolveSubPanelAppearanceTheme(geom, mainTheme, subPanel)
+}
+
+private fun resolveSubPanelAppearanceTheme(
+    geom: ThemeConfig,
+    mainTheme: ThemeConfig,
+    subPanel: SubPanelConfig
+): ThemeConfig {
+    val alpha = subPanel.panelBgAlphaPercent.coerceIn(0, 100)
+    val fallbackBg = if (subPanel.isDarkMode) 0xFF14171DL else 0xFFF2F3F5L
+    val panelBgHex = if (subPanel.panelBgColorHex == 0L && alpha > 0) fallbackBg else subPanel.panelBgColorHex
+    val dark = subPanel.isDarkMode
+    val align = dark != mainTheme.isDarkMode || mainTheme.followSystemDark
+    val alignedCardBg = if (dark) 0xFF1E222BL else 0xFFFFFFFFL
+    val alignedText = if (dark) 0xFFF5F7FAL else 0xFF1F2329L
+    val alignedTitle = if (dark) 0xFFFFFFFFL else 0xFF1F2329L
+    return geom.copy(
+        isDarkMode = dark,
         followSystemDark = false,
-        panelBgColorHex = subPanel.panelBgColorHex,
-        panelBgAlphaPercent = subPanel.panelBgAlphaPercent.coerceIn(0, 100),
-        cardCornerRadiusDp = subPanel.cardCornerRadiusDp.coerceIn(0, 32)
+        panelBgColorHex = panelBgHex,
+        panelBgAlphaPercent = alpha,
+        cardCornerRadiusDp = subPanel.cardCornerRadiusDp.coerceIn(0, 32),
+        defaultCardBgColorHex = if (align) alignedCardBg else geom.defaultCardBgColorHex,
+        defaultTextColorHex = if (align) alignedText else geom.defaultTextColorHex,
+        titleColorHex = if (align) alignedTitle else geom.titleColorHex
     )
 }
 

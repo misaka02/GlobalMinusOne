@@ -17,6 +17,7 @@ import com.example.globalminusone.data.TriggerConfig
 import com.example.globalminusone.data.operations.findComponent
 import com.example.globalminusone.data.policy.LauncherCardPresentationMode
 import com.example.globalminusone.data.policy.TriggerModeProfilePolicy
+import com.example.globalminusone.data.policy.parseRgbHexColor
 import com.example.globalminusone.data.policy.withCardPresentationMode
 import com.example.globalminusone.system.accessibility.AccessibilityKeepAliveStore
 import kotlinx.serialization.json.JsonObject
@@ -25,6 +26,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import java.util.Locale
 
 private val SETTINGS_WRITABLE_SECTIONS = setOf("theme", "trigger", "ball", "advanced", "screen_assistant", "browser")
@@ -280,11 +282,16 @@ private fun execAddPage(repo: MinusOneRepository, args: JsonObject): String {
 
 private fun execUpdateSubPanel(repo: MinusOneRepository, args: JsonObject): String {
     val id = str(args, "subPanelId").ifBlank { str(args, "id") }.ifBlank { error("缺少 subPanelId") }
+    val bgHex = args["panelBgColorHex"]?.jsonPrimitive?.let { p -> p.longOrNull ?: parseRgbHexColor(p.content) }
     val ok = repo.updateSubPanel(id) { sp ->
         sp.copy(
             name = str(args, "title").ifBlank { sp.name },
             inheritGeometry = args["inheritGeometry"]?.jsonPrimitive?.booleanOrNull ?: sp.inheritGeometry,
-            inheritAppearance = args["inheritAppearance"]?.jsonPrimitive?.booleanOrNull ?: sp.inheritAppearance
+            inheritAppearance = args["inheritAppearance"]?.jsonPrimitive?.booleanOrNull ?: sp.inheritAppearance,
+            isDarkMode = args["isDarkMode"]?.jsonPrimitive?.booleanOrNull ?: sp.isDarkMode,
+            panelBgColorHex = bgHex ?: sp.panelBgColorHex,
+            panelBgAlphaPercent = args["panelBgAlphaPercent"]?.jsonPrimitive?.intOrNull?.coerceIn(0, 100) ?: sp.panelBgAlphaPercent,
+            cardCornerRadiusDp = args["cardCornerRadiusDp"]?.jsonPrimitive?.intOrNull?.coerceIn(0, 32) ?: sp.cardCornerRadiusDp
         )
     }
     check(ok) { "更新子面板失败：$id" }

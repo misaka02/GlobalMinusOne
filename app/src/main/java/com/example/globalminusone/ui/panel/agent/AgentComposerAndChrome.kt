@@ -3,6 +3,7 @@ package com.example.globalminusone.ui.panel.agent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -68,18 +70,19 @@ private val STARTER_ITEMS = listOf(
 
 internal enum class AgentActiveOverlay { NONE, SESSIONS, PRIVACY, MODEL_POOL, USAGE_STATS }
 
-internal data class AgentChatCallbacks(
+internal class AgentChatCallbacks(
     val onOpenPanelPod: (String) -> Boolean = { false },
     val onBeforeCaptureLaunch: () -> Unit = {}
 )
 
-internal data class AgentWindowChromeActions(
+internal class AgentWindowChromeActions(
     val isExpanded: Boolean = false,
     val onToggleExpand: (() -> Unit)? = null,
     val onPopOutLarge: (() -> Unit)? = null
 )
 
 @Suppress("LongParameterList")
+@NonRestartableComposable
 @Composable
 internal fun AgentBottomDockBar(
     saConfig: ScreenAssistantConfig,
@@ -91,62 +94,60 @@ internal fun AgentBottomDockBar(
     onOpenModelPool: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Surface(modifier = modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surfaceContainerLow) {
-        Column(Modifier.fillMaxWidth()) {
-            HorizontalDivider(thickness = 0.6.dp, color = MaterialTheme.colorScheme.outlineVariant)
+    val pillShape = RoundedCornerShape(999.dp)
+    Column(modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow)) {
+        HorizontalDivider(thickness = 0.6.dp, color = MaterialTheme.colorScheme.outlineVariant)
+        Row(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = 8.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Row(
-                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = 8.dp, vertical = 5.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
+                Modifier.clip(pillShape).background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(2.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Surface(shape = RoundedCornerShape(999.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                    Row(Modifier.padding(2.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                        ModeSegmentTab("AI", !showDiagnostics) { onSelectMode(false) }
-                        ModeSegmentTab("诊断", showDiagnostics) { onSelectMode(true) }
-                    }
-                }
-                ActiveModelSelectorPill(
-                    saConfig = saConfig,
-                    onOpenModelPool = onOpenModelPool,
-                    modifier = Modifier.weight(1f)
+                ModeSegmentTab("AI", !showDiagnostics) { onSelectMode(false) }
+                ModeSegmentTab("诊断", showDiagnostics) { onSelectMode(true) }
+            }
+            ActiveModelSelectorPill(
+                saConfig = saConfig,
+                onOpenModelPool = onOpenModelPool,
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(onClick = onNewChat, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Rounded.Add, "新对话", Modifier.size(18.dp))
+            }
+            Box(
+                Modifier.size(36.dp).clip(CircleShape).background(
+                    if (moreMenuOpen) MaterialTheme.colorScheme.primaryContainer
+                    else MaterialTheme.colorScheme.surfaceContainerHigh
+                ).clickable(onClick = onToggleMoreMenu),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Rounded.MoreHoriz,
+                    "更多菜单",
+                    Modifier.size(18.dp),
+                    tint = if (moreMenuOpen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                 )
-                IconButton(onClick = onNewChat, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Rounded.Add, "新对话", Modifier.size(18.dp))
-                }
-                Surface(
-                    onClick = onToggleMoreMenu,
-                    shape = CircleShape,
-                    color = if (moreMenuOpen) MaterialTheme.colorScheme.primaryContainer
-                    else MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier.size(36.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            Icons.Rounded.MoreHoriz,
-                            "更多菜单",
-                            Modifier.size(18.dp),
-                            tint = if (moreMenuOpen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                }
             }
         }
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun ModeSegmentTab(label: String, selected: Boolean, onClick: () -> Unit) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(999.dp),
-        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh
+    Box(
+        Modifier.clip(RoundedCornerShape(999.dp)).background(
+            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh
+        ).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 4.dp)
     ) {
         Text(
             text = label,
             fontSize = 11.sp,
             fontWeight = FontWeight.Medium,
-            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
 }
@@ -212,6 +213,7 @@ internal fun AgentConversationArea(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun ScrollToBottomPill(onClick: () -> Unit, modifier: Modifier = Modifier) {
     Surface(
@@ -233,31 +235,29 @@ private fun ScrollToBottomPill(onClick: () -> Unit, modifier: Modifier = Modifie
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun UndoActionStrip(title: String, onUndo: () -> Unit) {
-    Surface(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.secondaryContainer
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.secondaryContainer)
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                "已完成：$title",
-                fontSize = 11.sp, color = MaterialTheme.colorScheme.onSecondaryContainer,
-                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
-            )
-            TextButton(onClick = onUndo) {
-                Icon(Icons.Rounded.RestartAlt, null, Modifier.size(14.dp))
-                Text(" 撤销", fontSize = 11.5.sp)
-            }
+        Text(
+            "已完成：$title",
+            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSecondaryContainer,
+            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
+        )
+        TextButton(onClick = onUndo) {
+            Icon(Icons.Rounded.RestartAlt, null, Modifier.size(14.dp))
+            Text(" 撤销", fontSize = 11.5.sp)
         }
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun AgentEmptyStarterGrid(onStarterClick: (String) -> Unit, modifier: Modifier = Modifier) {
     Column(
@@ -283,6 +283,7 @@ private fun AgentEmptyStarterGrid(onStarterClick: (String) -> Unit, modifier: Mo
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun StarterPromptCard(
     title: String,
@@ -290,23 +291,20 @@ private fun StarterPromptCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        onClick = onClick,
-        modifier = modifier,
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant)
+    val shape = RoundedCornerShape(12.dp)
+    Column(
+        modifier.clip(shape).background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .border(0.6.dp, MaterialTheme.colorScheme.outlineVariant, shape).clickable(onClick = onClick).padding(9.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
-        Column(Modifier.padding(9.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
-            Text(
-                prompt,
-                fontSize = 10.5.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
+        Text(title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+        Text(
+            prompt,
+            fontSize = 10.5.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -353,21 +351,19 @@ internal fun AgentModernComposer(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.Bottom
         ) {
-            Surface(
-                onClick = { attachMenuOpen = !attachMenuOpen },
-                shape = CircleShape,
-                color = if (attachMenuOpen) MaterialTheme.colorScheme.primaryContainer
-                else MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier.padding(bottom = 4.dp).size(36.dp)
+            Box(
+                Modifier.padding(bottom = 4.dp).size(36.dp).clip(CircleShape).background(
+                    if (attachMenuOpen) MaterialTheme.colorScheme.primaryContainer
+                    else MaterialTheme.colorScheme.surfaceContainerHigh
+                ).clickable { attachMenuOpen = !attachMenuOpen },
+                contentAlignment = Alignment.Center
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        if (attachMenuOpen) Icons.Rounded.Close else Icons.Rounded.Add,
-                        "更多输入与截屏",
-                        Modifier.size(18.dp),
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }
+                Icon(
+                    if (attachMenuOpen) Icons.Rounded.Close else Icons.Rounded.Add,
+                    "更多输入与截屏",
+                    Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.primary
+                )
             }
             OutlinedTextField(
                 value = inputText,
@@ -386,43 +382,44 @@ internal fun AgentModernComposer(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun ComposerAttachPopover(
     onCaptureAction: (AiCaptureMode?) -> Unit,
     onPasteClipboard: () -> Unit
 ) {
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant)
+    val shape = RoundedCornerShape(12.dp)
+    Column(
+        Modifier.fillMaxWidth().clip(shape).background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .border(0.6.dp, MaterialTheme.colorScheme.outlineVariant, shape).padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Column(Modifier.fillMaxWidth().padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                AttachMenuChip(Icons.Rounded.PhotoLibrary, "选择图片", {
-                    onCaptureAction(AiCaptureMode.LOCAL_IMAGE)
-                }, Modifier.weight(1f))
-                AttachMenuChip(Icons.Rounded.Folder, "选择文件", {
-                    onCaptureAction(AiCaptureMode.LOCAL_FILE)
-                }, Modifier.weight(1f))
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                AttachMenuChip(Icons.Rounded.CropFree, "区域截屏发图", {
-                    onCaptureAction(AiCaptureMode.REGION_IMAGE)
-                }, Modifier.weight(1f))
-                AttachMenuChip(Icons.Rounded.Screenshot, "截屏 OCR 提字", {
-                    onCaptureAction(AiCaptureMode.REGION_OCR_TEXT)
-                }, Modifier.weight(1f))
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                AttachMenuChip(Icons.Rounded.Image, "引用上次识屏", {
-                    onCaptureAction(null)
-                }, Modifier.weight(1f))
-                AttachMenuChip(Icons.Rounded.ContentPaste, "粘贴剪贴板", onPasteClipboard, Modifier.weight(1f))
-            }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            AttachMenuChip(Icons.Rounded.PhotoLibrary, "选择图片", {
+                onCaptureAction(AiCaptureMode.LOCAL_IMAGE)
+            }, Modifier.weight(1f))
+            AttachMenuChip(Icons.Rounded.Folder, "选择文件", {
+                onCaptureAction(AiCaptureMode.LOCAL_FILE)
+            }, Modifier.weight(1f))
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            AttachMenuChip(Icons.Rounded.CropFree, "区域截屏发图", {
+                onCaptureAction(AiCaptureMode.REGION_IMAGE)
+            }, Modifier.weight(1f))
+            AttachMenuChip(Icons.Rounded.Screenshot, "截屏 OCR 提字", {
+                onCaptureAction(AiCaptureMode.REGION_OCR_TEXT)
+            }, Modifier.weight(1f))
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            AttachMenuChip(Icons.Rounded.Image, "引用上次识屏", {
+                onCaptureAction(null)
+            }, Modifier.weight(1f))
+            AttachMenuChip(Icons.Rounded.ContentPaste, "粘贴剪贴板", onPasteClipboard, Modifier.weight(1f))
         }
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun AttachMenuChip(
     icon: ImageVector,
@@ -430,68 +427,61 @@ private fun AttachMenuChip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        onClick = onClick,
-        modifier = modifier,
-        shape = RoundedCornerShape(9.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
+    val shape = RoundedCornerShape(9.dp)
+    Row(
+        modifier = modifier.clip(shape).background(MaterialTheme.colorScheme.surfaceContainerLowest)
+            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, shape).clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 7.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(icon, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
-            Text(label, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
+        Icon(icon, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
+        Text(label, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun AttachmentPreviewChip(attachment: CapturedScreenAttachment, supportsVision: Boolean, onClear: () -> Unit) {
-    Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.primaryContainer) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                formatAttachmentPreviewText(attachment, supportsVision),
-                fontSize = 11.sp, color = MaterialTheme.colorScheme.onPrimaryContainer,
-                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
-            )
-            IconButton(onClick = onClear, modifier = Modifier.size(22.dp)) {
-                Icon(Icons.Rounded.Close, "移除附件", Modifier.size(14.dp))
-            }
+    Row(
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+            .background(MaterialTheme.colorScheme.primaryContainer).padding(horizontal = 10.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            formatAttachmentPreviewText(attachment, supportsVision),
+            fontSize = 11.sp, color = MaterialTheme.colorScheme.onPrimaryContainer,
+            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
+        )
+        IconButton(onClick = onClear, modifier = Modifier.size(22.dp)) {
+            Icon(Icons.Rounded.Close, "移除附件", Modifier.size(14.dp))
         }
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun ComposerActionCircleButton(busy: Boolean, enabled: Boolean, onClick: () -> Unit) {
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        shape = CircleShape,
-        color = when {
-            busy -> MaterialTheme.colorScheme.error
-            enabled -> MaterialTheme.colorScheme.primary
-            else -> MaterialTheme.colorScheme.surfaceContainerHigh
-        },
-        modifier = Modifier.padding(bottom = 2.dp).size(40.dp)
+    val bg = when {
+        busy -> MaterialTheme.colorScheme.error
+        enabled -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+    Box(
+        modifier = Modifier.padding(bottom = 2.dp).size(40.dp).clip(CircleShape).background(bg)
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            if (busy) {
-                Box(Modifier.size(13.dp).clip(RoundedCornerShape(3.dp)).background(MaterialTheme.colorScheme.onError))
-            } else {
-                Icon(
-                    Icons.Rounded.ArrowUpward,
-                    "发送",
-                    tint = if (enabled) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
+        if (busy) {
+            Box(Modifier.size(13.dp).clip(RoundedCornerShape(3.dp)).background(MaterialTheme.colorScheme.onError))
+        } else {
+            Icon(
+                Icons.Rounded.ArrowUpward,
+                "发送",
+                tint = if (enabled) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
         }
     }
 }

@@ -462,8 +462,8 @@ internal fun NestedContainerContent(
                                 interaction.tap?.invoke() ?: folderReturn?.openNow(child.id)
                             }
                         }) else null,
-                        onLongPressPreview = if (insideFolder && !editing && appTarget) ({ interaction.openMenu?.invoke() }) else null,
-                        onLongPressCancel = if (insideFolder && !editing && appTarget) ({ interaction.dismissHeldMenu?.invoke() }) else null,
+                        onLongPressPreview = null,
+                        onLongPressCancel = null,
                         onStationaryLongPress = when {
                             editing -> ({
                                 layoutActions.selectComponent(child.id)

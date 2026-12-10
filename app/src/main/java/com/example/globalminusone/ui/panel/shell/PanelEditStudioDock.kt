@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -28,12 +30,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -96,7 +100,7 @@ internal fun PanelEditStudioDock(
 }
 
 @Suppress("LongParameterList")
-@Composable
+@NonRestartableComposable @Composable
 private fun EditStudioScaffoldColumn(
     collapsed: Boolean,
     dockTop: Boolean,
@@ -128,7 +132,7 @@ private fun EditStudioScaffoldColumn(
 }
 
 @Suppress("LongParameterList")
-@Composable
+@NonRestartableComposable @Composable
 private fun EditStudioSecondaryPanels(
     studioState: EditStudioState,
     accent: Color,
@@ -150,7 +154,7 @@ private fun EditStudioSecondaryPanels(
 }
 
 @Suppress("LongParameterList")
-@Composable
+@NonRestartableComposable @Composable
 private fun SpatialModeActivePill(
     studioState: EditStudioState,
     dockTop: Boolean,
@@ -164,6 +168,7 @@ private fun SpatialModeActivePill(
 ) {
     val finishMode = if (studioState.triggerZoneActive) actions.onTriggerZone else actions.onPanelGeometry
     val finishLabel = if (studioState.triggerZoneActive) "完成触发区" else "完成边框"
+    val chipShape = RoundedCornerShape(9.dp)
     Surface(
         modifier = modifier.graphicsLayer { alpha = spatialAlpha },
         shape = RoundedCornerShape(999.dp),
@@ -178,14 +183,14 @@ private fun SpatialModeActivePill(
         ) {
             StudioIconChip(Icons.Rounded.SwapVert, if (dockTop) "移至底部" else "移至顶部", tokens.textSecondary, tokens.chipBg, onToggleDock)
             if (studioState.panelGeometryActive) {
-                Surface(onClick = actions.onPanelNumbers, shape = RoundedCornerShape(9.dp), color = tokens.chipBg) {
+                Box(Modifier.clip(chipShape).background(tokens.chipBg).clickable(onClick = actions.onPanelNumbers)) {
                     Text(
                         "数值", color = tokens.textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                     )
                 }
             }
-            Surface(onClick = finishMode, shape = RoundedCornerShape(9.dp), color = accent) {
+            Box(Modifier.clip(chipShape).background(accent).clickable(onClick = finishMode)) {
                 Text(
                     finishLabel, color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
@@ -196,7 +201,7 @@ private fun SpatialModeActivePill(
 }
 
 @Suppress("LongParameterList")
-@Composable
+@NonRestartableComposable @Composable
 private fun EditStudioMainBar(
     collapsed: Boolean,
     dockTop: Boolean,
@@ -228,7 +233,7 @@ private fun EditStudioMainBar(
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 private fun EditSelectionContextPill(
     selectedCardTitle: String?,
     accent: Color,
@@ -239,6 +244,7 @@ private fun EditSelectionContextPill(
 ) {
     val label = selectedCardTitle?.takeIf { it.isNotBlank() } ?: "当前组件"
     val consumeTap = remember { MutableInteractionSource() }
+    val chipShape = RoundedCornerShape(9.dp)
     Surface(
         modifier = Modifier.clickable(interactionSource = consumeTap, indication = null) {},
         shape = RoundedCornerShape(14.dp),
@@ -255,13 +261,13 @@ private fun EditSelectionContextPill(
                 text = "已选：$label", color = tokens.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium,
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
             )
-            Surface(onClick = onCardProperties, shape = RoundedCornerShape(9.dp), color = accent.copy(alpha = 0.16f)) {
+            Box(Modifier.clip(chipShape).background(accent.copy(alpha = 0.16f)).clickable(onClick = onCardProperties)) {
                 Text(
                     "编辑属性", color = accent, fontSize = 11.5.sp, fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                 )
             }
-            Surface(onClick = onClearSelection, shape = RoundedCornerShape(9.dp), color = tokens.chipBg) {
+            Box(Modifier.clip(chipShape).background(tokens.chipBg).clickable(onClick = onClearSelection)) {
                 Icon(Icons.Rounded.Close, "取消选中", tint = tokens.textSecondary, modifier = Modifier.padding(5.dp).size(14.dp))
             }
         }
@@ -269,7 +275,7 @@ private fun EditSelectionContextPill(
 }
 
 @Suppress("LongParameterList")
-@Composable
+@NonRestartableComposable @Composable
 private fun EditStudioPrimaryRow(
     dockTop: Boolean,
     studioState: EditStudioState,
@@ -279,6 +285,7 @@ private fun EditStudioPrimaryRow(
     onToggleDock: () -> Unit,
     onCollapse: () -> Unit
 ) {
+    val chipShape = RoundedCornerShape(PanelOverlayRadii.Chip)
     Row(
         modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp).padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -291,20 +298,14 @@ private fun EditStudioPrimaryRow(
         ) {
             EditStudioSubPanelControls(studioState, accent, tokens, actions)
             EditStudioPageStepper(studioState, tokens, actions)
-            Surface(
-                onClick = actions.onAdd,
-                shape = RoundedCornerShape(PanelOverlayRadii.Chip),
-                color = accent.copy(alpha = 0.14f),
-                modifier = Modifier.height(32.dp)
+            Row(
+                Modifier.height(32.dp).clip(chipShape).background(accent.copy(alpha = 0.14f))
+                    .clickable(onClick = actions.onAdd).padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
             ) {
-                Row(
-                    Modifier.padding(horizontal = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                ) {
-                    Icon(Icons.Rounded.Add, null, tint = accent, modifier = Modifier.size(14.dp))
-                    Text("添加", color = accent, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                }
+                Icon(Icons.Rounded.Add, null, tint = accent, modifier = Modifier.size(14.dp))
+                Text("添加", color = accent, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
             }
         }
         StudioIconChip(Icons.Rounded.SwapVert, if (dockTop) "移至底部" else "移至顶部", tokens.textSecondary, tokens.chipBg, onToggleDock)
@@ -312,18 +313,15 @@ private fun EditStudioPrimaryRow(
             if (dockTop) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
             "收起编辑栏", tokens.textSecondary, tokens.chipBg, onCollapse
         )
-        Surface(
-            onClick = actions.onDone, shape = RoundedCornerShape(PanelOverlayRadii.Chip),
-            color = accent, modifier = Modifier.height(32.dp)
-        ) {
-            Box(Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
-                Text("完成", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-            }
-        }
+        Box(
+            Modifier.height(32.dp).clip(chipShape).background(accent).clickable(onClick = actions.onDone)
+                .padding(horizontal = 12.dp),
+            contentAlignment = Alignment.Center
+        ) { Text("完成", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 private fun EditStudioSubPanelControls(
     studioState: EditStudioState,
     accent: Color,
@@ -338,7 +336,7 @@ private fun EditStudioSubPanelControls(
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 private fun EditStudioPageStepper(
     studioState: EditStudioState,
     tokens: PanelOverlayTokens,
@@ -348,20 +346,22 @@ private fun EditStudioPageStepper(
         StudioIconChip(Icons.Rounded.KeyboardArrowLeft, "上一页", tokens.textPrimary, tokens.chipBg, actions.onPrevPage)
     }
     val titleHint = studioState.pageName.takeIf { it.isNotBlank() }?.let { "·$it" }.orEmpty()
-    Surface(shape = RoundedCornerShape(PanelOverlayRadii.Chip), color = tokens.chipBg, modifier = Modifier.height(32.dp)) {
-        Box(Modifier.padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
-            Text(
-                "${studioState.currentPage + 1}/${studioState.totalPages}$titleHint",
-                color = tokens.textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1
-            )
-        }
+    Box(
+        Modifier.height(32.dp).clip(RoundedCornerShape(PanelOverlayRadii.Chip)).background(tokens.chipBg)
+            .padding(horizontal = 8.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            "${studioState.currentPage + 1}/${studioState.totalPages}$titleHint",
+            color = tokens.textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1
+        )
     }
     if (studioState.totalPages > 1) {
         StudioIconChip(Icons.Rounded.KeyboardArrowRight, "下一页", tokens.textPrimary, tokens.chipBg, actions.onNextPage)
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 private fun EditStudioDirectToolRail(
     studioState: EditStudioState,
     accent: Color,
@@ -382,7 +382,7 @@ private fun EditStudioDirectToolRail(
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 private fun StudioLayoutSegment(
     current: PageLayoutType,
     accent: Color,
@@ -390,21 +390,19 @@ private fun StudioLayoutSegment(
     onSelect: (PageLayoutType) -> Unit
 ) {
     val modes = listOf(PageLayoutType.GRID to "网格", PageLayoutType.FREE to "自由", PageLayoutType.LINEAR to "线性")
-    Surface(
-        shape = RoundedCornerShape(PanelOverlayRadii.Chip),
-        color = tokens.chipBg,
-        border = BorderStroke(0.6.dp, tokens.border),
-        modifier = Modifier.height(32.dp)
+    val shape = RoundedCornerShape(PanelOverlayRadii.Chip)
+    Row(
+        Modifier.height(32.dp).clip(shape).background(tokens.chipBg).border(0.6.dp, tokens.border, shape).padding(2.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(Modifier.padding(2.dp), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
-            modes.forEach { (mode, label) ->
-                StudioLayoutModeChip(label, current == mode, accent, tokens.textSecondary) { onSelect(mode) }
-            }
+        modes.forEach { (mode, label) ->
+            StudioLayoutModeChip(label, current == mode, accent, tokens.textSecondary) { onSelect(mode) }
         }
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 private fun StudioLayoutModeChip(
     label: String,
     active: Boolean,
@@ -412,25 +410,22 @@ private fun StudioLayoutModeChip(
     unselectedColor: Color,
     onClick: () -> Unit
 ) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(7.dp),
-        color = if (active) accent else Color.Transparent,
-        modifier = Modifier.height(28.dp)
+    Box(
+        Modifier.height(28.dp).clip(RoundedCornerShape(7.dp)).background(if (active) accent else Color.Transparent)
+            .clickable(onClick = onClick).padding(horizontal = 8.dp),
+        contentAlignment = Alignment.Center
     ) {
-        Box(Modifier.padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
-            Text(
-                label,
-                color = if (active) Color.White else unselectedColor,
-                fontSize = 11.sp,
-                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                maxLines = 1
-            )
-        }
+        Text(
+            label,
+            color = if (active) Color.White else unselectedColor,
+            fontSize = 11.sp,
+            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1
+        )
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 private fun StudioDirectChip(
     label: String,
     active: Boolean,
@@ -441,28 +436,26 @@ private fun StudioDirectChip(
     val bg = if (active) accent.copy(alpha = 0.16f) else tokens.chipBg
     val borderColor = if (active) accent.copy(alpha = 0.45f) else tokens.border
     val fg = if (active) accent else tokens.textPrimary
-    Surface(
-        onClick = onClick,
-        modifier = Modifier.height(32.dp),
-        shape = RoundedCornerShape(PanelOverlayRadii.Chip),
-        color = bg,
-        border = BorderStroke(0.6.dp, borderColor)
+    val shape = RoundedCornerShape(PanelOverlayRadii.Chip)
+    Box(
+        Modifier.height(32.dp).clip(shape).background(bg).border(0.6.dp, borderColor, shape)
+            .clickable(onClick = onClick).padding(horizontal = 9.dp),
+        contentAlignment = Alignment.Center
     ) {
-        Box(Modifier.padding(horizontal = 9.dp), contentAlignment = Alignment.Center) {
-            Text(label, color = fg, fontSize = 11.5.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
-        }
+        Text(label, color = fg, fontSize = 11.5.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 private fun StudioIconChip(icon: ImageVector, desc: String, tint: Color, bg: Color, onClick: () -> Unit) {
-    Surface(onClick = onClick, modifier = Modifier.size(32.dp), shape = RoundedCornerShape(9.dp), color = bg) {
-        Box(contentAlignment = Alignment.Center) { Icon(icon, desc, tint = tint, modifier = Modifier.size(16.dp)) }
-    }
+    Box(
+        Modifier.size(32.dp).clip(RoundedCornerShape(9.dp)).background(bg).clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) { Icon(icon, desc, tint = tint, modifier = Modifier.size(16.dp)) }
 }
 
 @Suppress("LongParameterList")
-@Composable
+@NonRestartableComposable @Composable
 private fun EditStudioCollapsedRow(
     dockTop: Boolean,
     accent: Color,
@@ -471,6 +464,7 @@ private fun EditStudioCollapsedRow(
     onExpand: () -> Unit,
     onDone: () -> Unit
 ) {
+    val chipShape = RoundedCornerShape(9.dp)
     Row(
         Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -480,13 +474,13 @@ private fun EditStudioCollapsedRow(
             Icons.Rounded.SwapVert, if (dockTop) "移至底部" else "移至顶部",
             tokens.textSecondary, tokens.chipBg, onToggleDock
         )
-        Surface(onClick = onExpand, shape = RoundedCornerShape(9.dp), color = tokens.chipBg) {
+        Box(Modifier.clip(chipShape).background(tokens.chipBg).clickable(onClick = onExpand)) {
             Text(
                 "展开编辑栏", color = tokens.textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium,
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
             )
         }
-        Surface(onClick = onDone, shape = RoundedCornerShape(9.dp), color = accent) {
+        Box(Modifier.clip(chipShape).background(accent).clickable(onClick = onDone)) {
             Text(
                 "完成", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)

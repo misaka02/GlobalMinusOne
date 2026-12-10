@@ -1,12 +1,15 @@
 package com.example.globalminusone.ui.panel.cards
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -62,7 +65,7 @@ import com.example.globalminusone.ui.panel.editor.CardDestructiveAction
 import com.example.globalminusone.ui.panel.keyboard.LocalPanelActiveSide
 import com.example.globalminusone.ui.panel.panelOverlayTokens
 
-internal data class AppContextSheetAction(
+internal class AppContextSheetAction(
     val label: String,
     val icon: ImageVector,
     val enabled: Boolean = true,
@@ -73,14 +76,16 @@ internal data class AppContextSheetAction(
 internal class AppContextSheetSegment(val label: String, val selected: Boolean, val onClick: () -> Unit)
 internal class AppContextSheetSegmentGroup(val title: String, val options: List<AppContextSheetSegment>)
 
-internal data class AppContextSheetModel(
+internal class AppContextSheetModel(
     val title: String,
     val subtitle: String,
     val primaryTiles: List<AppContextSheetAction>,
     val secondaryActions: List<AppContextSheetAction>,
     val destructiveActions: List<AppContextSheetAction>,
     val segmentedGroups: List<AppContextSheetSegmentGroup> = emptyList(),
-    val statusNote: String? = null
+    val statusNote: String? = null,
+    val onBack: (() -> Unit)? = null,
+    val customBody: (@Composable ColumnScope.() -> Unit)? = null
 )
 
 internal fun resolveActionSheetAlignment(side: TriggerSide): Alignment =
@@ -131,28 +136,17 @@ internal fun AppContextActionSheetHost(
 
 @Composable
 private fun AppContextActionSheetOverlay(
-    model: AppContextSheetModel,
-    accent: Color,
-    tokens: PanelOverlayTokens,
-    activeSide: TriggerSide,
-    onDismiss: () -> Unit
+    model: AppContextSheetModel, accent: Color, tokens: PanelOverlayTokens, activeSide: TriggerSide, onDismiss: () -> Unit
 ) {
     BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .navigationBarsPadding()
-            .overlayScrim(Color.Black, 0.20f)
+        modifier = Modifier.fillMaxSize().navigationBarsPadding().overlayScrim(Color.Black, 0.20f)
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onDismiss() },
         contentAlignment = resolveActionSheetAlignment(activeSide)
     ) {
         val widthFraction = if (maxWidth < 310.dp) 0.90f else 0.78f
         Surface(
-            modifier = Modifier
-                .padding(horizontal = 10.dp, vertical = 12.dp)
-                .widthIn(min = 236.dp, max = 288.dp)
-                .fillMaxWidth(widthFraction)
-                .heightIn(max = (maxHeight - 36.dp).coerceAtLeast(220.dp))
-                .overlaySheetMotion()
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp).widthIn(min = 236.dp, max = 288.dp)
+                .fillMaxWidth(widthFraction).heightIn(max = (maxHeight - 36.dp).coerceAtLeast(220.dp)).overlaySheetMotion()
                 .clip(RoundedCornerShape(PanelOverlayRadii.Sheet))
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
             shape = RoundedCornerShape(PanelOverlayRadii.Sheet),
@@ -161,36 +155,13 @@ private fun AppContextActionSheetOverlay(
             shadowElevation = 12.dp
         ) {
             Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                ActionSheetHeader(model.title, model.subtitle, tokens, onDismiss)
-                model.statusNote?.takeIf { it.isNotBlank() }?.let { note ->
-                    Surface(shape = RoundedCornerShape(8.dp), color = tokens.chipBg) {
-                        Text(note, color = tokens.textSecondary, fontSize = 10.5.sp, maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 5.dp))
-                    }
-                }
-                model.primaryTiles.chunked(4).forEach { rowTiles ->
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        rowTiles.forEach { tile -> ActionSheetPrimaryTile(tile, accent, tokens, Modifier.weight(1f)) }
-                    }
-                }
-                Column(
-                    Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    model.segmentedGroups.forEach { ActionSheetSegmentBar(it, accent, tokens) }
-                    model.secondaryActions.chunked(2).forEach { pair ->
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            pair.forEach { act -> ActionSheetPillRow(act, tokens, Modifier.weight(1f)) }
-                            if (pair.size == 1) Spacer(Modifier.weight(1f))
-                        }
-                    }
-                    if (model.destructiveActions.isNotEmpty()) {
-                        HorizontalDivider(color = tokens.divider, thickness = 0.7.dp)
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            model.destructiveActions.forEach { act -> ActionSheetPillRow(act, tokens, Modifier.weight(1f)) }
-                        }
-                    }
+                ActionSheetHeader(model.title, model.subtitle, tokens, model.onBack, onDismiss)
+                val customBody = model.customBody
+                if (customBody != null) {
+                    Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp), content = customBody)
+                } else {
+                    ActionSheetDefaultBody(model, accent, tokens, Modifier.weight(1f, fill = false))
                 }
             }
         }
@@ -199,8 +170,70 @@ private fun AppContextActionSheetOverlay(
 
 @NonRestartableComposable
 @Composable
-private fun ActionSheetHeader(title: String, subtitle: String, tokens: PanelOverlayTokens, onDismiss: () -> Unit) {
+private fun ActionSheetDefaultBody(
+    model: AppContextSheetModel,
+    accent: Color,
+    tokens: PanelOverlayTokens,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        model.statusNote?.takeIf { it.isNotBlank() }?.let { note ->
+            Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(tokens.chipBg)) {
+                Text(
+                    note, color = tokens.textSecondary, fontSize = 10.5.sp, maxLines = 2,
+                    overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 5.dp)
+                )
+            }
+        }
+        model.primaryTiles.chunked(4).forEach { rowTiles ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                rowTiles.forEach { tile -> ActionSheetPrimaryTile(tile, accent, tokens, Modifier.weight(1f)) }
+            }
+        }
+        Column(
+            Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            model.segmentedGroups.forEach { group ->
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(group.title, color = tokens.textSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        group.options.forEach { ActionSheetSegmentChip(it, accent, tokens, Modifier.weight(1f)) }
+                    }
+                }
+            }
+            model.secondaryActions.chunked(2).forEach { pair ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    pair.forEach { act -> ActionSheetPillRow(act, tokens, Modifier.weight(1f)) }
+                    if (pair.size == 1) Spacer(Modifier.weight(1f))
+                }
+            }
+            if (model.destructiveActions.isNotEmpty()) {
+                HorizontalDivider(color = tokens.divider, thickness = 0.7.dp)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    model.destructiveActions.forEach { act -> ActionSheetPillRow(act, tokens, Modifier.weight(1f)) }
+                }
+            }
+        }
+    }
+}
+
+@NonRestartableComposable
+@Composable
+private fun ActionSheetHeader(
+    title: String,
+    subtitle: String,
+    tokens: PanelOverlayTokens,
+    onBack: (() -> Unit)?,
+    onDismiss: () -> Unit
+) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (onBack != null) {
+            Box(
+                Modifier.size(26.dp).clip(CircleShape).background(tokens.chipBg).clickable(onClick = onBack),
+                contentAlignment = Alignment.Center
+            ) { Icon(Icons.Rounded.ArrowBack, "返回", tint = tokens.textPrimary, modifier = Modifier.size(14.dp)) }
+        }
         Column(Modifier.weight(1f)) {
             Text(title, color = tokens.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -208,11 +241,10 @@ private fun ActionSheetHeader(title: String, subtitle: String, tokens: PanelOver
                 Text(subtitle, color = tokens.textSecondary, fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        Surface(onClick = onDismiss, shape = CircleShape, color = tokens.chipBg, modifier = Modifier.size(26.dp)) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(Icons.Rounded.Close, "关闭菜单", tint = tokens.textSecondary, modifier = Modifier.size(14.dp))
-            }
-        }
+        Box(
+            Modifier.size(26.dp).clip(CircleShape).background(tokens.chipBg).clickable(onClick = onDismiss),
+            contentAlignment = Alignment.Center
+        ) { Icon(Icons.Rounded.Close, "关闭菜单", tint = tokens.textSecondary, modifier = Modifier.size(14.dp)) }
     }
 }
 
@@ -226,36 +258,15 @@ private fun ActionSheetPrimaryTile(
 ) {
     val tint = if (action.enabled) accent else tokens.textDisabled
     val fg = if (action.enabled) tokens.textPrimary else tokens.textDisabled
-    Surface(
-        onClick = action.onClick,
-        enabled = action.enabled,
-        shape = RoundedCornerShape(11.dp),
-        color = tokens.chipBg,
-        border = BorderStroke(0.6.dp, tokens.border),
-        modifier = modifier.heightIn(min = 48.dp)
+    val shape = RoundedCornerShape(11.dp)
+    Column(
+        modifier = modifier.heightIn(min = 48.dp).clip(shape).background(tokens.chipBg).border(0.6.dp, tokens.border, shape)
+            .clickable(enabled = action.enabled, onClick = action.onClick).padding(horizontal = 4.dp, vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(3.dp)
-        ) {
-            Icon(action.icon, contentDescription = action.label, tint = tint, modifier = Modifier.size(16.dp))
-            Text(action.label, color = fg, fontSize = 10.5.sp, fontWeight = FontWeight.Medium,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-    }
-}
-
-@NonRestartableComposable
-@Composable
-private fun ActionSheetSegmentBar(group: AppContextSheetSegmentGroup, accent: Color, tokens: PanelOverlayTokens) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(group.title, color = tokens.textSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            group.options.forEach { option ->
-                ActionSheetSegmentChip(option, accent, tokens, Modifier.weight(1f))
-            }
-        }
+        Icon(action.icon, contentDescription = action.label, tint = tint, modifier = Modifier.size(16.dp))
+        Text(action.label, color = fg, fontSize = 10.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -270,13 +281,17 @@ private fun ActionSheetSegmentChip(
     val selected = option.selected
     val bg = if (selected) accent else tokens.chipBg
     val fg = if (selected) Color.White else tokens.textPrimary
-    val border = if (selected) null else BorderStroke(0.6.dp, tokens.border)
-    Surface(onClick = option.onClick, shape = RoundedCornerShape(9.dp), color = bg, border = border,
-        modifier = modifier.heightIn(min = 30.dp)) {
-        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 3.dp, vertical = 5.dp)) {
-            Text(option.label, color = fg, fontSize = 10.5.sp,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
-        }
+    val shape = RoundedCornerShape(9.dp)
+    val base = modifier.heightIn(min = 30.dp).clip(shape).background(bg)
+    val bordered = if (selected) base else base.border(0.6.dp, tokens.border, shape)
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = bordered.clickable(onClick = option.onClick).padding(horizontal = 3.dp, vertical = 5.dp)
+    ) {
+        Text(
+            option.label, color = fg, fontSize = 10.5.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium, maxLines = 1
+        )
     }
 }
 
@@ -289,44 +304,27 @@ private fun ActionSheetPillRow(action: AppContextSheetAction, tokens: PanelOverl
         else -> tokens.textPrimary
     }
     val bg = if (action.destructive && action.enabled) tokens.danger.copy(alpha = 0.12f) else tokens.cardBg
-    val border = if (action.destructive && action.enabled) tokens.danger.copy(alpha = 0.28f) else tokens.border
-    Surface(
-        onClick = action.onClick,
-        enabled = action.enabled,
-        shape = RoundedCornerShape(10.dp),
-        color = bg,
-        border = BorderStroke(0.7.dp, border),
-        modifier = modifier.heightIn(min = 36.dp)
+    val borderColor = if (action.destructive && action.enabled) tokens.danger.copy(alpha = 0.28f) else tokens.border
+    val shape = RoundedCornerShape(10.dp)
+    Row(
+        modifier = modifier.heightIn(min = 36.dp).clip(shape).background(bg).border(0.7.dp, borderColor, shape)
+            .clickable(enabled = action.enabled, onClick = action.onClick).padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Icon(action.icon, null, tint = tint, modifier = Modifier.size(14.dp))
-            Text(action.label, color = tint, fontSize = 11.5.sp, fontWeight = FontWeight.Medium,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
+        Icon(action.icon, null, tint = tint, modifier = Modifier.size(14.dp))
+        Text(action.label, color = tint, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
 @Suppress("LongParameterList")
 internal fun buildCardOptionsSheetModel(
-    item: ComponentItem,
-    pageIndex: Int,
-    pageLayoutType: PageLayoutType?,
-    inFolderEdit: Boolean,
-    layoutLocked: Boolean,
-    layoutActions: CardLayoutActions?,
-    canAddChild: Boolean,
-    canAddAbove: Boolean,
-    onDismiss: () -> Unit,
-    onAddChild: () -> Unit,
-    onAddAbove: () -> Unit,
-    onOpenProperties: () -> Unit,
+    item: ComponentItem, pageIndex: Int, pageLayoutType: PageLayoutType?,
+    inFolderEdit: Boolean, layoutLocked: Boolean, layoutActions: CardLayoutActions?,
+    canAddChild: Boolean, canAddAbove: Boolean, onDismiss: () -> Unit,
+    onAddChild: () -> Unit, onAddAbove: () -> Unit, onOpenProperties: () -> Unit,
     onRequestDestructive: (CardDestructiveAction) -> Unit,
-    isEditMode: Boolean = false,
-    onEnterEdit: (() -> Unit)? = null
+    isEditMode: Boolean = false, onEnterEdit: (() -> Unit)? = null
 ): AppContextSheetModel {
     val primaryTiles = buildCardPrimaryTiles(
         item, pageIndex, isEditMode, layoutLocked, layoutActions, canAddChild,
@@ -341,10 +339,8 @@ internal fun buildCardOptionsSheetModel(
         canAddAbove, onDismiss, onAddAbove
     )
     return AppContextSheetModel(
-        title = item.title.ifBlank { item.type.label },
-        subtitle = item.type.label,
-        primaryTiles = primaryTiles,
-        secondaryActions = secondary,
+        title = item.title.ifBlank { item.type.label }, subtitle = item.type.label,
+        primaryTiles = primaryTiles, secondaryActions = secondary,
         destructiveActions = buildCardDestructiveActions(item, onDismiss, onRequestDestructive),
         segmentedGroups = segmentedGroups
     )
@@ -473,7 +469,7 @@ private fun buildCardDestructiveActions(
     })
 }
 
-private fun applyGridSpanUpdate(cur: ComponentItem, sx: Int, sy: Int): ComponentItem {
+internal fun applyGridSpanUpdate(cur: ComponentItem, sx: Int, sy: Int): ComponentItem {
     if (cur.type !in POPOUT_CAPABLE_CARD_TYPES) return cur.copy(gridSpanX = sx, gridSpanY = sy, autoHeight = false)
     if (sx == 1 && sy == 1) return withCardPresentationMode(cur, LauncherCardPresentationMode.POPUP_ICON)
     val base = if (isSingleIconLauncherItem(cur)) withCardPresentationMode(cur, LauncherCardPresentationMode.INLINE_CARD) else cur

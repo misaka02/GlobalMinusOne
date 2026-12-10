@@ -46,7 +46,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import com.example.globalminusone.data.policy.isSingleIconLauncherItem
+import com.example.globalminusone.ui.panel.cards.isAppContextMenuCardType
+import com.example.globalminusone.ui.panel.container.FolderItemInteraction
+import com.example.globalminusone.ui.panel.container.LocalFolderItemInteraction
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -140,28 +145,18 @@ fun FreeLayoutPage(
             fun measureHeightPx(item: ComponentItem, fractions: Map<String, Float>): Float {
                 val clampedW = item.w.coerceIn(1, gridCols)
                 val widthDp = with(density) { (clampedW * stepX).toDp().value }
-                return if (isSmoothCompact(item)) {
-                    with(density) {
+                if (isSmoothCompact(item)) {
+                    return with(density) {
                         com.example.globalminusone.data.policy.componentDisplayHeightDp(
-                            item = item.copy(w = clampedW),
-                            outerWidthDp = widthDp,
-                            gridColumns = gridCols,
-                            configuredHeightUnitDp = state.advancedConfig.heightUnitDp,
-                            fontScale = density.fontScale,
-                            compactExpansion = fractions
+                            item.copy(w = clampedW), widthDp, gridCols, state.advancedConfig.heightUnitDp,
+                            density.fontScale, compactExpansion = fractions
                         ).coerceAtLeast(36f).dp.toPx()
                     }
-                } else {
-                    componentDisplayRows(
-                        item.copy(w = clampedW),
-                        widthDp,
-                        stepYDp,
-                        gridCols,
-                        state.advancedConfig.heightUnitDp,
-                        density.fontScale,
-                        fractions
-                    ) * stepY
                 }
+                return componentDisplayRows(
+                    item.copy(w = clampedW), widthDp, stepYDp, gridCols,
+                    state.advancedConfig.heightUnitDp, density.fontScale, fractions
+                ) * stepY
             }
 
             val baseRows = measureRows(emptyMap())
@@ -233,9 +228,7 @@ fun FreeLayoutPage(
         )
         val viewportMaxHeightPx = constraints.maxHeight.toFloat()
         val overflowClearancePx = with(density) { 16.dp.toPx() }
-        val canvasHeightPxState = remember(
-            scrollState, dragCanvasEndState, baseCanvasHeightPx, viewportMaxHeightPx, isEditMode, overflowClearancePx
-        ) {
+        val canvasHeightPxState = remember(scrollState, dragCanvasEndState, baseCanvasHeightPx, viewportMaxHeightPx, isEditMode, overflowClearancePx) {
             derivedStateOf {
                 maxOf(dragCanvasEndState.floatValue, resolveFreeCanvasViewportExtentPx(
                     baseCanvasHeightPx, scrollState.value, viewportMaxHeightPx, isEditMode, overflowClearancePx
@@ -301,11 +294,25 @@ fun FreeLayoutPage(
                         val displayItem = displayItems[itemIndex]
                         val displayBounds = displayBoundsList[itemIndex]
                         val isSelected = isEditMode && activeSelId == item.id
+                        val appTarget = isAppContextMenuCardType(item.type) || isSingleIconLauncherItem(item)
+                        val canDirectDrag = !isEditMode && !state.advancedConfig.layoutLocked && item.type != ComponentType.APP_WIDGET
+                        val useOverlayDrag = appTarget || item.type == ComponentType.FOLDER
+                        val interaction = remember(item.id) { FolderItemInteraction() }
                         FreeLayoutComponentSlot(
                             item = item, itemIndex = itemIndex, pageIndex = pageIndex,
                             gridCols = gridCols, stepX = stepX, stepY = stepY,
                             pageWidthPx = pageWidthPx, canvasHeightPx = canvasHeightPx, maxResizeRows = 120,
                             isEditMode = isEditMode, isSelected = isSelected, displayBoundsPx = displayBounds,
+                            dragOutsideEdit = canDirectDrag, overlayDirectDrag = useOverlayDrag,
+                            onContentTap = if (canDirectDrag && useOverlayDrag) ({
+                                if (appTarget) interaction.tap?.invoke()
+                                else interaction.tap?.invoke() ?: folderReturn?.openNow(item.id)
+                            }) else null,
+                            onStationaryLongPress = if (canDirectDrag) ({
+                                interaction.finishHoldMenu?.invoke() ?: run {
+                                    repository.setEditMode(true); repository.selectComponent(item.id)
+                                }
+                            }) else null,
                             onSelect = {
                                 if (isSelected && item.type == ComponentType.FOLDER) folderReturn?.openNow(item.id)
                                 else repository.selectComponent(item.id)
@@ -314,24 +321,30 @@ fun FreeLayoutPage(
                             onCommitLayout = { newX, newY, newW, newH, resizeWidth, resizeHeight ->
                                 val latest = repository.state.value
                                 val targetPage = latest.pages.indexOfFirst { it.id == page.id }
-                                if (targetPage >= 0 && canCommitLayout(latest.editMode, latest.advancedConfig.layoutLocked)) repository.updateComponent(targetPage, item.id) {
-                                    commitCardGeometry(it, newX, (newY - (displayItem.y - item.y)).coerceAtLeast(0), newW, newH, resizeWidth, resizeHeight)
+                                val allowDirect = !latest.editMode && !resizeWidth && !resizeHeight && item.type != ComponentType.APP_WIDGET
+                                if (targetPage >= 0 && canCommitLayout(latest.editMode || allowDirect, latest.advancedConfig.layoutLocked)) {
+                                    repository.updateComponent(targetPage, item.id) {
+                                        commitCardGeometry(it, newX, (newY - (displayItem.y - item.y)).coerceAtLeast(0), newW, newH, resizeWidth, resizeHeight)
+                                    }
                                 }
                             },
                             onOpenEditDialog = { onOpenEditDialog(item) },
                             onEnterEditMode = { repository.setEditMode(true); repository.selectComponent(item.id) },
-                            onRemoveByTrash = { removeDraggedCardWithToast(pageContext, repository, page.id, item) },
+                            onRemoveByTrash = {
+                                val direct = !repository.state.value.editMode && item.type != ComponentType.APP_WIDGET
+                                removeDraggedCardWithToast(pageContext, repository, page.id, item, direct)
+                            },
                             content = {
-                                RenderComponentItem(
-                                    item = item, pageIndex = pageIndex, state = state,
-                                    repository = repository, systemController = systemController,
-                                    widgetHostManager = widgetHostManager, isEditMode = isEditMode,
-                                    isSelected = isSelected, onBrightnessAdjusting = onBrightnessAdjusting,
-                                    onRequestClose = onRequestClose, onOpenMainApp = onOpenMainApp,
-                                    onOpenEditDialog = onOpenEditDialog,
-                                    onOpenBottomNineKeyBar = onOpenBottomNineKeyBar,
-                                    onOpenAddComponent = onOpenAddComponent
-                                )
+                                CompositionLocalProvider(LocalFolderItemInteraction provides if (canDirectDrag) interaction else null) {
+                                    RenderComponentItem(
+                                        item = item, pageIndex = pageIndex, state = state, repository = repository,
+                                        systemController = systemController, widgetHostManager = widgetHostManager,
+                                        isEditMode = isEditMode, isSelected = isSelected, onBrightnessAdjusting = onBrightnessAdjusting,
+                                        onRequestClose = onRequestClose, onOpenMainApp = onOpenMainApp,
+                                        onOpenEditDialog = onOpenEditDialog, onOpenBottomNineKeyBar = onOpenBottomNineKeyBar,
+                                        onOpenAddComponent = onOpenAddComponent
+                                    )
+                                }
                             }
                         )
                     } }
@@ -370,6 +383,7 @@ fun FreeLayoutComponentSlot(
     onLongPressPreview: (() -> Unit)? = null,
     onLongPressCancel: (() -> Unit)? = null,
     dragOutsideEdit: Boolean = false,
+    overlayDirectDrag: Boolean = true,
     onContentTap: (() -> Unit)? = null,
     onDragPreview: ((Int, Int) -> Unit)? = null,
     displayBoundsPx: androidx.compose.ui.geometry.Rect? = null,
@@ -548,6 +562,63 @@ fun FreeLayoutComponentSlot(
         fillAlpha = 0.12f
     )
 
+    val dragPass = if (effectiveEditMode || overlayDirectDrag) PointerEventPass.Main else PointerEventPass.Initial
+    val resolvedPreview = onLongPressPreview ?: onStationaryLongPress?.let {
+        { haptics.performHapticFeedback(HapticFeedbackType.LongPress) }
+    }
+    val dragGestureModifier = if (dragEnabled) Modifier
+        .onGloballyPositioned { dragTargetCoordinates[0] = it }
+        .pointerInput(item.id, onStationaryLongPress != null, effectiveEditMode, dragPass) {
+            detectStationaryDragGestures(
+                ownership = holdOwnership, dragPass = dragPass, onPointerDown = { motionController.snapToCurrent() },
+                positionInStableSpaceFactory = stableScreenPositionFactory(dragHostView) { dragTargetCoordinates[0] },
+                onTap = if (effectiveEditMode || overlayDirectDrag) ({
+                    if (currentEditMode) currentOnSelect() else currentOnContentTap?.invoke()
+                }) else ({}),
+                onStationaryLongPress = onStationaryLongPress?.let { { currentOnStationaryLongPress?.invoke() } },
+                onLongPressPreview = resolvedPreview?.let { { it() } },
+                onLongPressCancel = { currentOnLongPressCancel?.invoke() },
+                onDragStart = { point ->
+                    if (currentEditMode) currentOnSelect()
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    dragScrollStart = currentViewport?.consumedScroll ?: 0f
+                    dragOrigin = currentDisplayBounds?.let { Offset(it.left, it.top) }
+                        ?: Offset(currentItem.x * currentStepX, currentItem.y * currentStepY)
+                    dragTargetCoordinates[0]?.takeIf { it.isAttached }?.localToRoot(point)?.let { currentViewport?.begin(it) }
+                    if (currentOnRemoveByTrash != null) {
+                        val dragLabel = currentItem.title.ifBlank { currentItem.type.label }
+                        dragTrash?.beginCardDrag(dragLabel, dragTargetCoordinates[0], point)
+                    }
+                    isDragging = true; currentOnInteracting(true)
+                },
+                onDragEnd = {
+                    val removeCallback = currentOnRemoveByTrash
+                    if (removeCallback != null && dragTrash?.consumeDropOnTrash() == true) {
+                        currentViewport?.end(); isDragging = false; dragDx = 0f; dragDy = 0f
+                        currentOnInteracting(false); removeCallback(); return@detectStationaryDragGestures
+                    }
+                    // UP may carry the final movement before a composition/frame can publish its preview.
+                    currentOnDragPreview?.invoke(computeDraggedX(), computeDraggedY())
+                    draggedPixels().let { currentOnDragPreviewPx?.invoke(it.x, it.y) }
+                    val finalX = if (dragReorders) currentItem.x else computeDraggedX()
+                    val finalY = if (dragReorders) currentItem.y else computeDraggedY()
+                    motionController.seedDragOffset(draggedPixels())
+                    currentOnCommitLayout(finalX, finalY, currentItem.w, currentItem.h, false, false)
+                    currentViewport?.end(); isDragging = false; dragDx = 0f; dragDy = 0f; currentOnInteracting(false)
+                },
+                onDragCancel = {
+                    motionController.seedDragOffset(draggedPixels())
+                    currentViewport?.end(); dragTrash?.cancelDrag()
+                    isDragging = false; dragDx = 0f; dragDy = 0f; currentOnInteracting(false)
+                },
+                onDrag = { change, dragAmount ->
+                    change.consume(); dragDx += dragAmount.x; dragDy += dragAmount.y; currentViewport?.moveBy(dragAmount)
+                    dragTrash?.takeIf { currentOnRemoveByTrash != null }
+                        ?.trackCardMove(dragTargetCoordinates[0], change.position, dragAmount)
+                }
+            )
+        } else Modifier
+
     Box(
         modifier = Modifier
             .offset {
@@ -562,91 +633,22 @@ fun FreeLayoutComponentSlot(
                 layout(w, h) { placeable.placeRelative(0, 0) }
             }
             .zIndex(if (isDragging || isResizing) 2f else if (isSelected) 1f else 0f)
-            // The edit detector claims scrolling only after a stationary hold.
-            // An ordinary swipe on a card must still scroll or change pages.
+            // The edit detector claims scrolling only after a stationary hold; an ordinary swipe still scrolls or turns pages.
             .cardPickupVisuals(motionController, item.rotationDeg.toFloat(), isDragging = isDragging, alwaysAttachLayer = dragEnabled)
+            .then(if (dragEnabled && !effectiveEditMode && !overlayDirectDrag) dragGestureModifier else Modifier)
     ) {
-        // 1. 卡片主体内容（底层渲染，普通模式下长按可唤起编辑模式）
         CardSlotBodyLayer(
-            item = item,
-            widthDp = with(density) { targetWidthPx.toDp().value },
+            item = item, widthDp = with(density) { targetWidthPx.toDp().value },
             heightDp = with(density) { targetHeightPx.toDp().value },
-            isEditMode = effectiveEditMode,
-            dragEnabled = dragEnabled,
-            layoutLocked = layoutLocked,
+            isEditMode = effectiveEditMode, dragEnabled = dragEnabled, layoutLocked = layoutLocked,
             allowCardLongPress = currentOnEnterEditMode != null && !LocalInContainerChild.current,
-            onEnterEditMode = { currentOnEnterEditMode?.invoke() },
-            content = content
+            onEnterEditMode = { currentOnEnterEditMode?.invoke() }, content = content
         )
-
-        // 2. 编辑模式下：覆盖在 content() 上方的全尺寸透明触控拦截层
-        // 核心：上层兄弟节点优先捕获触摸事件，杜绝子组件中 .clickable / Slider / BasicTextField 抢占拖拽！
-        if (dragEnabled) {
+        if (dragEnabled && (effectiveEditMode || overlayDirectDrag)) {
             Box(
                 modifier = Modifier
                     .then(if (effectiveEditMode) cardEditDragTarget(item) else Modifier.fillMaxSize())
-                    .onGloballyPositioned { dragTargetCoordinates[0] = it }
-                    .pointerInput(item.id, onStationaryLongPress != null, effectiveEditMode) {
-                        detectStationaryDragGestures(
-                            ownership = holdOwnership,
-                            positionInStableSpaceFactory = stableScreenPositionFactory(dragHostView) { dragTargetCoordinates[0] },
-                            onTap = { if (currentEditMode) currentOnSelect() else currentOnContentTap?.invoke() },
-                            onStationaryLongPress = onStationaryLongPress?.let { { currentOnStationaryLongPress?.invoke() } },
-                            onLongPressPreview = onLongPressPreview?.let { { currentOnLongPressPreview?.invoke() } },
-                            onLongPressCancel = { currentOnLongPressCancel?.invoke() },
-                            onDragStart = { point ->
-                                if (currentEditMode) currentOnSelect()
-                                haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                                dragScrollStart = currentViewport?.consumedScroll ?: 0f
-                                dragOrigin = currentDisplayBounds?.let { Offset(it.left, it.top) }
-                                    ?: Offset(currentItem.x * currentStepX, currentItem.y * currentStepY)
-                                dragTargetCoordinates[0]?.takeIf { it.isAttached }?.localToRoot(point)?.let { currentViewport?.begin(it) }
-                                if (currentOnRemoveByTrash != null) {
-                                    val label = currentItem.title.ifBlank { currentItem.type.label }
-                                    dragTrash?.beginCardDrag(label, dragTargetCoordinates[0], point)
-                                }
-                                isDragging = true
-                                currentOnInteracting(true)
-                            },
-                            onDragEnd = {
-                                val removeCallback = currentOnRemoveByTrash
-                                if (removeCallback != null && dragTrash?.consumeDropOnTrash() == true) {
-                                    currentViewport?.end(); isDragging = false; dragDx = 0f; dragDy = 0f
-                                    currentOnInteracting(false); removeCallback()
-                                    return@detectStationaryDragGestures
-                                }
-                                // UP may carry the final movement before a composition/frame can
-                                // publish its preview. Commit that destination synchronously.
-                                currentOnDragPreview?.invoke(computeDraggedX(), computeDraggedY())
-                                draggedPixels().let { currentOnDragPreviewPx?.invoke(it.x, it.y) }
-                                val finalX = if (dragReorders) currentItem.x else computeDraggedX()
-                                val finalY = if (dragReorders) currentItem.y else computeDraggedY()
-                                motionController.seedDragOffset(draggedPixels())
-                                currentOnCommitLayout(finalX, finalY, currentItem.w, currentItem.h, false, false)
-                                currentViewport?.end()
-                                isDragging = false
-                                dragDx = 0f
-                                dragDy = 0f
-                                currentOnInteracting(false)
-                            },
-                            onDragCancel = {
-                                motionController.seedDragOffset(draggedPixels())
-                                currentViewport?.end(); dragTrash?.cancelDrag()
-                                isDragging = false
-                                dragDx = 0f
-                                dragDy = 0f
-                                currentOnInteracting(false)
-                            },
-                            onDrag = { change, dragAmount ->
-                                change.consume()
-                                dragDx += dragAmount.x
-                                dragDy += dragAmount.y
-                                currentViewport?.moveBy(dragAmount)
-                                dragTrash?.takeIf { currentOnRemoveByTrash != null }
-                                    ?.trackCardMove(dragTargetCoordinates[0], change.position, dragAmount)
-                            }
-                        )
-                    }
+                    .then(dragGestureModifier)
             ) { ContainerDragHint(item) }
         }
 
@@ -685,62 +687,22 @@ fun FreeLayoutComponentSlot(
                     currentOnInteracting(false)
                 }
                 if (handleSpec.showEdgeHandles) {
-                    FreeCardResizeHandle(
-                        alignment = Alignment.TopCenter,
-                        offsetY = (-2).dp,
-                        widthDp = handleSpec.edgeLengthDp.dp,
-                        heightDp = handleSpec.edgeThicknessDp.dp,
-                        description = "拖动调整卡片上下边缘",
-                        selectionColor = selectionColor,
-                        pillHorizontal = true,
-                        itemId = item.id,
-                        onStart = startResize,
-                        onDrag = { resizeDy += it.y },
-                        onEnd = finishResize,
-                        onCancel = cancelResize
-                    )
-                    FreeCardResizeHandle(
-                        alignment = Alignment.BottomCenter,
-                        offsetY = 2.dp,
-                        widthDp = handleSpec.edgeLengthDp.dp,
-                        heightDp = handleSpec.edgeThicknessDp.dp,
-                        description = "拖动调整卡片上下边缘",
-                        selectionColor = selectionColor,
-                        pillHorizontal = true,
-                        itemId = item.id,
-                        onStart = startResize,
-                        onDrag = { resizeDh += it.y },
-                        onEnd = finishResize,
-                        onCancel = cancelResize
-                    )
-                    FreeCardResizeHandle(
-                        alignment = Alignment.CenterStart,
-                        offsetX = (-2).dp,
-                        widthDp = handleSpec.edgeThicknessDp.dp,
-                        heightDp = handleSpec.edgeLengthDp.dp,
-                        description = "拖动调整卡片左右边缘",
-                        selectionColor = selectionColor,
-                        pillHorizontal = false,
-                        itemId = item.id,
-                        onStart = startResize,
-                        onDrag = { resizeDx += it.x },
-                        onEnd = finishResize,
-                        onCancel = cancelResize
-                    )
-                    FreeCardResizeHandle(
-                        alignment = Alignment.CenterEnd,
-                        offsetX = 2.dp,
-                        widthDp = handleSpec.edgeThicknessDp.dp,
-                        heightDp = handleSpec.edgeLengthDp.dp,
-                        description = "拖动调整卡片左右边缘",
-                        selectionColor = selectionColor,
-                        pillHorizontal = false,
-                        itemId = item.id,
-                        onStart = startResize,
-                        onDrag = { resizeDw += it.x },
-                        onEnd = finishResize,
-                        onCancel = cancelResize
-                    )
+                    FreeCardResizeHandle(Alignment.TopCenter, offsetY = (-2).dp, widthDp = handleSpec.edgeLengthDp.dp,
+                        heightDp = handleSpec.edgeThicknessDp.dp, description = "拖动调整卡片上下边缘", selectionColor = selectionColor,
+                        pillHorizontal = true, itemId = item.id, onStart = startResize, onDrag = { resizeDy += it.y },
+                        onEnd = finishResize, onCancel = cancelResize)
+                    FreeCardResizeHandle(Alignment.BottomCenter, offsetY = 2.dp, widthDp = handleSpec.edgeLengthDp.dp,
+                        heightDp = handleSpec.edgeThicknessDp.dp, description = "拖动调整卡片上下边缘", selectionColor = selectionColor,
+                        pillHorizontal = true, itemId = item.id, onStart = startResize, onDrag = { resizeDh += it.y },
+                        onEnd = finishResize, onCancel = cancelResize)
+                    FreeCardResizeHandle(Alignment.CenterStart, offsetX = (-2).dp, widthDp = handleSpec.edgeThicknessDp.dp,
+                        heightDp = handleSpec.edgeLengthDp.dp, description = "拖动调整卡片左右边缘", selectionColor = selectionColor,
+                        pillHorizontal = false, itemId = item.id, onStart = startResize, onDrag = { resizeDx += it.x },
+                        onEnd = finishResize, onCancel = cancelResize)
+                    FreeCardResizeHandle(Alignment.CenterEnd, offsetX = 2.dp, widthDp = handleSpec.edgeThicknessDp.dp,
+                        heightDp = handleSpec.edgeLengthDp.dp, description = "拖动调整卡片左右边缘", selectionColor = selectionColor,
+                        pillHorizontal = false, itemId = item.id, onStart = startResize, onDrag = { resizeDw += it.x },
+                        onEnd = finishResize, onCancel = cancelResize)
                 }
                 FreeCardResizeHandle(
                     alignment = Alignment.BottomEnd,
