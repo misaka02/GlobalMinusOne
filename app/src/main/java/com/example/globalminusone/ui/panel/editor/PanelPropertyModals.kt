@@ -3,12 +3,12 @@ package com.example.globalminusone.ui.panel.editor
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
@@ -19,11 +19,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.globalminusone.WidgetBindingPolicy
@@ -52,7 +50,6 @@ import com.example.globalminusone.data.policy.isSliderBarType
 import com.example.globalminusone.data.policy.parseCardPresentationMode
 import com.example.globalminusone.data.policy.supportsVerticalOrientation
 import com.example.globalminusone.data.policy.withCardPresentationMode
-import com.example.globalminusone.ui.panel.gesture.LocalAddAboveComponent
 import com.example.globalminusone.ui.panel.container.LocalFolderReturnState
 import com.example.globalminusone.ui.panel.LocalPanelActions
 import com.example.globalminusone.ui.panel.LocalPanelModalHost
@@ -256,7 +253,6 @@ fun ComponentEditModal(
     val palette = LocalPanelPalette.current
     val context = LocalContext.current
     val folderReturn = LocalFolderReturnState.current
-    val addAbove = LocalAddAboveComponent.current
     val panelActions = LocalPanelActions.current
     val liveState by repository.collectStateSlice { it.toPanelRenderSnapshot() }
     val originalPageId = remember(repository, item.id) { repository.state.value.pages.getOrNull(pageIndex)?.id.orEmpty() }
@@ -265,6 +261,15 @@ fun ComponentEditModal(
     var pendingDraft by remember(repository, item.id) { mutableStateOf(false) }
     var exitConfirmation by remember(repository, item.id) { mutableStateOf(false) }
     var pendingExitAction by remember(repository, item.id) { mutableStateOf<(() -> Unit)?>(null) }
+    var confirmDelete by remember(item.id) { mutableStateOf(false) }
+    val initialHasSpacing = remember(item.id) {
+        listOf(
+            item.paddingTopDp, item.paddingBottomDp, item.paddingLeftDp, item.paddingRightDp,
+            item.marginTopDp, item.marginBottomDp, item.marginLeftDp, item.marginRightDp
+        ).any { it != 0 }
+    }
+    var showSpacing by remember(item.id) { mutableStateOf(initialHasSpacing) }
+    var confirmResetKey by remember(item.id) { mutableStateOf("") }
     fun reportWriteResult(result: LayoutMutationResult) {
         if (result != LayoutMutationResult.APPLIED) {
             Toast.makeText(
@@ -277,17 +282,17 @@ fun ComponentEditModal(
     fun requestClose() { if (pendingDraft) exitConfirmation = true else onDismiss() }
 
     val liveChildren = liveState.pages.getOrNull(resolvedPageIndex)?.components.orEmpty()
+    val liveItem = liveChildren.findComponent(item.id) ?: item
     val parentContainer = liveChildren.componentPath(item.id)?.dropLast(1)?.lastOrNull()
         ?.let { liveChildren.findComponent(it) }
     var section by remember(item.id, initialSection) { mutableStateOf(resolveInitialComponentEditTab(initialSection)) }
-    var confirmation by remember(item.id) { mutableStateOf("") }
     val initialSnapshot = remember(item.id) { item }
     val draft = remember(item.id) { ComponentEditDraft(item) }
     val hasChanges = draft.applyTo(initialSnapshot) != initialSnapshot
 
     PropertyModalBack {
         if (exitConfirmation) exitConfirmation = false
-        else if (confirmation.isNotEmpty()) confirmation = ""
+        else if (confirmDelete) confirmDelete = false
         else requestClose()
     }
 
@@ -351,105 +356,120 @@ fun ComponentEditModal(
         syncLive()
     }
 
-    val isLivePreviewSection = section != "重置与删除"
     val modalTitle = draft.titleText.ifBlank { item.type.label }
     val modalSubtitle = if (draft.titleText.isNotBlank()) "卡片属性 · ${item.type.label}" else "卡片属性"
+    val onInlinePropertyReset: (CardPropertyAction) -> Unit = { action ->
+        if (!pendingDraft || syncLive()) {
+            val result = executeCardPropertyAction(repository, propertyTarget, action)
+            reportWriteResult(result)
+            if (result == LayoutMutationResult.APPLIED) {
+                confirmResetKey = ""
+                onDismiss()
+            }
+        }
+    }
 
     InspectorSheetContainer(
-        config = InspectorSheetConfig(
-            title = modalTitle,
-            subtitle = modalSubtitle,
-            peekLabel = "正在预览画布 · 点击恢复编辑",
-            showPeekToggle = isLivePreviewSection
-        ),
-        accent = palette.accent,
-        tokens = tokens,
-        onDismiss = ::requestClose
+        config = InspectorSheetConfig(modalTitle, modalSubtitle, peekLabel = "正在预览画布 · 点击恢复编辑", showPeekToggle = true),
+        accent = palette.accent, tokens = tokens, onDismiss = ::requestClose
     ) {
         Column(modifier = Modifier.weight(1f, fill = false)) {
-                ComponentEditQuickTabs(
-                    itemType = item.type,
-                    section = section,
-                    accent = palette.accent,
-                    modalTrack = modalTrack,
-                    modalTextSecondary = modalTextSecondary,
-                    onSelectSection = { section = it }
-                )
-
-                Spacer(modifier = Modifier.height(12.dp))
-
+                ComponentEditQuickTabs(item.type, section, palette.accent, modalTrack, modalTextSecondary) {
+                    confirmResetKey = ""; section = it
+                }
+                Spacer(modifier = Modifier.height(10.dp))
                 Column(
-                    modifier = Modifier
-                        .weight(1f, fill = false)
-                        .verticalScroll(key(section) { rememberScrollState() }),
+                    modifier = Modifier.weight(1f, fill = false).verticalScroll(key(section) { rememberScrollState() }),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     when (section) {
                         "内容" -> {
                             ComponentEditQuickFormatBlock(
-                                item, draft,
-                                isFreePage = liveState.pages.getOrNull(resolvedPageIndex)?.layoutType == PageLayoutType.FREE,
-                                hasParentContainer = parentContainer != null,
-                                addAbove, pendingDraft, palette.accent, modalTrack, modalTextPrimary,
-                                ::applyPresentationModeChoice, ::applyOrientationChoice, { exitConfirmation = true }, onDismiss
+                                item, draft, palette.accent, modalTrack, modalTextPrimary,
+                                ::applyPresentationModeChoice, ::applyOrientationChoice
                             )
-                            ComponentEditContentSection(
-                                item, draft, originalPageId, pendingDraft, repository, palette, modalTrack,
-                                modalTextPrimary, modalTextSecondary, ::syncLive, ::applyPresentationModeChoice
-                            ) { isImage ->
-                                if (pendingDraft) {
-                                    exitConfirmation = true
-                                } else {
+                            val restoreIconAction: (() -> Unit)? = if (liveItem.iconUri.isNotBlank()) {
+                                { reportWriteResult(repository.tryUpdateComponent(originalPageId, item.id) { it.copy(iconUri = "") }) }
+                            } else null
+                            fun requestComponentPicker(launch: (String) -> Unit) {
+                                val open = {
                                     val latest = repository.state.value
                                     val page = latest.pages.firstOrNull { it.id == originalPageId }
                                     if (latest.advancedConfig.layoutLocked) {
                                         Toast.makeText(context, "布局已锁定，请先解锁", Toast.LENGTH_SHORT).show()
                                     } else if (page?.components?.findComponent(item.id) != null) {
-                                        folderReturn?.clear()
-                                        onDismiss()
-                                        if (isImage) PanelFileBrowser.requestImage(context, page.id, item.id)
-                                        else PanelFileBrowser.requestFile(context, page.id, item.id)
+                                        folderReturn?.clear(); onDismiss(); launch(page.id)
                                     }
+                                }
+                                if (pendingDraft) { pendingExitAction = open; exitConfirmation = true } else open()
+                            }
+                            ComponentEditContentSection(
+                                item, draft, originalPageId, pendingDraft, repository, palette, modalTrack,
+                                modalTextPrimary, modalTextSecondary, ::syncLive,
+                                onPickIcon = {
+                                    requestComponentPicker { pageId -> PanelFileBrowser.requestComponentIcon(context, pageId, item.id) }
+                                },
+                                onRestoreIcon = restoreIconAction
+                            ) { isImage ->
+                                requestComponentPicker { pageId ->
+                                    if (isImage) PanelFileBrowser.requestImage(context, pageId, item.id)
+                                    else PanelFileBrowser.requestFile(context, pageId, item.id)
                                 }
                             }
                             fun launchReconfigure(widgetId: Int) {
-                                folderReturn?.clear()
-                                onDismiss()
-                                panelActions.closePanelForExternalApp?.invoke()
-                                runCatching {
-                                    context.startActivity(WidgetPickerActivity.createReconfigureIntent(context, widgetId))
-                                }.onFailure {
-                                    Toast.makeText(context, "无法打开小部件配置页面", Toast.LENGTH_SHORT).show()
-                                }
+                                folderReturn?.clear(); onDismiss(); panelActions.closePanelForExternalApp?.invoke()
+                                runCatching { context.startActivity(WidgetPickerActivity.createReconfigureIntent(context, widgetId)) }
+                                    .onFailure { Toast.makeText(context, "无法打开小部件配置页面", Toast.LENGTH_SHORT).show() }
                             }
-                            WidgetReconfigureRow(
-                                item = item,
-                                pendingDraft = pendingDraft,
-                                onRequireConfirmExit = {
-                                    pendingExitAction = { launchReconfigure(item.widgetId) }
-                                    exitConfirmation = true
-                                },
-                                onLaunchReconfigure = ::launchReconfigure
-                            )
+                            WidgetReconfigureRow(item, pendingDraft, {
+                                pendingExitAction = { launchReconfigure(item.widgetId) }; exitConfirmation = true
+                            }, ::launchReconfigure)
                         }
                         "位置与尺寸" -> {
                             ComponentEditGeometrySection(
                                 item, draft, liveState, resolvedPageIndex, originalPageId, parentContainer, pendingDraft,
                                 repository, palette, modalTrack, modalTextPrimary, modalTextSecondary, ::syncLive,
-                                ::applyOrientationChoice, ::reportWriteResult, ::requestClose
+                                ::reportWriteResult, ::requestClose
                             )
-                            PropertySectionCard(title = "内边距 (dp)") {
-                                PropertySpacingFields(draft.spacing.take(4)) { index, value ->
-                                    draft.spacing = draft.spacing.toMutableList().also { it[index] = value }; syncLive()
+                            Row(
+                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(modalTrack)
+                                    .clickable { showSpacing = !showSpacing }.padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text("内边距与外边距（高级）", color = modalTextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                Icon(
+                                    if (showSpacing) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                                    contentDescription = null, tint = modalTextSecondary, modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            if (showSpacing) {
+                                PropertySectionCard(title = "内边距 (dp)") {
+                                    PropertySpacingFields(draft.spacing.take(4)) { index, value ->
+                                        draft.spacing = draft.spacing.toMutableList().also { it[index] = value }; syncLive()
+                                    }
+                                }
+                                PropertySectionCard(title = "外边距 (dp)") {
+                                    PropertySpacingFields(draft.spacing.drop(4)) { index, value ->
+                                        draft.spacing = draft.spacing.toMutableList().also { it[index + 4] = value }; syncLive()
+                                    }
                                 }
                             }
-                            PropertySectionCard(title = "外边距 (dp)") {
-                                PropertySpacingFields(draft.spacing.drop(4)) { index, value ->
-                                    draft.spacing = draft.spacing.toMutableList().also { it[index + 4] = value }; syncLive()
-                                }
+                            InlineTwoTapResetPill(
+                                "恢复默认大小", "再次点击确认恢复默认大小", confirmResetKey == "size", tokens
+                            ) {
+                                if (confirmResetKey == "size") onInlinePropertyReset(CardPropertyAction.RESTORE_SIZE)
+                                else confirmResetKey = "size"
                             }
                         }
-                        "外观" -> ComponentEditAppearanceSection(draft, palette, modalTrack, modalTextPrimary, ::syncLive)
+                        "外观" -> {
+                            ComponentEditAppearanceSection(draft, palette, modalTrack, modalTextPrimary, ::syncLive)
+                            InlineTwoTapResetPill(
+                                "恢复默认外观", "再次点击确认恢复默认外观", confirmResetKey == "style", tokens
+                            ) {
+                                if (confirmResetKey == "style") onInlinePropertyReset(CardPropertyAction.RESET_STYLE)
+                                else confirmResetKey = "style"
+                            }
+                        }
                         "无线控制方式" -> {
                             if (systemController != null) RadioControlSettings(systemController)
                             else Text("无线控制器暂不可用，请重新打开卡片属性。", color = modalTextSecondary, fontSize = 12.sp)
@@ -459,96 +479,43 @@ fun ComponentEditModal(
                             ComponentEditContainerSection(
                                 section, item, draft, liveState, resolvedPageIndex, liveChildren, repository, palette,
                                 modalTrack, modalTextPrimary, modalTextSecondary, ::syncLive
-                            ) { section = it }
-                        }
-                        "重置与删除" -> {
-                            PropertyCategoryRow("恢复默认大小", "仅恢复这张卡片的宽高与自动高度", icon = Icons.Rounded.RestartAlt) { confirmation = "恢复默认大小" }
-                            PropertyCategoryRow("重置样式", "恢复颜色、透明度、圆角与间距", icon = Icons.Rounded.FormatPaint) { confirmation = "重置样式" }
-                            PropertyCategoryRow(
-                                "删除卡片",
-                                if (item.type in setOf(ComponentType.CONTAINER_BOX, ComponentType.FOLDER)) "容器内的子卡片也会一并删除" else "此操作无法恢复",
-                                icon = Icons.Rounded.DeleteOutline,
-                                destructive = true
-                            ) { confirmation = "删除卡片" }
+                            )
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
                 if (pendingDraft) Text("更改尚未应用，输入已保留。", color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    if (hasChanges) {
-                        OutlinedButton(
-                            onClick = {
-                                val res = repository.tryUpdateComponent(originalPageId, item.id, draft::revertOn)
-                                reportWriteResult(res)
-                                if (res == LayoutMutationResult.APPLIED) onDismiss()
-                            },
-                            modifier = Modifier.height(42.dp),
-                            shape = RoundedCornerShape(11.dp),
-                            border = BorderStroke(0.8.dp, modalBorder),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = modalTextSecondary)
-                        ) {
-                            Text("还原改动", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                ComponentEditBottomBar(
+                    isContainer = item.type in setOf(ComponentType.CONTAINER_BOX, ComponentType.FOLDER),
+                    confirmDelete = confirmDelete,
+                    hasChanges = hasChanges,
+                    pendingDraft = pendingDraft,
+                    accent = palette.accent,
+                    tokens = tokens,
+                    onArmDelete = { confirmDelete = true },
+                    onCancelDelete = { confirmDelete = false },
+                    onConfirmDelete = {
+                        if (!pendingDraft || syncLive()) {
+                            val result = executeCardPropertyAction(repository, propertyTarget, CardPropertyAction.DELETE)
+                            reportWriteResult(result)
+                            if (result == LayoutMutationResult.APPLIED) {
+                                confirmDelete = false
+                                onDismiss()
+                            }
                         }
-                    }
-                    Button(
-                        onClick = { if (!pendingDraft || syncLive()) onDismiss() },
-                        modifier = Modifier.weight(1f).height(42.dp),
-                        shape = RoundedCornerShape(11.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = Color.White)
-                    ) {
-                        Text(if (pendingDraft) "重试并完成" else "完成", fontWeight = FontWeight.SemiBold)
-                    }
-                }
+                    },
+                    onRevert = {
+                        val res = repository.tryUpdateComponent(originalPageId, item.id, draft::revertOn)
+                        reportWriteResult(res)
+                        if (res == LayoutMutationResult.APPLIED) onDismiss()
+                    },
+                    onDone = { if (!pendingDraft || syncLive()) onDismiss() }
+                )
         }
     }
 
-    if (confirmation.isNotEmpty()) {
-        PanelAlertDialog(
-            onDismissRequest = { confirmation = "" },
-            title = { Text("确认$confirmation？") },
-            text = {
-                Text(
-                    if (confirmation == "删除卡片") {
-                        if (item.type in setOf(ComponentType.CONTAINER_BOX, ComponentType.FOLDER)) {
-                            "删除后无法恢复，容器内的所有子卡片也会被删除。"
-                        } else {
-                            "删除这张卡片后无法恢复。"
-                        }
-                    } else {
-                        "此操作将覆盖这张卡片的对应设置。"
-                    }
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    if (pendingDraft && !syncLive()) return@TextButton
-                    val action = when (confirmation) {
-                        "删除卡片" -> CardPropertyAction.DELETE
-                        "重置样式" -> CardPropertyAction.RESET_STYLE
-                        else -> CardPropertyAction.RESTORE_SIZE
-                    }
-                    val result = executeCardPropertyAction(repository, propertyTarget, action)
-                    reportWriteResult(result)
-                    if (result == LayoutMutationResult.APPLIED) {
-                        confirmation = ""
-                        onDismiss()
-                    }
-                }) {
-                    Text(
-                        "确认$confirmation",
-                        color = if (confirmation == "删除卡片") MaterialTheme.colorScheme.error else Color.Unspecified
-                    )
-                }
-            },
-            dismissButton = { TextButton(onClick = { confirmation = "" }) { Text("取消") } }
-        )
-    }
     if (exitConfirmation) {
         val finishExit: () -> Unit = {
             val next = pendingExitAction
@@ -566,7 +533,7 @@ fun ComponentEditModal(
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 private fun ComponentEditQuickTabs(
     itemType: ComponentType,
     section: String,
@@ -580,49 +547,40 @@ private fun ComponentEditQuickTabs(
         add("基础" to "内容")
         add("尺寸" to "位置与尺寸")
         add("外观" to "外观")
-        if (itemType in setOf(ComponentType.SWITCH_WIFI, ComponentType.SWITCH_BLUETOOTH)) {
-            add("控制" to "无线控制方式")
-        }
-        if (itemType in setOf(ComponentType.CONTAINER_BOX, ComponentType.FOLDER)) {
-            add("容器与行为" to "容器与行为")
-        }
-        add("更多" to "重置与删除")
+        if (itemType in setOf(ComponentType.SWITCH_WIFI, ComponentType.SWITCH_BLUETOOTH)) add("控制" to "无线控制方式")
+        if (itemType in setOf(ComponentType.CONTAINER_BOX, ComponentType.FOLDER)) add("容器" to "内部排列")
     }
-    Surface(
-        modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
-        shape = RoundedCornerShape(11.dp),
-        color = modalTrack
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 10.dp).clip(RoundedCornerShape(11.dp))
+            .background(modalTrack).horizontalScroll(rememberScrollState()).padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            quickTabs.forEach { (tabLabel, targetSection) ->
-                val selectedTab = if (targetSection == "容器与行为") containerActive else section == targetSection
-                Surface(
-                    onClick = { onSelectSection(targetSection) },
-                    shape = RoundedCornerShape(8.dp),
-                    color = if (selectedTab) accent else Color.Transparent
-                ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
-                    ) {
-                        Text(
-                            text = tabLabel,
-                            fontSize = 11.5.sp,
-                            fontWeight = if (selectedTab) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (selectedTab) Color.White else modalTextSecondary,
-                            maxLines = 1
-                        )
-                    }
-                }
-            }
+        quickTabs.forEach { (tabLabel, targetSection) ->
+            val selectedTab = if (targetSection == "内部排列") containerActive else section == targetSection
+            QuickTabChip(tabLabel, selectedTab, accent, modalTextSecondary) { onSelectSection(targetSection) }
         }
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
+private fun QuickTabChip(
+    label: String,
+    selected: Boolean,
+    accent: Color,
+    unselectedColor: Color,
+    onClick: () -> Unit
+) {
+    val bg = if (selected) accent else Color.Transparent
+    val fg = if (selected) Color.White else unselectedColor
+    val fw = if (selected) FontWeight.SemiBold else FontWeight.Medium
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(bg)
+            .clickable(onClick = onClick).padding(horizontal = 11.dp, vertical = 6.dp)
+    ) { Text(text = label, fontSize = 11.5.sp, fontWeight = fw, color = fg, maxLines = 1) }
+}
+
+@NonRestartableComposable @Composable
 private fun ContainerSubSectionTabs(
     itemType: ComponentType,
     section: String,
@@ -632,20 +590,19 @@ private fun ContainerSubSectionTabs(
     onSelectSection: (String) -> Unit
 ) {
     val subTabs = buildList {
-        add("概览" to "容器与行为")
         add("排列" to "内部排列")
         add("留白" to "图标与文字留白")
         if (itemType == ComponentType.FOLDER) add("窗口" to "文件夹窗口")
     }
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         subTabs.forEach { (label, target) ->
-            val active = section == target || (target == "内部排列" && section == "内部尺寸与间距")
+            val active = section == target || (target == "内部排列" && section in setOf("容器与行为", "内部尺寸与间距"))
             ContainerSubTabChip(label, active, accent, modalTrack, modalTextSecondary, { onSelectSection(target) }, Modifier.weight(1f))
         }
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 private fun ContainerSubTabChip(
     label: String,
     active: Boolean,
@@ -655,39 +612,31 @@ private fun ContainerSubTabChip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        onClick = onClick,
-        modifier = modifier,
-        shape = RoundedCornerShape(8.dp),
-        color = if (active) accent.copy(alpha = 0.16f) else modalTrack
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier.clip(RoundedCornerShape(8.dp))
+            .background(if (active) accent.copy(alpha = 0.16f) else modalTrack)
+            .clickable(onClick = onClick).padding(vertical = 6.dp)
     ) {
-        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 6.dp)) {
-            Text(
-                label,
-                color = if (active) accent else modalTextSecondary,
-                fontSize = 11.sp,
-                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                maxLines = 1
-            )
-        }
+        Text(
+            label,
+            color = if (active) accent else modalTextSecondary,
+            fontSize = 11.sp,
+            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1
+        )
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 private fun ComponentEditQuickFormatBlock(
     item: ComponentItem,
     draft: ComponentEditDraft,
-    isFreePage: Boolean,
-    hasParentContainer: Boolean,
-    addAbove: ((String) -> Unit)?,
-    pendingDraft: Boolean,
     accent: Color,
     modalTrack: Color,
     modalTextPrimary: Color,
     onSelectPresentationMode: (LauncherCardPresentationMode) -> Unit,
-    onSelectOrientation: (ComponentOrientation) -> Unit,
-    onRequireDraftExit: () -> Unit,
-    onDismiss: () -> Unit
+    onSelectOrientation: (ComponentOrientation) -> Unit
 ) {
     val presentationMode = remember(item.type, draft.intentUri, draft.gridSpanX, draft.gridSpanY, draft.w, draft.h) {
         parseCardPresentationMode(draft.applyTo(item))
@@ -716,15 +665,92 @@ private fun ComponentEditQuickFormatBlock(
             )
         }
     }
-    if (addAbove != null && !isFreePage && !hasParentContainer) {
-        PropertyCategoryRow("在上方添加卡片", "在当前卡片之前插入", icon = Icons.Rounded.Add) {
-            if (pendingDraft) onRequireDraftExit() else { addAbove(item.id); onDismiss() }
+}
+
+@Suppress("LongParameterList")
+@NonRestartableComposable @Composable
+private fun ComponentEditBottomBar(
+    isContainer: Boolean,
+    confirmDelete: Boolean,
+    hasChanges: Boolean,
+    pendingDraft: Boolean,
+    accent: Color,
+    tokens: com.example.globalminusone.ui.panel.PanelOverlayTokens,
+    onArmDelete: () -> Unit,
+    onCancelDelete: () -> Unit,
+    onConfirmDelete: () -> Unit,
+    onRevert: () -> Unit,
+    onDone: () -> Unit
+) {
+    val btnShape = RoundedCornerShape(10.dp)
+    if (confirmDelete) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                if (isContainer) "删除容器及全部子卡？" else "删除此卡片？",
+                color = tokens.danger,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f)
+            )
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.height(38.dp).clip(btnShape).background(tokens.chipBg)
+                    .clickable(onClick = onCancelDelete).padding(horizontal = 12.dp)
+            ) { Text("取消", color = tokens.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium) }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.height(38.dp).clip(btnShape).background(tokens.danger)
+                    .clickable(onClick = onConfirmDelete).padding(horizontal = 14.dp)
+            ) { Text("确认删除", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+        }
+    } else {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.height(40.dp).clip(btnShape).background(tokens.danger.copy(alpha = 0.12f))
+                    .border(0.7.dp, tokens.danger.copy(alpha = 0.28f), btnShape)
+                    .clickable(onClick = onArmDelete).padding(horizontal = 12.dp)
+            ) { Text("删除", color = tokens.danger, fontSize = 12.5.sp, fontWeight = FontWeight.Medium) }
+            if (hasChanges) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.height(40.dp).clip(btnShape).background(tokens.chipBg)
+                        .border(0.8.dp, tokens.border, btnShape).clickable(onClick = onRevert).padding(horizontal = 12.dp)
+                ) { Text("还原改动", color = tokens.textSecondary, fontSize = 12.5.sp, fontWeight = FontWeight.Medium) }
+            }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.weight(1f).height(40.dp).clip(btnShape).background(accent).clickable(onClick = onDone)
+            ) { Text(if (pendingDraft) "重试并完成" else "完成", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
         }
     }
 }
 
+@NonRestartableComposable @Composable
+private fun InlineTwoTapResetPill(
+    idleLabel: String,
+    confirmLabel: String,
+    armed: Boolean,
+    tokens: com.example.globalminusone.ui.panel.PanelOverlayTokens,
+    onClick: () -> Unit
+) {
+    val bg = if (armed) tokens.danger.copy(alpha = 0.14f) else tokens.cardBg
+    val border = if (armed) tokens.danger.copy(alpha = 0.35f) else tokens.border
+    val fg = if (armed) tokens.danger else tokens.textSecondary
+    val shape = RoundedCornerShape(10.dp)
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier.fillMaxWidth().clip(shape).background(bg).border(0.7.dp, border, shape)
+            .clickable(onClick = onClick).padding(vertical = 8.dp)
+    ) { Text(if (armed) confirmLabel else idleLabel, color = fg, fontSize = 11.5.sp, fontWeight = FontWeight.Medium) }
+}
+
 internal fun resolveInitialComponentEditTab(initialSection: String): String = when (initialSection) {
-    "", "内容" -> "内容"
+    "", "内容", "重置与删除" -> "内容"
     "间距" -> "位置与尺寸"
     else -> initialSection
 }
@@ -748,18 +774,16 @@ internal fun PropertyModalBack(onBack: () -> Unit) {
 @Composable
 internal fun PropertySectionCard(title: String? = null, content: @Composable ColumnScope.() -> Unit) {
     val tokens = panelOverlayTokens(LocalPanelPalette.current)
-    Surface(
-        shape = RoundedCornerShape(13.dp),
-        color = tokens.cardBg,
-        border = BorderStroke(0.75.dp, tokens.border),
-        modifier = Modifier.fillMaxWidth()
+    val shape = RoundedCornerShape(13.dp)
+    Column(
+        modifier = Modifier.fillMaxWidth().clip(shape).background(tokens.cardBg)
+            .border(0.75.dp, tokens.border, shape).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (!title.isNullOrBlank()) {
-                Text(title, color = tokens.textSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-            }
-            content()
+        if (!title.isNullOrBlank()) {
+            Text(title, color = tokens.textSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
         }
+        content()
     }
 }
 
@@ -781,68 +805,11 @@ private fun WidgetReconfigureRow(
         }
     }
     if (!canReconfigure) return
-    PropertyCategoryRow(
-        title = "重新配置小部件",
-        description = "打开该小部件自带的配置页面以修改内容或样式",
-        icon = Icons.Rounded.Tune
-    ) {
-        if (pendingDraft) onRequireConfirmExit() else onLaunchReconfigure(item.widgetId)
-    }
-}
-
-@Composable
-internal fun PropertyCategoryRow(
-    title: String,
-    description: String,
-    icon: ImageVector? = null,
-    destructive: Boolean = false,
-    onClick: () -> Unit
-) {
-    val palette = LocalPanelPalette.current
-    val tokens = panelOverlayTokens(palette)
-    val cardBg = if (destructive) tokens.danger.copy(alpha = if (palette.isDark) 0.14f else 0.08f) else tokens.cardBg
-    val borderColor = if (destructive) tokens.danger.copy(alpha = 0.28f) else tokens.border
-    val iconColor = if (destructive) tokens.danger else palette.accent
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(13.dp),
-        color = cardBg,
-        border = BorderStroke(0.75.dp, borderColor),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            if (icon != null) {
-                Surface(
-                    shape = RoundedCornerShape(9.dp),
-                    color = iconColor.copy(alpha = if (palette.isDark) 0.18f else 0.12f),
-                    modifier = Modifier.size(34.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(icon, contentDescription = null, tint = iconColor, modifier = Modifier.size(18.dp))
-                    }
-                }
-            }
-            Column(Modifier.weight(1f)) {
-                Text(
-                    title,
-                    color = if (destructive) tokens.danger else tokens.textPrimary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(description, color = tokens.textSecondary, fontSize = 11.sp)
-            }
-            Icon(
-                Icons.Rounded.KeyboardArrowRight,
-                contentDescription = null,
-                tint = tokens.textSecondary.copy(alpha = 0.7f),
-                modifier = Modifier.size(18.dp)
-            )
-        }
-    }
+    OutlinedButton(
+        onClick = { if (pendingDraft) onRequireConfirmExit() else onLaunchReconfigure(item.widgetId) },
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(10.dp)
+    ) { Text("重新配置小部件…", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
 }
 
 @Composable
@@ -860,19 +827,14 @@ internal fun PropertySpacingFields(values: List<Int>, onChange: (Int, Int) -> Un
 @Composable
 internal fun PropertySwitch(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     val tokens = panelOverlayTokens(LocalPanelPalette.current)
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = tokens.cardBg,
-        border = BorderStroke(0.75.dp, tokens.border),
-        modifier = Modifier.fillMaxWidth()
+    val shape = RoundedCornerShape(12.dp)
+    Row(
+        modifier = Modifier.fillMaxWidth().clip(shape).background(tokens.cardBg)
+            .border(0.75.dp, tokens.border, shape).padding(horizontal = 12.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(label, modifier = Modifier.weight(1f), color = tokens.textPrimary, fontSize = 13.sp)
-            Switch(checked = checked, onCheckedChange = onChange)
-        }
+        Text(label, modifier = Modifier.weight(1f), color = tokens.textPrimary, fontSize = 13.sp)
+        Switch(checked = checked, onCheckedChange = onChange)
     }
 }
 

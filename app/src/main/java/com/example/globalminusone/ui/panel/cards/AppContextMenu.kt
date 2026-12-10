@@ -229,9 +229,7 @@ internal fun AppContextMenuTarget(
                 }
                 else -> AppContextSheetAction("打开", Icons.Rounded.OpenInNew, true) { openCardOrApp() }
             },
-            if (card != null && isAppContextMenuCardType(card.type)) {
-                AppContextSheetAction("属性", Icons.Rounded.Tune, !locked) { subView = "props" }
-            } else onEdit?.let {
+            onEdit?.let {
                 AppContextSheetAction("属性", Icons.Rounded.Tune, !locked) { expanded = false; it() }
             },
             actions?.let { AppContextSheetAction("换图标", Icons.Rounded.Image, editable) { openIconPicker() } },
@@ -333,23 +331,13 @@ internal fun AppContextMenuTarget(
         val unavailableNote = if (canCheckEmbedded && embeddedComponent == null && targets.launch != null) {
             "小窗暂不可用：${targets.embeddedReason ?: "此应用不支持"}"
         } else null
-        val pageLayoutType = actions?.currentLayout?.pages?.firstOrNull { it.id == env?.pageId }?.layoutType
         val sheetModel = buildAppContextSubViewModel(InlineSubViewRequest(
-            subView = subView, label = label, subtitle = subtitleLabel, card = card,
-            legacyAction = legacyAction, packageName = packageName,
-            showRestoreIcon = showRestoreIcon, showRestoreName = showRestoreName,
-            pageLayoutType = pageLayoutType, editable = editable, actions = actions,
-            pageId = env?.pageId, containerId = env?.item?.id.orEmpty(),
-            propsCallbacks = InlinePropsCallbacks(
-                onSaveRename = { if (saveRename(it)) subView = "" else failed() },
-                onRestoreName = { if (restoreOriginalName()) subView = "" else failed() },
-                onSaveIntentUri = { uri -> if (mutateCard { it.copy(intentUri = uri) }) subView = "" else failed() },
-                onSelectLaunchMode = { mode -> if (!mutateCard { it.copy(appLaunchMode = mode) }) failed() },
-                onSelectGridSpan = { sx, sy -> if (!mutateCard { applyGridSpanUpdate(it, sx, sy) }) failed() },
-                onPickIcon = openIconPicker,
-                onRestoreIcon = { if (!restoreDefaultIcon()) failed() },
-                onOpenAdvanced = onEdit?.let { cb -> { subView = ""; expanded = false; cb() } }
+            subView = subView,
+            target = InlineSubViewTarget(
+                label = label, subtitle = subtitleLabel, card = card,
+                legacyAction = legacyAction, showRestoreName = showRestoreName, pageId = env?.pageId
             ),
+            actions = actions,
             onSaveRename = { if (saveRename(it)) { subView = ""; expanded = false } else failed() },
             onRestoreName = { if (restoreOriginalName()) { subView = ""; expanded = false } else failed() },
             onSelectLegacyIcon = { key ->

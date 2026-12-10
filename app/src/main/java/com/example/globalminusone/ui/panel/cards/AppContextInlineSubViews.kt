@@ -33,37 +33,31 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.globalminusone.data.AppLaunchMode
 import com.example.globalminusone.data.ComponentItem
-import com.example.globalminusone.data.ComponentType
 import com.example.globalminusone.data.PageConfig
-import com.example.globalminusone.data.PageLayoutType
 import com.example.globalminusone.data.QuickActionItem
 import com.example.globalminusone.data.isContainerType
 import com.example.globalminusone.data.operations.componentPath
 import com.example.globalminusone.data.operations.findComponent
 import com.example.globalminusone.data.operations.flattenComponents
-import com.example.globalminusone.data.policy.GRID_SPAN_FULL_ROW
 import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.panel.LocalPanelPalette
 import com.example.globalminusone.ui.panel.PanelOverlayTokens
 import com.example.globalminusone.ui.panel.panelOverlayTokens
 
-internal class InlineSubViewRequest(
-    val subView: String,
+internal class InlineSubViewTarget(
     val label: String,
     val subtitle: String,
     val card: ComponentItem?,
     val legacyAction: QuickActionItem?,
-    val packageName: String,
-    val showRestoreIcon: Boolean,
     val showRestoreName: Boolean,
-    val pageLayoutType: PageLayoutType?,
-    val editable: Boolean,
+    val pageId: String?
+)
+
+internal class InlineSubViewRequest(
+    val subView: String,
+    val target: InlineSubViewTarget,
     val actions: AppCardMenuActions?,
-    val pageId: String?,
-    val containerId: String,
-    val propsCallbacks: InlinePropsCallbacks,
     val onSaveRename: (String) -> Unit,
     val onRestoreName: () -> Unit,
     val onSelectLegacyIcon: (String) -> Unit,
@@ -73,41 +67,37 @@ internal class InlineSubViewRequest(
     val onBack: () -> Unit
 )
 
-internal fun buildAppContextSubViewModel(req: InlineSubViewRequest): AppContextSheetModel? = when (req.subView) {
-    "props" -> inlineSubSheet("${req.label} · 属性", req.card?.type?.label ?: req.subtitle, req.onBack) {
-        AppCardInlinePropsBody(
-            card = req.card, initialName = req.label, showRestoreIcon = req.showRestoreIcon,
-            showRestoreName = req.showRestoreName, pageLayoutType = req.pageLayoutType,
-            editable = req.editable, callbacks = req.propsCallbacks
-        )
-    }
-    "rename" -> inlineSubSheet("重命名 · ${req.label}", req.subtitle, req.onBack) {
-        AppCardInlineRenameBody(
-            initialName = req.label, isGlobalOverride = req.card == null && req.legacyAction == null,
-            showRestoreName = req.showRestoreName, onSave = req.onSaveRename, onRestoreName = req.onRestoreName
-        )
-    }
-    "copy", "move" -> {
-        val title = if (req.subView == "move") "移动到" else if (req.card != null) "复制到" else "添加到"
-        inlineSubSheet(title, req.label, req.onBack) {
-            if (req.actions != null && req.pageId != null) {
-                val layout = req.actions.currentLayout
-                AppCardInlineDestinationBody(layout.pages, layout.layoutLocked, req.card?.id, req.onConfirmTransfer)
+internal fun buildAppContextSubViewModel(req: InlineSubViewRequest): AppContextSheetModel? {
+    val target = req.target
+    return when (req.subView) {
+        "rename" -> inlineSubSheet("重命名 · ${target.label}", target.subtitle, req.onBack) {
+            AppCardInlineRenameBody(
+                initialName = target.label, isGlobalOverride = target.card == null && target.legacyAction == null,
+                showRestoreName = target.showRestoreName, onSave = req.onSaveRename, onRestoreName = req.onRestoreName
+            )
+        }
+        "copy", "move" -> {
+            val title = if (req.subView == "move") "移动到" else if (target.card != null) "复制到" else "添加到"
+            inlineSubSheet(title, target.label, req.onBack) {
+                if (req.actions != null && target.pageId != null) {
+                    val layout = req.actions.currentLayout
+                    AppCardInlineDestinationBody(layout.pages, layout.layoutLocked, target.card?.id, req.onConfirmTransfer)
+                }
             }
         }
+        "legacy-icon" -> inlineSubSheet("选择内置图标", target.label, req.onBack) {
+            AppCardInlineLegacyIconBody(req.onSelectLegacyIcon)
+        }
+        "remove" -> inlineSubSheet("移除卡片？", target.label, req.onBack) {
+            AppCardInlineConfirmBody("从当前位置移除「${target.label}」，不会卸载应用。", "确认移除", req.onBack, req.onConfirmRemove)
+        }
+        "uninstall" -> inlineSubSheet("卸载「${target.label}」？", target.subtitle, req.onBack) {
+            AppCardInlineConfirmBody(
+                "将交给系统再次确认卸载，应用数据可能被删除。", "继续卸载", req.onBack, req.onConfirmUninstall
+            )
+        }
+        else -> null
     }
-    "legacy-icon" -> inlineSubSheet("选择内置图标", req.label, req.onBack) {
-        AppCardInlineLegacyIconBody(req.onSelectLegacyIcon)
-    }
-    "remove" -> inlineSubSheet("移除卡片？", req.label, req.onBack) {
-        AppCardInlineConfirmBody("从当前位置移除「${req.label}」，不会卸载应用。", "确认移除", req.onBack, req.onConfirmRemove)
-    }
-    "uninstall" -> inlineSubSheet("卸载「${req.label}」？", req.subtitle, req.onBack) {
-        AppCardInlineConfirmBody(
-            "将交给系统再次确认卸载，应用数据可能被删除。", "继续卸载", req.onBack, req.onConfirmUninstall
-        )
-    }
-    else -> null
 }
 
 private fun inlineSubSheet(
@@ -120,73 +110,6 @@ private fun inlineSubSheet(
     secondaryActions = emptyList(), destructiveActions = emptyList(),
     onBack = onBack, customBody = body
 )
-
-internal class InlinePropsCallbacks(
-    val onSaveRename: (String) -> Unit,
-    val onRestoreName: () -> Unit,
-    val onSaveIntentUri: (String) -> Unit,
-    val onSelectLaunchMode: (AppLaunchMode) -> Unit,
-    val onSelectGridSpan: (Int, Int) -> Unit,
-    val onPickIcon: () -> Unit,
-    val onRestoreIcon: () -> Unit,
-    val onOpenAdvanced: (() -> Unit)?
-)
-
-@Composable
-internal fun ColumnScope.AppCardInlinePropsBody(
-    card: ComponentItem?,
-    initialName: String,
-    showRestoreIcon: Boolean,
-    showRestoreName: Boolean,
-    pageLayoutType: PageLayoutType?,
-    editable: Boolean,
-    callbacks: InlinePropsCallbacks
-) {
-    val palette = LocalPanelPalette.current
-    val tokens = panelOverlayTokens(palette)
-    var nameDraft by remember(card?.id, initialName) { mutableStateOf(initialName) }
-    var uriDraft by remember(card?.id, card?.intentUri) { mutableStateOf(card?.intentUri.orEmpty()) }
-    InlineInputBlock(
-        title = "显示名称", value = nameDraft, placeholder = "输入卡片名称", enabled = editable,
-        saveEnabled = editable && nameDraft.isNotBlank() && nameDraft.trim() != initialName,
-        accent = palette.accent, tokens = tokens, onValueChange = { nameDraft = it.take(100) },
-        onSave = { callbacks.onSaveRename(nameDraft.trim()) },
-        extraLabel = if (showRestoreName) "还原" else null, onExtra = callbacks.onRestoreName
-    )
-    InlinePropsIconRow(showRestoreIcon, editable, tokens, callbacks.onPickIcon, callbacks.onRestoreIcon)
-    if (card?.type == ComponentType.APP_ICON) {
-        InlineSegmentRow(
-            title = "默认打开方式",
-            options = listOf(
-                Triple("普通打开", card.appLaunchMode == AppLaunchMode.NORMAL, AppLaunchMode.NORMAL),
-                Triple("小窗打开", card.appLaunchMode == AppLaunchMode.FLOATING, AppLaunchMode.FLOATING)
-            ),
-            enabled = editable, accent = palette.accent, tokens = tokens, onSelect = callbacks.onSelectLaunchMode
-        )
-    }
-    if (card != null && (card.type == ComponentType.WEBSITE_LINK || card.type == ComponentType.CUSTOM_SHORTCUT)) {
-        InlineInputBlock(
-            title = "目标地址 / Intent", value = uriDraft, placeholder = "https:// 或 intent:#Intent;...",
-            enabled = editable, saveEnabled = editable && uriDraft.trim() != card.intentUri,
-            accent = palette.accent, tokens = tokens, onValueChange = { uriDraft = it },
-            onSave = { callbacks.onSaveIntentUri(uriDraft.trim()) }
-        )
-    }
-    if (card != null && pageLayoutType == PageLayoutType.GRID) {
-        InlineSegmentRow(
-            title = "页面占格",
-            options = listOf(
-                Triple("1×1", card.gridSpanX <= 1 && card.gridSpanY <= 1, 1 to 1),
-                Triple("2×1", card.gridSpanX == 2 && card.gridSpanY <= 1, 2 to 1),
-                Triple("2×2", card.gridSpanX == 2 && card.gridSpanY == 2, 2 to 2),
-                Triple("整行", card.gridSpanX >= GRID_SPAN_FULL_ROW, GRID_SPAN_FULL_ROW to 1)
-            ),
-            enabled = editable, accent = palette.accent, tokens = tokens,
-            onSelect = { (sx, sy) -> callbacks.onSelectGridSpan(sx, sy) }
-        )
-    }
-    callbacks.onOpenAdvanced?.let { InlinePillAction("高级样式与坐标 →", Icons.Rounded.Tune, editable, tokens, onClick = it) }
-}
 
 @Composable
 internal fun ColumnScope.AppCardInlineRenameBody(
@@ -310,68 +233,6 @@ internal fun ColumnScope.AppCardInlineConfirmBody(
                 .border(0.7.dp, tokens.danger.copy(alpha = 0.35f), btnShape).clickable(onClick = onConfirm),
             contentAlignment = Alignment.Center
         ) { Text(confirmLabel, color = tokens.danger, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
-    }
-}
-
-@NonRestartableComposable
-@Composable
-private fun InlinePropsIconRow(
-    showRestoreIcon: Boolean,
-    editable: Boolean,
-    tokens: PanelOverlayTokens,
-    onPickIcon: () -> Unit,
-    onRestoreIcon: () -> Unit
-) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        InlinePillAction("更换图标", Icons.Rounded.Image, editable, tokens, onPickIcon, Modifier.weight(1f))
-        if (showRestoreIcon) {
-            InlinePillAction("恢复默认", Icons.Rounded.RestartAlt, editable, tokens, onRestoreIcon, Modifier.weight(1f))
-        }
-    }
-}
-
-@NonRestartableComposable
-@Composable
-private fun <T> InlineSegmentRow(
-    title: String,
-    options: List<Triple<String, Boolean, T>>,
-    enabled: Boolean,
-    accent: Color,
-    tokens: PanelOverlayTokens,
-    onSelect: (T) -> Unit
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(title, color = tokens.textSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            options.forEach { (label, selected, payload) ->
-                InlineSegmentChip(label, selected, enabled, accent, tokens, { onSelect(payload) }, Modifier.weight(1f))
-            }
-        }
-    }
-}
-
-@NonRestartableComposable
-@Composable
-private fun InlineSegmentChip(
-    label: String,
-    selected: Boolean,
-    enabled: Boolean,
-    accent: Color,
-    tokens: PanelOverlayTokens,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val shape = RoundedCornerShape(9.dp)
-    val base = modifier.heightIn(min = 30.dp).clip(shape).background(if (selected) accent else tokens.chipBg)
-    val bordered = if (selected) base else base.border(0.6.dp, tokens.border, shape)
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = bordered.clickable(enabled = enabled, onClick = onClick).padding(horizontal = 3.dp, vertical = 5.dp)
-    ) {
-        Text(
-            label, color = if (selected) Color.White else tokens.textPrimary,
-            fontSize = 10.5.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium, maxLines = 1
-        )
     }
 }
 
