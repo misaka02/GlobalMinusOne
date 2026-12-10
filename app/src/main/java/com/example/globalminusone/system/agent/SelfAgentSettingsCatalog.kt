@@ -13,25 +13,34 @@ import com.example.globalminusone.data.customcard.CustomCardPackageStore
 import com.example.globalminusone.data.diagnostics.AgentLogRedactor
 import com.example.globalminusone.system.accessibility.AccessibilityKeepAliveStore
 import com.example.globalminusone.system.ai.AiModelPoolStore
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.util.Locale
 
-private val catalogJson = Json { ignoreUnknownKeys = true; isLenient = true }
+private val catalogJson = Json { ignoreUnknownKeys = true; isLenient = true; encodeDefaults = true }
 private const val MAX_CUSTOM_CARD_SOURCE_CHARS = 8192
 
 private val SECTION_READERS: Map<String, Pair<String, (Context, GlobalMinusOneState, String) -> JsonElement>> = mapOf(
     "theme" to ("theme" to { _, s, _ -> buildThemeObject(s) }),
+    "appearance" to ("appearance" to { _, s, _ ->
+        encodeSectionFromSerializer("appearance", s.appearanceConfig, com.example.globalminusone.data.AppearanceConfig.serializer())
+    }),
     "trigger" to ("trigger" to { _, s, _ -> buildTriggerObject(s) }),
-    "ball" to ("ball" to { _, s, _ -> buildBallObject(s) }),
+    "ball" to ("ball" to { _, s, _ ->
+        encodeSectionFromSerializer("ball", s.suspensionBallConfig, com.example.globalminusone.data.SuspensionBallConfig.serializer())
+    }),
     "advanced" to ("advanced" to { ctx, s, _ -> buildAdvancedObject(ctx, s) }),
     "screen_assistant" to ("screenAssistant" to { ctx, s, _ -> buildScreenAssistantObject(ctx, s) }),
     "scenarios" to ("scenarios" to { _, s, _ -> buildScenariosArray(s) }),
@@ -116,6 +125,7 @@ private val CATALOG_TOPIC_HANDLERS: Map<String, (String) -> String> = mapOf(
                     add(buildJsonObject {
                         put("section", e.section); put("key", e.key); put("title", e.title)
                         put("description", e.description); put("type", e.valueType); put("range", e.rangeOrOptions)
+                        if (e.kind == 'R') put("readOnly", true)
                         if (e.permissionRequired.isNotBlank()) put("permission", e.permissionRequired)
                     })
                 }
@@ -147,99 +157,80 @@ private val CATALOG_TOPIC_HANDLERS: Map<String, (String) -> String> = mapOf(
     }
 )
 
-private fun buildThemeObject(state: GlobalMinusOneState) = buildJsonObject {
-    val t = state.themeConfig
-    put("isDarkMode", t.isDarkMode); put("followSystemDark", t.followSystemDark)
-    put("panelWidthPercent", t.panelWidthPercent); put("panelHeightPercent", t.panelHeightPercent)
-    put("panelHorizontalOffsetPercent", t.panelHorizontalOffsetPercent)
-    put("panelVerticalPositionPercent", t.panelVerticalPositionPercent)
-    put("edgeMarginPercent", t.edgeMarginPercent); put("maskColorHex", hexColor(t.maskColorHex))
-    put("maskAlphaPercent", t.maskAlphaPercent); put("pageTransition", t.pageTransition.name)
-    put("animationDurationMs", t.animationDurationMs); put("coverStatusBar", t.coverStatusBar)
-    put("backgroundBlurRadius", t.backgroundBlurRadius); put("cardBackground", t.cardBackground)
-    put("cardCornerRadiusDp", t.cardCornerRadiusDp); put("cardSpacingDp", t.cardSpacingDp)
-    put("panelBgColorHex", hexColor(t.panelBgColorHex)); put("panelBgAlphaPercent", t.panelBgAlphaPercent)
-    put("dockBgColorHex", t.dockBgColorHex?.let(::hexColor) ?: ""); put("dockBgAlphaPercent", t.dockBgAlphaPercent)
-    put("dockCornerRadiusDp", t.dockCornerRadiusDp); put("defaultCardBgColorHex", hexColor(t.defaultCardBgColorHex))
-    put("cardBgAlphaPercent", t.cardBgAlphaPercent); put("defaultTextColorHex", hexColor(t.defaultTextColorHex))
-    put("textAlphaPercent", t.textAlphaPercent); put("titleColorHex", t.titleColorHex?.let(::hexColor) ?: "")
-    put("titleAlphaPercent", t.titleAlphaPercent); put("accentColorHex", hexColor(t.accentColorHex))
-    put("hasBgImage", t.bgImageUri.isNotBlank()); put("bgImageAlpha", t.bgImageAlpha)
+private fun <T> encodeSectionFromSerializer(
+    section: String,
+    value: T,
+    serializer: KSerializer<T>,
+    omitKeys: Set<String> = emptySet(),
+    extra: JsonObjectBuilder.() -> Unit = {}
+): JsonObject {
+    val entries = AppSettingsDictionary.entriesForSection(section)
+    val allowedKeys = entries.mapTo(LinkedHashSet()) { it.key }
+    val colorKeys = entries.filter { it.kind == 'C' || it.kind == 'O' }.mapTo(HashSet()) { it.key }
+    val rawObj = catalogJson.parseToJsonElement(catalogJson.encodeToString(serializer, value)).jsonObject
+    return buildJsonObject {
+        rawObj.forEach { (k, v) ->
+            if (k !in allowedKeys || k in omitKeys) return@forEach
+            if (k in colorKeys) {
+                val lv = (v as? JsonPrimitive)?.longOrNull
+                put(k, if (v is JsonNull || lv == null) "" else hexColor(lv))
+            } else {
+                put(k, v)
+            }
+        }
+        extra()
+    }
 }
 
-private fun buildTriggerObject(state: GlobalMinusOneState) = buildJsonObject {
-    val tr = state.triggerConfig
-    put("serviceEnabled", tr.serviceEnabled); put("triggerWay", tr.triggerWay.name)
-    put("triggerPosition", tr.triggerPosition.name); put("defaultShowSide", tr.defaultShowSide.name)
-    put("touchWidthPercent", tr.touchWidthPercent); put("touchHeightPercent", tr.touchHeightPercent)
-    put("touchOffsetPercent", tr.touchOffsetPercent); put("touchVisible", tr.touchVisible)
-    put("touchAlpha", tr.touchAlpha); put("touchColorHex", hexColor(tr.touchColorHex))
-    put("vibrate", tr.vibrate); put("useSystemVibrate", tr.useSystemVibrate)
-    put("avoidInputMethod", tr.avoidInputMethod); put("minimumSwipeDistanceDp", tr.minimumSwipeDistanceDp)
-    put("secondSlideTimeoutMs", tr.secondSlideTimeoutMs); put("sidePullHorizontalOffsetDp", tr.sidePullHorizontalOffsetDp)
-    put("singleTapAction", tr.singleTapAction.name); put("doubleTapAction", tr.doubleTapAction.name)
-    put("longPressAction", tr.longPressAction.name); put("swipeUpAction", tr.swipeUpAction.name)
-    put("swipeDownAction", tr.swipeDownAction.name); put("swipeLeftAction", tr.swipeLeftAction.name)
-    put("swipeRightAction", tr.swipeRightAction.name); put("hideInLandscape", tr.hideInLandscape)
-    put("autoStartOnBoot", tr.autoStartOnBoot); put("blacklistCount", tr.blacklistPackages.size)
-    put("modeProfilesCount", tr.modeProfiles.size)
+private fun buildThemeObject(state: GlobalMinusOneState) = encodeSectionFromSerializer(
+    section = "theme",
+    value = state.themeConfig,
+    serializer = com.example.globalminusone.data.ThemeConfig.serializer(),
+    omitKeys = setOf("bgImageUri")
+) {
+    put("hasBgImage", state.themeConfig.bgImageUri.isNotBlank())
 }
 
-private fun buildBallObject(state: GlobalMinusOneState) = buildJsonObject {
-    val b = state.suspensionBallConfig
-    put("radiusDp", b.radiusDp); put("alpha", b.alpha); put("breatheMode", b.breatheMode)
-    put("breatheFrequencySeconds", b.breatheFrequencySeconds); put("autoFadeSeconds", b.autoFadeSeconds)
-    put("mouseMode", b.mouseMode); put("mouseSpeed", b.mouseSpeed); put("mouseRange", b.mouseRange)
-    put("posXPercent", b.posXPercent); put("posYPercent", b.posYPercent)
-    put("singleTapAction", b.singleTapAction.name); put("doubleTapAction", b.doubleTapAction.name)
-    put("longPressAction", b.longPressAction.name); put("swipeUpAction", b.swipeUpAction.name)
-    put("swipeDownAction", b.swipeDownAction.name); put("swipeLeftAction", b.swipeLeftAction.name)
-    put("swipeRightAction", b.swipeRightAction.name); put("snapToEdge", b.snapToEdge)
-    put("showIcon", b.showIcon); put("defaultShowSide", b.defaultShowSide.name)
-    put("vibrate", b.vibrate); put("useSystemVibrate", b.useSystemVibrate)
-    put("interactionMode", b.interactionMode.name); put("positionLocked", b.positionLocked)
+private fun buildTriggerObject(state: GlobalMinusOneState) = encodeSectionFromSerializer(
+    section = "trigger",
+    value = state.triggerConfig,
+    serializer = com.example.globalminusone.data.TriggerConfig.serializer()
+) {
+    put("blacklistCount", state.triggerConfig.blacklistPackages.size)
+    put("modeProfilesCount", state.triggerConfig.modeProfiles.size)
 }
 
-private fun buildAdvancedObject(context: Context, state: GlobalMinusOneState) = buildJsonObject {
-    val a = state.advancedConfig
-    put("iconClickBehavior", a.iconClickBehavior.name); put("autoCloseInLandscape", a.autoCloseInLandscape)
-    put("autoCloseOnWidgetClick", a.autoCloseOnWidgetClick); put("autoStartOnBoot", a.autoStartOnBoot)
-    put("gridColumns", a.gridColumns); put("heightUnitDp", a.heightUnitDp)
-    put("layoutLocked", a.layoutLocked); put("settingsDarkMode", a.settingsDarkMode)
-    put("settingsFollowSystemTheme", a.settingsFollowSystemTheme); put("rootModeEnabled", a.rootModeEnabled)
-    put("autoJumpAccessibility", a.autoJumpAccessibility); put("highestOverlayLevel", a.highestOverlayLevel)
-    put("blacklistCount", a.blacklistPackages.size); put("eyeProtectionEnabled", a.eyeProtectionEnabled)
-    put("eyeProtectionColorHex", hexColor(a.eyeProtectionColorHex))
-    put("autoCopyVerificationCode", a.autoCopyVerificationCode)
-    put("panelOpenPageMode", a.panelOpenPageMode.name); put("lockedOpenPageId", a.lockedOpenPageId)
-    put("widgetSafeMode", a.widgetSafeMode); put("customSpotlightPrefixCount", a.customSpotlightPrefixes.size)
-    put("batteryCurrentUnitMode", a.batteryCurrentUnitMode.name)
+private fun buildAdvancedObject(context: Context, state: GlobalMinusOneState) = encodeSectionFromSerializer(
+    section = "advanced",
+    value = state.advancedConfig,
+    serializer = com.example.globalminusone.data.AdvancedConfig.serializer()
+) {
+    put("blacklistCount", state.advancedConfig.blacklistPackages.size)
+    put("scenarioRulesCount", state.advancedConfig.scenarioModes.size)
+    put("customSpotlightPrefixCount", state.advancedConfig.customSpotlightPrefixes.size)
     put("accessibilityKeepAliveEnabled", AccessibilityKeepAliveStore.isEnabled(context))
 }
 
-private fun buildScreenAssistantObject(context: Context, state: GlobalMinusOneState) = buildJsonObject {
+private fun buildScreenAssistantObject(context: Context, state: GlobalMinusOneState): JsonObject {
     val sa = state.advancedConfig.screenAssistantConfig
-    put("ocrEngine", sa.ocrEngine.name); put("ppOcrLangPack", sa.ppOcrLangPack)
-    put("translateEngine", sa.translateEngine.name); put("traditionalProvider", sa.traditionalProvider.name)
-    put("targetLanguage", sa.targetLanguage); put("traditionalCustomUrl", sa.traditionalCustomUrl)
-    put("llmBaseUrl", sa.llmBaseUrl); put("llmModel", sa.llmModel)
-    put("visionLlmBaseUrl", sa.visionLlmBaseUrl); put("visionLlmModel", sa.visionLlmModel)
-    put("customOcrUrl", sa.customOcrUrl); put("breenoAutoFallbackToBuiltin", sa.breenoAutoFallbackToBuiltin)
-    put("breenoUsePrivilegedShell", sa.breenoUsePrivilegedShell); put("usePrivilegedCapture", sa.usePrivilegedCapture)
-    put("extractSubImagesEnabled", sa.extractSubImagesEnabled); put("lsposedViewCaptureEnabled", sa.lsposedViewCaptureEnabled)
-    put("activeLexiconId", sa.activeLexiconId); put("activeLexiconName", sa.activeLexiconName)
-    val pool = AiModelPoolStore.ensureLoaded(context, sa)
-    put("modelPoolProfiles", buildJsonArray {
-        pool.profiles.forEach { p ->
-            add(buildJsonObject {
-                put("id", p.id); put("name", p.name); put("baseUrl", p.baseUrl)
-                put("selectedModel", p.selectedModel); put("supportsVision", p.supportsVision); put("supportsTools", p.supportsTools)
-            })
+    return encodeSectionFromSerializer(
+        section = "screen_assistant",
+        value = sa,
+        serializer = com.example.globalminusone.data.ScreenAssistantConfig.serializer()
+    ) {
+        val pool = AiModelPoolStore.ensureLoaded(context, sa)
+        put("modelPoolProfiles", buildJsonArray {
+            pool.profiles.forEach { p ->
+                add(buildJsonObject {
+                    put("id", p.id); put("name", p.name); put("baseUrl", p.baseUrl)
+                    put("selectedModel", p.selectedModel); put("supportsVision", p.supportsVision); put("supportsTools", p.supportsTools)
+                })
+            }
+        })
+        AiUsageSlot.entries.forEach { slot ->
+            val target = com.example.globalminusone.data.ai.AiModelPoolPolicy.resolveActiveTarget(pool, slot)
+            if (target != null) put("active_${slot.name}", "${target.model} @ ${target.profile.name}")
         }
-    })
-    AiUsageSlot.entries.forEach { slot ->
-        val target = com.example.globalminusone.data.ai.AiModelPoolPolicy.resolveActiveTarget(pool, slot)
-        if (target != null) put("active_${slot.name}", "${target.model} @ ${target.profile.name}")
     }
 }
 
@@ -270,7 +261,15 @@ private fun buildSubPanelsArray(state: GlobalMinusOneState) = buildJsonArray {
     state.subPanels.forEach { sp ->
         add(buildJsonObject {
             put("id", sp.id); put("name", sp.name); put("kind", sp.kind.name)
-            put("inheritGeometry", sp.inheritGeometry); put("inheritAppearance", sp.inheritAppearance)
+            put("inheritGeometry", sp.inheritGeometry)
+            put("panelWidthPercent", sp.panelWidthPercent); put("panelHeightPercent", sp.panelHeightPercent)
+            put("panelHorizontalOffsetPercent", sp.panelHorizontalOffsetPercent)
+            put("panelVerticalPositionPercent", sp.panelVerticalPositionPercent)
+            put("edgeMarginPercent", sp.edgeMarginPercent)
+            put("inheritAppearance", sp.inheritAppearance); put("isDarkMode", sp.isDarkMode)
+            put("panelBgColorHex", hexColor(sp.panelBgColorHex))
+            put("panelBgAlphaPercent", sp.panelBgAlphaPercent)
+            put("cardCornerRadiusDp", sp.cardCornerRadiusDp)
             put("pageCount", state.pages.count { it.subPanelId == sp.id })
         })
     }

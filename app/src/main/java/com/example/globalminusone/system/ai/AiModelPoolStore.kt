@@ -45,6 +45,12 @@ internal object AiModelPoolStore {
     @Volatile
     private var lastFallbackSaConfig: ScreenAssistantConfig? = null
 
+    init {
+        com.example.globalminusone.data.backup.CompanionBackupRegistry.registerPostRestoreListener { ctx ->
+            if (loadedOnce) load(ctx)
+        }
+    }
+
     fun rememberFallbackSaConfig(fallbackSaConfig: ScreenAssistantConfig?) {
         if (fallbackSaConfig != null) lastFallbackSaConfig = fallbackSaConfig
     }

@@ -90,6 +90,8 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
             warnings += "浏览器备份包含书签、历史和设置；不包含网页标签、Cookie、缓存或其它应用数据。"
         }
         val summary = buildBackupSourceSummary(repository.state.value, mode)
+        val companionPrefs = if (includeBrowser) CompanionBackupRegistry.captureCompanionPrefs(context) else emptyMap()
+        val aiSessions = if (includeBrowser) CompanionBackupRegistry.captureAiSessionsJson(context) else ""
         return DecodedNativeBackup(
             NativeBackupPayload(
                 state = state,
@@ -101,7 +103,9 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
                 configurationOnly = mode == BackupExportMode.SETTINGS_ONLY,
                 exportSummary = summary,
                 customCardPackages = customCardCapture.packages,
-                customCardStates = customCardCapture.states
+                customCardStates = customCardCapture.states,
+                companionPreferences = companionPrefs,
+                aiSessionsJson = aiSessions
             ),
             assets = assets,
             customCardArchives = customCardCapture.archives,
@@ -197,7 +201,9 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
                 selectedPageIds = if (settingsOnly) emptySet() else backup.payload.state.pages.map { it.id }.toSet(),
                 pageImportMode = if (settingsOnly) PageImportMode.APPEND else PageImportMode.REPLACE_ALL,
                 applySourcePanelGeometry = true,
-                restoreFullUserData = backup.payload.isFullBackupExport()
+                restoreFullUserData = backup.payload.isFullBackupExport(),
+                importCompanionSettings = backup.payload.companionPreferences.isNotEmpty(),
+                importAiSessions = backup.payload.aiSessionsJson.isNotBlank()
             )
         )
     }
@@ -237,6 +243,7 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
             commitRestoreTransaction(
                 state, baselineRevision, backup, safeSelection, restoreBrowser, stagedCustomCards, priorCustomCards
             )
+            CompanionBackupRegistry.notifyPostRestore(context)
             val cleared = RestoreTransactionJournal.completeAndClear(context.filesDir, journalEntry.txId)
             if (cleared) {
                 runCatching {
@@ -317,6 +324,8 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
         var oldLibrary: Map<String, BackupPreference> = emptyMap()
         var oldSettings: Map<String, BackupPreference> = emptyMap()
         var browserSnapshotted = false
+        val (commitCompanionExtras, rollbackCompanionExtras) =
+            CompanionBackupRegistry.applyTransaction(context, backup.payload, selection)
         repository.restoreNativeBackup(
             NativeBackupCodec.json.encodeToString(state),
             commitCompanion = {
@@ -332,13 +341,15 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
                         context.filesDir, stagedCustomCards, selection.includeCustomCardStorage
                     )
                 }
+                commitCompanionExtras()
             },
             rollbackCompanion = {
                 val libraryOk = !browserSnapshotted || replacePrefs(library, oldLibrary)
                 val settingsOk = !browserSnapshotted || replacePrefs(settings, oldSettings)
                 val cardsOk = priorCustomCards.isEmpty() ||
                     CustomCardBackupCodec.rollbackCards(context.filesDir, priorCustomCards)
-                check(libraryOk && settingsOk && cardsOk) { "浏览器设置或自定义卡片回滚失败" }
+                val extrasOk = rollbackCompanionExtras()
+                check(libraryOk && settingsOk && cardsOk && extrasOk) { "浏览器设置或自定义卡片回滚失败" }
             },
             expectedStateRevision = expectedStateRevision
         )

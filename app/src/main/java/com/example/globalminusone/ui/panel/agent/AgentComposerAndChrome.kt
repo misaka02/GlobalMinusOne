@@ -18,12 +18,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -55,18 +53,12 @@ import com.example.globalminusone.data.ScreenAssistantConfig
 import com.example.globalminusone.data.agent.AgentBubbleActions
 import com.example.globalminusone.data.agent.AgentChatUiMessage
 import com.example.globalminusone.data.agent.AgentMessageRole
+import com.example.globalminusone.data.agent.shouldAutoScrollOnSessionOpen
 import com.example.globalminusone.system.ai.AiCaptureMode
 import com.example.globalminusone.system.ai.CapturedScreenAttachment
 import com.example.globalminusone.ui.AppIcons as Icons
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-
-private val STARTER_ITEMS = listOf(
-    "一键体检" to "请全面检查负一屏运行健康度、权限与最近错误日志",
-    "排查报错" to "检查最近卡片或悬浮窗报错，并告诉我怎么处理",
-    "生成卡片" to "帮我设计并预览一个极简待办/倒计时自定义 JSON 卡片",
-    "整理布局" to "查看我当前页卡片布局，给出精简优化建议并等待确认"
-)
 
 internal enum class AgentActiveOverlay { NONE, SESSIONS, PRIVACY, MODEL_POOL, USAGE_STATS }
 
@@ -90,6 +82,7 @@ internal fun AgentBottomDockBar(
     moreMenuOpen: Boolean,
     onSelectMode: (Boolean) -> Unit,
     onNewChat: () -> Unit,
+    onOpenSessions: () -> Unit,
     onToggleMoreMenu: () -> Unit,
     onOpenModelPool: () -> Unit,
     modifier: Modifier = Modifier
@@ -99,7 +92,7 @@ internal fun AgentBottomDockBar(
         HorizontalDivider(thickness = 0.6.dp, color = MaterialTheme.colorScheme.outlineVariant)
         Row(
             modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = 8.dp, vertical = 5.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
@@ -114,11 +107,14 @@ internal fun AgentBottomDockBar(
                 onOpenModelPool = onOpenModelPool,
                 modifier = Modifier.weight(1f)
             )
-            IconButton(onClick = onNewChat, modifier = Modifier.size(36.dp)) {
+            IconButton(onClick = onOpenSessions, modifier = Modifier.size(34.dp)) {
+                Icon(Icons.Rounded.History, "历史对话", Modifier.size(18.dp))
+            }
+            IconButton(onClick = onNewChat, modifier = Modifier.size(34.dp)) {
                 Icon(Icons.Rounded.Add, "新对话", Modifier.size(18.dp))
             }
             Box(
-                Modifier.size(36.dp).clip(CircleShape).background(
+                Modifier.size(34.dp).clip(CircleShape).background(
                     if (moreMenuOpen) MaterialTheme.colorScheme.primaryContainer
                     else MaterialTheme.colorScheme.surfaceContainerHigh
                 ).clickable(onClick = onToggleMoreMenu),
@@ -156,10 +152,13 @@ private fun ModeSegmentTab(label: String, selected: Boolean, onClick: () -> Unit
 @Composable
 internal fun AgentConversationArea(
     repository: MinusOneRepository,
+    activeSessionId: String,
+    activeSessionTitle: String,
     messages: List<AgentChatUiMessage>,
     busy: Boolean,
     undoTitle: String?,
     onStarterClick: (String) -> Unit,
+    onOpenSessions: () -> Unit,
     onUndo: () -> Unit,
     bubbleActions: AgentBubbleActions,
     modifier: Modifier = Modifier
@@ -173,15 +172,11 @@ internal fun AgentConversationArea(
             info.totalItemsCount == 0 || lastVisible >= info.totalItemsCount - 2
         }
     }
-    val lastMsg = messages.lastOrNull()
-    LaunchedEffect(messages.size, lastMsg?.text?.length, lastMsg?.reasoning?.length) {
-        if (messages.isEmpty() || !isNearBottom || listState.isScrollInProgress) return@LaunchedEffect
-        delay(60L)
-        if (!listState.isScrollInProgress && isNearBottom) listState.scrollToItem(messages.size)
-    }
+    BindAgentScrollEffects(listState, activeSessionId, messages, isNearBottom)
     val lastAssistantIndex = remember(messages) { messages.indexOfLast { it.role == AgentMessageRole.ASSISTANT } }
 
     Column(modifier = modifier.fillMaxWidth()) {
+        if (messages.isNotEmpty()) ActiveSessionHeaderStrip(activeSessionTitle, messages.size, onOpenSessions)
         if (undoTitle != null) UndoActionStrip(undoTitle, onUndo)
         if (messages.isEmpty()) {
             AgentEmptyStarterGrid(onStarterClick, Modifier.weight(1f))
@@ -210,6 +205,70 @@ internal fun AgentConversationArea(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun BindAgentScrollEffects(
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    activeSessionId: String,
+    messages: List<AgentChatUiMessage>,
+    isNearBottom: Boolean
+) {
+    var anchoredSessionId by remember { mutableStateOf<String?>(null) }
+    var lastUserScrolledId by remember { mutableStateOf(-1L) }
+    LaunchedEffect(activeSessionId, messages.size) {
+        if (messages.isEmpty()) {
+            anchoredSessionId = null
+        } else if (shouldAutoScrollOnSessionOpen(activeSessionId, anchoredSessionId, messages.size)) {
+            listState.scrollToItem(messages.size)
+            anchoredSessionId = activeSessionId
+        }
+    }
+    val latestUserId = messages.lastOrNull { it.role == AgentMessageRole.USER }?.id ?: -1L
+    LaunchedEffect(latestUserId) {
+        if (latestUserId > 0L && latestUserId != lastUserScrolledId && messages.isNotEmpty()) {
+            lastUserScrolledId = latestUserId
+            listState.scrollToItem(messages.size)
+        }
+    }
+    val lastMsg = messages.lastOrNull()
+    LaunchedEffect(messages.size, lastMsg?.text?.length, lastMsg?.reasoning?.length) {
+        if (messages.isEmpty() || !isNearBottom || listState.isScrollInProgress) return@LaunchedEffect
+        delay(60L)
+        if (!listState.isScrollInProgress && isNearBottom) listState.scrollToItem(messages.size)
+    }
+}
+
+@NonRestartableComposable
+@Composable
+private fun ActiveSessionHeaderStrip(title: String, messageCount: Int, onOpenSessions: () -> Unit) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onOpenSessions)
+                .padding(horizontal = 12.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "${title.ifBlank { "当前对话" }} ($messageCount)",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                text = "历史 ▾",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
     }
 }
 
@@ -254,57 +313,6 @@ private fun UndoActionStrip(title: String, onUndo: () -> Unit) {
             Icon(Icons.Rounded.RestartAlt, null, Modifier.size(14.dp))
             Text(" 撤销", fontSize = 11.5.sp)
         }
-    }
-}
-
-@NonRestartableComposable
-@Composable
-private fun AgentEmptyStarterGrid(onStarterClick: (String) -> Unit, modifier: Modifier = Modifier) {
-    Column(
-        modifier = modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.primary)
-        Text("全局负一屏 AI 管家", fontSize = 14.5.sp, fontWeight = FontWeight.Bold)
-        Text(
-            "直接读写自身布局与设置，支持流式思考链、卡片生成与截屏识图联动",
-            fontSize = 11.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(bottom = 4.dp)
-        )
-        STARTER_ITEMS.chunked(2).forEach { pair ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                pair.forEach { (title, prompt) ->
-                    StarterPromptCard(title, prompt, { onStarterClick(prompt) }, Modifier.weight(1f))
-                }
-            }
-        }
-    }
-}
-
-@NonRestartableComposable
-@Composable
-private fun StarterPromptCard(
-    title: String,
-    prompt: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val shape = RoundedCornerShape(12.dp)
-    Column(
-        modifier.clip(shape).background(MaterialTheme.colorScheme.surfaceContainerLow)
-            .border(0.6.dp, MaterialTheme.colorScheme.outlineVariant, shape).clickable(onClick = onClick).padding(9.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp)
-    ) {
-        Text(title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
-        Text(
-            prompt,
-            fontSize = 10.5.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
-        )
     }
 }
 

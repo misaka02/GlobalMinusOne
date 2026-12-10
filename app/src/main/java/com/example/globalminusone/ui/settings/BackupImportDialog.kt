@@ -120,6 +120,8 @@ internal fun BackupRestoreOptionsDialog(
     val isSettingsOnly = backup.payload.isSettingsOnlyExport()
     val hasBrowserModule = backup.payload.includesBrowserData()
     val hasProfilesModule = backup.payload.includesProfiles()
+    val hasCompanionModule = backup.payload.companionPreferences.isNotEmpty()
+    val hasAiSessionsModule = backup.payload.aiSessionsJson.isNotBlank()
     val hasCustomCards = backup.payload.customCardPackages.isNotEmpty()
     val hasCustomCardStorage = remember(backup) {
         backup.payload.customCardStates.values.any { it.hasEffectiveStorageSnapshot() }
@@ -132,6 +134,12 @@ internal fun BackupRestoreOptionsDialog(
     }
     var importProfiles by remember(backup, defaultPageAppendOnly) {
         mutableStateOf(!defaultPageAppendOnly && hasProfilesModule)
+    }
+    var importCompanion by remember(backup, defaultPageAppendOnly) {
+        mutableStateOf(!defaultPageAppendOnly && hasCompanionModule)
+    }
+    var importAiSessions by remember(backup, defaultPageAppendOnly) {
+        mutableStateOf(!defaultPageAppendOnly && hasAiSessionsModule)
     }
     var importCustomCards by remember(backup) { mutableStateOf(hasCustomCards) }
     var includeCustomCardStorage by remember(backup) { mutableStateOf(hasCustomCardStorage) }
@@ -170,6 +178,7 @@ internal fun BackupRestoreOptionsDialog(
         confirmButton = {
             val hasSelectedModules = fullReplace || importTheme || importTriggers ||
                 (hasBrowserModule && importBrowser) || (hasProfilesModule && importProfiles) ||
+                (hasCompanionModule && importCompanion) || (hasAiSessionsModule && importAiSessions) ||
                 (hasCustomCards && importCustomCards) || (!isSettingsOnly && selectedPages.isNotEmpty())
             FilledTonalButton(
                 enabled = !busy && restoreAllowed && hasSelectedModules,
@@ -185,7 +194,9 @@ internal fun BackupRestoreOptionsDialog(
                             selectedPageIds = if (isSettingsOnly) emptySet() else incoming.pages.map { it.id }.toSet(),
                             pageImportMode = if (isSettingsOnly) PageImportMode.APPEND else PageImportMode.REPLACE_ALL,
                             applySourcePanelGeometry = applySourceGeometry,
-                            restoreFullUserData = backup.payload.isFullBackupExport()
+                            restoreFullUserData = backup.payload.isFullBackupExport(),
+                            importCompanionSettings = hasCompanionModule,
+                            importAiSessions = hasAiSessionsModule
                         )
                     } else {
                         BackupImportSelection(
@@ -198,7 +209,9 @@ internal fun BackupRestoreOptionsDialog(
                             selectedPageIds = if (isSettingsOnly) emptySet() else selectedPages,
                             pageImportMode = if (isSettingsOnly) PageImportMode.APPEND else pageImportMode,
                             applySourcePanelGeometry = applySourceGeometry,
-                            restoreFullUserData = false
+                            restoreFullUserData = false,
+                            importCompanionSettings = hasCompanionModule && importCompanion,
+                            importAiSessions = hasAiSessionsModule && importAiSessions
                         )
                     }
                     onConfirm(sel)
@@ -280,6 +293,12 @@ internal fun BackupRestoreOptionsDialog(
                     }
                     if (hasProfilesModule) {
                         ModuleCheckbox("配置方案库", importProfiles) { importProfiles = it }
+                    }
+                    if (hasCompanionModule) {
+                        ModuleCheckbox("AI 接口池/隐私及小窗辅助设置（不含密钥）", importCompanion) { importCompanion = it }
+                    }
+                    if (hasAiSessionsModule) {
+                        ModuleCheckbox("AI 历史对话记录", importAiSessions) { importAiSessions = it }
                     }
                     if (!hasBrowserModule || !hasProfilesModule) {
                         Text(

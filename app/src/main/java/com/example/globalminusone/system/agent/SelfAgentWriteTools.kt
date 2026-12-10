@@ -264,19 +264,34 @@ internal object SelfAgentWriteTools {
                     args
                 )
             }
-            "apply" -> {
+            "apply", "delete" -> {
                 val pid = str(args, "profileId")
                 val profile = repo.state.value.profiles.firstOrNull { it.id == pid || it.name == pid }
-                if (profile == null) err("未找到方案：$pid")
-                else staged(
-                    AgentToolRegistry.TOOL_APPLY_PROFILE,
-                    "切换配置方案",
-                    "应用方案「${profile.name}」并替换当前页面",
-                    tier,
-                    args
-                )
+                if (profile == null) {
+                    err("未找到方案：$pid")
+                } else if (op == "delete") {
+                    if (profile.id == repo.state.value.activeProfileId) {
+                        err("无法删除当前正在使用的方案「${profile.name}」，请先切换到其他方案后再删除")
+                    } else {
+                        staged(
+                            AgentToolRegistry.TOOL_APPLY_PROFILE,
+                            "删除配置方案",
+                            "永久删除方案「${profile.name}」",
+                            tier,
+                            args
+                        )
+                    }
+                } else {
+                    staged(
+                        AgentToolRegistry.TOOL_APPLY_PROFILE,
+                        "切换配置方案",
+                        "应用方案「${profile.name}」并替换当前页面",
+                        tier,
+                        args
+                    )
+                }
             }
-            else -> err("不支持的方案操作：$op（可选 apply/save）")
+            else -> err("不支持的方案操作：$op（可选 apply/save/delete）")
         }
     }
 

@@ -190,13 +190,14 @@ internal object SelfAgentReadTools {
         args: JsonObject
     ): String {
         val scope = args["scope"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase(Locale.ROOT).orEmpty().ifBlank { "all" }
+        val query = args["query"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().lowercase(Locale.ROOT)
         val state = repository.state.value
         val blocked = mutableListOf<String>()
         return buildJsonObject {
-            if (scope == "all" || scope == "todos") putTodosIfAllowed(privacy, state.todos, blocked)
-            if (scope == "all" || scope == "note") putNoteIfAllowed(privacy, state.noteText, blocked)
-            if (scope == "all" || scope == "clipboard") putClipboardIfAllowed(privacy, state.clipboardHistory, blocked)
-            if (scope == "all" || scope == "stash") putStashIfAllowed(context, privacy, blocked)
+            if (scope == "all" || scope == "todos") putTodosIfAllowed(privacy, state.todos, query, blocked)
+            if (scope == "all" || scope == "note") putNoteIfAllowed(privacy, state.noteText, query, blocked)
+            if (scope == "all" || scope == "clipboard") putClipboardIfAllowed(privacy, state.clipboardHistory, query, blocked)
+            if (scope == "all" || scope == "stash") putStashIfAllowed(context, privacy, query, blocked)
             if (blocked.isNotEmpty()) put("privacyBlocked", "以下模块尚未授权AI读取：${blocked.joinToString(", ")}")
         }.toString()
     }
@@ -272,11 +273,13 @@ internal object SelfAgentReadTools {
 private fun kotlinx.serialization.json.JsonObjectBuilder.putTodosIfAllowed(
     privacy: AgentPrivacySettings,
     todos: List<com.example.globalminusone.data.TodoItem>,
+    query: String,
     blocked: MutableList<String>
 ) {
     if (!privacy.allowReadTodos) { blocked += "todos"; return }
+    val filtered = if (query.isEmpty()) todos else todos.filter { it.content.lowercase(Locale.ROOT).contains(query) }
     put("todos", buildJsonArray {
-        todos.take(40).forEach { t ->
+        filtered.take(40).forEach { t ->
             add(buildJsonObject {
                 put("id", t.id)
                 put("text", AgentLogRedactor.redact(t.content, 120))
@@ -289,21 +292,27 @@ private fun kotlinx.serialization.json.JsonObjectBuilder.putTodosIfAllowed(
 private fun kotlinx.serialization.json.JsonObjectBuilder.putNoteIfAllowed(
     privacy: AgentPrivacySettings,
     noteText: String,
+    query: String,
     blocked: MutableList<String>
 ) {
     if (!privacy.allowReadNotes) { blocked += "note"; return }
-    put("noteText", AgentLogRedactor.redact(noteText, 1200))
+    val effective = if (query.isEmpty()) noteText else {
+        noteText.lineSequence().filter { it.lowercase(Locale.ROOT).contains(query) }.joinToString("\n")
+    }
+    put("noteText", AgentLogRedactor.redact(effective, 1200))
 }
 
 private fun kotlinx.serialization.json.JsonObjectBuilder.putClipboardIfAllowed(
     privacy: AgentPrivacySettings,
     history: List<com.example.globalminusone.data.ClipboardRecord>,
+    query: String,
     blocked: MutableList<String>
 ) {
     if (!privacy.allowReadClipboard) { blocked += "clipboard"; return }
-    put("clipboardCount", history.size)
+    val filtered = if (query.isEmpty()) history else history.filter { it.text.lowercase(Locale.ROOT).contains(query) }
+    put("clipboardCount", filtered.size)
     put("clipboard", buildJsonArray {
-        history.take(15).forEach { c ->
+        filtered.take(15).forEach { c ->
             add(buildJsonObject {
                 put("id", c.id)
                 put("pinned", c.pinned)
@@ -316,14 +325,18 @@ private fun kotlinx.serialization.json.JsonObjectBuilder.putClipboardIfAllowed(
 private fun kotlinx.serialization.json.JsonObjectBuilder.putStashIfAllowed(
     context: Context,
     privacy: AgentPrivacySettings,
+    query: String,
     blocked: MutableList<String>
 ) {
     if (!privacy.allowReadStash) { blocked += "stash"; return }
     TransferStashStore.ensureLoaded(context)
     val stash = TransferStashStore.items.value
-    put("stashCount", stash.size)
+    val filtered = if (query.isEmpty()) stash else stash.filter {
+        it.textPayload.lowercase(Locale.ROOT).contains(query) || it.title.lowercase(Locale.ROOT).contains(query)
+    }
+    put("stashCount", filtered.size)
     put("stash", buildJsonArray {
-        stash.take(15).forEach { s ->
+        filtered.take(15).forEach { s ->
             add(buildJsonObject {
                 put("id", s.id)
                 put("title", AgentLogRedactor.redact(s.textPayload.ifBlank { s.title }, 120))

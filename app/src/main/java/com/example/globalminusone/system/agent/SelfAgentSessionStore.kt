@@ -106,7 +106,17 @@ internal object SelfAgentSessionStore {
             ?: "新对话"
 
     fun toSummaries(sessions: List<PersistedAgentSession>): List<AgentSessionSummary> =
-        sessions.map { AgentSessionSummary(it.id, it.title, it.updatedAtMs, it.messages.size) }
+        sessions.map { s ->
+            val chatTexts = s.messages
+                .asSequence()
+                .filter { it.role != AgentMessageRole.SYSTEM_NOTICE && it.text.isNotBlank() }
+                .map { it.text.replace('\n', ' ').trim() }
+                .filter { it.isNotEmpty() }
+                .toList()
+            val preview = chatTexts.lastOrNull()?.take(60).orEmpty()
+            val blob = chatTexts.joinToString(" ").take(1500)
+            AgentSessionSummary(s.id, s.title, s.updatedAtMs, s.messages.size, preview, blob)
+        }
 
     fun loadState(context: Context): Pair<String, List<PersistedAgentSession>> {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

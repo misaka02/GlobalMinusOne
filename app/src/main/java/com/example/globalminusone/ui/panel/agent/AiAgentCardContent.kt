@@ -1,6 +1,7 @@
 package com.example.globalminusone.ui.panel.agent
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -10,12 +11,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -171,5 +176,63 @@ private fun AgentCardChip(
         Box(modifier = Modifier.padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
             Text(label, fontSize = 11.sp, fontWeight = FontWeight.Medium, color = fg)
         }
+    }
+}
+
+private val AGENT_STARTER_ITEMS = listOf(
+    "一键体检" to "请全面检查负一屏运行健康度、权限与最近错误日志",
+    "排查报错" to "检查最近卡片或悬浮窗报错，并告诉我怎么处理",
+    "生成卡片" to "帮我设计并预览一个极简待办/倒计时自定义 JSON 卡片",
+    "整理布局" to "查看我当前页卡片布局，给出精简优化建议并等待确认"
+)
+
+@NonRestartableComposable
+@Composable
+internal fun AgentEmptyStarterGrid(onStarterClick: (String) -> Unit, modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.primary)
+        Text("全局负一屏 AI 管家", fontSize = 14.5.sp, fontWeight = FontWeight.Bold)
+        Text(
+            "直接读写自身布局与设置，支持流式思考链、卡片生成与截屏识图联动",
+            fontSize = 11.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(bottom = 4.dp)
+        )
+        AGENT_STARTER_ITEMS.chunked(2).forEach { pair ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                pair.forEach { (title, prompt) ->
+                    StarterPromptCard(title, prompt, { onStarterClick(prompt) }, Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+@NonRestartableComposable
+@Composable
+private fun StarterPromptCard(
+    title: String,
+    prompt: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val shape = RoundedCornerShape(12.dp)
+    Column(
+        modifier.clip(shape).background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .border(0.6.dp, MaterialTheme.colorScheme.outlineVariant, shape).clickable(onClick = onClick).padding(9.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Text(title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+        Text(
+            prompt,
+            fontSize = 10.5.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }

@@ -21,6 +21,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -44,6 +45,7 @@ import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.ScreenAssistantConfig
 import com.example.globalminusone.data.agent.AgentPrivacySettings
 import com.example.globalminusone.data.agent.AgentSessionSummary
+import com.example.globalminusone.data.agent.filterAndGroupAgentSessions
 import com.example.globalminusone.data.ai.AiModelPoolPolicy
 import com.example.globalminusone.data.ai.AiUsageSlot
 import com.example.globalminusone.data.ai.ResolvedAiTarget
@@ -312,32 +314,69 @@ internal fun AgentSessionsOverlayBody(
     onSelectSession: (String) -> Unit,
     onDeleteSession: (String) -> Unit
 ) {
+    var searchQuery by remember { mutableStateOf("") }
+    val grouped = remember(sessions, searchQuery) { filterAndGroupAgentSessions(sessions, searchQuery) }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilledTonalButton(onClick = onNewSession, modifier = Modifier.fillMaxWidth()) {
-            Icon(Icons.Rounded.Add, null, Modifier.size(15.dp))
-            Text(" 新建空白对话", fontSize = 12.sp)
-        }
-        if (sessions.isEmpty()) {
-            Text(
+        SessionSearchBarRow(searchQuery, { searchQuery = it }, onNewSession)
+        when {
+            sessions.isEmpty() -> Text(
                 "暂无已保存会话（发送消息后自动保存在本地）",
                 fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(vertical = 12.dp)
             )
-        } else {
-            LazyColumn(
+            grouped.isEmpty() -> Text(
+                "未找到匹配「$searchQuery」的历史对话",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(vertical = 12.dp)
+            )
+            else -> LazyColumn(
                 modifier = Modifier.fillMaxWidth().heightIn(max = 310.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                items(sessions, key = { it.id }) { s ->
-                    SessionHistoryRow(
-                        summary = s,
-                        active = s.id == activeSessionId,
-                        onSelect = { onSelectSession(s.id) },
-                        onDelete = { onDeleteSession(s.id) }
-                    )
+                grouped.forEach { (groupLabel, list) ->
+                    item(key = "grp_$groupLabel") {
+                        Text(
+                            groupLabel, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 2.dp, bottom = 1.dp)
+                        )
+                    }
+                    items(list, key = { it.id }) { s ->
+                        SessionHistoryRow(s, s.id == activeSessionId, { onSelectSession(s.id) }, { onDeleteSession(s.id) })
+                    }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun SessionSearchBarRow(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onNewSession: () -> Unit
+) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = onQueryChange,
+            placeholder = { Text("搜索对话标题或正文…", fontSize = 11.5.sp) },
+            leadingIcon = { Icon(Icons.Rounded.Search, null, Modifier.size(16.dp)) },
+            trailingIcon = {
+                if (query.isNotEmpty()) {
+                    IconButton(onClick = { onQueryChange("") }, modifier = Modifier.size(24.dp)) {
+                        Icon(Icons.Rounded.Close, "清空", Modifier.size(14.dp))
+                    }
+                }
+            },
+            singleLine = true,
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier.weight(1f)
+        )
+        FilledTonalButton(onClick = onNewSession) {
+            Icon(Icons.Rounded.Add, null, Modifier.size(15.dp))
+            Text(" 新对话", fontSize = 11.5.sp)
         }
     }
 }
@@ -363,11 +402,20 @@ private fun SessionHistoryRow(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(Modifier.weight(1f)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Text(summary.title, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (summary.lastPreview.isNotBlank()) {
+                    Text(
+                        summary.lastPreview,
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 Text(
                     "$time · ${summary.messageCount} 条消息",
-                    fontSize = 10.5.sp,
+                    fontSize = 10.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }

@@ -5,7 +5,9 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -111,20 +113,19 @@ internal fun RuntimeDiagnosticsPanel(
     var cardRefreshNonce by remember { mutableIntStateOf(0) }
     BindDiagnosticsResumeRefresh { cardRefreshNonce++ }
     val snapshot by produceState(DiagnosticsSnapshotState(), repository, entries.size, cardRefreshNonce) {
-        value = withContext(Dispatchers.IO) {
-            loadDiagnosticsSnapshot(context.applicationContext, repository)
-        }
+        value = withContext(Dispatchers.IO) { loadDiagnosticsSnapshot(context.applicationContext, repository) }
     }
     val healthSnapshot = snapshot.health
     val brokenCards = snapshot.brokenCards
-    val healthText = remember(healthSnapshot) {
-        healthSnapshot?.toReadableReport() ?: "正在采集运行健康度与自定义卡片状态…"
-    }
+    val healthText = remember(healthSnapshot) { healthSnapshot?.toReadableReport() ?: "正在采集运行健康度与自定义卡片状态…" }
     val filtered = remember(entries, filterLevel, filterCategory) {
         entries.asReversed().filter {
-            (filterLevel == null || it.level == filterLevel) &&
-                (filterCategory == null || it.category == filterCategory)
+            (filterLevel == null || it.level == filterLevel) && (filterCategory == null || it.category == filterCategory)
         }
+    }
+    var healthExpanded by remember { mutableStateOf(false) }
+    val compactSummary = remember(healthSnapshot, brokenCards.size) {
+        formatDiagnosticsCompactSummary(healthSnapshot, brokenCards.size)
     }
 
     Column(
@@ -132,24 +133,34 @@ internal fun RuntimeDiagnosticsPanel(
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         DiagnosticsHealthCard(
-            healthText = healthText, onRefresh = { cardRefreshNonce++ },
+            compactSummary = compactSummary, healthText = healthText, expanded = healthExpanded,
+            onToggleExpand = { healthExpanded = !healthExpanded }, onRefresh = { cardRefreshNonce++ },
             onCopyReport = {
                 copyTextWithToast(context, "Diagnostics", AppRuntimeLogStore.formatSanitizedReport(healthText), "已复制脱敏诊断报告")
             },
             onAskAi = { onAskAiToAnalyze("请根据当前运行健康度与最近警告/错误日志帮我分析原因并给出修复建议。") }
-        )
-        healthSnapshot?.let {
-            DiagnosticsSelfHealSection(health = it, brokenCards = brokenCards, onCardChange = { cardRefreshNonce++ })
+        ) {
+            healthSnapshot?.let {
+                DiagnosticsSelfHealSection(health = it, brokenCards = brokenCards, onCardChange = { cardRefreshNonce++ })
+            }
+            com.example.globalminusone.ui.settings.AccessibilityKeepAliveCard(compact = true)
         }
-        com.example.globalminusone.ui.settings.AccessibilityKeepAliveCard(compact = true)
-        lastCrash?.let { CrashBannerCard(it) { launchClearLastCrash(context, scope) } }
+        lastCrash?.let { CrashBannerCard(it) { launchDiagnosticsClear(context, scope, clearCrash = true) } }
         DiagnosticsFilterStrip(
             filterLevel = filterLevel, filterCategory = filterCategory,
             onSelectLevel = { filterLevel = it }, onSelectCategory = { filterCategory = it },
-            onClearAll = { launchClearDiagnosticsLogs(context, scope) }
+            onClearAll = { launchDiagnosticsClear(context, scope, clearCrash = false) }
         )
         DiagnosticsLogList(filtered = filtered, modifier = Modifier.weight(1f))
     }
+}
+
+private fun formatDiagnosticsCompactSummary(health: RuntimeHealthSnapshot?, brokenCardCount: Int): String {
+    health ?: return "正在采集运行健康度…"
+    val svc = if (health.serviceRunning) "服务正常" else "服务未运行"
+    val a11y = if (health.accessibilityConnected) "无障碍正常" else "无障碍未连"
+    val cardNote = if (brokenCardCount > 0) " · ${brokenCardCount} 张异常卡片" else ""
+    return "$svc · $a11y$cardNote"
 }
 
 @Composable
@@ -165,19 +176,15 @@ private fun BindDiagnosticsResumeRefresh(onResume: () -> Unit) {
     }
 }
 
-private fun launchClearLastCrash(context: Context, scope: kotlinx.coroutines.CoroutineScope) {
+private fun launchDiagnosticsClear(context: Context, scope: kotlinx.coroutines.CoroutineScope, clearCrash: Boolean) {
     scope.launch {
-        val receipt = AppRuntimeLogStore.clearLastCrashAndVerifyDisk()
-        val msg = if (receipt.diskConfirmed) "已清除上次崩溃快照" else "崩溃快照未从磁盘移除：${receipt.diskError}"
-        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-    }
-}
-
-private fun launchClearDiagnosticsLogs(context: Context, scope: kotlinx.coroutines.CoroutineScope) {
-    scope.launch {
-        val receipt = AppRuntimeLogStore.clearLogsAndVerifyDisk()
-        val msg = if (receipt.diskConfirmed) "已清空内存与磁盘错误日志"
-        else "已清空内存缓存，但磁盘错误日志未确认删除：${receipt.diskError}"
+        val receipt = if (clearCrash) AppRuntimeLogStore.clearLastCrashAndVerifyDisk() else AppRuntimeLogStore.clearLogsAndVerifyDisk()
+        val msg = when {
+            clearCrash && receipt.diskConfirmed -> "已清除上次崩溃快照"
+            clearCrash -> "崩溃快照未从磁盘移除：${receipt.diskError}"
+            receipt.diskConfirmed -> "已清空内存与磁盘错误日志"
+            else -> "已清空内存缓存，但磁盘错误日志未确认删除：${receipt.diskError}"
+        }
         Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
     }
 }
@@ -199,48 +206,69 @@ private fun DiagnosticsLogList(filtered: List<RuntimeLogEntry>, modifier: Modifi
     }
 }
 
+@Suppress("LongParameterList")
 @Composable
 private fun DiagnosticsHealthCard(
+    compactSummary: String,
     healthText: String,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
     onRefresh: () -> Unit,
     onCopyReport: () -> Unit,
-    onAskAi: () -> Unit
+    onAskAi: () -> Unit,
+    extraContent: @Composable () -> Unit
 ) {
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
-        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().clickable(onClick = onToggleExpand),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("应用运行体检（无需 AI 离线可用）", fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
-                TextButton(onClick = onRefresh) {
-                    Icon(Icons.Rounded.RestartAlt, null, Modifier.size(14.dp))
-                    Text(" 重新检测", fontSize = 11.sp)
+                Column(Modifier.weight(1f)) {
+                    Text("运行体检与自修", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text(compactSummary, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-            }
-            SelectionContainer {
-                Text(
-                    text = healthText,
-                    style = TextStyle(
-                        fontSize = 11.5.sp,
-                        fontFeatureSettings = "tnum",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    FilledTonalButton(onClick = onAskAi) {
+                        Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(13.dp))
+                        Text(" AI分析", fontSize = 11.sp)
+                    }
+                    Text(
+                        if (expanded) "收起 ▴" else "详情 ▾",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.primary
                     )
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = onCopyReport) {
-                    Icon(Icons.Rounded.ContentCopy, null, Modifier.size(14.dp))
-                    Text(" 复制脱敏报告", fontSize = 11.5.sp)
                 }
-                FilledTonalButton(onClick = onAskAi) {
-                    Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(14.dp))
-                    Text(" 交给 AI 分析", fontSize = 11.5.sp)
+            }
+            AnimatedVisibility(visible = expanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SelectionContainer {
+                        Text(
+                            text = healthText,
+                            style = TextStyle(
+                                fontSize = 11.5.sp,
+                                fontFeatureSettings = "tnum",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = onRefresh) {
+                            Icon(Icons.Rounded.RestartAlt, null, Modifier.size(14.dp))
+                            Text(" 重检", fontSize = 11.5.sp)
+                        }
+                        OutlinedButton(onClick = onCopyReport) {
+                            Icon(Icons.Rounded.ContentCopy, null, Modifier.size(14.dp))
+                            Text(" 复制脱敏报告", fontSize = 11.5.sp)
+                        }
+                    }
+                    extraContent()
                 }
             }
         }

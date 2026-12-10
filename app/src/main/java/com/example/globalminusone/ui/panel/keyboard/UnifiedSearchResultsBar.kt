@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -58,6 +59,7 @@ import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.PlatformPinyinProvider
 import com.example.globalminusone.ui.collectStateSlice
 import com.example.globalminusone.ui.panel.LocalPanelActions
+import com.example.globalminusone.ui.panel.PanelActions
 import com.example.globalminusone.ui.panel.PanelPalette
 import com.example.globalminusone.ui.panel.agent.dispatchAgentPanelPodTarget
 import com.example.globalminusone.ui.panel.agent.postOnMainThread
@@ -79,26 +81,38 @@ internal fun rememberUnifiedSearchState(): Pair<List<IndexedSearchApp<UnifiedSea
     val slice by repository.collectStateSlice {
         UnifiedSearchSlice(
             pages = it.pages,
+            subPanels = it.subPanels,
             clipboardHistory = it.clipboardHistory,
             noteText = it.noteText,
             todos = it.todos,
             customSpotlightPrefixes = it.advancedConfig.customSpotlightPrefixes
         )
     }
+    androidx.compose.runtime.LaunchedEffect(context) {
+        withContext(Dispatchers.IO) { TransferStashStore.ensureLoaded(context) }
+    }
+    val stashItems by TransferStashStore.items.collectAsState()
+    val stashTexts = remember(stashItems) {
+        stashItems.asSequence()
+            .filter { it.kind == com.example.globalminusone.data.storage.TransferStashKind.TEXT && it.textPayload.isNotBlank() }
+            .map { it.id to it.textPayload }
+            .toList()
+    }
     val indexed by produceState<List<IndexedSearchApp<UnifiedSearchSourceItem>>>(
         initialValue = emptyList(),
-        key1 = slice.pages,
-        key2 = slice.clipboardHistory,
+        key1 = slice.pages to slice.subPanels,
+        key2 = slice.clipboardHistory to stashTexts,
         key3 = slice.noteText to slice.todos
     ) {
         val searchState = GlobalMinusOneState(
             pages = slice.pages,
+            subPanels = slice.subPanels,
             clipboardHistory = slice.clipboardHistory,
             noteText = slice.noteText,
             todos = slice.todos
         )
         value = withContext(Dispatchers.Default) {
-            indexUnifiedSources(collectUnifiedSearchSources(searchState), PlatformPinyinProvider.instance)
+            indexUnifiedSources(collectUnifiedSearchSources(searchState, stashTexts), PlatformPinyinProvider.instance)
         }
     }
     return indexed to slice.customSpotlightPrefixes
@@ -107,19 +121,20 @@ internal fun rememberUnifiedSearchState(): Pair<List<IndexedSearchApp<UnifiedSea
 internal fun dispatchUnifiedSearchResult(
     context: Context,
     item: UnifiedSearchSourceItem,
-    openBrowserUrl: (String) -> Boolean,
-    openFileShortcut: (ComponentItem) -> Unit,
+    panelActions: PanelActions,
     onClosePanel: () -> Unit = {},
     podContext: SpotlightPodLaunchContext? = null
 ) {
     when (item.kind) {
         QuickSearchResultKind.ACTION -> executeSpotlightLocalAction(context, item.payload, onClosePanel, podContext)
         QuickSearchResultKind.COMMAND,
-        QuickSearchResultKind.WEBSITE -> openBrowserUrl(item.payload)
-        QuickSearchResultKind.FILE -> item.sourceComponent?.let(openFileShortcut)
+        QuickSearchResultKind.WEBSITE -> panelActions.openBrowserUrl(item.payload)
+        QuickSearchResultKind.FILE -> item.sourceComponent?.let(panelActions.openFileShortcut)
+        QuickSearchResultKind.PAGE -> dispatchPageJumpResult(context, item.payload, panelActions.openSubPanel)
         QuickSearchResultKind.CALC,
         QuickSearchResultKind.NOTE,
         QuickSearchResultKind.CLIPBOARD,
+        QuickSearchResultKind.STASH,
         QuickSearchResultKind.TODO -> {
             val feedback = if (item.kind == QuickSearchResultKind.CALC) {
                 "已复制计算结果: ${item.payload}"
@@ -127,6 +142,25 @@ internal fun dispatchUnifiedSearchResult(
                 "已复制${item.kind.badge}内容"
             }
             copyTextWithToast(context, item.kind.badge, item.payload, feedback)
+        }
+    }
+}
+
+private fun dispatchPageJumpResult(
+    context: Context,
+    payload: String,
+    openSubPanel: (String, androidx.compose.ui.geometry.Rect?) -> Unit
+) {
+    if (payload.startsWith("subpanel:")) {
+        openSubPanel(payload.removePrefix("subpanel:"), null)
+    } else if (payload.startsWith("page:")) {
+        val parts = payload.removePrefix("page:").split(':', limit = 2)
+        val idx = parts.getOrNull(0)?.toIntOrNull()
+        val subId = parts.getOrNull(1).orEmpty()
+        if (subId.isNotBlank()) {
+            openSubPanel(subId, null)
+        } else if (idx != null) {
+            MinusOneRepository.getInstance(context).setCurrentPageIndex(idx)
         }
     }
 }

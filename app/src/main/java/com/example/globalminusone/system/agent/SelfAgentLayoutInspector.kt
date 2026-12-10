@@ -37,7 +37,8 @@ private data class InspectPageContext(
     val fontScale: Float,
     val includeChildren: Boolean,
     val offset: Int,
-    val limit: Int
+    val limit: Int,
+    val query: String = ""
 )
 
 /**
@@ -53,13 +54,14 @@ internal object SelfAgentLayoutInspector {
         val includeChildren = args["includeChildren"]?.jsonPrimitive?.booleanOrNull ?: true
         val offset = (args["offset"]?.jsonPrimitive?.intOrNull ?: 0).coerceAtLeast(0)
         val limit = (args["limit"]?.jsonPrimitive?.intOrNull ?: DEFAULT_INSPECT_LIMIT).coerceIn(1, MAX_INSPECT_LIMIT)
+        val query = args["query"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         val measured = repository.currentMeasuredPanelLayoutMetrics()
         val fontScale = SelfAgentVisualGridFormatter.resolveFontScale(context, measured)
         val rootAvailWidthDp = SelfAgentVisualGridFormatter.resolvePageAvailableWidthDp(
             context, state, filterSubPanelId.orEmpty(), measured
         )
         val cards = runCatching { CustomCardPackageStore.forAppFilesDir(context.filesDir).listInstalled() }.getOrDefault(emptyList())
-        val pageCtx = InspectPageContext(state, measured, fontScale, includeChildren, offset, limit)
+        val pageCtx = InspectPageContext(state, measured, fontScale, includeChildren, offset, limit, query)
 
         return buildJsonObject {
             put("currentPageIndex", state.currentPageIndex)
@@ -86,7 +88,8 @@ internal object SelfAgentLayoutInspector {
             val pageAvailWidthDp = SelfAgentVisualGridFormatter.resolvePageAvailableWidthDp(
                 context, pageCtx.state, page.subPanelId, pageCtx.measured
             )
-            add(buildSinglePageJson(pageCtx, idx, page, pageAvailWidthDp))
+            buildSinglePageJson(pageCtx, idx, page, pageAvailWidthDp, skipIfEmptyOnQuery = filterIdx == null)
+                ?.let { add(it) }
         }
     }
 
@@ -94,8 +97,9 @@ internal object SelfAgentLayoutInspector {
         pageCtx: InspectPageContext,
         idx: Int,
         page: PageConfig,
-        availWidthDp: Float
-    ): JsonObject {
+        availWidthDp: Float,
+        skipIfEmptyOnQuery: Boolean = false
+    ): JsonObject? {
         val state = pageCtx.state
         val gridLayout: PageGridLayoutResult? = if (page.layoutType == PageLayoutType.GRID) {
             arrangePageGridComponents(
@@ -121,35 +125,34 @@ internal object SelfAgentLayoutInspector {
         }
         val placementById = gridLayout?.placements?.associateBy { it.id }.orEmpty()
         val visualSorted = SelfAgentVisualGridFormatter.sortCardsVisually(effectiveSource, page.layoutType, placementById)
-        val total = visualSorted.size
-        val slice = visualSorted.drop(pageCtx.offset).take(pageCtx.limit)
+        val filteredCards = if (pageCtx.query.isBlank()) visualSorted else {
+            visualSorted.filter { cardMatchesQuery(it, pageCtx.query.lowercase(java.util.Locale.ROOT)) }
+        }
+        if (skipIfEmptyOnQuery && pageCtx.query.isNotBlank() && filteredCards.isEmpty()) return null
+        val total = filteredCards.size
+        val slice = filteredCards.drop(pageCtx.offset).take(pageCtx.limit)
         val effectiveCols = gridLayout?.metrics?.columns ?: state.advancedConfig.gridColumns.coerceIn(8, 64)
 
         return buildJsonObject {
-            put("index", idx)
-            put("id", page.id)
-            put("name", page.name)
-            put("subPanelId", page.subPanelId)
-            put("layoutType", page.layoutType.name)
-            put("pageAvailableWidthDp", availWidthDp.toInt())
-            put("totalCards", total)
-            put("offset", pageCtx.offset)
-            put("limit", pageCtx.limit)
+            put("index", idx); put("id", page.id); put("name", page.name)
+            put("subPanelId", page.subPanelId); put("layoutType", page.layoutType.name)
+            put("pageAvailableWidthDp", availWidthDp.toInt()); put("totalCards", total)
+            put("offset", pageCtx.offset); put("limit", pageCtx.limit)
             put("truncated", pageCtx.offset + slice.size < total)
             putPageGridMetadata(state, page, gridLayout)
-            putPageVisualRows(page.layoutType, visualSorted, placementById, gridLayout?.totalRows ?: 0)
+            putPageVisualRows(
+                page.layoutType,
+                if (pageCtx.query.isBlank()) visualSorted else filteredCards,
+                placementById,
+                gridLayout?.totalRows ?: 0
+            )
             put("cards", buildJsonArray {
                 slice.forEachIndexed { relIdx, card ->
                     add(
                         buildCardJson(
-                            pageCtx = pageCtx,
-                            card = card,
-                            orderIdx = pageCtx.offset + relIdx,
-                            layoutType = page.layoutType,
-                            placement = placementById[card.id],
-                            freeCols = effectiveCols,
-                            availWidthDp = availWidthDp,
-                            depth = 0
+                            pageCtx = pageCtx, card = card, orderIdx = pageCtx.offset + relIdx,
+                            layoutType = page.layoutType, placement = placementById[card.id],
+                            freeCols = effectiveCols, availWidthDp = availWidthDp, depth = 0
                         )
                     )
                 }
@@ -275,6 +278,8 @@ internal object SelfAgentLayoutInspector {
     }
 
     private fun JsonObjectBuilder.putCardAssociations(card: ComponentItem) {
+        putCardStyleAssociations(card)
+        if (card.textContent.isNotBlank()) put("textContent", card.textContent.take(120))
         if (card.packageName.isNotBlank()) put("packageName", card.packageName)
         if (card.type == ComponentType.APP_ICON) put("appLaunchMode", card.appLaunchMode.name)
         if (card.customCardId.isNotBlank()) put("customCardId", card.customCardId)
@@ -282,6 +287,20 @@ internal object SelfAgentLayoutInspector {
         if (card.subPanelId.isNotBlank()) put("subPanelId", card.subPanelId)
         if (card.intentUri.isNotBlank()) put("intentUri", card.intentUri.take(180))
         if (card.widgetId >= 0) put("widgetId", card.widgetId)
+    }
+
+    private fun JsonObjectBuilder.putCardStyleAssociations(card: ComponentItem) {
+        if (card.subtitle.isNotBlank()) put("subtitle", card.subtitle)
+        if (!card.showTitle) put("showTitle", false)
+        if (card.rotationDeg != 0) put("rotationDeg", card.rotationDeg)
+        if (card.cornerRadiusDp >= 0) put("cornerRadiusDp", card.cornerRadiusDp)
+        if (card.bgAlphaPercent >= 0) put("bgAlphaPercent", card.bgAlphaPercent)
+        card.bgColorHex?.let { put("bgColorHex", hexLong(it)) }
+        card.textColorHex?.let { put("textColorHex", hexLong(it)) }
+        if (card.textAlphaPercent >= 0) put("textAlphaPercent", card.textAlphaPercent)
+        if (card.orientation != com.example.globalminusone.data.ComponentOrientation.AUTO) {
+            put("orientation", card.orientation.name)
+        }
     }
 
     private fun JsonObjectBuilder.putContainerMetadata(
@@ -293,8 +312,10 @@ internal object SelfAgentLayoutInspector {
     ) {
         put("containerLayout", card.containerLayout.name)
         put("containerColumns", card.containerColumns)
+        put("containerCompact", card.containerCompact)
         put("containerItemSizeDp", card.containerItemSizeDp)
         put("containerItemGapDp", card.containerItemGapDp)
+        put("containerRowGapDp", card.containerRowGapDp)
         put("childCount", card.containerComponents.size)
         if (!pageCtx.includeChildren || depth >= MAX_CHILD_DEPTH) return
         val subPlacements = SelfAgentVisualGridFormatter.computeContainerGridPlacements(
@@ -355,10 +376,29 @@ internal object SelfAgentLayoutInspector {
                 put("name", sp.name)
                 put("kind", sp.kind.name)
                 put("inheritGeometry", sp.inheritGeometry)
+                put("panelWidthPercent", sp.panelWidthPercent)
+                put("panelHeightPercent", sp.panelHeightPercent)
+                put("panelHorizontalOffsetPercent", sp.panelHorizontalOffsetPercent)
+                put("panelVerticalPositionPercent", sp.panelVerticalPositionPercent)
+                put("edgeMarginPercent", sp.edgeMarginPercent)
                 put("inheritAppearance", sp.inheritAppearance)
+                put("isDarkMode", sp.isDarkMode)
+                put("panelBgColorHex", hexLong(sp.panelBgColorHex))
+                put("panelBgAlphaPercent", sp.panelBgAlphaPercent)
+                put("cardCornerRadiusDp", sp.cardCornerRadiusDp)
                 put("pageCount", state.pages.count { it.subPanelId == sp.id })
             })
         }
+    }
+
+    private fun hexLong(v: Long): String = "#" + java.lang.Long.toHexString(v).uppercase(java.util.Locale.ROOT).padStart(8, '0')
+
+    private fun cardMatchesQuery(card: ComponentItem, lowerQuery: String): Boolean {
+        val directHit = listOf(
+            card.title, card.subtitle, card.packageName, card.type.label,
+            card.type.name, card.textContent, card.customCardId, card.intentUri
+        ).any { it.lowercase(java.util.Locale.ROOT).contains(lowerQuery) }
+        return directHit || card.containerComponents.any { cardMatchesQuery(it, lowerQuery) }
     }
 
     private fun buildInstalledCardsArray(cards: List<CustomCardInstallRecord>): JsonArray =

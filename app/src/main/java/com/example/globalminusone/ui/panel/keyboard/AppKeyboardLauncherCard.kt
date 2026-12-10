@@ -204,7 +204,7 @@ fun AppKeyboardLauncherCard(
             ownerToken, overlayHost, panelPalette, palette, kbdColors, activeSide, cardBoundsInWindow, environment
         )
         resetOverlayAfterPick()
-        dispatchUnifiedSearchResult(context, res, panelActions.openBrowserUrl, panelActions.openFileShortcut, onRequestClose, podCtx)
+        dispatchUnifiedSearchResult(context, res, panelActions, onRequestClose, podCtx)
     }
     fun launchCandidate(candidate: KeyboardCandidateEntry) {
         if (isEditMode) return

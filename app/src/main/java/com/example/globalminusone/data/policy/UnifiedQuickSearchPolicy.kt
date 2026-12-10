@@ -9,8 +9,10 @@ internal enum class QuickSearchResultKind(val badge: String) {
     CALC("计算"),
     ACTION("动作"),
     COMMAND("指令"),
+    PAGE("页面"),
     NOTE("便签"),
     CLIPBOARD("剪贴板"),
+    STASH("中转"),
     WEBSITE("网页"),
     FILE("文件"),
     TODO("待办")
@@ -27,14 +29,66 @@ internal data class UnifiedSearchSourceItem(
     val searchText: String = ""
 )
 
-internal fun collectUnifiedSearchSources(state: GlobalMinusOneState): List<UnifiedSearchSourceItem> {
+internal fun collectUnifiedSearchSources(
+    state: GlobalMinusOneState,
+    stashTexts: List<Pair<String, String>> = emptyList()
+): List<UnifiedSearchSourceItem> {
     val components = state.pages.flatMap { it.components.flattenComponents() }
     return buildList {
+        collectPageSources(state, this)
         collectNoteSources(state.noteText, components, this)
         collectTodoSources(state, this)
         collectClipboardSources(state, this)
+        collectStashSources(stashTexts, this)
         collectWebsiteSources(components, this)
         collectFileSources(components, this)
+    }
+}
+
+private fun collectPageSources(
+    state: GlobalMinusOneState,
+    out: MutableList<UnifiedSearchSourceItem>
+) {
+    val subById = state.subPanels.associateBy { it.id }
+    state.pages.forEachIndexed { idx, p ->
+        val sub = subById[p.subPanelId]
+        val subLabel = sub?.let { "子面板·${it.name}" } ?: "第 ${idx + 1} 页"
+        out += UnifiedSearchSourceItem(
+            id = "page:${p.id}",
+            kind = QuickSearchResultKind.PAGE,
+            title = p.name.ifBlank { "第 ${idx + 1} 页" },
+            subtitle = subLabel,
+            payload = "page:$idx:${p.subPanelId}",
+            searchText = "${p.name} $subLabel"
+        )
+    }
+    state.subPanels.forEach { sp ->
+        out += UnifiedSearchSourceItem(
+            id = "subpanel:${sp.id}",
+            kind = QuickSearchResultKind.PAGE,
+            title = sp.name,
+            subtitle = "子面板·${sp.kind.label}",
+            payload = "subpanel:${sp.id}",
+            searchText = "${sp.name} ${sp.kind.label}"
+        )
+    }
+}
+
+private fun collectStashSources(
+    stashTexts: List<Pair<String, String>>,
+    out: MutableList<UnifiedSearchSourceItem>
+) {
+    stashTexts.asSequence().take(30).forEach { (id, text) ->
+        val clean = text.trim().replace('\n', ' ')
+        if (clean.isEmpty()) return@forEach
+        out += UnifiedSearchSourceItem(
+            id = "stash:$id",
+            kind = QuickSearchResultKind.STASH,
+            title = clean.take(48),
+            subtitle = "中转站文本",
+            payload = text,
+            searchText = clean.take(1500)
+        )
     }
 }
 

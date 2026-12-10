@@ -177,16 +177,7 @@ internal object SelfAgentActionRunner {
         AgentToolRegistry.TOOL_BUILD_CUSTOM_CARD -> applyCustomCardInstall(context, repo, action)
         AgentToolRegistry.TOOL_INVOKE_FEATURE -> applyFeatureAction(context, repo, args, onOpenPanelPod)
         AgentToolRegistry.TOOL_DELETE_ITEM -> applyDeleteAction(context, repo, args)
-        AgentToolRegistry.TOOL_APPLY_PROFILE -> {
-            if (str(args, "operation").equals("save", ignoreCase = true)) {
-                SelfAgentLayoutExtraExecutors.execSaveProfile(repo, args)
-            } else {
-                val pid = str(args, "profileId")
-                val targetId = repo.state.value.profiles.firstOrNull { it.id == pid || it.name == pid }?.id ?: pid
-                check(repo.applyConfigProfile(targetId)) { "应用方案失败（可能处于锁定状态）" }
-                "已应用配置方案"
-            }
-        }
+        AgentToolRegistry.TOOL_APPLY_PROFILE -> execAgentProfileAction(repo, args)
         else -> error("未知动作")
     }
 

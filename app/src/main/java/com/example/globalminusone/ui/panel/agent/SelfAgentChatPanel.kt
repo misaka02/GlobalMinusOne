@@ -90,10 +90,12 @@ internal fun SelfAgentChatPanel(
         { setOverlay(AgentActiveOverlay.NONE) }, { moreMenuOpen = false }
     )
     val visibleUndoTitle = undoSnap?.takeIf { it.targetSessionId.isBlank() || it.targetSessionId == activeSessionId }?.description
+    val activeSessionTitle = sessions.firstOrNull { it.id == activeSessionId }?.title
+        ?: com.example.globalminusone.system.agent.SelfAgentSessionStore.deriveTitle(messages)
     AgentPanelFrame(
         repository = repository, showDiagnostics = showDiagnostics, compact = compact, returnTarget = returnTarget,
         callbacks = callbacks, windowActions = windowActions, saConfig = saConfig,
-        uiState = AgentStageUiState(draft.text, draft.attachment, messages, busy, visibleUndoTitle),
+        uiState = AgentStageUiState(draft.text, draft.attachment, messages, busy, visibleUndoTitle, activeSessionId, activeSessionTitle),
         activeOverlay = activeOverlay, moreMenuOpen = moreMenuOpen, sessions = sessions,
         activeSessionId = activeSessionId, privacy = privacy, onInputChange = { draft.text = it },
         onAttachmentChange = { draft.attachment = it },
@@ -241,11 +243,14 @@ private fun AgentPanelFrame(
         Column(modifier = Modifier.fillMaxSize()) {
             SelfAgentMainStage(
                 repository, showDiagnostics, compact, returnTarget, callbacks, uiState,
-                onInputChange, onAttachmentChange, onSubmit, Modifier.weight(1f)
+                onInputChange, onAttachmentChange, onSubmit,
+                onOpenSessions = { onMoreMenuChange(false); onOverlayChange(AgentActiveOverlay.SESSIONS) },
+                modifier = Modifier.weight(1f)
             )
             AgentBottomDockBar(
                 saConfig = saConfig, showDiagnostics = showDiagnostics, moreMenuOpen = moreMenuOpen,
                 onSelectMode = onSelectMode, onNewChat = onNewChat,
+                onOpenSessions = { onMoreMenuChange(false); onOverlayChange(AgentActiveOverlay.SESSIONS) },
                 onToggleMoreMenu = { onOverlayChange(AgentActiveOverlay.NONE); onMoreMenuChange(!moreMenuOpen) },
                 onOpenModelPool = { onMoreMenuChange(false); onOverlayChange(AgentActiveOverlay.MODEL_POOL) }
             )
@@ -293,7 +298,9 @@ private data class AgentStageUiState(
     val pendingAttachment: CapturedScreenAttachment?,
     val messages: List<com.example.globalminusone.data.agent.AgentChatUiMessage>,
     val busy: Boolean,
-    val undoTitle: String?
+    val undoTitle: String?,
+    val activeSessionId: String = "",
+    val activeSessionTitle: String = "当前对话"
 )
 
 @Suppress("LongParameterList")
@@ -308,6 +315,7 @@ private fun SelfAgentMainStage(
     onInputChange: (String) -> Unit,
     onAttachmentChange: (CapturedScreenAttachment?) -> Unit,
     onSubmit: (String) -> Unit,
+    onOpenSessions: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -337,7 +345,9 @@ private fun SelfAgentMainStage(
     val visionOn = remember(pool) { AiModelPoolPolicy.resolveActiveTarget(pool, AiUsageSlot.AGENT)?.profile?.supportsVision == true }
     Column(modifier = modifier.fillMaxSize()) {
         AgentConversationArea(
-            repository, uiState.messages, uiState.busy, uiState.undoTitle, onSubmit,
+            repository, uiState.activeSessionId, uiState.activeSessionTitle,
+            uiState.messages, uiState.busy, uiState.undoTitle, onSubmit,
+            onOpenSessions = onOpenSessions,
             onUndo = { scope.launch {
                 val res = SelfAgentOrchestrator.undoLastMutation(context, repository)
                 Toast.makeText(context, res.getOrElse { it.message ?: "撤销失败" }, Toast.LENGTH_SHORT).show()

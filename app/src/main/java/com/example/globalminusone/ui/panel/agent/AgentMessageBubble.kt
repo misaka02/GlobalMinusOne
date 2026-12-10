@@ -91,6 +91,11 @@ private fun SystemNoticeItem(text: String) {
         }
         return
     }
+    ExpandableNoticeCard(trimmed)
+}
+
+@Composable
+private fun ExpandableNoticeCard(trimmed: String) {
     val context = LocalContext.current
     val cs = MaterialTheme.colorScheme
     val tone = classifyNoticeTone(trimmed)
@@ -102,22 +107,45 @@ private fun SystemNoticeItem(text: String) {
         AgentNoticeTone.SUCCESS -> Icons.Rounded.CheckCircle to cs.primary
         AgentNoticeTone.INFO -> Icons.Rounded.Info to cs.onSurfaceVariant
     }
+    var expanded by remember(trimmed) { mutableStateOf(false) }
+    val summary = remember(trimmed) { com.example.globalminusone.data.agent.formatNoticeCollapsedSummary(trimmed) }
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(10.dp),
         color = bg,
         border = BorderStroke(0.6.dp, border)
     ) {
-        Column(Modifier.padding(horizontal = 11.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Top) {
-                Icon(icon, null, Modifier.padding(top = 2.dp).size(14.dp), tint = iconTint)
-                SelectionContainer(Modifier.weight(1f)) {
-                    Text(trimmed, fontSize = 11.5.sp, lineHeight = 17.sp, color = fg)
-                }
+        Column(Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded }
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(icon, null, Modifier.size(14.dp), tint = iconTint)
+                Text(
+                    summary,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = fg,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(if (expanded) "收起 ▴" else "明细 ▾", fontSize = 10.5.sp, color = cs.primary, fontWeight = FontWeight.Medium)
             }
-            if (trimmed.contains('\n')) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    SmallCopyChip("复制日志") { copyTextWithToast(context, "AgentLog", trimmed, "已复制执行日志") }
+            AnimatedVisibility(visible = expanded) {
+                Column(Modifier.padding(start = 10.dp, end = 10.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Box(Modifier.fillMaxWidth().heightIn(max = 200.dp).verticalScroll(rememberScrollState())) {
+                        SelectionContainer { Text(trimmed, fontSize = 11.sp, lineHeight = 16.sp, color = fg) }
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        SmallActionChip(Icons.Rounded.ContentCopy, "复制日志") {
+                            copyTextWithToast(context, "AgentLog", trimmed, "已复制执行日志")
+                        }
+                    }
                 }
             }
         }
@@ -153,7 +181,9 @@ private fun UserChatBubble(msg: AgentChatUiMessage, onEditPrompt: (String) -> Un
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         SmallActionChip(Icons.Rounded.Edit, "编辑重填") { onEditPrompt(msg.text) }
-                        SmallCopyChip("复制") { copyTextWithToast(context, "UserMessage", msg.text, "已复制消息") }
+                        SmallActionChip(Icons.Rounded.ContentCopy, "复制") {
+                            copyTextWithToast(context, "UserMessage", msg.text, "已复制消息")
+                        }
                     }
                 }
             }
@@ -335,7 +365,7 @@ private fun ThinkingChainBody(reasoning: String, useStreamingBox: Boolean, onCop
             }
         }
         Row(modifier = Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.End) {
-            SmallCopyChip("复制思考", onCopyReasoning)
+            SmallActionChip(Icons.Rounded.ContentCopy, "复制思考", onCopyReasoning)
         }
     }
 }
@@ -384,10 +414,14 @@ private fun AssistantFooterActions(msg: AgentChatUiMessage, actions: AgentBubble
     val context = LocalContext.current
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         if (msg.text.isNotBlank()) {
-            SmallCopyChip("复制回复") { copyTextWithToast(context, "AgentReply", msg.text, "已复制回复全文") }
+            SmallActionChip(Icons.Rounded.ContentCopy, "复制回复") {
+                copyTextWithToast(context, "AgentReply", msg.text, "已复制回复全文")
+            }
         }
         if (msg.reasoning.isNotBlank()) {
-            SmallCopyChip("复制思考") { copyTextWithToast(context, "Reasoning", msg.reasoning, "已复制思考过程") }
+            SmallActionChip(Icons.Rounded.ContentCopy, "复制思考") {
+                copyTextWithToast(context, "Reasoning", msg.reasoning, "已复制思考过程")
+            }
         }
         if (actions.isLastAssistant && !actions.isBusy) {
             Surface(
@@ -406,11 +440,6 @@ private fun AssistantFooterActions(msg: AgentChatUiMessage, actions: AgentBubble
             }
         }
     }
-}
-
-@Composable
-private fun SmallCopyChip(label: String, onClick: () -> Unit) {
-    SmallActionChip(Icons.Rounded.ContentCopy, label, onClick)
 }
 
 @Composable

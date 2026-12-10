@@ -119,7 +119,9 @@ internal data class AgentSessionSummary(
     val id: String,
     val title: String,
     val updatedAtMs: Long,
-    val messageCount: Int
+    val messageCount: Int,
+    val lastPreview: String = "",
+    val searchBlob: String = ""
 )
 
 @Serializable
@@ -163,4 +165,54 @@ internal fun classifyNoticeTone(trimmed: String): AgentNoticeTone = when {
     listOf("失败", "异常", "未恢复", "拒绝").any { it in trimmed } -> AgentNoticeTone.ERROR
     trimmed.startsWith("已执行") || trimmed.startsWith("已恢复") -> AgentNoticeTone.SUCCESS
     else -> AgentNoticeTone.INFO
+}
+
+internal fun formatNoticeCollapsedSummary(text: String): String {
+    val lines = text.trim().lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+    if (lines.isEmpty()) return ""
+    val first = lines.first()
+    return if (lines.size == 1) {
+        if (first.length <= 36) first else first.take(35) + "…"
+    } else {
+        val actionLines = lines.drop(1).size
+        val head = if (first.length <= 24) first.trimEnd(':', '：') else first.take(24) + "…"
+        if (first.startsWith("已执行")) "$head · 共 $actionLines 项详情" else "$head (+${actionLines}行)"
+    }
+}
+
+internal fun shouldAutoScrollOnSessionOpen(
+    sessionId: String,
+    anchoredSessionId: String?,
+    messageCount: Int
+): Boolean = messageCount > 0 && sessionId != anchoredSessionId
+
+internal fun filterAndGroupAgentSessions(
+    sessions: List<AgentSessionSummary>,
+    query: String,
+    nowMs: Long = System.currentTimeMillis()
+): List<Pair<String, List<AgentSessionSummary>>> {
+    val cleanQuery = query.trim().lowercase(java.util.Locale.ROOT)
+    val matched = if (cleanQuery.isEmpty()) sessions else sessions.filter { s ->
+        s.title.lowercase(java.util.Locale.ROOT).contains(cleanQuery) ||
+            s.lastPreview.lowercase(java.util.Locale.ROOT).contains(cleanQuery) ||
+            s.searchBlob.lowercase(java.util.Locale.ROOT).contains(cleanQuery)
+    }
+    if (matched.isEmpty()) return emptyList()
+    val cal = java.util.Calendar.getInstance().apply {
+        timeInMillis = nowMs
+        set(java.util.Calendar.HOUR_OF_DAY, 0)
+        set(java.util.Calendar.MINUTE, 0)
+        set(java.util.Calendar.SECOND, 0)
+        set(java.util.Calendar.MILLISECOND, 0)
+    }
+    val todayStartMs = cal.timeInMillis
+    val weekStartMs = todayStartMs - 6L * 86_400_000L
+    val today = matched.filter { it.updatedAtMs >= todayStartMs }
+    val recent = matched.filter { it.updatedAtMs in weekStartMs until todayStartMs }
+    val earlier = matched.filter { it.updatedAtMs < weekStartMs }
+    return buildList {
+        if (today.isNotEmpty()) add("今天" to today)
+        if (recent.isNotEmpty()) add("近 7 天" to recent)
+        if (earlier.isNotEmpty()) add("更早" to earlier)
+    }
 }

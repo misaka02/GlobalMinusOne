@@ -55,6 +55,7 @@ data class OpenPageSlice(
 
 data class UnifiedSearchSlice(
     val pages: List<PageConfig>,
+    val subPanels: List<SubPanelConfig> = emptyList(),
     val clipboardHistory: List<ClipboardRecord>,
     val noteText: String,
     val todos: List<TodoItem>,

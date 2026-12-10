@@ -16,8 +16,8 @@ android {
         minSdk = 26
         targetSdk = 37
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 184
-        versionName = "2.35.9"
+        versionCode = 185
+        versionName = "2.36.0"
     }
 
     androidResources {
@@ -102,6 +102,7 @@ android {
         resources {
             excludes += setOf(
                 "/META-INF/{AL2.0,LGPL2.1}",
+                "/META-INF/androidx/**/LICENSE.txt",
                 "/META-INF/*.kotlin_module",
                 "/META-INF/version-control-info.textproto",
                 "/kotlin/**",

@@ -2,11 +2,15 @@ package com.example.globalminusone.system.agent
 
 import android.content.Context
 import com.example.globalminusone.data.AdvancedConfig
+import com.example.globalminusone.data.AppearanceConfig
 import com.example.globalminusone.data.ComponentItem
+import com.example.globalminusone.data.ComponentOrientation
 import com.example.globalminusone.data.ComponentType
 import com.example.globalminusone.data.ContainerLayoutType
 import com.example.globalminusone.data.MAX_GRID_GAP_DP
+import com.example.globalminusone.data.MAX_ICON_LABEL_GAP_DP
 import com.example.globalminusone.data.MIN_GRID_GAP_DP
+import com.example.globalminusone.data.MIN_ICON_LABEL_GAP_DP
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.PageLayoutType
 import com.example.globalminusone.data.ROW_GAP_INHERIT
@@ -14,6 +18,7 @@ import com.example.globalminusone.data.ScreenAssistantConfig
 import com.example.globalminusone.data.SuspensionBallConfig
 import com.example.globalminusone.data.ThemeConfig
 import com.example.globalminusone.data.TriggerConfig
+import com.example.globalminusone.data.operations.SubPanelKind
 import com.example.globalminusone.data.operations.findComponent
 import com.example.globalminusone.data.policy.LauncherCardPresentationMode
 import com.example.globalminusone.data.policy.TriggerModeProfilePolicy
@@ -29,7 +34,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import java.util.Locale
 
-private val SETTINGS_WRITABLE_SECTIONS = setOf("theme", "trigger", "ball", "advanced", "screen_assistant", "browser")
+private val SETTINGS_WRITABLE_SECTIONS = setOf("theme", "appearance", "trigger", "ball", "advanced", "screen_assistant", "browser")
 
 private val LAYOUT_HANDLERS: Map<String, (MinusOneRepository, Int, JsonObject, Context?) -> String> = mapOf(
     "add_card" to ::execAddCard,
@@ -42,16 +47,7 @@ private val LAYOUT_HANDLERS: Map<String, (MinusOneRepository, Int, JsonObject, C
     "move_card" to { repo, _, args, _ -> SelfAgentLayoutExtraExecutors.execMoveCard(repo, args) },
     "reorder_page" to { repo, _, args, _ -> SelfAgentLayoutExtraExecutors.execReorderPage(repo, args) },
     "add_page" to { repo, _, args, _ -> execAddPage(repo, args) },
-    "add_sub_panel" to { repo, _, args, _ ->
-        val name = str(args, "title").ifBlank { "子面板" }
-        val inheritGeo = args["inheritGeometry"]?.jsonPrimitive?.booleanOrNull ?: true
-        val layout = PageLayoutType.entries.firstOrNull {
-            it.name == str(args, "layoutType").uppercase(Locale.ROOT)
-        } ?: PageLayoutType.GRID
-        val sp = repo.createSubPanel(name, inheritGeometry = inheritGeo, defaultLayout = layout)
-            ?: error("新建子面板失败（布局可能已锁定）")
-        "已新建子面板「${sp.name}」(ID=${sp.id})"
-    },
+    "add_sub_panel" to { repo, _, args, _ -> execAddSubPanel(repo, args) },
     "update_sub_panel" to { repo, _, args, _ -> execUpdateSubPanel(repo, args) },
     "update_page" to { repo, pageIdx, args, _ -> execUpdatePage(repo, pageIdx, args) },
     "update_theme" to { repo, _, args, _ ->
@@ -82,6 +78,7 @@ internal object SelfAgentMutationExecutors {
         if (patch.isEmpty()) return "patch 不能为空"
         return when (section) {
             "theme" -> runCatching { applyThemePatch(ThemeConfig(), patch) }.exceptionOrNull()?.message
+            "appearance" -> runCatching { applyAppearancePatch(AppearanceConfig(), patch) }.exceptionOrNull()?.message
             "trigger" -> runCatching { applyTriggerPatch(TriggerConfig(), patch) }.exceptionOrNull()?.message
             "ball" -> runCatching { applyBallPatch(SuspensionBallConfig(), patch) }.exceptionOrNull()?.message
             "advanced" -> runCatching { applyAdvancedPatch(AdvancedConfig(), patch) }.exceptionOrNull()?.message
@@ -96,6 +93,7 @@ internal object SelfAgentMutationExecutors {
         val patch = args["patch"]?.jsonObject ?: error("缺少 patch")
         val ok = when (section) {
             "theme" -> repo.updateThemeConfig { applyThemePatch(it, patch) }
+            "appearance" -> repo.updateAppearanceConfig { applyAppearancePatch(it, patch) }
             "trigger" -> repo.updateTriggerConfig { applyTriggerPatch(it, patch) }
             "ball" -> repo.updateSuspensionBallConfig { applyBallPatch(it, patch) }
             "advanced" -> applyAdvancedSettingsPatch(context, repo, patch)
@@ -167,9 +165,10 @@ private fun execAddCard(repo: MinusOneRepository, pageIdx: Int, args: JsonObject
         h = args["h"]?.jsonPrimitive?.intOrNull?.coerceIn(2, 60) ?: type.defaultH
     )
     item = SelfAgentLayoutExtraExecutors.resolveAppIconCard(context, args, item)
-    resolveAppLaunchMode(args)?.takeIf { item.type == ComponentType.APP_ICON }?.let {
-        item = item.copy(appLaunchMode = it)
-    }
+    com.example.globalminusone.data.AppLaunchMode.entries
+        .firstOrNull { it.name.equals(str(args, "appLaunchMode"), ignoreCase = true) }
+        ?.takeIf { item.type == ComponentType.APP_ICON }
+        ?.let { item = item.copy(appLaunchMode = it) }
     val presName = str(args, "presentationMode")
     LauncherCardPresentationMode.entries.firstOrNull { it.name.equals(presName, ignoreCase = true) }?.let {
         item = withCardPresentationMode(item, it)
@@ -201,48 +200,68 @@ private fun execUpdateCard(repo: MinusOneRepository, fallbackPageIdx: Int, args:
 private fun applyCardFieldEdits(cur: ComponentItem, args: JsonObject): ComponentItem =
     applyCardAppearanceEdits(applyCardGeometryEdits(cur, args), args)
 
-private fun applyCardGeometryEdits(cur: ComponentItem, args: JsonObject): ComponentItem = cur.copy(
-    title = str(args, "title").ifBlank { cur.title },
-    packageName = str(args, "packageName").ifBlank { cur.packageName },
-    gridCol = (args["gridCol"]?.jsonPrimitive?.intOrNull ?: cur.gridCol).coerceIn(-1, 64),
-    gridRow = (args["gridRow"]?.jsonPrimitive?.intOrNull ?: cur.gridRow).coerceIn(-1, 64),
-    gridSpanX = (args["gridSpanX"]?.jsonPrimitive?.intOrNull ?: cur.gridSpanX).coerceIn(0, 99),
-    gridSpanY = (args["gridSpanY"]?.jsonPrimitive?.intOrNull ?: cur.gridSpanY).coerceIn(0, 20),
-    x = (args["x"]?.jsonPrimitive?.intOrNull ?: cur.x).coerceIn(0, 200),
-    y = (args["y"]?.jsonPrimitive?.intOrNull ?: cur.y).coerceIn(0, 200),
-    w = args["w"]?.jsonPrimitive?.intOrNull?.coerceIn(2, 32) ?: cur.w,
-    h = args["h"]?.jsonPrimitive?.intOrNull?.coerceIn(2, 60) ?: cur.h,
-    autoHeight = args["autoHeight"]?.jsonPrimitive?.booleanOrNull ?: cur.autoHeight
-)
+private fun applyCardGeometryEdits(cur: ComponentItem, args: JsonObject): ComponentItem {
+    val orientation = str(args, "orientation").uppercase(Locale.ROOT)
+        .let { n -> ComponentOrientation.entries.firstOrNull { it.name == n } } ?: cur.orientation
+    return cur.copy(
+        title = str(args, "title").ifBlank { cur.title },
+        subtitle = if ("subtitle" in args) str(args, "subtitle") else cur.subtitle,
+        showTitle = args["showTitle"]?.jsonPrimitive?.booleanOrNull ?: cur.showTitle,
+        textContent = if ("textContent" in args) args["textContent"]?.jsonPrimitive?.contentOrNull.orEmpty() else cur.textContent,
+        packageName = str(args, "packageName").ifBlank { cur.packageName },
+        orientation = orientation,
+        gridCol = (args["gridCol"]?.jsonPrimitive?.intOrNull ?: cur.gridCol).coerceIn(-1, 64),
+        gridRow = (args["gridRow"]?.jsonPrimitive?.intOrNull ?: cur.gridRow).coerceIn(-1, 64),
+        gridSpanX = (args["gridSpanX"]?.jsonPrimitive?.intOrNull ?: cur.gridSpanX).coerceIn(0, 99),
+        gridSpanY = (args["gridSpanY"]?.jsonPrimitive?.intOrNull ?: cur.gridSpanY).coerceIn(0, 20),
+        x = (args["x"]?.jsonPrimitive?.intOrNull ?: cur.x).coerceIn(0, 200),
+        y = (args["y"]?.jsonPrimitive?.intOrNull ?: cur.y).coerceIn(0, 200),
+        w = args["w"]?.jsonPrimitive?.intOrNull?.coerceIn(2, 32) ?: cur.w,
+        h = args["h"]?.jsonPrimitive?.intOrNull?.coerceIn(2, 60) ?: cur.h,
+        autoHeight = args["autoHeight"]?.jsonPrimitive?.booleanOrNull ?: cur.autoHeight
+    )
+}
+
+private fun JsonObject.clampInt(key: String, min: Int, max: Int, fallback: Int): Int =
+    this[key]?.jsonPrimitive?.intOrNull?.coerceIn(min, max) ?: fallback
 
 private fun applyCardAppearanceEdits(cur: ComponentItem, args: JsonObject): ComponentItem {
+    val rawGap = args["containerRowGapDp"]?.jsonPrimitive?.intOrNull
+    val rowGap = when {
+        rawGap == null -> cur.containerRowGapDp
+        rawGap == ROW_GAP_INHERIT -> ROW_GAP_INHERIT
+        else -> rawGap.coerceIn(MIN_GRID_GAP_DP, MAX_GRID_GAP_DP)
+    }
     var next = cur.copy(
-        cornerRadiusDp = args["cornerRadiusDp"]?.jsonPrimitive?.intOrNull?.coerceIn(-1, 32) ?: cur.cornerRadiusDp,
-        bgAlphaPercent = args["bgAlphaPercent"]?.jsonPrimitive?.intOrNull?.coerceIn(-1, 100) ?: cur.bgAlphaPercent,
+        cornerRadiusDp = args.clampInt("cornerRadiusDp", -1, 32, cur.cornerRadiusDp),
+        rotationDeg = args.clampInt("rotationDeg", -180, 180, cur.rotationDeg),
+        bgAlphaPercent = args.clampInt("bgAlphaPercent", -1, 100, cur.bgAlphaPercent),
         bgColorHex = if ("bgColorHex" in args) optColorLong("bgColorHex", args.getValue("bgColorHex")) else cur.bgColorHex,
         textColorHex = if ("textColorHex" in args) optColorLong("textColorHex", args.getValue("textColorHex")) else cur.textColorHex,
-        containerColumns = args["containerColumns"]?.jsonPrimitive?.intOrNull?.coerceIn(0, 8) ?: cur.containerColumns,
-        containerItemSizeDp = args["containerItemSizeDp"]?.jsonPrimitive?.intOrNull?.coerceIn(0, 140) ?: cur.containerItemSizeDp,
-        containerItemGapDp = args["containerItemGapDp"]?.jsonPrimitive?.intOrNull?.coerceIn(-24, 48) ?: cur.containerItemGapDp
+        textAlphaPercent = args.clampInt("textAlphaPercent", -1, 100, cur.textAlphaPercent),
+        containerCompact = args["containerCompact"]?.jsonPrimitive?.booleanOrNull ?: cur.containerCompact,
+        containerColumns = args.clampInt("containerColumns", 0, 8, cur.containerColumns),
+        containerItemSizeDp = args.clampInt("containerItemSizeDp", 0, 140, cur.containerItemSizeDp),
+        containerItemGapDp = args.clampInt("containerItemGapDp", MIN_GRID_GAP_DP, MAX_GRID_GAP_DP, cur.containerItemGapDp),
+        containerRowGapDp = rowGap,
+        containerItemPaddingVerticalDp = args.clampInt("containerItemPaddingVerticalDp", 0, 48, cur.containerItemPaddingVerticalDp),
+        containerIconLabelGapDp = args.clampInt(
+            "containerIconLabelGapDp", MIN_ICON_LABEL_GAP_DP, MAX_ICON_LABEL_GAP_DP, cur.containerIconLabelGapDp
+        )
     )
     (args["customCardProps"] as? JsonObject)?.let { next = next.copy(customCardPropsJson = it.toString()) }
     ContainerLayoutType.entries.firstOrNull { it.name.equals(str(args, "containerLayout"), ignoreCase = true) }?.let {
         next = next.copy(containerLayout = it)
     }
-    resolveAppLaunchMode(args)?.takeIf { next.type == ComponentType.APP_ICON }?.let { next = next.copy(appLaunchMode = it) }
+    com.example.globalminusone.data.AppLaunchMode.entries
+        .firstOrNull { it.name.equals(str(args, "appLaunchMode"), ignoreCase = true) }
+        ?.takeIf { next.type == ComponentType.APP_ICON }
+        ?.let { next = next.copy(appLaunchMode = it) }
     val presName = str(args, "presentationMode")
     LauncherCardPresentationMode.entries.firstOrNull { it.name.equals(presName, ignoreCase = true) }?.let {
         next = withCardPresentationMode(next, it)
     }
     return next
-}
-
-private fun resolveAppLaunchMode(args: JsonObject): com.example.globalminusone.data.AppLaunchMode? {
-    val modeName = str(args, "appLaunchMode")
-    if (modeName.isEmpty()) return null
-    return com.example.globalminusone.data.AppLaunchMode.entries.firstOrNull {
-        it.name.equals(modeName, ignoreCase = true)
-    }
 }
 
 private fun execDeleteCard(repo: MinusOneRepository, args: JsonObject): String {
@@ -280,18 +299,46 @@ private fun execAddPage(repo: MinusOneRepository, args: JsonObject): String {
     return "已新建第 ${newIdx + 1} 页（${layout.label}）"
 }
 
+private fun execAddSubPanel(repo: MinusOneRepository, args: JsonObject): String {
+    val name = str(args, "title").ifBlank { "子面板" }
+    val inheritGeo = args["inheritGeometry"]?.jsonPrimitive?.booleanOrNull ?: true
+    val kind = str(args, "kind").uppercase(Locale.ROOT)
+        .let { n -> SubPanelKind.entries.firstOrNull { it.name == n } } ?: SubPanelKind.CARDS
+    val layout = PageLayoutType.entries.firstOrNull {
+        it.name == str(args, "layoutType").uppercase(Locale.ROOT)
+    } ?: PageLayoutType.GRID
+    val sp = repo.createSubPanel(name, inheritGeometry = inheritGeo, defaultLayout = layout)
+        ?: error("新建子面板失败（布局可能已锁定）")
+    if (kind != SubPanelKind.CARDS && !repo.updateSubPanel(sp.id) { it.copy(kind = kind) }) {
+        repo.deleteSubPanel(sp.id)
+        error("设置子面板类型失败")
+    }
+    return "已新建子面板「${sp.name}」(ID=${sp.id}, kind=${kind.name})"
+}
+
 private fun execUpdateSubPanel(repo: MinusOneRepository, args: JsonObject): String {
     val id = str(args, "subPanelId").ifBlank { str(args, "id") }.ifBlank { error("缺少 subPanelId") }
-    val bgHex = args["panelBgColorHex"]?.jsonPrimitive?.let { p -> p.longOrNull ?: parseRgbHexColor(p.content) }
+    val bgHex = args["panelBgColorHex"]?.jsonPrimitive?.let { p ->
+        p.longOrNull ?: runCatching { parsePureColorLong(p.content) }.getOrNull() ?: parseRgbHexColor(p.content)
+    }
+    val kindName = str(args, "kind").uppercase(Locale.ROOT)
+    val nextKind = if (kindName.isEmpty()) null else SubPanelKind.entries.firstOrNull { it.name == kindName }
+        ?: error("无效子面板类型：$kindName")
     val ok = repo.updateSubPanel(id) { sp ->
         sp.copy(
             name = str(args, "title").ifBlank { sp.name },
+            kind = nextKind ?: sp.kind,
             inheritGeometry = args["inheritGeometry"]?.jsonPrimitive?.booleanOrNull ?: sp.inheritGeometry,
+            panelWidthPercent = args.clampInt("panelWidthPercent", 30, 100, sp.panelWidthPercent),
+            panelHeightPercent = args.clampInt("panelHeightPercent", 30, 100, sp.panelHeightPercent),
+            panelHorizontalOffsetPercent = args.clampInt("panelHorizontalOffsetPercent", 0, 50, sp.panelHorizontalOffsetPercent),
+            panelVerticalPositionPercent = args.clampInt("panelVerticalPositionPercent", 0, 100, sp.panelVerticalPositionPercent),
+            edgeMarginPercent = args.clampInt("edgeMarginPercent", 0, 15, sp.edgeMarginPercent),
             inheritAppearance = args["inheritAppearance"]?.jsonPrimitive?.booleanOrNull ?: sp.inheritAppearance,
             isDarkMode = args["isDarkMode"]?.jsonPrimitive?.booleanOrNull ?: sp.isDarkMode,
             panelBgColorHex = bgHex ?: sp.panelBgColorHex,
-            panelBgAlphaPercent = args["panelBgAlphaPercent"]?.jsonPrimitive?.intOrNull?.coerceIn(0, 100) ?: sp.panelBgAlphaPercent,
-            cardCornerRadiusDp = args["cardCornerRadiusDp"]?.jsonPrimitive?.intOrNull?.coerceIn(0, 32) ?: sp.cardCornerRadiusDp
+            panelBgAlphaPercent = args.clampInt("panelBgAlphaPercent", 0, 100, sp.panelBgAlphaPercent),
+            cardCornerRadiusDp = args.clampInt("cardCornerRadiusDp", 0, 32, sp.cardCornerRadiusDp)
         )
     }
     check(ok) { "更新子面板失败：$id" }

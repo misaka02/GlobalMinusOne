@@ -73,6 +73,17 @@ internal object TransferStashStore {
 
     private val dropListeners = CopyOnWriteArrayList<(Set<String>) -> Unit>()
 
+    init {
+        com.example.globalminusone.data.backup.CompanionBackupRegistry.registerPostRestoreListener { ctx ->
+            val wasLoaded = synchronized(stashStateLock) {
+                val cur = stashLoaded
+                if (cur) stashLoaded = false
+                cur
+            }
+            if (wasLoaded) ensureLoaded(ctx)
+        }
+    }
+
     fun registerDropListener(listener: (Set<String>) -> Unit) {
         dropListeners.addIfAbsent(listener)
     }

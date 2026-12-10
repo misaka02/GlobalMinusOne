@@ -52,7 +52,9 @@ data class BackupImportSelection(
     val pageImportMode: PageImportMode = PageImportMode.REPLACE_ALL,
     val customCardIdsFilter: Set<String>? = null,
     val applySourcePanelGeometry: Boolean = false,
-    val restoreFullUserData: Boolean = false
+    val restoreFullUserData: Boolean = false,
+    val importCompanionSettings: Boolean = true,
+    val importAiSessions: Boolean = false
 )
 
 /**

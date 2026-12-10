@@ -38,7 +38,9 @@ internal object BackupPayloadConsistencyValidator {
             payload.state.profiles.isEmpty() &&
             payload.assets.isEmpty() &&
             payload.customCardPackages.isEmpty() &&
-            payload.customCardStates.isEmpty()
+            payload.customCardStates.isEmpty() &&
+            payload.companionPreferences.isEmpty() &&
+            payload.aiSessionsJson.isBlank()
         require(emptyPayload) { "设置模板备份包中存在超出范围的模块数据" }
     }
 
@@ -48,7 +50,9 @@ internal object BackupPayloadConsistencyValidator {
         }
         val valid = payload.browserLibrary.isEmpty() &&
             payload.browserSettings.isEmpty() &&
-            payload.state.profiles.isEmpty()
+            payload.state.profiles.isEmpty() &&
+            payload.companionPreferences.isEmpty() &&
+            payload.aiSessionsJson.isBlank()
         require(valid) { "选页备份包中存在未授权的浏览器或方案数据" }
     }
 }

@@ -302,6 +302,24 @@ private fun describeReorderPageStageOp(args: JsonObject): String? {
 internal fun isLocalMutableAgentAction(action: PendingAgentAction, args: JsonObject): Boolean =
     SelfAgentLayoutExtraExecutors.isLocalMutableAgentAction(action, args)
 
+internal fun execAgentProfileAction(repo: MinusOneRepository, args: JsonObject): String {
+    val op = str(args, "operation").lowercase(Locale.ROOT).ifBlank { "apply" }
+    val pid = str(args, "profileId")
+    val targetId = repo.state.value.profiles.firstOrNull { it.id == pid || it.name == pid }?.id ?: pid
+    return when (op) {
+        "save" -> SelfAgentLayoutExtraExecutors.execSaveProfile(repo, args)
+        "delete" -> {
+            check(repo.deleteConfigProfile(targetId)) { "删除方案失败（可能处于锁定状态或方案不存在）" }
+            "已删除配置方案"
+        }
+        "apply" -> {
+            check(repo.applyConfigProfile(targetId)) { "应用方案失败（可能处于锁定状态）" }
+            "已应用配置方案"
+        }
+        else -> error("不支持的方案操作：$op")
+    }
+}
+
 private fun resolveAppLabel(context: Context?, packageName: String): String? {
     val pm = context?.packageManager ?: return null
     return runCatching {

@@ -2,27 +2,20 @@ package com.example.globalminusone.system.agent
 
 import android.content.Context
 import com.example.globalminusone.data.AdvancedConfig
-import com.example.globalminusone.data.BatteryCurrentUnitMode
-import com.example.globalminusone.data.GestureAction
-import com.example.globalminusone.data.IconClickBehavior
-import com.example.globalminusone.data.PageTransition
+import com.example.globalminusone.data.AppearanceConfig
 import com.example.globalminusone.data.ScreenAssistantConfig
-import com.example.globalminusone.data.ScreenOcrEngine
-import com.example.globalminusone.data.ScreenTranslateEngine
-import com.example.globalminusone.data.ShowSideMode
 import com.example.globalminusone.data.SuspensionBallConfig
 import com.example.globalminusone.data.ThemeConfig
-import com.example.globalminusone.data.TraditionalTranslateProvider
 import com.example.globalminusone.data.TriggerConfig
-import com.example.globalminusone.data.TriggerPosition
 import com.example.globalminusone.data.TriggerWay
+import com.example.globalminusone.data.agent.AppSettingDocEntry
+import com.example.globalminusone.data.agent.AppSettingsDictionary
 import com.example.globalminusone.data.backup.INDEPENDENT_BROWSER_PREFS_NAME
 import com.example.globalminusone.data.backup.WebDavAutoSyncCoordinator
-import com.example.globalminusone.data.policy.PanelOpenPageMode
-import com.example.globalminusone.data.policy.SuspensionBallInteractionMode
 import com.example.globalminusone.data.policy.TriggerModeProfilePolicy
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -35,145 +28,16 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.util.Locale
 
-private class PatchRule(
-    val kind: Char,
-    val min: Float = 0f,
-    val max: Float = 0f,
-    val enums: List<Enum<*>>? = null
-)
-
-private val RULE_BOOL = PatchRule('B')
-private val RULE_COLOR = PatchRule('C')
-private val RULE_OPT_COLOR = PatchRule('O')
-private val RULE_STR = PatchRule('S')
-private val RULE_NONEMPTY = PatchRule('N')
-private val RULE_GESTURE = PatchRule('E', enums = GestureAction.entries)
 private val ALLOWED_SEARCH_ENGINES = setOf("BAIDU", "BING", "GOOGLE", "DUCKDUCKGO", "GITHUB")
 private val patchJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
-
-private val THEME_RULES = mapOf(
-    "isDarkMode" to RULE_BOOL,
-    "followSystemDark" to RULE_BOOL,
-    "panelWidthPercent" to PatchRule('I', 30f, 100f),
-    "panelHeightPercent" to PatchRule('I', 30f, 100f),
-    "panelHorizontalOffsetPercent" to PatchRule('I', 0f, 50f),
-    "panelVerticalPositionPercent" to PatchRule('I', 0f, 100f),
-    "edgeMarginPercent" to PatchRule('I', 0f, 15f),
-    "maskColorHex" to RULE_COLOR,
-    "maskAlphaPercent" to PatchRule('I', 0f, 100f),
-    "pageTransition" to PatchRule('E', enums = PageTransition.entries),
-    "animationDurationMs" to PatchRule('I', 80f, 600f),
-    "backgroundBlurRadius" to PatchRule('I', 0f, 60f),
-    "cardBackground" to RULE_BOOL,
-    "cardCornerRadiusDp" to PatchRule('I', 0f, 32f),
-    "cardSpacingDp" to PatchRule('I', -24f, 32f),
-    "panelBgColorHex" to RULE_COLOR,
-    "panelBgAlphaPercent" to PatchRule('I', 0f, 100f),
-    "dockBgColorHex" to RULE_OPT_COLOR,
-    "dockBgAlphaPercent" to PatchRule('I', 0f, 100f),
-    "dockCornerRadiusDp" to PatchRule('I', 0f, 36f),
-    "defaultCardBgColorHex" to RULE_COLOR,
-    "cardBgAlphaPercent" to PatchRule('I', 0f, 100f),
-    "defaultTextColorHex" to RULE_COLOR,
-    "textAlphaPercent" to PatchRule('I', 0f, 100f),
-    "titleColorHex" to RULE_OPT_COLOR,
-    "titleAlphaPercent" to PatchRule('I', 0f, 100f),
-    "accentColorHex" to RULE_COLOR,
-    "bgImageAlpha" to PatchRule('F', 0f, 1f),
-    "coverStatusBar" to RULE_BOOL
-)
-
-private val TRIGGER_RULES = mapOf(
-    "serviceEnabled" to RULE_BOOL,
-    "triggerWay" to PatchRule('E', enums = TriggerWay.entries),
-    "triggerPosition" to PatchRule('E', enums = TriggerPosition.entries),
-    "defaultShowSide" to PatchRule('E', enums = ShowSideMode.entries),
-    "touchWidthPercent" to PatchRule('I', 1f, 20f),
-    "touchHeightPercent" to PatchRule('I', 5f, 100f),
-    "touchOffsetPercent" to PatchRule('I', 0f, 100f),
-    "touchVisible" to RULE_BOOL,
-    "touchAlpha" to PatchRule('F', 0f, 1f),
-    "touchColorHex" to RULE_COLOR,
-    "vibrate" to RULE_BOOL,
-    "useSystemVibrate" to RULE_BOOL,
-    "avoidInputMethod" to RULE_BOOL,
-    "minimumSwipeDistanceDp" to PatchRule('I', 12f, 140f),
-    "secondSlideTimeoutMs" to PatchRule('I', 400f, 4000f),
-    "sidePullHorizontalOffsetDp" to PatchRule('I', -1f, 120f),
-    "hideInLandscape" to RULE_BOOL,
-    "autoStartOnBoot" to RULE_BOOL,
-    "singleTapAction" to RULE_GESTURE,
-    "doubleTapAction" to RULE_GESTURE,
-    "longPressAction" to RULE_GESTURE,
-    "swipeUpAction" to RULE_GESTURE,
-    "swipeDownAction" to RULE_GESTURE,
-    "swipeLeftAction" to RULE_GESTURE,
-    "swipeRightAction" to RULE_GESTURE
-)
-
-private val BALL_RULES = mapOf(
-    "radiusDp" to PatchRule('I', 12f, 44f),
-    "alpha" to PatchRule('F', 0.15f, 1f),
-    "breatheMode" to RULE_BOOL,
-    "breatheFrequencySeconds" to PatchRule('I', 1f, 10f),
-    "autoFadeSeconds" to PatchRule('I', 0f, 30f),
-    "mouseMode" to RULE_BOOL,
-    "mouseSpeed" to RULE_STR,
-    "mouseRange" to PatchRule('I', 10f, 120f),
-    "posXPercent" to PatchRule('F', 0.02f, 0.98f),
-    "posYPercent" to PatchRule('F', 0.02f, 0.98f),
-    "snapToEdge" to RULE_BOOL,
-    "showIcon" to RULE_BOOL,
-    "defaultShowSide" to PatchRule('E', enums = ShowSideMode.entries),
-    "vibrate" to RULE_BOOL,
-    "useSystemVibrate" to RULE_BOOL,
-    "interactionMode" to PatchRule('E', enums = SuspensionBallInteractionMode.entries),
-    "positionLocked" to RULE_BOOL,
-    "singleTapAction" to RULE_GESTURE,
-    "doubleTapAction" to RULE_GESTURE,
-    "longPressAction" to RULE_GESTURE,
-    "swipeUpAction" to RULE_GESTURE,
-    "swipeDownAction" to RULE_GESTURE,
-    "swipeLeftAction" to RULE_GESTURE,
-    "swipeRightAction" to RULE_GESTURE
-)
-
-private val ADVANCED_RULES = mapOf(
-    "iconClickBehavior" to PatchRule('E', enums = IconClickBehavior.entries),
-    "autoCloseInLandscape" to RULE_BOOL,
-    "autoCloseOnWidgetClick" to RULE_BOOL,
-    "autoStartOnBoot" to RULE_BOOL,
-    "gridColumns" to PatchRule('I', 8f, 64f),
-    "heightUnitDp" to PatchRule('I', 0f, 48f),
-    "layoutLocked" to RULE_BOOL,
-    "settingsDarkMode" to RULE_BOOL,
-    "settingsFollowSystemTheme" to RULE_BOOL,
-    "rootModeEnabled" to RULE_BOOL,
-    "autoJumpAccessibility" to RULE_BOOL,
-    "highestOverlayLevel" to RULE_BOOL,
-    "eyeProtectionEnabled" to RULE_BOOL,
-    "eyeProtectionColorHex" to RULE_COLOR,
-    "autoCopyVerificationCode" to RULE_BOOL,
-    "panelOpenPageMode" to PatchRule('E', enums = PanelOpenPageMode.entries),
-    "lockedOpenPageId" to RULE_STR,
-    "widgetSafeMode" to RULE_BOOL,
-    "batteryCurrentUnitMode" to PatchRule('E', enums = BatteryCurrentUnitMode.entries),
-    "accessibilityKeepAliveEnabled" to RULE_BOOL
-)
-
-private val SA_RULES = mapOf(
-    "ocrEngine" to PatchRule('E', enums = ScreenOcrEngine.entries),
-    "translateEngine" to PatchRule('E', enums = ScreenTranslateEngine.entries),
-    "traditionalProvider" to PatchRule('E', enums = TraditionalTranslateProvider.entries),
-    "targetLanguage" to RULE_NONEMPTY,
-    "usePrivilegedCapture" to RULE_BOOL,
-    "extractSubImagesEnabled" to RULE_BOOL,
-    "breenoAutoFallbackToBuiltin" to RULE_BOOL,
-    "breenoUsePrivilegedShell" to RULE_BOOL
-)
+private const val MAX_BLACKLIST_ITEMS = 200
+private const val MAX_BLACKLIST_ITEM_LEN = 128
 
 internal fun applyThemePatch(base: ThemeConfig, patch: JsonObject): ThemeConfig =
-    applyRulePatch("theme", base, patch, THEME_RULES, ThemeConfig.serializer())
+    applyRulePatch("theme", base, patch, ThemeConfig.serializer())
+
+internal fun applyAppearancePatch(base: AppearanceConfig, patch: JsonObject): AppearanceConfig =
+    applyRulePatch("appearance", base, patch, AppearanceConfig.serializer())
 
 internal fun applyTriggerPatch(base: TriggerConfig, patch: JsonObject): TriggerConfig {
     var cur = base
@@ -182,7 +46,7 @@ internal fun applyTriggerPatch(base: TriggerConfig, patch: JsonObject): TriggerC
         cur = TriggerModeProfilePolicy.switchTriggerWay(cur, way)
     }
     val remaining = JsonObject(patch.filterKeys { it != "triggerWay" })
-    if (remaining.isNotEmpty()) cur = applyRulePatch("trigger", cur, remaining, TRIGGER_RULES, TriggerConfig.serializer())
+    if (remaining.isNotEmpty()) cur = applyRulePatch("trigger", cur, remaining, TriggerConfig.serializer())
     if ("triggerPosition" in patch) cur = cur.withPosition(cur.triggerPosition)
     if (listOf("touchWidthPercent", "touchHeightPercent", "touchOffsetPercent").any { it in patch }) {
         cur = cur.withTouchGeometry(cur.touchOffsetPercent, cur.touchHeightPercent, cur.touchWidthPercent)
@@ -192,32 +56,31 @@ internal fun applyTriggerPatch(base: TriggerConfig, patch: JsonObject): TriggerC
 }
 
 internal fun applyBallPatch(base: SuspensionBallConfig, patch: JsonObject): SuspensionBallConfig {
-    val updated = applyRulePatch("ball", base, patch, BALL_RULES, SuspensionBallConfig.serializer())
+    val updated = applyRulePatch("ball", base, patch, SuspensionBallConfig.serializer())
     return if ("mouseSpeed" in patch && updated.mouseSpeed.isBlank()) updated.copy(mouseSpeed = "一般") else updated
 }
 
 internal fun applyAdvancedPatch(base: AdvancedConfig, patch: JsonObject): AdvancedConfig =
     applyRulePatch(
-        "advanced", base, patch, ADVANCED_RULES, AdvancedConfig.serializer(),
+        "advanced", base, patch, AdvancedConfig.serializer(),
         skipKeys = setOf("accessibilityKeepAliveEnabled")
     )
 
 internal fun applyScreenAssistantPatch(base: ScreenAssistantConfig, patch: JsonObject): ScreenAssistantConfig =
-    applyRulePatch("screen_assistant", base, patch, SA_RULES, ScreenAssistantConfig.serializer())
+    applyRulePatch("screen_assistant", base, patch, ScreenAssistantConfig.serializer())
 
 internal fun validateBrowserPatch(patch: JsonObject) {
+    val rules = AppSettingsDictionary.entriesForSection("browser").associateBy { it.key }
     patch.forEach { (k, v) ->
-        when (k) {
-            "searchEngine" -> {
-                val name = (v as? JsonPrimitive)?.contentOrNull?.trim()?.uppercase(Locale.ROOT)
-                    ?: error("searchEngine 需为字符串")
-                require(name in ALLOWED_SEARCH_ENGINES) {
-                    "不支持的搜索引擎：$name，可选 ${ALLOWED_SEARCH_ENGINES.joinToString("/")}"
-                }
+        val rule = rules[k] ?: error("browser 分区不支持的键名：$k")
+        if (k == "searchEngine") {
+            val name = (v as? JsonPrimitive)?.contentOrNull?.trim()?.uppercase(Locale.ROOT)
+                ?: error("searchEngine 需为字符串")
+            require(name in ALLOWED_SEARCH_ENGINES) {
+                "不支持的搜索引擎：$name，可选 ${ALLOWED_SEARCH_ENGINES.joinToString("/")}"
             }
-            "nightMode", "adBlock", "bottomAddressBar", "noImageMode" -> reqBool(k, v)
-            "readerFontSp" -> reqInt(k, v, 12, 32)
-            else -> error("browser 分区不支持的键名：$k")
+        } else {
+            coerceRuleValue(k, v, rule)
         }
     }
 }
@@ -229,11 +92,11 @@ internal fun applyBrowserPatch(context: Context?, patch: JsonObject): Boolean {
     patch.forEach { (k, v) ->
         when (k) {
             "searchEngine" -> ed.putString("search_engine", v.jsonPrimitive.contentOrNull?.trim()?.uppercase(Locale.ROOT))
-            "nightMode" -> ed.putBoolean("night_mode", reqBool(k, v))
-            "adBlock" -> ed.putBoolean("ad_block", reqBool(k, v))
-            "bottomAddressBar" -> ed.putBoolean("bottom_bar", reqBool(k, v))
-            "noImageMode" -> ed.putBoolean("no_image", reqBool(k, v))
-            "readerFontSp" -> ed.putInt("reader_font_sp", reqInt(k, v, 12, 32))
+            "nightMode" -> ed.putBoolean("night_mode", v.jsonPrimitive.booleanOrNull == true)
+            "adBlock" -> ed.putBoolean("ad_block", v.jsonPrimitive.booleanOrNull == true)
+            "bottomAddressBar" -> ed.putBoolean("bottom_bar", v.jsonPrimitive.booleanOrNull == true)
+            "noImageMode" -> ed.putBoolean("no_image", v.jsonPrimitive.booleanOrNull == true)
+            "readerFontSp" -> ed.putInt("reader_font_sp", v.jsonPrimitive.intOrNull ?: 17)
         }
     }
     ed.apply()
@@ -261,10 +124,10 @@ private fun <T> applyRulePatch(
     section: String,
     base: T,
     patch: JsonObject,
-    rules: Map<String, PatchRule>,
     serializer: KSerializer<T>,
     skipKeys: Set<String> = emptySet()
 ): T {
+    val rules = AppSettingsDictionary.entriesForSection(section).filter { it.kind != 'R' }.associateBy { it.key }
     val coerced = LinkedHashMap<String, JsonElement>(patch.size)
     patch.forEach { (k, v) ->
         val rule = rules[k] ?: error("$section 分区不支持的键名：$k")
@@ -277,37 +140,61 @@ private fun <T> applyRulePatch(
     return patchJson.decodeFromString(serializer, merged.toString())
 }
 
-private fun coerceRuleValue(key: String, el: JsonElement, rule: PatchRule): JsonElement = when (rule.kind) {
-    'B' -> JsonPrimitive(reqBool(key, el))
-    'I' -> JsonPrimitive(reqInt(key, el, rule.min.toInt(), rule.max.toInt()))
-    'F' -> JsonPrimitive(reqFloat(key, el, rule.min, rule.max))
-    'C' -> {
-        val raw = (el as? JsonPrimitive)?.contentOrNull?.trim() ?: error("$key 需为颜色字符串如 #FF2196F3")
-        JsonPrimitive(runCatching { parsePureColorLong(raw) }.getOrElse { error("$key ${it.message}") })
+private fun coerceRuleValue(
+    key: String,
+    el: JsonElement,
+    rule: AppSettingDocEntry
+): JsonElement = when (rule.kind) {
+    'B' -> JsonPrimitive((el as? JsonPrimitive)?.booleanOrNull ?: error("$key 需为布尔值 true/false"))
+    'I' -> {
+        val v = (el as? JsonPrimitive)?.intOrNull ?: error("$key 需为整数")
+        require(v in rule.min.toInt()..rule.max.toInt()) { "$key 超出合法范围（实际=$v）" }
+        JsonPrimitive(v)
     }
+    'F' -> {
+        val v = (el as? JsonPrimitive)?.floatOrNull ?: error("$key 需为数值")
+        require(v in rule.min..rule.max && v.isFinite()) { "$key 超出合法范围 ${rule.min}..${rule.max}" }
+        JsonPrimitive(v)
+    }
+    'C', 'H' -> {
+        val raw = (el as? JsonPrimitive)?.contentOrNull?.trim() ?: error("$key 需为颜色字符串如 #FF2196F3")
+        val parsed = runCatching { parsePureColorLong(raw) }.getOrElse { error("$key ${it.message}") }
+        if (rule.kind == 'H') {
+            JsonPrimitive("#" + java.lang.Long.toHexString(parsed).uppercase(Locale.ROOT).padStart(8, '0'))
+        } else {
+            JsonPrimitive(parsed)
+        }
+    }
+    else -> coerceSpecialRule(key, el, rule)
+}
+
+private fun coerceSpecialRule(
+    key: String,
+    el: JsonElement,
+    rule: AppSettingDocEntry
+): JsonElement = when (rule.kind) {
     'O' -> optColorLong(key, el)?.let(::JsonPrimitive) ?: JsonNull
     'E' -> JsonPrimitive(reqEnum(key, el, rule.enums.orEmpty()).name)
     'N' -> {
-        val str = (el as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
-        require(str.isNotEmpty()) { "$key 不能为空" }
-        JsonPrimitive(str)
+        val s = (el as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        require(s.isNotEmpty()) { "$key 不能为空" }
+        JsonPrimitive(s)
     }
+    'L' -> coerceStringList(key, el)
     else -> JsonPrimitive((el as? JsonPrimitive)?.contentOrNull?.trim().orEmpty())
 }
 
-private fun reqBool(key: String, el: JsonElement): Boolean =
-    (el as? JsonPrimitive)?.booleanOrNull ?: error("$key 需为布尔值 true/false")
-
-private fun reqInt(key: String, el: JsonElement, min: Int, max: Int): Int {
-    val v = (el as? JsonPrimitive)?.intOrNull ?: error("$key 需为整数")
-    require(v in min..max) { "$key 超出合法范围 $min..$max（实际=$v）" }
-    return v
-}
-
-private fun reqFloat(key: String, el: JsonElement, min: Float, max: Float): Float {
-    val v = (el as? JsonPrimitive)?.floatOrNull ?: error("$key 需为数值")
-    require(v.isFinite() && v in min..max) { "$key 超出合法范围 $min..$max" }
-    return v
+private fun coerceStringList(key: String, el: JsonElement): JsonArray {
+    val arr = el as? JsonArray ?: error("$key 需为字符串数组")
+    val items = arr.map { elem ->
+        val item = (elem as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        require(item.isNotEmpty() && item.length <= MAX_BLACKLIST_ITEM_LEN) {
+            "$key 包含空字符串或超长包名"
+        }
+        item
+    }.distinct()
+    require(items.size <= MAX_BLACKLIST_ITEMS) { "$key 最多支持 $MAX_BLACKLIST_ITEMS 项" }
+    return JsonArray(items.map(::JsonPrimitive))
 }
 
 private fun <T : Enum<*>> reqEnum(key: String, el: JsonElement, values: List<T>): T {

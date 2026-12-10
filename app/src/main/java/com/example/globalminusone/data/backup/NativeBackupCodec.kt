@@ -49,7 +49,9 @@ data class NativeBackupPayload(
     val configurationOnly: Boolean = false,
     val exportSummary: BackupSourceSummary? = null,
     val customCardPackages: Map<String, String> = emptyMap(),
-    val customCardStates: Map<String, CustomCardBackupState> = emptyMap()
+    val customCardStates: Map<String, CustomCardBackupState> = emptyMap(),
+    val companionPreferences: Map<String, Map<String, BackupPreference>> = emptyMap(),
+    val aiSessionsJson: String = ""
 )
 
 @Serializable
@@ -91,7 +93,8 @@ internal fun isFullRemoteBaselineRestore(payload: NativeBackupPayload, selection
         eff.importThemeAndPanel,
         eff.importTriggersAndBall,
         !payload.includesBrowserData() || eff.importBrowserData,
-        !payload.includesProfiles() || eff.importProfiles
+        !payload.includesProfiles() || eff.importProfiles,
+        payload.companionPreferences.isEmpty() || eff.importCompanionSettings
     ).all { it }
     return flagsComplete && hasCompleteCustomCardsForBaseline(allCards, eff)
 }
@@ -302,13 +305,17 @@ object NativeBackupCodec {
         require(payload.installationId.length <= 128) { "安装标识无效" }
         require(
             !payload.configurationOnly ||
-                (payload.assets.isEmpty() && payload.customCardPackages.isEmpty() && payload.customCardStates.isEmpty())
+                (payload.assets.isEmpty() && payload.customCardPackages.isEmpty() &&
+                    payload.customCardStates.isEmpty() && payload.companionPreferences.isEmpty() &&
+                    payload.aiSessionsJson.isBlank())
         ) {
             "旧配置不能携带备份资源"
         }
         require(payload.assets.keys.all { it in collectImageReferences(payload.state) }) { "资源不是配置引用的图片" }
         BackupPayloadConsistencyValidator.validate(payload)
         CustomCardBackupCodec.validatePayloadSection(payload)
+        CompanionBackupRegistry.validateCompanionPrefs(payload.companionPreferences)
+        CompanionBackupRegistry.validateAiSessionsJson(payload.aiSessionsJson)
     }
 
     fun validatePreferences(values: Map<String, BackupPreference>, library: Boolean) {
