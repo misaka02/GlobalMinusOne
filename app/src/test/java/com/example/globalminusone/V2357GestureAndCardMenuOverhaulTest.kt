@@ -107,9 +107,8 @@ class V2357GestureAndCardMenuOverhaulTest {
         assertTrue(model.primaryTiles.any { it.label == "编辑布局" })
         assertTrue(model.primaryTiles.any { it.label == "属性" })
         assertFalse(model.primaryTiles.any { it.label.contains("占格") || it.label.contains("容器") })
-        assertEquals(listOf("页面占格", "内部列数"), model.segmentedGroups.map { it.title })
-        assertEquals(listOf("1×1", "2×1", "2×2", "整行×1", "整行×2"), model.segmentedGroups[0].options.map { it.label })
-        assertEquals(listOf("2列", "3列", "4列", "5列", "6列"), model.segmentedGroups[1].options.map { it.label })
+        assertEquals(listOf("内部列数"), model.segmentedGroups.map { it.title })
+        assertEquals(listOf("2列", "3列", "4列", "5列", "6列"), model.segmentedGroups[0].options.map { it.label })
         assertTrue(model.secondaryActions.any { it.label == "切换为紧凑气泡" })
     }
 

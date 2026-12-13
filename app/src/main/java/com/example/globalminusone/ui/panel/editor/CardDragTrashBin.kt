@@ -3,7 +3,10 @@ package com.example.globalminusone.ui.panel.editor
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -50,7 +53,9 @@ import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.MinusOneRepository
+import com.example.globalminusone.data.resolvedModalMenuMs
 import com.example.globalminusone.ui.AppIcons as Icons
+import com.example.globalminusone.ui.motion.MotionTokens
 import com.example.globalminusone.ui.panel.PanelPalette
 
 internal fun isPointInTrashZone(point: Offset, bounds: Rect, slopPx: Float): Boolean {
@@ -191,6 +196,13 @@ internal fun CardDragTrashBinOverlay(
     val boxWidthDp = with(density) { panelBoundsInRoot.width.coerceAtLeast(1f).toDp() }
     val boxHeightDp = with(density) { panelBoundsInRoot.height.coerceAtLeast(1f).toDp() }
 
+    val animMs = palette.themeConfig.resolvedModalMenuMs()
+    val enterAnim = if (animMs <= 0) EnterTransition.None else {
+        fadeIn(MotionTokens.overlayEnterSpring(animMs)) + slideInVertically(MotionTokens.screenSlideEnterSpring(animMs)) { it }
+    }
+    val exitAnim = if (animMs <= 0) ExitTransition.None else {
+        fadeOut(MotionTokens.overlayExitSpring(animMs)) + slideOutVertically(MotionTokens.screenSlideExitSpring(animMs)) { it }
+    }
     Box(
         modifier = modifier
             .offset { IntOffset(boxLeftPx, boxTopPx) }
@@ -198,14 +210,11 @@ internal fun CardDragTrashBinOverlay(
             .padding(start = 8.dp, end = 8.dp, bottom = bottomPaddingDp),
         contentAlignment = Alignment.BottomCenter
     ) {
-        AnimatedVisibility(
-            visible = activeTitle != null,
-            enter = fadeIn() + slideInVertically { it },
-            exit = fadeOut() + slideOutVertically { it }
-        ) {
+        AnimatedVisibility(visible = activeTitle != null, enter = enterAnim, exit = exitAnim) {
             CardDragTrashPill(
                 activeTitle = activeTitle.orEmpty(),
                 hovering = hovering,
+                animMs = animMs,
                 palette = palette,
                 onBoundsReady = { bounds -> state.trashBoundsInRoot = bounds }
             )
@@ -217,10 +226,12 @@ internal fun CardDragTrashBinOverlay(
 private fun CardDragTrashPill(
     activeTitle: String,
     hovering: Boolean,
+    animMs: Int,
     palette: PanelPalette,
     onBoundsReady: (Rect) -> Unit
 ) {
-    val scale by animateFloatAsState(targetValue = if (hovering) 1.03f else 1f, label = "trash-scale")
+    val scaleSpec = if (animMs <= 0) snap<Float>() else MotionTokens.cardSettleSpring(animMs)
+    val scale by animateFloatAsState(targetValue = if (hovering) 1.03f else 1f, animationSpec = scaleSpec, label = "trash-scale")
     val danger = Color(0xFFDC2626)
     val bg = if (hovering) danger else palette.cardBackground.copy(alpha = 0.96f)
     val fg = if (hovering) Color.White else danger

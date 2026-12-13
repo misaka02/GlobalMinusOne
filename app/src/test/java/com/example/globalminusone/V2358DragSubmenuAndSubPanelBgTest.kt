@@ -260,8 +260,8 @@ class V2358DragSubmenuAndSubPanelBgTest {
         assertTrue(subViews.contains("AppCardInlineDestinationBody("))
 
         val propertyModals = readSource("ui/panel/editor/PanelPropertyModals.kt")
-        assertFalse(propertyModals.substringAfter("ComponentEditQuickTabs(").substringBefore("ContainerSubSectionTabs(").contains("重置与删除"))
-        assertFalse(propertyModals.substringAfter("ContainerSubSectionTabs(").substringBefore("ContainerSubTabChip(").contains("概览"))
+        assertFalse(propertyModals.substringAfter("ComponentEditQuickTabs(").substringBefore("QuickTabChip(").contains("重置与删除"))
+        assertFalse(propertyModals.contains("ContainerSubSectionTabs("))
         assertFalse(propertyModals.contains("在上方添加卡片"))
         assertTrue(propertyModals.contains("confirmDelete"))
         assertFalse(propertyModals.contains("""确认${'$'}confirmation？"""))

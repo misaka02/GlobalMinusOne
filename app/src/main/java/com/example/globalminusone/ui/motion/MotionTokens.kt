@@ -7,6 +7,7 @@ import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import com.example.globalminusone.data.CardReorderMotionStyle
 import com.example.globalminusone.data.policy.resolveEffectiveAnimationMs
 
@@ -32,6 +33,23 @@ internal object MotionTokens {
     ): AnimationSpec<Offset> =
         if (animMs <= 0 || style == CardReorderMotionStyle.NONE) snap()
         else spring(dampingRatio = cardReorderDamping(style), stiffness = cardSettleStiffness(animMs, style))
+
+    fun cardLiftSpring(
+        animMs: Int,
+        style: CardReorderMotionStyle = CardReorderMotionStyle.SMOOTH
+    ): AnimationSpec<Float> =
+        if (animMs <= 0 || style == CardReorderMotionStyle.NONE) snap()
+        else spring(
+            dampingRatio = 0.88f,
+            stiffness = scaledStiffness(animMs, baseStiffness = 780f, baseMs = 240f, scale = 1f, maxMs = 480, minStiffness = 220f)
+        )
+
+    fun sizeSpring(animMs: Int): FiniteAnimationSpec<IntSize> =
+        if (animMs <= 0) snap()
+        else spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = scaledStiffness(animMs, baseStiffness = 860f, baseMs = 220f, scale = 1f, maxMs = 420, minStiffness = 240f)
+        )
 
     fun overlayEnterSpring(animMs: Int): FiniteAnimationSpec<Float> =
         if (animMs <= 0) snap()

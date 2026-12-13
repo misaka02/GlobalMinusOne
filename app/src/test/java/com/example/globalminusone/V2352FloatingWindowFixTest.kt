@@ -122,6 +122,6 @@ class V2352FloatingWindowFixTest {
         ).readText()
         assertFalse(menuSource.contains("无法以小窗打开："))
         assertTrue(menuSource.contains("\"小窗\", Icons.Rounded.OpenInNew, embeddedComponent != null"))
-        assertTrue(menuSource.contains("小窗暂不可用："))
+        assertTrue(menuSource.contains("暂不支持小窗"))
     }
 }

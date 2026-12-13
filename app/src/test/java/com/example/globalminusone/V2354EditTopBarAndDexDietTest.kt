@@ -49,10 +49,9 @@ class V2354EditTopBarAndDexDietTest {
         assertTrue(gridBar.contains("网格参数 ▾"))
         assertTrue(gridBar.contains("InspectorSheetPortalHost"))
         assertTrue(gridBar.contains("InspectorSheetContainer"))
-        assertTrue(gridBar.contains("initialExpanded = true"))
         assertFalse(gridBar.contains("heightIn(max = 300.dp)"))
         assertTrue(gridBar.contains("GridDimensionControls"))
-        assertTrue(gridBar.contains("CardReorderAnimationSyncBlock"))
+        assertFalse(gridBar.contains("CardReorderAnimationSyncBlock"))
 
         val inspectorChrome = resolveRepoFile(
             "app/src/main/java/com/example/globalminusone/ui/panel/shell/PanelInspectorChrome.kt"

@@ -26,6 +26,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -107,7 +108,7 @@ internal fun PanelCommandSheet(
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 private fun CommandSheetHandleAndHeader(
     pageIndex: Int,
     pageCount: Int,
@@ -158,7 +159,7 @@ private fun CommandSheetHandleAndHeader(
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 private fun CommandPageDeckCard(
     state: GlobalMinusOneState,
     currentPageIndex: Int,
@@ -224,7 +225,7 @@ private fun CommandPageDeckCard(
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 private fun ForegroundBindPageChip(
     fgLabel: String,
     boundHere: Boolean,
@@ -254,7 +255,7 @@ private fun ForegroundBindPageChip(
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 private fun PageDeckThumbCard(
     index: Int,
     page: PageConfig,
@@ -301,7 +302,7 @@ private fun PageDeckThumbCard(
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 private fun PageDeckNewCard(accent: Color, tokens: PanelOverlayTokens, onClick: () -> Unit) {
     Surface(
         onClick = onClick,
@@ -320,7 +321,7 @@ private fun PageDeckNewCard(accent: Color, tokens: PanelOverlayTokens, onClick: 
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 private fun CommandActivePageLayoutBar(
     activeLayout: PageLayoutType,
     layoutLocked: Boolean,
@@ -346,7 +347,7 @@ private fun CommandActivePageLayoutBar(
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 private fun LayoutSegmentChip(
     label: String,
     active: Boolean,
@@ -372,7 +373,7 @@ private fun LayoutSegmentChip(
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 private fun CommandActivePageActionBar(
     pageCount: Int,
     layoutLocked: Boolean,
@@ -411,7 +412,7 @@ private fun CommandActivePageActionBar(
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 private fun SmallDeckIconChip(
     icon: ImageVector,
     desc: String,

@@ -100,6 +100,40 @@ internal fun buildAppContextSubViewModel(req: InlineSubViewRequest): AppContextS
     }
 }
 
+internal class CardInlineSubViewRequest(
+    val subView: String,
+    val item: ComponentItem,
+    val pages: List<PageConfig>,
+    val layoutLocked: Boolean,
+    val onSaveRename: (String) -> Unit,
+    val onConfirmTransfer: (targetPageId: String, targetContainerId: String?) -> Unit,
+    val onConfirmDelete: () -> Unit,
+    val onConfirmClearChildren: () -> Unit,
+    val onBack: () -> Unit
+)
+
+internal fun buildCardInlineSubViewModel(req: CardInlineSubViewRequest): AppContextSheetModel? {
+    val label = req.item.title.ifBlank { req.item.type.label }
+    return when (req.subView) {
+        "rename" -> inlineSubSheet("重命名 · $label", req.item.type.label, req.onBack) {
+            AppCardInlineRenameBody(
+                initialName = req.item.title, isGlobalOverride = false,
+                showRestoreName = false, onSave = req.onSaveRename, onRestoreName = {}
+            )
+        }
+        "copy", "move" -> inlineSubSheet(if (req.subView == "move") "移动到" else "复制到", label, req.onBack) {
+            AppCardInlineDestinationBody(req.pages, req.layoutLocked, req.item.id, req.onConfirmTransfer)
+        }
+        "clear" -> inlineSubSheet("清空子项？", label, req.onBack) {
+            AppCardInlineConfirmBody("将清空「$label」内的全部子卡片，无法撤销。", "确认清空", req.onBack, req.onConfirmClearChildren)
+        }
+        "delete" -> inlineSubSheet("删除卡片？", label, req.onBack) {
+            AppCardInlineConfirmBody("将删除「$label」及其内部内容，无法撤销。", "确认删除", req.onBack, req.onConfirmDelete)
+        }
+        else -> null
+    }
+}
+
 private fun inlineSubSheet(
     title: String,
     subtitle: String,

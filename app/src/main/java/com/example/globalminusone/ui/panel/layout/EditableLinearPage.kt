@@ -1,8 +1,5 @@
 package com.example.globalminusone.ui.panel.layout
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.snap
-import com.example.globalminusone.ui.motion.MotionTokens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -16,7 +13,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
@@ -46,18 +42,9 @@ import com.example.globalminusone.data.PageConfig
 import com.example.globalminusone.ui.panel.shell.LocalEditStudioInsets
 import com.example.globalminusone.data.policy.componentDisplayHeightDp
 import com.example.globalminusone.data.policy.resolveLinearDragOrder
-import com.example.globalminusone.ui.AppIcons as Icons
-import com.example.globalminusone.ui.panel.cards.AppContextActionSheetHost
-import com.example.globalminusone.ui.panel.cards.AppContextSheetAction
-import com.example.globalminusone.ui.panel.cards.AppContextSheetModel
-import com.example.globalminusone.ui.panel.cards.LocalPanelOpen
 import com.example.globalminusone.data.resolvedCardReorderMs
-import com.example.globalminusone.ui.panel.editor.CardDestructiveAction
-import com.example.globalminusone.ui.panel.editor.CardDestructiveConfirmation
-import com.example.globalminusone.ui.panel.editor.CardDestructiveRequest
 import com.example.globalminusone.ui.panel.editor.CardResizeGripMark
 import com.example.globalminusone.ui.panel.editor.ContainerDragHint
-import com.example.globalminusone.ui.panel.editor.ExactNumberInput
 import com.example.globalminusone.ui.panel.editor.LocalCardDragTrashState
 import com.example.globalminusone.ui.panel.editor.removeDraggedCardWithToast
 import com.example.globalminusone.ui.panel.gesture.LocalPanelGestureOwnership
@@ -67,19 +54,17 @@ import com.example.globalminusone.ui.panel.editor.cardEditDragTarget
 import com.example.globalminusone.ui.panel.gesture.commitCardGeometry
 import com.example.globalminusone.ui.panel.container.compactCurtainFractions
 import com.example.globalminusone.ui.panel.editor.detectStationaryDragGestures
-import com.example.globalminusone.ui.panel.gesture.moveLinearPreview
 import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
 import com.example.globalminusone.ui.panel.editor.rememberEditDragViewport
 import com.example.globalminusone.ui.panel.editor.resolveCardResizeHandleSpec
 import com.example.globalminusone.ui.panel.gesture.rememberPanelFlingBehavior
 import com.example.globalminusone.ui.panel.gesture.rememberPanelScrollTarget
 import com.example.globalminusone.ui.panel.gesture.resizedCardSize
-import com.example.globalminusone.ui.panel.gesture.restoreDefaultCardSize
 
 /** Editing mounts every card once. A drag cannot disappear when a lazy row leaves the viewport. */
 @Composable
 internal fun EditableLinearPage(page: PageConfig, pageIndex: Int, state: GlobalMinusOneState,
-    repository: MinusOneRepository, onProperties: (ComponentItem) -> Unit, viewportAnchor: LinearViewportAnchor?,
+    repository: MinusOneRepository, viewportAnchor: LinearViewportAnchor?,
     onViewportAnchorChanged: (LinearViewportAnchor) -> Unit, content: @Composable (ComponentItem) -> Unit) {
     val palette = LocalPanelPalette.current
     val context = LocalContext.current
@@ -105,10 +90,6 @@ internal fun EditableLinearPage(page: PageConfig, pageIndex: Int, state: GlobalM
     var scrollOrigin by remember { mutableFloatStateOf(0f) }
     val selected = page.components.firstOrNull { it.id == state.selectedComponentId }
     var sizePreview by remember(selected?.id) { mutableStateOf<Pair<Int, Int>?>(null) }
-    var measuredSelectedRows by remember(selected?.id) { mutableIntStateOf(selected?.h ?: 1) }
-    var numberField by remember { mutableStateOf<String?>(null) }
-    var menu by remember { mutableStateOf(false) }
-    var deleting by remember(page.id) { mutableStateOf<ComponentItem?>(null) }
     fun saveSize(w: Int, h: Int, heightChanged: Boolean = true) {
         selected?.let { item -> repository.updateComponent(pageIndex, item.id) {
             commitCardGeometry(it, it.x, it.y, w, h, resizeWidth = true, resizeHeight = heightChanged)
@@ -116,19 +97,6 @@ internal fun EditableLinearPage(page: PageConfig, pageIndex: Int, state: GlobalM
         sizePreview = null
     }
     val columns = state.advancedConfig.gridColumns.coerceIn(8, 64)
-    if (selected != null && numberField != null) {
-        val width = numberField == "width"
-        ExactNumberInput(if (width) "卡片宽度" else "卡片高度", if (width) selected.w else if (selected.autoHeight) measuredSelectedRows else selected.h,
-            1, if (width) columns else 120, { value ->
-                saveSize(if (width) value else selected.w, if (width) selected.h else value, !width)
-            }) { numberField = null }
-    }
-    deleting?.let { item ->
-        CardDestructiveConfirmation(
-            CardDestructiveRequest(page.id, item.id, item.title, CardDestructiveAction.DELETE),
-            repository
-        ) { deleting = null }
-    }
     DisposableEffect(page.id) { onDispose { viewport.end(); dragTrash?.cancelDrag() } }
     LaunchedEffect(pageActive) {
         if (!pageActive) {
@@ -155,7 +123,6 @@ internal fun EditableLinearPage(page: PageConfig, pageIndex: Int, state: GlobalM
                 item.id to with(density) { componentDisplayHeightDp(resized, (resized.w * sx).toDp().value, columns,
                     state.advancedConfig.heightUnitDp, density.fontScale, compactExpansion = expansion).dp.toPx() }
             }
-            SideEffect { selected?.let { measuredSelectedRows = kotlin.math.ceil(heights.getValue(it.id) / sy).toInt().coerceIn(1, 120) } }
             val starts = mutableMapOf<String, Float>()
             var end = inset
             order.forEach { id -> starts[id] = end; end += ((heights[id] ?: sy) + gap).coerceAtLeast(16f) }
@@ -195,7 +162,7 @@ internal fun EditableLinearPage(page: PageConfig, pageIndex: Int, state: GlobalM
                 }
             }
             val dragY = origin + ((viewport.pointer?.y ?: pointerOrigin) - pointerOrigin) + viewport.consumedScroll - scrollOrigin
-            val toolsInset = with(density) { (dockBottomClearance + if (selected != null) 80.dp else 28.dp).toPx() }
+            val toolsInset = with(density) { (dockBottomClearance + 28.dp).toPx() }
             val baseExtent = maxOf(end + toolsInset, if (moving != null) dragY + (heights[moving] ?: sy) + gap + toolsInset else 0f)
             val viewportMaxHeightPx = constraints.maxHeight.toFloat()
             val extent by remember(scroll, baseExtent, viewportMaxHeightPx) {
@@ -213,35 +180,36 @@ internal fun EditableLinearPage(page: PageConfig, pageIndex: Int, state: GlobalM
                         val targetY = if (dragging) dragY.coerceAtLeast(0f) else starts.getValue(item.id)
                         val animMs = state.themeConfig.resolvedCardReorderMs()
                         val reorderStyle = state.themeConfig.moduleAnimations.cardReorderStyle
-                        val position by animateFloatAsState(
-                            targetY,
-                            if (dragging || animMs <= 0) snap() else MotionTokens.cardSettleSpring(animMs, reorderStyle),
-                            label = "linear-position"
-                        )
-                        val liftScale by animateFloatAsState(
-                            targetValue = if (dragging) 1.025f else 1f,
-                            animationSpec = if (animMs <= 0) snap() else MotionTokens.cardSettleSpring(animMs, reorderStyle),
-                            label = "linear-lift"
+                        val slotOffset = Offset(padding, starts.getValue(item.id))
+                        val motionController = rememberCardSlotMotionController(
+                            key = item.id,
+                            initialOffsetPx = slotOffset,
+                            targetOffsetPx = slotOffset,
+                            isDragging = dragging,
+                            isResizing = false,
+                            animateMoves = true,
+                            animMs = animMs,
+                            style = reorderStyle
                         )
                         val w = (if (selected?.id == item.id) sizePreview?.first ?: item.w else item.w).coerceIn(1, columns)
                         val h = heights.getValue(item.id)
                         if (dragging) Box(Modifier.offset { IntOffset(padding.roundToInt(), starts.getValue(item.id).roundToInt()) }
                             .size(with(density) { (w * sx).toDp() }, with(density) { h.toDp() })
                             .border(1.dp, palette.accent.copy(alpha = .6f), RoundedCornerShape(10.dp)))
-                        Box(Modifier.offset { IntOffset(padding.roundToInt(), (if (dragging) targetY else position).roundToInt()) }
+                        Box(Modifier.offset {
+                                val drawnY = if (dragging) targetY else motionController.currentOffsetPx.y
+                                IntOffset(padding.roundToInt(), drawnY.roundToInt())
+                            }
                             .size(with(density) { (w * sx).toDp() }, with(density) { h.toDp() })
                             .zIndex(if (dragging) 2f else 0f)
-                            .graphicsLayer {
-                                scaleX = liftScale; scaleY = liftScale
-                                shadowElevation = if (dragging) 10.dp.toPx() else 0f
-                                shape = RoundedCornerShape(10.dp)
-                            }
+                            .cardPickupVisuals(motionController, rotationDeg = 0f, isDragging = dragging, maxLiftScale = 0.025f, maxShadowDp = 10f)
                             .then(if (state.selectedComponentId == item.id) Modifier.border(2.dp, palette.accent, RoundedCornerShape(10.dp)) else Modifier)) {
                             CompositionLocalProvider(LocalPanelScrollTarget provides scrollTarget) { content(item) }
                             Box(cardEditDragTarget(item)
                                 .onGloballyPositioned { dragTargetCoordinates = it }
                                 .pointerInput(page.id, item.id) {
                                     detectStationaryDragGestures(ownership, onTap = { repository.selectComponent(item.id) }, onDragStart = start@{ point ->
+                                        motionController.snapToCurrent()
                                         reorderSession = repository.beginLinearReorder(page.id)
                                         if (reorderSession == null) {
                                             if (state.advancedConfig.layoutLocked) {
@@ -263,6 +231,9 @@ internal fun EditableLinearPage(page: PageConfig, pageIndex: Int, state: GlobalM
                                             dragTrash?.trackCardMove(dragTargetCoordinates, change.position, amount)
                                         }
                                     }, onDragEnd = {
+                                        val releaseY = (origin + ((viewport.pointer?.y ?: pointerOrigin) - pointerOrigin) +
+                                            viewport.consumedScroll - scrollOrigin).coerceAtLeast(0f)
+                                        motionController.seedDragOffset(Offset(padding, releaseY))
                                         if (dragTrash?.consumeDropOnTrash() == true) {
                                             removeDraggedCardWithToast(context, repository, page.id, item)
                                         } else {
@@ -274,6 +245,9 @@ internal fun EditableLinearPage(page: PageConfig, pageIndex: Int, state: GlobalM
                                         }
                                         moving = null; previewOrder = null; reorderSession = null; viewport.end()
                                     }, onDragCancel = {
+                                        val releaseY = (origin + ((viewport.pointer?.y ?: pointerOrigin) - pointerOrigin) +
+                                            viewport.consumedScroll - scrollOrigin).coerceAtLeast(0f)
+                                        motionController.seedDragOffset(Offset(padding, releaseY))
                                         if (moving != null && previewOrder != null && previewOrder != latestOrder) {
                                             android.widget.Toast.makeText(
                                                 context, "已取消拖拽排序", android.widget.Toast.LENGTH_SHORT
@@ -290,101 +264,6 @@ internal fun EditableLinearPage(page: PageConfig, pageIndex: Int, state: GlobalM
                         }
                     } }
                 }
-            }
-        }
-        if (selected != null) Row(
-            Modifier
-                .align(Alignment.BottomCenter)
-                .padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = dockBottomClearance + 6.dp)
-                .zIndex(10f)
-                .fillMaxWidth()
-                .background(palette.cardBackground.copy(alpha = 0.96f), RoundedCornerShape(12.dp))
-                .padding(horizontal = 4.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            TextButton(
-                onClick = { numberField = "width" },
-                enabled = selected != null,
-                modifier = Modifier.weight(1f).heightIn(min = 36.dp),
-                contentPadding = PaddingValues(horizontal = 4.dp)
-            ) {
-                Text("宽 ${sizePreview?.first ?: selected.w}", maxLines = 1, fontSize = 11.sp)
-            }
-            TextButton(
-                onClick = { numberField = "height" },
-                enabled = selected != null,
-                modifier = Modifier.weight(1f).heightIn(min = 36.dp),
-                contentPadding = PaddingValues(horizontal = 4.dp)
-            ) {
-                val displayH = sizePreview?.second ?: if (selected.autoHeight) measuredSelectedRows else selected.h
-                Text("高 $displayH", maxLines = 1, fontSize = 11.sp)
-            }
-            TextButton(
-                onClick = { onProperties(selected) },
-                modifier = Modifier.heightIn(min = 36.dp),
-                contentPadding = PaddingValues(horizontal = 6.dp)
-            ) {
-                Text("属性", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-            }
-            TextButton(
-                onClick = { repository.moveComponentOrderInLinearPage(pageIndex, selected.id, true) },
-                modifier = Modifier.heightIn(min = 36.dp),
-                contentPadding = PaddingValues(horizontal = 5.dp)
-            ) {
-                Text("↑", fontSize = 12.sp, maxLines = 1)
-            }
-            TextButton(
-                onClick = { repository.moveComponentOrderInLinearPage(pageIndex, selected.id, false) },
-                modifier = Modifier.heightIn(min = 36.dp),
-                contentPadding = PaddingValues(horizontal = 5.dp)
-            ) {
-                Text("↓", fontSize = 12.sp, maxLines = 1)
-            }
-            val panelOpen = LocalPanelOpen.current
-            LaunchedEffect(panelOpen, selected == null) { if (!panelOpen || selected == null) menu = false }
-            TextButton(
-                onClick = { menu = true },
-                enabled = selected != null,
-                modifier = Modifier.heightIn(min = 36.dp),
-                contentPadding = PaddingValues(horizontal = 5.dp)
-            ) {
-                Text("操作 ▾", fontSize = 11.sp, maxLines = 1)
-            }
-            val menuTarget = selected
-            AppContextActionSheetHost(
-                visible = menu && menuTarget != null,
-                model = AppContextSheetModel(
-                    title = menuTarget?.title?.ifBlank { menuTarget.type.label } ?: "卡片操作",
-                    subtitle = "线性布局快捷调整",
-                    primaryTiles = listOf(
-                        AppContextSheetAction("属性", Icons.Rounded.Tune) {
-                            menu = false
-                            menuTarget?.let(onProperties)
-                        },
-                        AppContextSheetAction("默认尺寸", Icons.Rounded.RestartAlt) {
-                            menu = false
-                            menuTarget?.let { target ->
-                                repository.updateComponent(pageIndex, target.id) { restoreDefaultCardSize(it, columns) }
-                                sizePreview = null
-                            }
-                        }
-                    ),
-                    secondaryActions = emptyList(),
-                    destructiveActions = listOf(
-                        AppContextSheetAction("删除卡片", Icons.Rounded.Delete, destructive = true) {
-                            menu = false
-                            deleting = menuTarget
-                        }
-                    )
-                ),
-                onDismiss = { menu = false }
-            )
-            TextButton(
-                onClick = { repository.selectComponent(null) },
-                modifier = Modifier.heightIn(min = 36.dp),
-                contentPadding = PaddingValues(horizontal = 5.dp)
-            ) {
-                Text("✕", fontSize = 11.sp, maxLines = 1)
             }
         }
     }

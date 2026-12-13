@@ -61,8 +61,8 @@ class V2350Wave11MiscCardsAndToolsTest {
         assertTrue(timerSrc.contains("ownPanelScrollGestures(scrollEnabled, axis = PanelGestureAxis.Horizontal)"))
 
         val gridSrc = readSource("src/main/java/com/example/globalminusone/ui/panel/layout/GridLayoutPage.kt")
-        assertTrue(gridSrc.contains("ownPanelScrollGestures(posScrollEnabled, axis = PanelGestureAxis.Horizontal)"))
-        assertTrue(gridSrc.contains("ownPanelScrollGestures(spanScrollEnabled, axis = PanelGestureAxis.Horizontal)"))
+        assertFalse(gridSrc.contains("PageGridSelectedCardBar("))
+        assertFalse(gridSrc.contains("posScrollEnabled"))
     }
 
     @Test

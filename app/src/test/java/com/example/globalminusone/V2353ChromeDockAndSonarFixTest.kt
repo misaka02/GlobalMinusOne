@@ -55,7 +55,7 @@ class V2353ChromeDockAndSonarFixTest {
             "app/src/main/java/com/example/globalminusone/ui/panel/shell/PanelEditStudioDock.kt"
         ).readText()
         assertTrue(dock.contains("rememberEditStudioDockReporter"))
-        assertTrue(dock.contains("studioState.layoutType == PageLayoutType.FREE"))
+        assertTrue(dock.contains("EditSelectionContextPill("))
 
         val panel = resolveRepoFile(
             "app/src/main/java/com/example/globalminusone/ui/panel/MinusOnePanel.kt"
@@ -68,13 +68,13 @@ class V2353ChromeDockAndSonarFixTest {
         )
         assertTrue(grid.readLines().size <= 1266)
         assertTrue(grid.readText().contains("LocalEditStudioInsets.current.bottomDp"))
-        assertTrue(grid.readText().contains("dockBottomClearance + 6.dp"))
+        assertTrue(grid.readText().contains("dockBottomClearance + 28.dp"))
 
         val linear = resolveRepoFile(
             "app/src/main/java/com/example/globalminusone/ui/panel/layout/EditableLinearPage.kt"
         ).readText()
         assertTrue(linear.contains("LocalEditStudioInsets.current.bottomDp"))
-        assertTrue(linear.contains("bottom = dockBottomClearance + 6.dp"))
+        assertTrue(linear.contains("dockBottomClearance + 28.dp"))
     }
 
     @Test

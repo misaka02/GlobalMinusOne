@@ -139,94 +139,17 @@ fun androidx.compose.ui.graphics.GraphicsLayerScope.applyPageTransitionAnimation
         compositingStrategy = CompositingStrategy.Auto
         return
     }
-    val safeDensity = density.coerceAtLeast(1f)
-    val defaultCamera = 8f * safeDensity
-    val perspectiveCamera = 16f * safeDensity
-    val absOffset = abs(pageOffset)
-    val clampedOffset = pageOffset.coerceIn(-1f, 1f)
-    var tx = 0f
-    var ty = 0f
-    var sx = 1f
-    var sy = 1f
-    var a = 1f
-    var ry = 0f
-    var rz = 0f
-    var px = 0.5f
-    var py = 0.5f
-    var cam = defaultCamera
-    when (transition) {
-        PageTransition.TRANSLATION -> Unit
-        PageTransition.STACK -> if (pageOffset > 0f) {
-            tx = pageOffset * width
-            a = (1f - pageOffset).coerceIn(0f, 1f)
-        }
-        PageTransition.STACK_SCALE -> if (pageOffset > 0f) {
-            val scale = (1f - 0.16f * pageOffset).coerceIn(0.84f, 1f)
-            tx = pageOffset * width
-            sx = scale
-            sy = scale
-            a = (1f - pageOffset).coerceIn(0f, 1f)
-        }
-        PageTransition.SCALE -> {
-            val scale = (1f - 0.22f * absOffset).coerceIn(0.78f, 1f)
-            sx = scale
-            sy = scale
-            a = if (absOffset >= 1f) 0f else (1f - 0.35f * absOffset).coerceIn(0.45f, 1f)
-        }
-        PageTransition.PAGE -> {
-            cam = perspectiveCamera
-            if (pageOffset > 0f) {
-                tx = pageOffset * width
-                px = 0f
-                ry = (-65f * pageOffset).coerceIn(-65f, 0f)
-                a = (1f - pageOffset).coerceIn(0f, 1f)
-            }
-        }
-        PageTransition.TURN_TABLE -> {
-            rz = -22f * clampedOffset
-            py = 1.6f
-            a = if (absOffset >= 1f) 0f else (1f - 0.35f * absOffset).coerceIn(0.45f, 1f)
-        }
-        PageTransition.ROTATION -> {
-            ry = -45f * clampedOffset
-            a = if (absOffset >= 1f) 0f else (1f - 0.3f * absOffset).coerceIn(0.5f, 1f)
-            cam = perspectiveCamera
-        }
-        PageTransition.COMPRESS -> {
-            sx = (1f - 0.4f * absOffset).coerceIn(0.6f, 1f)
-            a = if (absOffset >= 1f) 0f else (1f - 0.3f * absOffset).coerceIn(0.5f, 1f)
-        }
-        PageTransition.UP -> {
-            ty = -pageOffset * height * 0.45f
-            a = (1f - absOffset).coerceIn(0f, 1f)
-        }
-        PageTransition.DOWN -> {
-            ty = pageOffset * height * 0.45f
-            a = (1f - absOffset).coerceIn(0f, 1f)
-        }
-        PageTransition.OUT_CUBE -> {
-            px = if (pageOffset > 0f) 1f else 0f
-            ry = -90f * clampedOffset
-            a = if (absOffset >= 1f) 0f else (1f - 0.35f * absOffset).coerceIn(0f, 1f)
-            cam = perspectiveCamera
-        }
-        PageTransition.IN_CUBE -> {
-            px = if (pageOffset > 0f) 1f else 0f
-            ry = 90f * clampedOffset
-            a = if (absOffset >= 1f) 0f else (1f - 0.35f * absOffset).coerceIn(0f, 1f)
-            cam = perspectiveCamera
-        }
-    }
-    translationX = tx
-    translationY = ty
-    scaleX = sx
-    scaleY = sy
-    alpha = a
-    rotationX = 0f
-    rotationY = ry
-    rotationZ = rz
-    cameraDistance = cam
-    transformOrigin = TransformOrigin(px, py)
+    val spec = computePageTransitionSpec(transition, pageOffset, width, height, density)
+    translationX = spec.translationX
+    translationY = spec.translationY
+    scaleX = spec.scaleX
+    scaleY = spec.scaleY
+    alpha = spec.alpha
+    rotationX = spec.rotationX
+    rotationY = spec.rotationY
+    rotationZ = spec.rotationZ
+    cameraDistance = spec.cameraDistance
+    transformOrigin = TransformOrigin(spec.pivotFractionX, spec.pivotFractionY)
     clip = true
-    compositingStrategy = resolveTransitionCompositingStrategy(a)
+    compositingStrategy = resolveTransitionCompositingStrategy(spec.alpha)
 }

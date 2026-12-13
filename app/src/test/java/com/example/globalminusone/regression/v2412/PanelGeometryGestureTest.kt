@@ -5,10 +5,8 @@ import com.example.globalminusone.data.policy.panelBounds
 import com.example.globalminusone.ui.panel.*
 import org.junit.Assert.*
 import org.junit.Test
-import com.example.globalminusone.ui.panel.editor.EditToolsPosition
 import com.example.globalminusone.ui.panel.editor.PanelGeometryGesture
 import com.example.globalminusone.ui.panel.editor.PanelGeometryHandle
-import com.example.globalminusone.ui.panel.editor.clampEditToolsPosition
 
 class PanelGeometryGestureTest {
     private val initial = ThemeConfig(panelWidthPercent = 60, panelHeightPercent = 50,
@@ -58,9 +56,5 @@ class PanelGeometryGestureTest {
         assertFalse(cancelled.persist)
         assertFalse(requireNotNull(PanelGeometryGesture(initial, 1000f, 2000f, false,
             PanelGeometryHandle.MOVE).finish(false)).persist)
-    }
-    @Test fun floatingToolsStayReachableAfterTheHostShrinks() {
-        assertEquals(EditToolsPosition(0f, 0f), clampEditToolsPosition(EditToolsPosition(500f, 500f), 360f, 48f, 300f, 40f))
-        assertEquals(EditToolsPosition(0f, 352f), clampEditToolsPosition(EditToolsPosition(-10f, 500f), 200f, 48f, 300f, 400f))
     }
 }

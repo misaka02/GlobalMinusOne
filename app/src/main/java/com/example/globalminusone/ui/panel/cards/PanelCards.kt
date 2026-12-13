@@ -88,8 +88,9 @@ import kotlinx.coroutines.launch
 import com.example.globalminusone.ui.panel.keyboard.AppKeyboardLauncherCard
 import com.example.globalminusone.ui.panel.editor.CardDestinationPicker
 import com.example.globalminusone.ui.panel.editor.CardDestructiveAction
-import com.example.globalminusone.ui.panel.editor.CardDestructiveConfirmationContent
 import com.example.globalminusone.ui.panel.editor.CardDestructiveRequest
+import com.example.globalminusone.ui.panel.editor.ConfirmationWriteResult
+import com.example.globalminusone.ui.panel.editor.confirmCardDestructiveAction
 import com.example.globalminusone.ui.panel.container.ContainerBoxContent
 import com.example.globalminusone.ui.panel.container.ContainerQuickLayoutContent
 import com.example.globalminusone.ui.panel.keyboard.FloatingPodKind
@@ -294,35 +295,17 @@ internal fun ComponentWrapperContent(
 
     val shape = RoundedCornerShape(cornerRadius)
     var showMenu by remember { mutableStateOf(false) }
+    var menuSubView by remember(item.id) { mutableStateOf("") }
     var cardAnchorBounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
-    var transferMoving by remember(item.id) { mutableStateOf<Boolean?>(null) }
-    var destructiveRequest by remember(item.id) { mutableStateOf<CardDestructiveRequest?>(null) }
     val wrapperContext = LocalContext.current
-    fun requestDestructive(action: CardDestructiveAction) {
-        val pageId = layoutActions?.current?.pages?.getOrNull(pageIndex)?.id ?: return
-        destructiveRequest = CardDestructiveRequest(pageId, item.id, item.title.ifBlank { "卡片" }, action)
-    }
-    destructiveRequest?.let { request -> layoutActions?.let { repo ->
-        CardDestructiveConfirmationContent(request, repo) { destructiveRequest = null }
-    } }
-    transferMoving?.let { moving ->
-        val sourcePageId = layoutActions?.current?.pages?.getOrNull(pageIndex)?.id
-        if (sourcePageId != null && destinationPicker != null) {
-            destinationPicker.Show(
-                excludedSubtreeId = item.id,
-                title = if (moving) "移动到" else "复制到",
-                onDismiss = { transferMoving = null }
-            ) { targetPageId, targetContainerId ->
-                val saved = layoutActions.transferComponent(sourcePageId, item.id, targetPageId, targetContainerId, copy = !moving)
-                Toast.makeText(
-                    wrapperContext,
-                    if (saved) "已保存到所选位置" else "布局已锁定或目标已失效",
-                    Toast.LENGTH_SHORT
-                ).show()
-                transferMoving = null
-            }
-        } else {
-            transferMoving = null
+    fun executeInlineDestructive(action: CardDestructiveAction) {
+        val actions = layoutActions ?: return
+        val pageId = actions.current.pages.getOrNull(pageIndex)?.id ?: return
+        val req = CardDestructiveRequest(pageId, item.id, item.title.ifBlank { "卡片" }, action)
+        when (confirmCardDestructiveAction(actions, req)) {
+            ConfirmationWriteResult.APPLIED -> { menuSubView = ""; showMenu = false }
+            ConfirmationWriteResult.TARGET_CHANGED -> Toast.makeText(wrapperContext, "目标已变化或布局已锁定，请重新操作", Toast.LENGTH_SHORT).show()
+            ConfirmationWriteResult.WRITE_REJECTED -> Toast.makeText(wrapperContext, "更改未应用，请重试", Toast.LENGTH_SHORT).show()
         }
     }
     val addToContainer = LocalPanelActions.current.addToContainer
@@ -334,7 +317,10 @@ internal fun ComponentWrapperContent(
     val isWrap = item.autoHeight && !item.containerCompact && (item.type == ComponentType.CONTAINER_BOX || item.type == ComponentType.OPERATION_BAR)
     val layoutLocked = LocalLayoutLocked.current
     val panelOpen = LocalPanelOpen.current
-    LaunchedEffect(panelOpen, layoutLocked) { if (!panelOpen || layoutLocked) showMenu = false }
+    LaunchedEffect(panelOpen, layoutLocked, showMenu) {
+        if (!panelOpen || layoutLocked) { showMenu = false; menuSubView = "" }
+        else if (!showMenu) menuSubView = ""
+    }
     LaunchedEffect(externalMenuTrigger) { if (externalMenuTrigger > 0 && !isEditMode && !layoutLocked) showMenu = true }
     val folderEdit = LocalFolderEditAction.current
     val insideContainerChild = LocalInContainerChild.current
@@ -529,10 +515,34 @@ internal fun ComponentWrapperContent(
             surfaceCard()
         }
         if (layoutActions != null) {
-            val pageLayoutType = layoutActions.observe().pages.getOrNull(pageIndex)?.layoutType
+            val layoutSnap = layoutActions.observe()
+            val pageLayoutType = layoutSnap.pages.getOrNull(pageIndex)?.layoutType
+            val sourcePageId = layoutSnap.pages.getOrNull(pageIndex)?.id
+            val inlineSubModel = buildCardInlineSubViewModel(
+                CardInlineSubViewRequest(
+                    subView = menuSubView,
+                    item = item,
+                    pages = layoutSnap.pages,
+                    layoutLocked = layoutLocked,
+                    onSaveRename = { nextName ->
+                        layoutActions.updateComponent(pageIndex, item.id) { it.copy(title = nextName) }
+                        menuSubView = ""; showMenu = false
+                    },
+                    onConfirmTransfer = { targetPageId, targetContainerId ->
+                        val saved = sourcePageId != null && layoutActions.transferComponent(
+                            sourcePageId, item.id, targetPageId, targetContainerId, copy = menuSubView != "move"
+                        )
+                        Toast.makeText(wrapperContext, if (saved) "已保存到所选位置" else "布局已锁定或目标已失效", Toast.LENGTH_SHORT).show()
+                        menuSubView = ""; showMenu = false
+                    },
+                    onConfirmDelete = { executeInlineDestructive(CardDestructiveAction.DELETE) },
+                    onConfirmClearChildren = { executeInlineDestructive(CardDestructiveAction.CLEAR_CHILDREN) },
+                    onBack = { menuSubView = "" }
+                )
+            )
             AppContextActionSheetHost(
                 visible = showMenu && !layoutLocked,
-                model = buildCardOptionsSheetModel(
+                model = inlineSubModel ?: buildCardOptionsSheetModel(
                     item = item,
                     pageIndex = pageIndex,
                     pageLayoutType = pageLayoutType,
@@ -541,24 +551,26 @@ internal fun ComponentWrapperContent(
                     layoutActions = layoutActions,
                     canAddChild = addToContainer != null,
                     canAddAbove = addAboveComponent != null,
-                    onDismiss = { showMenu = false },
+                    onDismiss = { showMenu = false; menuSubView = "" },
                     onAddChild = { addToContainer?.invoke(item.id) },
                     onAddAbove = { addAboveComponent?.invoke(item.id) },
                     onOpenProperties = { onOpenEditDialog?.invoke(item) },
-                    onRequestDestructive = ::requestDestructive,
+                    onRequestDestructive = { action ->
+                        menuSubView = if (action == CardDestructiveAction.CLEAR_CHILDREN) "clear" else "delete"
+                    },
                     isEditMode = isEditMode,
                     onEnterEdit = {
                         if (folderEdit != null) folderEdit() else layoutActions.setEditMode(true)
                         layoutActions.selectComponent(item.id)
                     },
-                    onTransfer = if (destinationPicker != null && !insideContainerChild) ({ moving ->
-                        transferMoving = moving
-                    }) else null,
+                    onTransfer = if (!insideContainerChild) ({ moving -> menuSubView = if (moving) "move" else "copy" }) else null,
                     onMoveLinearOrder = if (!insideContainerChild) ({ up ->
                         layoutActions.moveComponentOrderInLinearPage(pageIndex, item.id, up)
-                    }) else null
+                    }) else null,
+                    onRename = { menuSubView = "rename" },
+                    dismissOnInlineSubView = false
                 ),
-                onDismiss = { showMenu = false },
+                onDismiss = { showMenu = false; menuSubView = "" },
                 anchorBoundsInRoot = cardAnchorBounds
             )
         }
@@ -722,7 +734,6 @@ fun RenderComponentItem(
                     nestedContent = {
                         NestedContainerContent(
                             container = item, pageIndex = pageIndex, state = state.cardLayoutSnapshot(), layoutActions = rememberCardLayoutActions(repository),
-                            destinationPicker = rememberCardDestinationPicker(repository),
                             onOpenEditDialog = onOpenEditDialog,
                             content = { child -> RenderComponentItem(
                                 item = child, pageIndex = pageIndex, state = state, repository = repository,

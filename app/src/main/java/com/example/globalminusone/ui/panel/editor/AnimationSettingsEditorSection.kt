@@ -191,42 +191,6 @@ internal fun CardReorderAnimationSyncBlock(
 }
 
 @Composable
-internal fun ContainerPopupAnimationSyncRow(
-    theme: ThemeConfig,
-    overrideMs: Int,
-    globalMs: Int,
-    palette: PanelPalette,
-    onChange: (Int) -> Unit
-) {
-    val followGlobal = overrideMs < 0
-    val effectiveMs = if (followGlobal) globalMs.coerceIn(0, 800) else overrideMs.coerceIn(0, 800)
-    var draftMs by remember { mutableStateOf<Int?>(null) }
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("文件夹/浮窗动画（同步设置）", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
-                Text(formatModuleAnimationSummary(draftMs ?: overrideMs, globalMs), fontSize = 10.sp, color = palette.accent)
-            }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("跟随全局", fontSize = 10.sp, color = palette.textSecondary)
-                Switch(
-                    checked = followGlobal,
-                    onCheckedChange = { follow -> onChange(if (follow) FOLLOW_GLOBAL_ANIMATION_MS else globalMs.coerceIn(0, 800)) }
-                )
-            }
-        }
-        if (!followGlobal) {
-            BufferedDurationSlider(
-                valueMs = effectiveMs,
-                accentColor = palette.accent,
-                onDraftChange = { draftMs = it },
-                onCommit = onChange
-            )
-        }
-    }
-}
-
-@Composable
 private fun PanelModuleDurationCard(
     title: String,
     overrideMs: Int,

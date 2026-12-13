@@ -1058,9 +1058,10 @@ internal fun MinusOneOverlayContainer(
                             onAdd = onOpenAddComponent,
                             onDone = { if (triggerZoneExpanded) triggerZoneExpanded = false else requestFinishEditing() },
                             onSelectLayoutType = { chosen ->
-                                if (allowLayoutEdit()) reportLayoutMutation(
-                                    context, repository.trySetPageLayoutType(curPage?.id.orEmpty(), chosen), "已切换为${chosen.label}"
-                                )
+                                if (allowLayoutEdit()) {
+                                    val res = repository.trySetPageLayoutType(curPage?.id.orEmpty(), chosen)
+                                    reportLayoutMutation(context, res, "已切换为${chosen.label}")
+                                }
                             },
                             onNewPage = { if (allowLayoutEdit()) showNewPageTypeDialog = true },
                             onPanelGeometry = {
@@ -1073,10 +1074,16 @@ internal fun MinusOneOverlayContainer(
                                 if (triggerZoneExpanded) { panelGeometryExpanded = false; previewPanelTheme = null }
                             },
                             onGlobalProperties = { themeInitialSection = ""; showThemeAppearance = true },
-                            onCardProperties = selectedCard?.let { selected -> ({ editingComponent = selected }) },
+                            onCardProperties = selectedCard?.let { sel -> ({ editingComponent = sel }) },
                             onClearSelection = { repository.selectComponent(null) },
                             onExitSubPanel = if (subPanelNav.canPop()) ({ subPanelNav.pop(activeScopeId) }) else null,
-                            onSubPanelSettings = activeSubPanel?.let { sp -> ({ subPanelNav.editingSubPanelId = sp.id }) }
+                            onSubPanelSettings = activeSubPanel?.let { sp -> ({ subPanelNav.editingSubPanelId = sp.id }) },
+                            onOpenPageMenu = { showNineKeyMenu = true },
+                            onOpenSelectedFolder = selectedCard?.takeIf { it.type == ComponentType.FOLDER }
+                                ?.let { s -> ({ folderReturnState.openNow(s.id) }) },
+                            onDeleteSelectedCard = selectedCard?.let { s -> ({
+                                if (allowLayoutEdit() && repository.removeComponent(editTruePage, s.id)) repository.selectComponent(null)
+                            }) }
                         ),
                         gridBar = if (curPage?.layoutType == PageLayoutType.GRID) ({ sColor, tks ->
                             val w = (with(panelDensity) { geometry.width.toDp().value } - 20f).coerceAtLeast(64f)
@@ -1084,20 +1091,17 @@ internal fun MinusOneOverlayContainer(
                         }) else null
                     )
                 }
-
-                    if (panelNumbersOpen) PanelGeometryControls(geometryTheme,
-                        onCommit = { commitPanelGeometry(it, isLandscape) },
-                        onDismiss = { panelNumbersOpen = false })
+                if (panelNumbersOpen) PanelGeometryControls(geometryTheme, { commitPanelGeometry(it, isLandscape) }) {
+                    panelNumbersOpen = false
                 }
-                    // Explicit panel tools and dialogs remain above an open workspace.
-                        // 底部 9 键操作栏浮层
+                }
                         if (showEditExitConfirmation) PanelAlertDialog(
                             onDismissRequest = { showEditExitConfirmation = false; afterEditExit = null },
                             title = { Text("保存编辑更改？") },
                             text = { Text("已调整的卡片、布局和面板外观尚未保存。") },
-                            confirmButton = { TextButton(onClick = {
-                                if (finishEditing(save = true)) showEditExitConfirmation = false
-                            }) { Text("保存并退出") } },
+                            confirmButton = {
+                                TextButton(onClick = { if (finishEditing(save = true)) showEditExitConfirmation = false }) { Text("保存并退出") }
+                            },
                             dismissButton = { Row {
                                 TextButton(onClick = { if (finishEditing(save = false)) showEditExitConfirmation = false }) { Text("放弃更改") }
                                 TextButton(onClick = { showEditExitConfirmation = false; afterEditExit = null }) { Text("继续编辑") }

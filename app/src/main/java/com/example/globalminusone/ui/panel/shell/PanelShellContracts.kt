@@ -43,7 +43,10 @@ internal data class EditStudioActions(
     val onCardProperties: (() -> Unit)?,
     val onClearSelection: () -> Unit,
     val onExitSubPanel: (() -> Unit)?,
-    val onSubPanelSettings: (() -> Unit)?
+    val onSubPanelSettings: (() -> Unit)?,
+    val onOpenPageMenu: (() -> Unit)? = null,
+    val onOpenSelectedFolder: (() -> Unit)? = null,
+    val onDeleteSelectedCard: (() -> Unit)? = null
 )
 
 @Immutable

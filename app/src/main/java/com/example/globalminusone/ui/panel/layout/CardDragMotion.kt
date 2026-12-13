@@ -3,9 +3,7 @@ package com.example.globalminusone.ui.panel.layout
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.AnimationVector2D
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.VectorConverter
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -56,7 +54,7 @@ internal class CardSlotMotionController(
             } else {
                 liftAnim.animateTo(
                     targetValue = target,
-                    animationSpec = spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessMedium)
+                    animationSpec = MotionTokens.cardLiftSpring(animMs, style)
                 )
             }
         }

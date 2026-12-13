@@ -16,6 +16,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -39,7 +40,6 @@ import com.example.globalminusone.data.policy.resolveVisibleGridRows
 import com.example.globalminusone.ui.panel.LocalPanelPalette
 import com.example.globalminusone.ui.panel.PanelOverlayTokens
 import com.example.globalminusone.ui.panel.container.compactCurtainFractions
-import com.example.globalminusone.ui.panel.editor.CardReorderAnimationSyncBlock
 import com.example.globalminusone.ui.panel.editor.GridDimensionControls
 import com.example.globalminusone.ui.panel.reportLayoutMutation
 
@@ -109,7 +109,6 @@ internal fun PanelEditGridStyleCard(
         page = page,
         pageIndex = pageIndex,
         shownRows = shownRows,
-        state = state,
         repository = repository,
         layoutResult = layoutResult,
         accent = accent,
@@ -120,13 +119,12 @@ internal fun PanelEditGridStyleCard(
 }
 
 @Suppress("LongParameterList")
-@Composable
+@NonRestartableComposable @Composable
 private fun GridStyleInspectorSheetHost(
     visible: Boolean,
     page: PageConfig,
     pageIndex: Int,
     shownRows: Int,
-    state: GlobalMinusOneState,
     repository: MinusOneRepository,
     layoutResult: PageGridLayoutResult,
     accent: Color,
@@ -134,13 +132,12 @@ private fun GridStyleInspectorSheetHost(
     onColumns: (Int) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val palette = LocalPanelPalette.current
     val metrics = layoutResult.metrics
     val sub = "${metrics.columns}列 × ${shownRows}行 · 图标${metrics.iconRenderSizeDp}dp · " +
         "横${metrics.itemGapDp}/纵${metrics.rowGapDp}dp"
     InspectorSheetPortalHost(visible = visible, onDismiss = onDismiss) {
         InspectorSheetContainer(
-            config = InspectorSheetConfig(title = "网格参数", subtitle = sub, initialExpanded = true),
+            config = InspectorSheetConfig(title = "网格参数", subtitle = sub, showExpandToggle = false),
             accent = accent,
             tokens = tokens,
             onDismiss = onDismiss
@@ -149,7 +146,7 @@ private fun GridStyleInspectorSheetHost(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 GridDimensionControls(
                     page.gridColumnCount,
@@ -168,14 +165,13 @@ private fun GridStyleInspectorSheetHost(
                         repository.updatePageGridStyle(pageIndex, rowCount = rows, autoRows = auto)
                     }
                 )
-                CardReorderAnimationSyncBlock(state.themeConfig, repository, palette)
             }
         }
     }
 }
 
 @Suppress("LongParameterList")
-@Composable
+@NonRestartableComposable @Composable
 private fun GridStyleHeaderRow(
     metrics: PageGridMetrics,
     shownRows: Int,
@@ -227,7 +223,7 @@ private fun GridStyleHeaderRow(
 }
 
 @Suppress("LongParameterList")
-@Composable
+@NonRestartableComposable @Composable
 private fun GridStyleQuickActions(
     columns: Int,
     sheetOpen: Boolean,
@@ -267,7 +263,7 @@ private fun GridStyleQuickActions(
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 private fun GridColumnStepButton(label: String, enabled: Boolean, tokens: PanelOverlayTokens, onClick: () -> Unit) {
     Surface(onClick = onClick, enabled = enabled, shape = RoundedCornerShape(7.dp), color = tokens.chipBg) {
         Box(Modifier.size(width = 28.dp, height = 28.dp), contentAlignment = Alignment.Center) {

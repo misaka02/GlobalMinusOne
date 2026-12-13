@@ -1,17 +1,16 @@
 package com.example.globalminusone.ui.panel.editor
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -44,18 +43,7 @@ internal fun GridDimensionControls(
     val palette = LocalPanelPalette.current
     val menuPalette = LocalPanelMenuPalette.current
     var input by remember { mutableStateOf<Int?>(null) }
-    var quickExpanded by remember { mutableStateOf(true) }
-    val expandedControls = remember { BringIntoViewRequester() }
-    var expandedSize by remember { mutableStateOf(IntSize.Zero) }
     var quickSelection by remember { mutableIntStateOf(0) }
-    LaunchedEffect(quickExpanded, quickSelection, expandedSize) {
-        if (quickExpanded && expandedSize.height > 0) {
-            // Wait for the expanded content to be measured. Request the presets and stepper,
-            // not just the already visible first tab row above them.
-            withFrameNanos { }
-            expandedControls.bringIntoView()
-        }
-    }
     val minimumColumns = if (allowAutoColumns) 0 else 1
     val hasRowGap = rowGapDp != null && onRowGap != null
     val labels = if (hasRowGap) listOf("列数", "图标", "横向间距", "纵向间距") else listOf("列数", "图标", "间距")
@@ -84,24 +72,33 @@ internal fun GridDimensionControls(
             "${gapDp}dp"
         ) + if (hasRowGap) listOf("${rowGapDp}dp") else emptyList()
 
-        // 单排统一指标卡：点击直接弹出精确数值输入
+        // 单排统一指标卡兼调节切换器：点未选中项切滑条，再点已选中项或滑条右侧数字即精确输入
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             labels.indices.forEach { index ->
+                val activeTab = quickKind == index
                 Surface(
-                    onClick = { if (onRequestInput != null) onRequestInput(index) else input = index },
-                    modifier = Modifier.weight(1f).heightIn(min = 46.dp),
+                    onClick = {
+                        if (activeTab) {
+                            if (onRequestInput != null) onRequestInput(index) else input = index
+                        } else {
+                            quickSelection = index
+                        }
+                    },
+                    modifier = Modifier.weight(1f).heightIn(min = 44.dp).semantics { selected = activeTab },
                     shape = RoundedCornerShape(10.dp),
-                    color = chip
+                    color = if (activeTab) selectedChip else chip,
+                    border = if (activeTab) BorderStroke(1.dp, accent.copy(alpha = 0.6f)) else null
                 ) {
                     Column(
-                        Modifier.padding(horizontal = 4.dp, vertical = 5.dp),
+                        Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
                     ) {
                         Text(
                             labels[index].replace("横向间距", "横距").replace("纵向间距", "纵距"),
                             fontSize = 10.sp,
-                            color = secondary,
+                            fontWeight = if (activeTab) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (activeTab) accent else secondary,
                             maxLines = 1
                         )
                         Text(
@@ -116,163 +113,91 @@ internal fun GridDimensionControls(
             }
         }
 
-        Surface(
-            onClick = { quickExpanded = !quickExpanded },
-            modifier = Modifier.fillMaxWidth().heightIn(min = 36.dp),
-            shape = RoundedCornerShape(9.dp),
-            color = chip
-        ) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            val minimum = when (quickKind) {
+                0 -> minimumColumns
+                1 -> 0
+                else -> MIN_GRID_GAP_DP
+            }
+            val maximum = when (quickKind) { 0 -> maxColumns; 1 -> 192; else -> MAX_GRID_GAP_DP }
+            val currentValue = values[quickKind].coerceIn(minimum, maximum)
             Row(
-                Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(
-                    if (quickExpanded) "收起快捷微调 ▴" else "展开滑条与预设 ▾",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = accent
+                Slider(
+                    value = currentValue.toFloat(),
+                    onValueChange = { setValue(quickKind, it.roundToInt().coerceIn(minimum, maximum)) },
+                    valueRange = minimum.toFloat()..maximum.toFloat(),
+                    modifier = Modifier.weight(1f)
                 )
                 Surface(
                     onClick = { if (onRequestInput != null) onRequestInput(quickKind) else input = quickKind },
-                    shape = RoundedCornerShape(6.dp),
-                    color = accent.copy(alpha = 0.14f)
+                    shape = RoundedCornerShape(7.dp),
+                    color = chip
                 ) {
                     Text(
-                        "精确输入",
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        "${displayedValues[quickKind]} ✎",
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
                         color = accent
                     )
                 }
             }
-        }
-
-        if (quickExpanded) {
-            // 单行分组标签切换（不再与上方指标卡产生 2x2 双重堆叠）
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(9.dp),
-                color = chip
-            ) {
-                Row(
-                    Modifier.fillMaxWidth().padding(3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                ) {
-                    labels.indices.forEach { kind ->
-                        val activeTab = quickKind == kind
-                        Surface(
-                            onClick = { quickSelection = kind },
-                            modifier = Modifier.weight(1f).height(30.dp),
-                            shape = RoundedCornerShape(7.dp),
-                            color = if (activeTab) accent else androidx.compose.ui.graphics.Color.Transparent
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(
-                                    labels[kind].replace("横向间距", "横距").replace("纵向间距", "纵距"),
-                                    fontSize = 11.sp,
-                                    fontWeight = if (activeTab) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (activeTab) androidx.compose.ui.graphics.Color.White else secondary,
-                                    maxLines = 1
-                                )
-                            }
+            val presets = when (quickKind) {
+                0 -> (if (allowAutoColumns) listOf(0) else emptyList()) + (2..6).filter { it <= maxColumns }
+                1 -> listOf(0, 24, 32, 40, 48, 64)
+                else -> listOf(-8, -4, 0, 4, 8, 12)
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                presets.forEach { value ->
+                    val isSelected = values[quickKind] == value
+                    Surface(
+                        onClick = { setValue(quickKind, value) },
+                        modifier = Modifier.weight(1f).heightIn(min = 32.dp),
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (isSelected) selectedChip else chip,
+                        border = if (isSelected) BorderStroke(1.dp, accent.copy(alpha = 0.55f)) else null
+                    ) {
+                        Box(Modifier.padding(horizontal = 2.dp, vertical = 4.dp), contentAlignment = Alignment.Center) {
+                            Text(
+                                text = when {
+                                    value == 0 && quickKind in 0..1 -> "自动"
+                                    quickKind == 0 -> "${value}列"
+                                    else -> "$value"
+                                },
+                                fontSize = 11.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isSelected) accent else secondary,
+                                maxLines = 1
+                            )
                         }
                     }
                 }
             }
-
-            Column(
-                Modifier.fillMaxWidth()
-                    .bringIntoViewRequester(expandedControls)
-                    .onSizeChanged { expandedSize = it },
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                val minimum = when (quickKind) {
-                    0 -> minimumColumns
-                    1 -> 0
-                    else -> MIN_GRID_GAP_DP
-                }
-                val maximum = when (quickKind) { 0 -> maxColumns; 1 -> 192; else -> MAX_GRID_GAP_DP }
-                val currentValue = values[quickKind].coerceIn(minimum, maximum)
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Slider(
-                        value = currentValue.toFloat(),
-                        onValueChange = { setValue(quickKind, it.roundToInt().coerceIn(minimum, maximum)) },
-                        valueRange = minimum.toFloat()..maximum.toFloat(),
-                        modifier = Modifier.weight(1f)
-                    )
+                listOf(-1, 1).forEach { delta ->
+                    val enabled = values[quickKind] + delta in minimum..maximum
                     Surface(
-                        onClick = { if (onRequestInput != null) onRequestInput(quickKind) else input = quickKind },
-                        shape = RoundedCornerShape(7.dp),
+                        onClick = { setValue(quickKind, values[quickKind] + delta) },
+                        enabled = enabled,
+                        modifier = Modifier.weight(1f).heightIn(min = 34.dp),
+                        shape = RoundedCornerShape(8.dp),
                         color = chip
                     ) {
-                        Text(
-                            displayedValues[quickKind],
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = accent
-                        )
-                    }
-                }
-                val presets = when (quickKind) {
-                    0 -> (if (allowAutoColumns) listOf(0) else emptyList()) + (2..6).filter { it <= maxColumns }
-                    1 -> listOf(0, 24, 32, 40, 48, 64)
-                    else -> listOf(-8, -4, 0, 4, 8, 12)
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    presets.forEach { value ->
-                        val isSelected = values[quickKind] == value
-                        Surface(
-                            onClick = { setValue(quickKind, value) },
-                            modifier = Modifier.weight(1f).heightIn(min = 34.dp),
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (isSelected) selectedChip else chip,
-                            border = if (isSelected) androidx.compose.foundation.BorderStroke(1.dp, accent.copy(alpha = 0.55f)) else null
-                        ) {
-                            Box(Modifier.padding(horizontal = 2.dp, vertical = 4.dp), contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = when {
-                                        value == 0 && quickKind in 0..1 -> "自动"
-                                        quickKind == 0 -> "${value}列"
-                                        else -> "$value"
-                                    },
-                                    fontSize = 11.sp,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (isSelected) accent else secondary,
-                                    maxLines = 1
-                                )
-                            }
-                        }
-                    }
-                }
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    listOf(-1, 1).forEach { delta ->
-                        val enabled = values[quickKind] + delta in minimum..maximum
-                        Surface(
-                            onClick = { setValue(quickKind, values[quickKind] + delta) },
-                            enabled = enabled,
-                            modifier = Modifier.weight(1f).heightIn(min = 38.dp),
-                            shape = RoundedCornerShape(8.dp),
-                            color = chip
-                        ) {
-                            Box(Modifier.padding(4.dp), contentAlignment = Alignment.Center) {
-                                Text(
-                                    "${labels[quickKind].replace("横向间距", "横距").replace("纵向间距", "纵距")} ${if (delta < 0) "−1" else "+1"}",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = if (enabled) accent else menuPalette?.disabled ?: secondary
-                                )
-                            }
+                        Box(Modifier.padding(4.dp), contentAlignment = Alignment.Center) {
+                            Text(
+                                "${labels[quickKind].replace("横向间距", "横距").replace("纵向间距", "纵距")} ${if (delta < 0) "−1" else "+1"}",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (enabled) accent else menuPalette?.disabled ?: secondary
+                            )
                         }
                     }
                 }

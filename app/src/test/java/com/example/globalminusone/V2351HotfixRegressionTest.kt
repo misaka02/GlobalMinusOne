@@ -46,19 +46,18 @@ class V2351HotfixRegressionTest {
         assertFalse(gridContentStart.contains("PageGridSelectedCardBar("))
         assertFalse(gridContentStart.contains("PageGridStyleControlCard("))
         assertFalse(grid.contains("PageGridStyleControlCard("))
-        assertTrue(grid.contains("PageGridSelectedCardBar("))
+        assertFalse(grid.contains("PageGridSelectedCardBar("))
 
         val gridStyleBar = readSource("ui/panel/shell/PanelEditGridStyleBar.kt")
         assertTrue(gridStyleBar.contains("PanelEditGridStyleCard("))
 
         val studioDock = readSource("ui/panel/shell/PanelEditStudioDock.kt")
         assertTrue(studioDock.contains("gridBar?.invoke"))
+        assertTrue(studioDock.contains("EditSelectionContextPill("))
 
         val linear = readSource("ui/panel/layout/EditableLinearPage.kt")
-        val linearBeforeCanvas = linear.substringAfter("DisposableEffect(page.id)")
-            .substringBefore("BoxWithConstraints(Modifier.fillMaxSize())")
-        assertFalse(linearBeforeCanvas.contains("AppContextActionSheetHost("))
-        assertFalse(linearBeforeCanvas.contains("操作 ▾"))
+        assertFalse(linear.contains("AppContextActionSheetHost("))
+        assertFalse(linear.contains("操作 ▾"))
     }
 
     @Test

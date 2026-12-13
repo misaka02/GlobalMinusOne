@@ -1,7 +1,10 @@
 package com.example.globalminusone.ui.panel.shell
 
 import android.content.Context
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -30,6 +33,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,7 +52,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.PageLayoutType
+import com.example.globalminusone.data.resolvedModalMenuMs
 import com.example.globalminusone.ui.AppIcons as Icons
+import com.example.globalminusone.ui.motion.MotionTokens
 import com.example.globalminusone.ui.panel.LocalPanelPalette
 import com.example.globalminusone.ui.panel.PanelOverlayRadii
 import com.example.globalminusone.ui.panel.PanelOverlayTokens
@@ -79,22 +85,35 @@ internal fun PanelEditStudioDock(
         collapsed = value
         prefs.edit().putBoolean(PREF_COLLAPSED, value).apply()
     }
+    val animMs = palette.themeConfig.resolvedModalMenuMs()
+    val enterProgress = remember { Animatable(if (animMs <= 0) 1f else 0f) }
+    LaunchedEffect(animMs) {
+        if (animMs <= 0) enterProgress.snapTo(1f)
+        else enterProgress.animateTo(1f, MotionTokens.overlayEnterSpring(animMs))
+    }
     val spatialMode = shouldCollapseEditStudioForSpatialMode(studioState.panelGeometryActive, studioState.triggerZoneActive)
+    val spatialAlphaSpec = if (animMs <= 0) snap<Float>() else tween(minOf(140, animMs))
     val spatialAlpha by animateFloatAsState(
-        resolveSpatialPillAlpha(studioState.isDraggingGeometry), tween(140), label = "spatial-pill-alpha"
+        resolveSpatialPillAlpha(studioState.isDraggingGeometry), spatialAlphaSpec, label = "spatial-pill-alpha"
     )
     val dockAlign = if (dockTop) Alignment.TopCenter else Alignment.BottomCenter
     val dockModifier = rememberEditStudioDockReporter(dockTop)
+    val enterMod = Modifier.graphicsLayer {
+        val p = enterProgress.value.coerceIn(0f, 1f)
+        alpha = p
+        translationY = (if (dockTop) -1f else 1f) * (1f - p) * 20.dp.toPx()
+    }
     Box(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 8.dp, vertical = 6.dp)) {
         if (spatialMode) {
             SpatialModeActivePill(
                 studioState, dockTop, spatialAlpha, palette.accent, surfaceColor, tokens,
-                actions, onToggleDock, Modifier.align(dockAlign).then(dockModifier)
+                actions, onToggleDock, Modifier.align(dockAlign).then(enterMod).then(dockModifier)
             )
         } else {
             EditStudioScaffoldColumn(
                 collapsed, dockTop, studioState, palette.accent, surfaceColor, tokens, actions, gridBar,
-                onToggleDock, onToggleCollapse, Modifier.align(dockAlign).then(dockModifier)
+                onToggleDock, onToggleCollapse,
+                Modifier.align(dockAlign).then(enterMod).animateContentSize(MotionTokens.sizeSpring(animMs)).then(dockModifier)
             )
         }
     }
@@ -142,14 +161,12 @@ private fun EditStudioSecondaryPanels(
     actions: EditStudioActions,
     gridBar: (@Composable (surfaceColor: Color, tokens: PanelOverlayTokens) -> Unit)?
 ) {
-    // Strict mutual exclusion in the single contextual slot above the dock:
-    // unselected GRID pages show the compact grid strip; selecting any card yields cleanly to the card bar.
     if (studioState.selectedCardTitle == null) {
         gridBar?.invoke(surfaceColor, tokens)
-    } else if (studioState.layoutType == PageLayoutType.FREE && actions.onCardProperties != null) {
+    } else if (actions.onCardProperties != null) {
         EditSelectionContextPill(
-            studioState.selectedCardTitle, accent, surfaceColor, tokens,
-            actions.onCardProperties, actions.onClearSelection
+            studioState.selectedCardTitle, accent, surfaceColor, tokens, actions.onOpenSelectedFolder,
+            actions.onCardProperties, actions.onDeleteSelectedCard, actions.onClearSelection
         )
     }
 }
@@ -169,7 +186,6 @@ private fun SpatialModeActivePill(
 ) {
     val finishMode = if (studioState.triggerZoneActive) actions.onTriggerZone else actions.onPanelGeometry
     val finishLabel = if (studioState.triggerZoneActive) "完成触发区" else "完成边框"
-    val chipShape = RoundedCornerShape(9.dp)
     Surface(
         modifier = modifier.graphicsLayer { alpha = spatialAlpha },
         shape = RoundedCornerShape(999.dp),
@@ -184,19 +200,9 @@ private fun SpatialModeActivePill(
         ) {
             StudioIconChip(Icons.Rounded.SwapVert, if (dockTop) "移至底部" else "移至顶部", tokens.textSecondary, tokens.chipBg, onToggleDock)
             if (studioState.panelGeometryActive) {
-                Box(Modifier.clip(chipShape).background(tokens.chipBg).clickable(onClick = actions.onPanelNumbers)) {
-                    Text(
-                        "数值", color = tokens.textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                    )
-                }
+                StudioPillAction("数值", tokens.textPrimary, tokens.chipBg, FontWeight.Medium, actions.onPanelNumbers)
             }
-            Box(Modifier.clip(chipShape).background(accent).clickable(onClick = finishMode)) {
-                Text(
-                    finishLabel, color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                )
-            }
+            StudioPillAction(finishLabel, Color.White, accent, FontWeight.Bold, finishMode)
         }
     }
 }
@@ -234,44 +240,65 @@ private fun EditStudioMainBar(
     }
 }
 
-@NonRestartableComposable @Composable
+@Suppress("LongParameterList")
+@Composable
 private fun EditSelectionContextPill(
-    selectedCardTitle: String?,
-    accent: Color,
-    surfaceColor: Color,
-    tokens: PanelOverlayTokens,
-    onCardProperties: () -> Unit,
-    onClearSelection: () -> Unit
+    selectedCardTitle: String?, accent: Color, surfaceColor: Color, tokens: PanelOverlayTokens,
+    onOpenFolder: (() -> Unit)?, onCardProperties: () -> Unit, onDeleteCard: (() -> Unit)?, onClearSelection: () -> Unit
 ) {
     val label = selectedCardTitle?.takeIf { it.isNotBlank() } ?: "当前组件"
+    var confirmDelete by remember(selectedCardTitle) { mutableStateOf(false) }
     val consumeTap = remember { MutableInteractionSource() }
-    val chipShape = RoundedCornerShape(9.dp)
     Surface(
         modifier = Modifier.clickable(interactionSource = consumeTap, indication = null) {},
-        shape = RoundedCornerShape(14.dp),
-        color = surfaceColor,
-        border = BorderStroke(0.8.dp, accent.copy(alpha = 0.48f)),
-        shadowElevation = 4.dp
+        shape = RoundedCornerShape(14.dp), color = surfaceColor,
+        border = BorderStroke(0.8.dp, accent.copy(alpha = 0.48f)), shadowElevation = 4.dp
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Text(
-                text = "已选：$label", color = tokens.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium,
+                "已选：$label", color = tokens.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium,
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
             )
-            Box(Modifier.clip(chipShape).background(accent.copy(alpha = 0.16f)).clickable(onClick = onCardProperties)) {
-                Text(
-                    "编辑属性", color = accent, fontSize = 11.5.sp, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                )
-            }
-            Box(Modifier.clip(chipShape).background(tokens.chipBg).clickable(onClick = onClearSelection)) {
-                Icon(Icons.Rounded.Close, "取消选中", tint = tokens.textSecondary, modifier = Modifier.padding(5.dp).size(14.dp))
-            }
+            EditSelectionActionsRow(
+                confirmDelete, accent, tokens, onOpenFolder, onCardProperties, onDeleteCard,
+                onArmDelete = { confirmDelete = true }, onCancelDelete = { confirmDelete = false },
+                onClearSelection = onClearSelection
+            )
         }
+    }
+}
+
+@Suppress("LongParameterList")
+@NonRestartableComposable @Composable
+private fun EditSelectionActionsRow(
+    confirmDelete: Boolean, accent: Color, tokens: PanelOverlayTokens,
+    onOpenFolder: (() -> Unit)?, onCardProperties: () -> Unit, onDeleteCard: (() -> Unit)?,
+    onArmDelete: () -> Unit, onCancelDelete: () -> Unit, onClearSelection: () -> Unit
+) {
+    val closeAction = if (confirmDelete) onCancelDelete else onClearSelection
+    if (confirmDelete && onDeleteCard != null) {
+        StudioPillAction("确认删除", Color.White, tokens.danger, FontWeight.SemiBold) {
+            onCancelDelete(); onDeleteCard()
+        }
+    } else {
+        onOpenFolder?.let { StudioPillAction("打开", tokens.textPrimary, tokens.chipBg, FontWeight.Medium, it) }
+        StudioPillAction("属性", accent, accent.copy(alpha = 0.16f), FontWeight.Bold, onCardProperties)
+        onDeleteCard?.let { StudioPillAction("删除", tokens.danger, tokens.danger.copy(alpha = 0.12f), FontWeight.SemiBold, onArmDelete) }
+    }
+    Box(Modifier.clip(RoundedCornerShape(9.dp)).background(tokens.chipBg).clickable(onClick = closeAction)) {
+        Icon(Icons.Rounded.Close, if (confirmDelete) "取消删除" else "取消选中",
+            tint = tokens.textSecondary, modifier = Modifier.padding(5.dp).size(14.dp))
+    }
+}
+
+@NonRestartableComposable @Composable
+private fun StudioPillAction(label: String, fg: Color, bg: Color, weight: FontWeight, onClick: () -> Unit) {
+    Box(Modifier.clip(RoundedCornerShape(9.dp)).background(bg).clickable(onClick = onClick)) {
+        Text(label, color = fg, fontSize = 11.5.sp, fontWeight = weight,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp), maxLines = 1)
     }
 }
 
@@ -297,7 +324,10 @@ private fun EditStudioPrimaryRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            EditStudioSubPanelControls(studioState, accent, tokens, actions)
+            if (studioState.subPanelTitle != null && actions.onExitSubPanel != null) {
+                StudioIconChip(Icons.Rounded.ArrowBack, "返回上级面板", accent, accent.copy(alpha = 0.14f), actions.onExitSubPanel)
+                actions.onSubPanelSettings?.let { StudioIconChip(Icons.Rounded.Settings, "子面板设置", tokens.textPrimary, tokens.chipBg, it) }
+            }
             EditStudioPageStepper(studioState, tokens, actions)
             Row(
                 Modifier.height(32.dp).clip(chipShape).background(accent.copy(alpha = 0.14f))
@@ -323,21 +353,6 @@ private fun EditStudioPrimaryRow(
 }
 
 @NonRestartableComposable @Composable
-private fun EditStudioSubPanelControls(
-    studioState: EditStudioState,
-    accent: Color,
-    tokens: PanelOverlayTokens,
-    actions: EditStudioActions
-) {
-    val onExit = actions.onExitSubPanel ?: return
-    if (studioState.subPanelTitle == null) return
-    StudioIconChip(Icons.Rounded.ArrowBack, "返回上级面板", accent, accent.copy(alpha = 0.14f), onExit)
-    actions.onSubPanelSettings?.let { onSettings ->
-        StudioIconChip(Icons.Rounded.Settings, "子面板设置", tokens.textPrimary, tokens.chipBg, onSettings)
-    }
-}
-
-@NonRestartableComposable @Composable
 private fun EditStudioPageStepper(
     studioState: EditStudioState,
     tokens: PanelOverlayTokens,
@@ -347,13 +362,15 @@ private fun EditStudioPageStepper(
         StudioIconChip(Icons.Rounded.KeyboardArrowLeft, "上一页", tokens.textPrimary, tokens.chipBg, actions.onPrevPage)
     }
     val titleHint = studioState.pageName.takeIf { it.isNotBlank() }?.let { "·$it" }.orEmpty()
+    val pageMenuClick = actions.onOpenPageMenu
     Box(
         Modifier.height(32.dp).clip(RoundedCornerShape(PanelOverlayRadii.Chip)).background(tokens.chipBg)
+            .then(if (pageMenuClick != null) Modifier.clickable(onClick = pageMenuClick) else Modifier)
             .padding(horizontal = 8.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
-            "${studioState.currentPage + 1}/${studioState.totalPages}$titleHint",
+            "${studioState.currentPage + 1}/${studioState.totalPages}$titleHint${if (pageMenuClick != null) " ▾" else ""}",
             color = tokens.textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1
         )
     }
@@ -398,31 +415,18 @@ private fun StudioLayoutSegment(
         verticalAlignment = Alignment.CenterVertically
     ) {
         modes.forEach { (mode, label) ->
-            StudioLayoutModeChip(label, current == mode, accent, tokens.textSecondary) { onSelect(mode) }
+            val active = current == mode
+            Box(
+                Modifier.height(28.dp).clip(RoundedCornerShape(7.dp)).background(if (active) accent else Color.Transparent)
+                    .clickable { onSelect(mode) }.padding(horizontal = 8.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    label, color = if (active) Color.White else tokens.textSecondary, fontSize = 11.sp,
+                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium, maxLines = 1
+                )
+            }
         }
-    }
-}
-
-@NonRestartableComposable @Composable
-private fun StudioLayoutModeChip(
-    label: String,
-    active: Boolean,
-    accent: Color,
-    unselectedColor: Color,
-    onClick: () -> Unit
-) {
-    Box(
-        Modifier.height(28.dp).clip(RoundedCornerShape(7.dp)).background(if (active) accent else Color.Transparent)
-            .clickable(onClick = onClick).padding(horizontal = 8.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            label,
-            color = if (active) Color.White else unselectedColor,
-            fontSize = 11.sp,
-            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-            maxLines = 1
-        )
     }
 }
 
@@ -465,7 +469,6 @@ private fun EditStudioCollapsedRow(
     onExpand: () -> Unit,
     onDone: () -> Unit
 ) {
-    val chipShape = RoundedCornerShape(9.dp)
     Row(
         Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -475,17 +478,7 @@ private fun EditStudioCollapsedRow(
             Icons.Rounded.SwapVert, if (dockTop) "移至底部" else "移至顶部",
             tokens.textSecondary, tokens.chipBg, onToggleDock
         )
-        Box(Modifier.clip(chipShape).background(tokens.chipBg).clickable(onClick = onExpand)) {
-            Text(
-                "展开编辑栏", color = tokens.textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-            )
-        }
-        Box(Modifier.clip(chipShape).background(accent).clickable(onClick = onDone)) {
-            Text(
-                "完成", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-            )
-        }
+        StudioPillAction("展开编辑栏", tokens.textPrimary, tokens.chipBg, FontWeight.Medium, onExpand)
+        StudioPillAction("完成", Color.White, accent, FontWeight.Bold, onDone)
     }
 }

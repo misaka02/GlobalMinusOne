@@ -14,6 +14,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -36,7 +37,7 @@ private data class CommandTileSpec(
     val onClick: () -> Unit
 )
 
-@Composable
+@NonRestartableComposable @Composable
 internal fun CommandWorkspaceGrid(
     layoutLocked: Boolean,
     accent: Color,
@@ -76,7 +77,7 @@ internal fun CommandWorkspaceGrid(
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 private fun CommandTile(
     spec: CommandTileSpec,
     accent: Color,
@@ -125,7 +126,7 @@ private fun CommandTile(
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 internal fun CommandBottomUtilityRow(accent: Color, tokens: PanelOverlayTokens, actions: PanelCommandSheetActions) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
         UtilityChip(Icons.Rounded.AutoAwesome, "AI", accent, tokens, actions.onOpenAiAgent, Modifier.weight(1f))
@@ -136,7 +137,7 @@ internal fun CommandBottomUtilityRow(accent: Color, tokens: PanelOverlayTokens, 
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 private fun UtilityChip(
     icon: ImageVector,
     label: String,

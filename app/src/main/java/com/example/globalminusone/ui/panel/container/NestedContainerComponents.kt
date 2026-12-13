@@ -55,15 +55,17 @@ import com.example.globalminusone.data.policy.isSingleIconLauncherItem
 import com.example.globalminusone.data.policy.measureFreeContainerChildren
 import com.example.globalminusone.data.policy.resolveContainerGridDropPlacements
 import com.example.globalminusone.data.policy.resolveContainerViewportHeightPx
-import com.example.globalminusone.ui.panel.editor.CardDestinationPicker
 import com.example.globalminusone.ui.panel.editor.CardDestructiveAction
-import com.example.globalminusone.ui.panel.editor.CardDestructiveConfirmationContent
 import com.example.globalminusone.ui.panel.editor.CardDestructiveRequest
+import com.example.globalminusone.ui.panel.editor.ConfirmationWriteResult
+import com.example.globalminusone.ui.panel.editor.confirmCardDestructiveAction
 import com.example.globalminusone.ui.panel.cards.AppContextActionSheetHost
 import com.example.globalminusone.ui.panel.cards.AppContextSheetAction
 import com.example.globalminusone.ui.panel.cards.AppContextSheetModel
+import com.example.globalminusone.ui.panel.cards.CardInlineSubViewRequest
 import com.example.globalminusone.ui.panel.cards.CardLayoutActions
 import com.example.globalminusone.ui.panel.cards.CardLayoutSnapshot
+import com.example.globalminusone.ui.panel.cards.buildCardInlineSubViewModel
 import com.example.globalminusone.ui.panel.layout.FreeLayoutComponentSlot
 import com.example.globalminusone.ui.panel.cards.LocalCardColors
 import com.example.globalminusone.ui.panel.cards.LocalContainerGridIconCell
@@ -80,7 +82,6 @@ import com.example.globalminusone.ui.panel.gesture.commitContainerGridChildResiz
 import com.example.globalminusone.ui.panel.gesture.containerPanelScroll
 import com.example.globalminusone.ui.panel.cards.isAppContextMenuCardType
 import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
-import com.example.globalminusone.ui.panel.editor.rememberCardDestinationPicker
 import com.example.globalminusone.ui.panel.cards.rememberCardLayoutActions
 import com.example.globalminusone.ui.panel.gesture.rememberContainerScrollRoute
 import com.example.globalminusone.ui.panel.editor.rememberEditDragViewport
@@ -97,13 +98,13 @@ internal fun NestedContainerComponents(
     content: @Composable (ComponentItem) -> Unit
 ) {
     NestedContainerContent(container, pageIndex, state.cardLayoutSnapshot(), rememberCardLayoutActions(repository),
-        rememberCardDestinationPicker(repository), onOpenEditDialog, content)
+        onOpenEditDialog, content)
 }
 
 @Composable
 internal fun NestedContainerContent(
     container: ComponentItem, pageIndex: Int, state: CardLayoutSnapshot, layoutActions: CardLayoutActions,
-    destinationPicker: CardDestinationPicker, onOpenEditDialog: (ComponentItem) -> Unit,
+    onOpenEditDialog: (ComponentItem) -> Unit,
     content: @Composable (ComponentItem) -> Unit
 ) {
     val density = LocalDensity.current
@@ -123,33 +124,18 @@ internal fun NestedContainerContent(
     var previewDropCell by remember(container.id) { mutableStateOf<Pair<Int, Int>?>(null) }
     val dropCellRef = remember(container.id) { arrayOfNulls<Pair<Int, Int>>(1) }
     var quickMenuChildId by remember(container.id) { mutableStateOf<String?>(null) }
+    var quickMenuSubView by remember(container.id) { mutableStateOf("") }
     val childAnchorBounds = remember(container.id) { mutableMapOf<String, Rect>() }
-    var transferChildRequest by remember(container.id) { mutableStateOf<Pair<String, Boolean>?>(null) }
-    var destructiveRequest by remember(container.id) { mutableStateOf<CardDestructiveRequest?>(null) }
     val currentPageId = state.pages.getOrNull(pageIndex)?.id.orEmpty()
-    LaunchedEffect(state.layoutLocked) {
+    LaunchedEffect(state.layoutLocked, quickMenuChildId) {
         if (state.layoutLocked) {
             activeId = null
             previewDropCell = null
             dropCellRef[0] = null
             quickMenuChildId = null
-            transferChildRequest = null
-            destructiveRequest = null
-        }
-    }
-    destructiveRequest?.let { request ->
-        CardDestructiveConfirmationContent(request, layoutActions) { destructiveRequest = null }
-    }
-    transferChildRequest?.let { (childId, moving) ->
-        destinationPicker.Show(
-            excludedSubtreeId = childId,
-            title = if (moving) "移动到" else "复制到",
-            onDismiss = { transferChildRequest = null }
-        ) { targetPageId, targetContainerId ->
-            val saved = layoutActions.transferComponent(currentPageId, childId, targetPageId, targetContainerId, copy = !moving)
-            if (!saved) Toast.makeText(context, "布局已锁定或目标已失效", Toast.LENGTH_SHORT).show()
-            else Toast.makeText(context, "已保存到所选位置", Toast.LENGTH_SHORT).show()
-            transferChildRequest = null
+            quickMenuSubView = ""
+        } else if (quickMenuChildId == null) {
+            quickMenuSubView = ""
         }
     }
     val grid = container.containerLayout == ContainerLayoutType.GRID
@@ -531,20 +517,53 @@ internal fun NestedContainerContent(
             }
         }
         val menuChild = container.containerComponents.firstOrNull { it.id == quickMenuChildId }
+        val inlineChildSubModel = menuChild?.let { target ->
+            fun runChildDestructive(action: CardDestructiveAction) {
+                val req = CardDestructiveRequest(currentPageId, target.id, target.title.ifBlank { "卡片" }, action)
+                when (confirmCardDestructiveAction(layoutActions, req)) {
+                    ConfirmationWriteResult.APPLIED -> { quickMenuSubView = ""; quickMenuChildId = null }
+                    ConfirmationWriteResult.TARGET_CHANGED -> Toast.makeText(context, "目标已变化或布局已锁定，请重新操作", Toast.LENGTH_SHORT).show()
+                    ConfirmationWriteResult.WRITE_REJECTED -> Toast.makeText(context, "更改未应用，请重试", Toast.LENGTH_SHORT).show()
+                }
+            }
+            buildCardInlineSubViewModel(
+                CardInlineSubViewRequest(
+                    subView = quickMenuSubView,
+                    item = target,
+                    pages = state.pages,
+                    layoutLocked = state.layoutLocked,
+                    onSaveRename = { nextName ->
+                        layoutActions.updateComponent(pageIndex, target.id) { it.copy(title = nextName) }
+                        quickMenuSubView = ""; quickMenuChildId = null
+                    },
+                    onConfirmTransfer = { targetPageId, targetContainerId ->
+                        val saved = layoutActions.transferComponent(
+                            currentPageId, target.id, targetPageId, targetContainerId, copy = quickMenuSubView != "move"
+                        )
+                        Toast.makeText(context, if (saved) "已保存到所选位置" else "布局已锁定或目标已失效", Toast.LENGTH_SHORT).show()
+                        quickMenuSubView = ""; quickMenuChildId = null
+                    },
+                    onConfirmDelete = { runChildDestructive(CardDestructiveAction.DELETE) },
+                    onConfirmClearChildren = { runChildDestructive(CardDestructiveAction.CLEAR_CHILDREN) },
+                    onBack = { quickMenuSubView = "" }
+                )
+            )
+        }
         AppContextActionSheetHost(
             visible = menuChild != null && !state.layoutLocked,
-            model = buildNestedChildSheetModel(
+            model = inlineChildSubModel ?: buildNestedChildSheetModel(
                 child = menuChild ?: container,
                 insideFolder = folderEditAction != null,
                 editing = editing,
                 canOpenFolder = menuChild?.type == ComponentType.FOLDER && folderReturn != null && !editing,
-                onDismiss = { quickMenuChildId = null },
+                onDismiss = { quickMenuChildId = null; quickMenuSubView = "" },
                 onAction = { key ->
                     val target = menuChild ?: return@buildNestedChildSheetModel
                     when (key) {
-                        "open" -> folderReturn?.openNow(target.id)
-                        "props" -> openProperties(target)
+                        "open" -> { quickMenuChildId = null; folderReturn?.openNow(target.id) }
+                        "props" -> { quickMenuChildId = null; openProperties(target) }
                         "edit" -> {
+                            quickMenuChildId = null
                             val nextEditing = !editing
                             when {
                                 folderEditAction == null -> layoutActions.setEditMode(nextEditing)
@@ -553,18 +572,11 @@ internal fun NestedContainerContent(
                             }
                             layoutActions.selectComponent(if (nextEditing) target.id else null)
                         }
-                        "copy" -> transferChildRequest = target.id to false
-                        "move" -> transferChildRequest = target.id to true
-                        "clear" -> destructiveRequest = CardDestructiveRequest(
-                            currentPageId, target.id, target.title.ifBlank { "卡片" }, CardDestructiveAction.CLEAR_CHILDREN
-                        )
-                        "delete" -> destructiveRequest = CardDestructiveRequest(
-                            currentPageId, target.id, target.title.ifBlank { "卡片" }, CardDestructiveAction.DELETE
-                        )
+                        "rename", "copy", "move", "clear", "delete" -> quickMenuSubView = key
                     }
                 }
             ),
-            onDismiss = { quickMenuChildId = null },
+            onDismiss = { quickMenuChildId = null; quickMenuSubView = "" },
             anchorBoundsInRoot = menuChild?.let { childAnchorBounds[it.id] }
         )
     }
@@ -586,19 +598,20 @@ private fun buildNestedChildSheetModel(
     }
     val primary = buildList {
         if (canOpenFolder) add(AppContextSheetAction("打开", Icons.Rounded.Folder) { onDismiss(); onAction("open") })
-        add(AppContextSheetAction(editLabel, Icons.Rounded.Edit) { onDismiss(); onAction("edit") })
-        add(AppContextSheetAction("属性", Icons.Rounded.Tune) { onDismiss(); onAction("props") })
+        add(AppContextSheetAction(editLabel, Icons.Rounded.Edit) { onAction("edit") })
+        add(AppContextSheetAction("属性", Icons.Rounded.Tune) { onAction("props") })
     }
     val secondary = listOf(
-        AppContextSheetAction("复制到", Icons.Rounded.ContentCopy) { onDismiss(); onAction("copy") },
-        AppContextSheetAction("移动到", Icons.Rounded.SwapHoriz) { onDismiss(); onAction("move") }
+        AppContextSheetAction("重命名", Icons.Rounded.EditNote) { onAction("rename") },
+        AppContextSheetAction("复制到", Icons.Rounded.ContentCopy) { onAction("copy") },
+        AppContextSheetAction("移动到", Icons.Rounded.SwapHoriz) { onAction("move") }
     )
     val hasChildren = child.type.isContainerType() && (child.containerComponents.isNotEmpty() || child.containerActions.isNotEmpty())
     val destructive = buildList {
         if (hasChildren) {
-            add(AppContextSheetAction("清空子项", Icons.Rounded.DeleteOutline, destructive = true) { onDismiss(); onAction("clear") })
+            add(AppContextSheetAction("清空子项", Icons.Rounded.DeleteOutline, destructive = true) { onAction("clear") })
         }
-        add(AppContextSheetAction("删除卡片", Icons.Rounded.DeleteOutline, destructive = true) { onDismiss(); onAction("delete") })
+        add(AppContextSheetAction("删除卡片", Icons.Rounded.DeleteOutline, destructive = true) { onAction("delete") })
     }
     return AppContextSheetModel(
         title = child.title.ifBlank { child.type.label },

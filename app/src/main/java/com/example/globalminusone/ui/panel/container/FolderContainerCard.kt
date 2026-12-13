@@ -419,9 +419,6 @@ internal fun FolderContainerContent(
                             action = CardDestructiveAction.DELETE
                         )
                     }) else null,
-                    onContainerAnimChange = layoutActions?.let { actions -> { ms ->
-                        actions.updateThemeConfig { it.copy(moduleAnimations = it.moduleAnimations.copy(containerPopupDurationMs = ms)) }
-                    } },
                     onClose = ::closeFolder
                 )
                 }

@@ -73,15 +73,16 @@ fun NumberStepper(
         shape = RoundedCornerShape(10.dp),
         border = slotBorder
     ) {
-        BoxWithConstraints(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
-            val inlineRow = maxWidth >= 210.dp
-            val stackNumber = maxWidth < 144.dp
+        BoxWithConstraints(Modifier.padding(horizontal = 6.dp, vertical = 4.dp)) {
+            val inlineRow = maxWidth >= 175.dp
+            val ultraNarrow = maxWidth < 130.dp
+            val narrowStepW = if (ultraNarrow) 26.dp else 32.dp
+            val valuePadH = if (ultraNarrow) 4.dp else 8.dp
             val number: @Composable (Modifier) -> Unit = { numberModifier ->
                 Box(
                     numberModifier
-                        .height(48.dp)
-                        .padding(vertical = 8.dp)
-                        .clip(RoundedCornerShape(8.dp))
+                        .height(32.dp)
+                        .clip(RoundedCornerShape(7.dp))
                         .background(valuePillBg)
                         .clickable { inputOpen = true }
                         .semantics { contentDescription = "输入$label" },
@@ -89,10 +90,11 @@ fun NumberStepper(
                 ) {
                     Text(
                         "$value",
-                        modifier = Modifier.padding(horizontal = 10.dp),
+                        modifier = Modifier.padding(horizontal = valuePadH),
                         color = palette.accent,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold
+                        fontSize = if (ultraNarrow) 11.5.sp else 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
                     )
                 }
             }
@@ -104,13 +106,13 @@ fun NumberStepper(
                         val next = value.toLong() + if (increase) 1L else -1L
                         onValueChange(next.coerceIn(minimum.toLong(), maximum.toLong()).toInt())
                     },
-                    modifier = stepModifier.height(48.dp)
+                    modifier = stepModifier.height(34.dp)
                 ) {
                     Icon(
                         if (increase) Icons.Rounded.Add else Icons.Rounded.Remove,
                         "$label ${if (increase) "增加" else "减少"}",
                         tint = palette.textPrimary.copy(alpha = if (canStep) 1f else .35f),
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(15.dp)
                     )
                 }
             }
@@ -125,31 +127,25 @@ fun NumberStepper(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    step(false, Modifier.width(42.dp))
-                    number(Modifier.widthIn(min = 52.dp))
-                    step(true, Modifier.width(42.dp))
+                    step(false, Modifier.width(34.dp))
+                    number(Modifier.widthIn(min = 44.dp))
+                    step(true, Modifier.width(34.dp))
                 }
             } else {
-                Column {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         text = label,
                         color = palette.textSecondary,
-                        fontSize = 11.sp,
+                        fontSize = 10.5.sp,
                         fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(start = 2.dp)
+                        modifier = Modifier.padding(start = 2.dp),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    // Every hit target keeps its own 48dp height region; narrow paired fields stack cleanly.
-                    if (stackNumber) {
-                        number(Modifier.fillMaxWidth())
-                        Row(Modifier.fillMaxWidth()) {
-                            step(false, Modifier.weight(1f)); step(true, Modifier.weight(1f))
-                        }
-                    } else {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            step(false, Modifier.width(48.dp))
-                            number(Modifier.weight(1f))
-                            step(true, Modifier.width(48.dp))
-                        }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        step(false, Modifier.width(narrowStepW))
+                        number(Modifier.weight(1f))
+                        step(true, Modifier.width(narrowStepW))
                     }
                 }
             }

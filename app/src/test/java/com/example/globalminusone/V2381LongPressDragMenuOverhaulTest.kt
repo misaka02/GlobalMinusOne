@@ -17,7 +17,6 @@ import com.example.globalminusone.data.ComponentType
 import com.example.globalminusone.data.PageLayoutType
 import com.example.globalminusone.data.TriggerSide
 import com.example.globalminusone.ui.panel.cards.buildCardOptionsSheetModel
-import com.example.globalminusone.ui.panel.cards.buildCardSpanSegmentGroup
 import com.example.globalminusone.ui.panel.cards.resolveActionSheetAlignment
 import com.example.globalminusone.ui.panel.editor.detectStationaryDragGestures
 import com.example.globalminusone.ui.panel.gesture.PanelGestureOwnership
@@ -250,19 +249,11 @@ class V2381LongPressDragMenuOverhaulTest {
     }
 
     @Test
-    fun `shared card span group works for app icons and ordinary card menu exposes transfer and linear reorder`() {
-        val appCard = ComponentItem(id = "a1", type = ComponentType.APP_ICON, title = "微信", gridSpanX = 1, gridSpanY = 1)
-        var applied: Pair<Int, Int>? = null
-        val spanGroup = buildCardSpanSegmentGroup(appCard, isGridPage = true) { sx, sy -> applied = sx to sy }
-        assertNotNull(spanGroup)
-        assertEquals("页面占格", spanGroup!!.title)
-        spanGroup.options.first { it.label == "2×2" }.onClick()
-        assertEquals(2 to 2, applied)
-        assertNull(buildCardSpanSegmentGroup(appCard, isGridPage = false) { _, _ -> })
-
+    fun `ordinary card menu exposes rename, transfer, linear reorder and omits cramped span buttons`() {
         val noteCard = ComponentItem(id = "n1", type = ComponentType.NOTE_CARD, title = "便签")
         val linearTransfers = mutableListOf<Boolean>()
         val linearMoves = mutableListOf<Boolean>()
+        var renamed = false
         val linearModel = buildCardOptionsSheetModel(
             item = noteCard,
             pageIndex = 0,
@@ -280,15 +271,20 @@ class V2381LongPressDragMenuOverhaulTest {
             isEditMode = false,
             onEnterEdit = {},
             onTransfer = { linearTransfers += it },
-            onMoveLinearOrder = { linearMoves += it }
+            onMoveLinearOrder = { linearMoves += it },
+            onRename = { renamed = true }
         )
+        assertTrue(linearModel.segmentedGroups.isEmpty())
         val labels = linearModel.secondaryActions.map { it.label }
+        assertTrue(labels.contains("重命名"))
         assertTrue(labels.contains("上移"))
         assertTrue(labels.contains("下移"))
         assertTrue(labels.contains("复制到"))
         assertTrue(labels.contains("移动到"))
+        linearModel.secondaryActions.first { it.label == "重命名" }.onClick()
         linearModel.secondaryActions.first { it.label == "上移" }.onClick()
         linearModel.secondaryActions.first { it.label == "移动到" }.onClick()
+        assertTrue(renamed)
         assertEquals(listOf(true), linearMoves)
         assertEquals(listOf(true), linearTransfers)
     }
@@ -326,7 +322,7 @@ class V2381LongPressDragMenuOverhaulTest {
 
         val appMenu = readSource("ui/panel/cards/AppContextMenu.kt")
         assertFalse(appMenu.contains("heldMenu"))
-        assertTrue(appMenu.contains("buildCardSpanSegmentGroup("))
+        assertFalse(appMenu.contains("buildCardSpanSegmentGroup("))
 
         val drawer = readSource("ui/panel/cards/IndexedAppDrawer.kt")
         assertTrue(drawer.contains("railOwnership.claimHold(down.uptimeMillis, railOwner)"))

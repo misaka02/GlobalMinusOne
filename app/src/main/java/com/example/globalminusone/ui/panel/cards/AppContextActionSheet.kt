@@ -1,5 +1,7 @@
 package com.example.globalminusone.ui.panel.cards
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -31,6 +33,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -42,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -56,14 +60,16 @@ import com.example.globalminusone.data.ContainerLayoutType
 import com.example.globalminusone.data.PageLayoutType
 import com.example.globalminusone.data.TriggerSide
 import com.example.globalminusone.data.isContainerType
-import com.example.globalminusone.data.policy.GRID_SPAN_FULL_ROW
 import com.example.globalminusone.data.policy.LauncherCardPresentationMode
 import com.example.globalminusone.data.policy.POPOUT_CAPABLE_CARD_TYPES
 import com.example.globalminusone.data.policy.isSingleIconLauncherItem
 import com.example.globalminusone.data.policy.withCardPresentationMode
+import com.example.globalminusone.data.resolvedModalMenuMs
 import com.example.globalminusone.ui.AppIcons as Icons
+import com.example.globalminusone.ui.motion.AnimatedOverlayPresence
+import com.example.globalminusone.ui.motion.MotionTokens
+import com.example.globalminusone.ui.motion.overlayAnchoredMenuMotion
 import com.example.globalminusone.ui.motion.overlayScrim
-import com.example.globalminusone.ui.motion.overlaySheetMotion
 import com.example.globalminusone.ui.panel.LocalPanelOverlayPortal
 import com.example.globalminusone.ui.panel.LocalPanelPalette
 import com.example.globalminusone.ui.panel.PanelModalBackHandler
@@ -128,16 +134,30 @@ internal fun AppContextActionSheetHost(
     if (portal != null) {
         DisposableEffect(portal, portalKey, visible) {
             if (visible) {
-                portal.upsert(portalKey) {
+                portal.upsert(portalKey, animated = true) {
                     val p = latestPalette
                     AppContextActionSheetOverlay(latestModel, p.accent, panelOverlayTokens(p), latestSide, latestAnchor, latestDismiss)
                 }
-            } else if (portal.contains(portalKey)) portal.remove(portalKey)
+            } else if (portal.contains(portalKey)) {
+                portal.dismiss(portalKey)
+            }
+            onDispose { }
+        }
+        DisposableEffect(portal, portalKey) {
             onDispose { if (portal.contains(portalKey)) portal.remove(portalKey) }
         }
-    } else if (visible) {
-        AppContextActionSheetOverlay(latestModel, palette.accent, panelOverlayTokens(palette), activeSide, latestAnchor, latestDismiss)
+    } else {
+        AnimatedOverlayPresence(visible = visible, animMs = palette.themeConfig.resolvedModalMenuMs()) {
+            AppContextActionSheetOverlay(latestModel, palette.accent, panelOverlayTokens(palette), activeSide, latestAnchor, latestDismiss)
+        }
     }
+}
+
+private fun resolveAnchorFraction(anchorBounds: Rect?, hostBounds: Rect, fallbackHeight: Float): Float? {
+    val top = if (hostBounds.height > 1f) hostBounds.top else 0f
+    val height = if (hostBounds.height > 1f) hostBounds.height else fallbackHeight
+    if (anchorBounds == null || anchorBounds.isEmpty || height <= 1f) return null
+    return ((anchorBounds.center.y - top) / height).coerceIn(0f, 1f)
 }
 
 @Composable
@@ -146,11 +166,23 @@ private fun AppContextActionSheetOverlay(
     activeSide: TriggerSide, anchorBoundsInRoot: Rect?, onDismiss: () -> Unit
 ) {
     val hostView = LocalView.current
+    val animMs = LocalPanelPalette.current.themeConfig.resolvedModalMenuMs()
     var hostBounds by remember { mutableStateOf(Rect.Zero) }
-    val effectiveTop = if (hostBounds.height > 1f) hostBounds.top else 0f
-    val effectiveHeight = if (hostBounds.height > 1f) hostBounds.height else hostView.height.toFloat()
-    val anchorFraction = anchorBoundsInRoot?.takeIf { !it.isEmpty && effectiveHeight > 1f }?.let { rect ->
-        ((rect.center.y - effectiveTop) / effectiveHeight).coerceIn(0f, 1f)
+    val anchorFraction = resolveAnchorFraction(anchorBoundsInRoot, hostBounds, hostView.height.toFloat())
+    val pivotX = if (activeSide == TriggerSide.LEFT) 0.14f else 0.86f
+    val pivotY = anchorFraction ?: 0.86f
+    val bodyKey = (model.customBody != null) to model.title
+    var previousBodyKey by remember { mutableStateOf(bodyKey) }
+    val bodyAlpha = remember { Animatable(1f) }
+    LaunchedEffect(bodyKey, animMs) {
+        if (bodyKey == previousBodyKey) return@LaunchedEffect
+        previousBodyKey = bodyKey
+        if (animMs <= 0) {
+            bodyAlpha.snapTo(1f)
+        } else {
+            bodyAlpha.snapTo(0.25f)
+            bodyAlpha.animateTo(1f, MotionTokens.overlayEnterSpring(animMs))
+        }
     }
     BoxWithConstraints(
         modifier = Modifier.fillMaxSize().onGloballyPositioned { hostBounds = it.boundsInRoot() }
@@ -161,22 +193,22 @@ private fun AppContextActionSheetOverlay(
         val widthFraction = if (maxWidth < 310.dp) 0.90f else 0.78f
         Surface(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp).widthIn(min = 236.dp, max = 288.dp)
-                .fillMaxWidth(widthFraction).heightIn(max = (maxHeight - 36.dp).coerceAtLeast(220.dp)).overlaySheetMotion()
+                .fillMaxWidth(widthFraction).heightIn(max = (maxHeight - 36.dp).coerceAtLeast(220.dp))
+                .overlayAnchoredMenuMotion(anchorFractionX = pivotX, anchorFractionY = pivotY)
+                .animateContentSize(animationSpec = MotionTokens.sizeSpring(animMs))
                 .clip(RoundedCornerShape(PanelOverlayRadii.Sheet))
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
             shape = RoundedCornerShape(PanelOverlayRadii.Sheet),
-            color = tokens.elevatedSurface,
-            border = BorderStroke(0.9.dp, tokens.border),
-            shadowElevation = 12.dp
+            color = tokens.elevatedSurface, border = BorderStroke(0.9.dp, tokens.border), shadowElevation = 12.dp
         ) {
             Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 ActionSheetHeader(model.title, model.subtitle, tokens, model.onBack, onDismiss)
-                val customBody = model.customBody
-                if (customBody != null) {
-                    Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(8.dp), content = customBody)
-                } else {
-                    ActionSheetDefaultBody(model, accent, tokens, Modifier.weight(1f, fill = false))
+                Box(Modifier.weight(1f, fill = false).graphicsLayer { alpha = bodyAlpha.value }) {
+                    val customBody = model.customBody
+                    if (customBody != null) {
+                        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(8.dp), content = customBody)
+                    } else ActionSheetDefaultBody(model, accent, tokens)
                 }
             }
         }
@@ -341,27 +373,25 @@ internal fun buildCardOptionsSheetModel(
     onRequestDestructive: (CardDestructiveAction) -> Unit,
     isEditMode: Boolean = false, onEnterEdit: (() -> Unit)? = null,
     onTransfer: ((move: Boolean) -> Unit)? = null,
-    onMoveLinearOrder: ((up: Boolean) -> Unit)? = null
+    onMoveLinearOrder: ((up: Boolean) -> Unit)? = null,
+    onRename: (() -> Unit)? = null,
+    dismissOnInlineSubView: Boolean = false
 ): AppContextSheetModel {
     val primaryTiles = buildCardPrimaryTiles(
         item, pageIndex, isEditMode, layoutLocked, layoutActions, canAddChild,
         onDismiss, onEnterEdit, onAddChild, onOpenProperties
     )
     val segmentedGroups = listOfNotNull(
-        buildCardSpanSegmentGroup(item, pageLayoutType == PageLayoutType.GRID && !inFolderEdit) { sx, sy ->
-            onDismiss()
-            layoutActions?.updateComponent(pageIndex, item.id) { cur -> applyGridSpanUpdate(cur, sx, sy) }
-        },
         buildContainerColSegmentGroup(item, pageIndex, layoutActions, onDismiss)
     )
     val secondary = buildCardSecondaryActions(
         item, pageIndex, pageLayoutType, inFolderEdit, isEditMode, layoutLocked, layoutActions,
-        canAddAbove, onDismiss, onAddAbove, onTransfer, onMoveLinearOrder
+        canAddAbove, onDismiss, onAddAbove, onTransfer, onMoveLinearOrder, onRename, dismissOnInlineSubView
     )
     return AppContextSheetModel(
         title = item.title.ifBlank { item.type.label }, subtitle = item.type.label,
         primaryTiles = primaryTiles, secondaryActions = secondary,
-        destructiveActions = buildCardDestructiveActions(item, onDismiss, onRequestDestructive),
+        destructiveActions = buildCardDestructiveActions(item, onDismiss, onRequestDestructive, dismissOnInlineSubView),
         segmentedGroups = segmentedGroups
     )
 }
@@ -390,19 +420,6 @@ private fun buildCardPrimaryTiles(
     }
 }
 
-internal fun buildCardSpanSegmentGroup(
-    item: ComponentItem, isGridPage: Boolean, onSelectSpan: (spanX: Int, spanY: Int) -> Unit
-): AppContextSheetSegmentGroup? {
-    if (!isGridPage) return null
-    val options = listOf(
-        Triple("1×1", 1, 1), Triple("2×1", 2, 1), Triple("2×2", 2, 2),
-        Triple("整行×1", GRID_SPAN_FULL_ROW, 1), Triple("整行×2", GRID_SPAN_FULL_ROW, 2)
-    ).map { (label, sx, sy) ->
-        AppContextSheetSegment(label, item.gridSpanX == sx && item.gridSpanY == sy) { onSelectSpan(sx, sy) }
-    }
-    return AppContextSheetSegmentGroup("页面占格", options)
-}
-
 private fun buildContainerColSegmentGroup(
     item: ComponentItem, pageIndex: Int, layoutActions: CardLayoutActions?, onDismiss: () -> Unit
 ): AppContextSheetSegmentGroup? {
@@ -424,35 +441,38 @@ private fun buildCardSecondaryActions(
     item: ComponentItem, pageIndex: Int, pageLayoutType: PageLayoutType?, inFolderEdit: Boolean,
     isEditMode: Boolean, layoutLocked: Boolean, layoutActions: CardLayoutActions?, canAddAbove: Boolean,
     onDismiss: () -> Unit, onAddAbove: () -> Unit,
-    onTransfer: ((move: Boolean) -> Unit)?, onMoveLinearOrder: ((up: Boolean) -> Unit)?
+    onTransfer: ((move: Boolean) -> Unit)?, onMoveLinearOrder: ((up: Boolean) -> Unit)?,
+    onRename: (() -> Unit)?, dismissOnInlineSubView: Boolean
 ): List<AppContextSheetAction> {
     val actions = mutableListOf<AppContextSheetAction>()
-    val compactLabel = if (item.containerCompact) "切换为平铺展开" else "切换为紧凑气泡"
+    fun wrapSubView(run: () -> Unit): () -> Unit = {
+        if (dismissOnInlineSubView) {
+            onDismiss()
+        }
+        run()
+    }
+    onRename?.let { actions += AppContextSheetAction("重命名", Icons.Rounded.EditNote, !layoutLocked, onClick = wrapSubView(it)) }
     if (item.type == ComponentType.CONTAINER_BOX) {
         val nextCompact = !item.containerCompact
-        actions += AppContextSheetAction(compactLabel, Icons.Rounded.Dashboard) {
-            onDismiss()
-            layoutActions?.updateComponent(pageIndex, item.id) { it.copy(containerCompact = nextCompact) }
+        actions += AppContextSheetAction(if (item.containerCompact) "切换为平铺展开" else "切换为紧凑气泡", Icons.Rounded.Dashboard) {
+            onDismiss(); layoutActions?.updateComponent(pageIndex, item.id) { it.copy(containerCompact = nextCompact) }
         }
     }
-    val isGrid = item.containerLayout == ContainerLayoutType.GRID
-    val layoutLabel = if (isGrid) "内部：自由布局" else "内部：网格布局"
-    val nextLayout = if (isGrid) ContainerLayoutType.FREE else ContainerLayoutType.GRID
     if (item.type.isContainerType()) {
-        actions += AppContextSheetAction(layoutLabel, Icons.Rounded.SwapHoriz) {
-            onDismiss()
-            layoutActions?.updateComponent(pageIndex, item.id) { it.copy(containerLayout = nextLayout) }
+        val isGrid = item.containerLayout == ContainerLayoutType.GRID
+        val nextLayout = if (isGrid) ContainerLayoutType.FREE else ContainerLayoutType.GRID
+        actions += AppContextSheetAction(if (isGrid) "内部：自由布局" else "内部：网格布局", Icons.Rounded.SwapHoriz) {
+            onDismiss(); layoutActions?.updateComponent(pageIndex, item.id) { it.copy(containerLayout = nextLayout) }
         }
     }
     if (inFolderEdit) return actions
-    val moveLinear = onMoveLinearOrder?.takeIf { !isEditMode && pageLayoutType == PageLayoutType.LINEAR }
-    if (moveLinear != null) {
+    onMoveLinearOrder?.takeIf { !isEditMode && pageLayoutType == PageLayoutType.LINEAR }?.let { moveLinear ->
         actions += AppContextSheetAction("上移", Icons.Rounded.KeyboardArrowUp, !layoutLocked) { onDismiss(); moveLinear(true) }
         actions += AppContextSheetAction("下移", Icons.Rounded.KeyboardArrowDown, !layoutLocked) { onDismiss(); moveLinear(false) }
     }
-    if (onTransfer != null) {
-        actions += AppContextSheetAction("复制到", Icons.Rounded.ContentCopy, !layoutLocked) { onDismiss(); onTransfer(false) }
-        actions += AppContextSheetAction("移动到", Icons.Rounded.SwapHoriz, !layoutLocked) { onDismiss(); onTransfer(true) }
+    onTransfer?.let { transfer ->
+        actions += AppContextSheetAction("复制到", Icons.Rounded.ContentCopy, !layoutLocked, onClick = wrapSubView { transfer(false) })
+        actions += AppContextSheetAction("移动到", Icons.Rounded.SwapHoriz, !layoutLocked, onClick = wrapSubView { transfer(true) })
     }
     if (canAddAbove && pageLayoutType != PageLayoutType.FREE) {
         actions += AppContextSheetAction("上方添加", Icons.Rounded.Add, !layoutLocked) { onDismiss(); onAddAbove() }
@@ -461,21 +481,17 @@ private fun buildCardSecondaryActions(
 }
 
 private fun buildCardDestructiveActions(
-    item: ComponentItem, onDismiss: () -> Unit, onRequestDestructive: (CardDestructiveAction) -> Unit
+    item: ComponentItem, onDismiss: () -> Unit, onRequestDestructive: (CardDestructiveAction) -> Unit,
+    dismissOnInlineSubView: Boolean
 ): List<AppContextSheetAction> = buildList {
     if (item.type.isContainerType()) {
         add(AppContextSheetAction("清空子项", Icons.Rounded.DeleteOutline, destructive = true) {
-            onDismiss(); onRequestDestructive(CardDestructiveAction.CLEAR_CHILDREN)
+            if (dismissOnInlineSubView) onDismiss()
+            onRequestDestructive(CardDestructiveAction.CLEAR_CHILDREN)
         })
     }
     add(AppContextSheetAction("删除卡片", Icons.Rounded.Delete, destructive = true) {
-        onDismiss(); onRequestDestructive(CardDestructiveAction.DELETE)
+        if (dismissOnInlineSubView) onDismiss()
+        onRequestDestructive(CardDestructiveAction.DELETE)
     })
-}
-
-internal fun applyGridSpanUpdate(cur: ComponentItem, sx: Int, sy: Int): ComponentItem {
-    if (cur.type !in POPOUT_CAPABLE_CARD_TYPES) return cur.copy(gridSpanX = sx, gridSpanY = sy, autoHeight = false)
-    if (sx == 1 && sy == 1) return withCardPresentationMode(cur, LauncherCardPresentationMode.POPUP_ICON)
-    val base = if (isSingleIconLauncherItem(cur)) withCardPresentationMode(cur, LauncherCardPresentationMode.INLINE_CARD) else cur
-    return base.copy(gridSpanX = sx, gridSpanY = sy, autoHeight = false)
 }

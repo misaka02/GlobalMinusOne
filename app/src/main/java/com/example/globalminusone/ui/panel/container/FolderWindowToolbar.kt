@@ -14,8 +14,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -30,7 +33,6 @@ import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.panel.cards.AppContextActionSheetHost
 import com.example.globalminusone.ui.panel.cards.AppContextSheetAction
 import com.example.globalminusone.ui.panel.cards.AppContextSheetModel
-import com.example.globalminusone.ui.panel.editor.ContainerPopupAnimationSyncRow
 import com.example.globalminusone.ui.panel.editor.GridDimensionControls
 import com.example.globalminusone.ui.panel.LocalPanelPalette
 import com.example.globalminusone.ui.panel.gesture.shouldEnableChildHorizontalScroll
@@ -76,7 +78,6 @@ internal fun FolderWindowToolbar(
     onOpenSelectedGeometry: (() -> Unit)? = null,
     onMoveSelectedChild: (() -> Unit)? = null,
     onDeleteSelectedChild: (() -> Unit)? = null,
-    onContainerAnimChange: ((Int) -> Unit)? = null,
     onClose: () -> Unit
 ) {
     val palette = LocalPanelPalette.current
@@ -171,7 +172,8 @@ internal fun FolderWindowToolbar(
                 }
             }
             if (!locked) {
-                Box {
+                var menuAnchorBounds by remember(item.id) { mutableStateOf<Rect?>(null) }
+                Box(Modifier.onGloballyPositioned { menuAnchorBounds = it.boundsInRoot() }) {
                     Surface(
                         onClick = { onMenu(!menuExpanded) },
                         shape = CircleShape,
@@ -203,7 +205,8 @@ internal fun FolderWindowToolbar(
                                 }
                             }
                         ),
-                        onDismiss = { onMenu(false) }
+                        onDismiss = { onMenu(false) },
+                        anchorBoundsInRoot = menuAnchorBounds
                     )
                 }
             }
@@ -295,13 +298,6 @@ internal fun FolderWindowToolbar(
                     if (item.containerLayout == ContainerLayoutType.GRID && onCompactGrid != null) {
                         FolderQuickTag("紧凑对齐", palette.cardBackground.copy(alpha = 0.72f), palette.accent) { onMenu(false); onCompactGrid() }
                     }
-                    FolderQuickTag(
-                        label = if (item.containerLayout == ContainerLayoutType.GRID) "网格 · ${item.containerColumns}列" else "自由摆放",
-                        bgColor = palette.cardBackground.copy(alpha = 0.72f),
-                        textColor = palette.textPrimary
-                    ) { onMenu(false); onOpenSection("内部排列") }
-                    FolderQuickTag("留白", palette.cardBackground.copy(alpha = 0.72f), palette.textSecondary) { onMenu(false); onOpenSection("图标与文字留白") }
-                    FolderQuickTag("窗口尺寸", palette.cardBackground.copy(alpha = 0.72f), palette.textSecondary) { onMenu(false); onOpenSection("文件夹窗口") }
                 }
             }
 
@@ -325,15 +321,6 @@ internal fun FolderWindowToolbar(
                             rowGapDp = containerRowGapDp(item),
                             onRowGap = { onInlineGridChange(null, null, null, it) }
                         )
-                        onContainerAnimChange?.let { changeAnim ->
-                            ContainerPopupAnimationSyncRow(
-                                theme = palette.themeConfig,
-                                overrideMs = palette.themeConfig.moduleAnimations.containerPopupDurationMs,
-                                globalMs = palette.themeConfig.animationDurationMs,
-                                palette = palette,
-                                onChange = changeAnim
-                            )
-                        }
                     }
                 }
             }
@@ -342,7 +329,7 @@ internal fun FolderWindowToolbar(
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 private fun FolderQuickTag(
     label: String,
     bgColor: Color,

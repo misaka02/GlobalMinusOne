@@ -61,6 +61,7 @@ import com.example.globalminusone.ui.panel.panelOverlayTokens
 import com.example.globalminusone.ui.panel.cards.RadioControlSettings
 import com.example.globalminusone.ui.panel.shell.InspectorSheetConfig
 import com.example.globalminusone.ui.panel.shell.InspectorSheetContainer
+import kotlinx.coroutines.delay
 
 import kotlin.properties.ReadWriteProperty
 import kotlin.reflect.KProperty
@@ -259,6 +260,7 @@ fun ComponentEditModal(
     val resolvedPageIndex = liveState.pages.indexOfFirst { it.id == originalPageId }
     val propertyTarget = remember(originalPageId, item.id) { PropertyCardTarget(originalPageId, item.id) }
     var pendingDraft by remember(repository, item.id) { mutableStateOf(false) }
+    var textDirty by remember(item.id) { mutableStateOf(false) }
     var exitConfirmation by remember(repository, item.id) { mutableStateOf(false) }
     var pendingExitAction by remember(repository, item.id) { mutableStateOf<(() -> Unit)?>(null) }
     var confirmDelete by remember(item.id) { mutableStateOf(false) }
@@ -279,8 +281,6 @@ fun ComponentEditModal(
             ).show()
         }
     }
-    fun requestClose() { if (pendingDraft) exitConfirmation = true else onDismiss() }
-
     val liveChildren = liveState.pages.getOrNull(resolvedPageIndex)?.components.orEmpty()
     val liveItem = liveChildren.findComponent(item.id) ?: item
     val parentContainer = liveChildren.componentPath(item.id)?.dropLast(1)?.lastOrNull()
@@ -290,12 +290,6 @@ fun ComponentEditModal(
     val draft = remember(item.id) { ComponentEditDraft(item) }
     val hasChanges = draft.applyTo(initialSnapshot) != initialSnapshot
 
-    PropertyModalBack {
-        if (exitConfirmation) exitConfirmation = false
-        else if (confirmDelete) confirmDelete = false
-        else requestClose()
-    }
-
     val tokens = panelOverlayTokens(palette)
     val modalBg = tokens.elevatedSurface
     val modalTextPrimary = tokens.textPrimary
@@ -304,10 +298,27 @@ fun ComponentEditModal(
     val modalBorder = tokens.border
 
     fun syncLive(): Boolean {
+        textDirty = false
         val result = repository.tryUpdateComponent(originalPageId, item.id, draft::applyTo)
         pendingDraft = result != LayoutMutationResult.APPLIED
         reportWriteResult(result)
         return !pendingDraft
+    }
+    fun flushBeforeExit(): Boolean = if (!textDirty && !pendingDraft) true else syncLive()
+    fun requestClose() {
+        if (textDirty) syncLive()
+        if (pendingDraft) exitConfirmation = true else onDismiss()
+    }
+    PropertyModalBack {
+        if (exitConfirmation) exitConfirmation = false
+        else if (confirmDelete) confirmDelete = false
+        else requestClose()
+    }
+    LaunchedEffect(draft.titleText, draft.textContent, draft.intentUri, textDirty) {
+        if (textDirty) {
+            delay(220L)
+            if (textDirty) syncLive()
+        }
     }
 
     fun applyOrientationChoice(choice: ComponentOrientation) {
@@ -357,9 +368,9 @@ fun ComponentEditModal(
     }
 
     val modalTitle = draft.titleText.ifBlank { item.type.label }
-    val modalSubtitle = if (draft.titleText.isNotBlank()) "卡片属性 · ${item.type.label}" else "卡片属性"
+    val modalSubtitle = if (draft.titleText.isNotBlank()) item.type.label else "卡片属性"
     val onInlinePropertyReset: (CardPropertyAction) -> Unit = { action ->
-        if (!pendingDraft || syncLive()) {
+        if (flushBeforeExit()) {
             val result = executeCardPropertyAction(repository, propertyTarget, action)
             reportWriteResult(result)
             if (result == LayoutMutationResult.APPLIED) {
@@ -370,17 +381,24 @@ fun ComponentEditModal(
     }
 
     InspectorSheetContainer(
-        config = InspectorSheetConfig(modalTitle, modalSubtitle, peekLabel = "正在预览画布 · 点击恢复编辑", showPeekToggle = true),
+        config = InspectorSheetConfig(
+            modalTitle, modalSubtitle,
+            peekLabel = "正在预览画布 · 点击恢复编辑",
+            showPeekToggle = true,
+            compactFit = true
+        ),
         accent = palette.accent, tokens = tokens, onDismiss = ::requestClose
     ) {
         Column(modifier = Modifier.weight(1f, fill = false)) {
-                ComponentEditQuickTabs(item.type, section, palette.accent, modalTrack, modalTextSecondary) {
-                    confirmResetKey = ""; section = it
-                }
-                Spacer(modifier = Modifier.height(10.dp))
+                ComponentEditQuickTabs(
+                    item.type, section, palette.accent, modalTrack, modalTextSecondary, tokens.danger,
+                    onSelectSection = { confirmResetKey = ""; section = it },
+                    onArmDelete = { confirmDelete = !confirmDelete }
+                )
+                Spacer(modifier = Modifier.height(6.dp))
                 Column(
                     modifier = Modifier.weight(1f, fill = false).verticalScroll(key(section) { rememberScrollState() }),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     when (section) {
                         "内容" -> {
@@ -401,11 +419,13 @@ fun ComponentEditModal(
                                         folderReturn?.clear(); onDismiss(); launch(page.id)
                                     }
                                 }
+                                if (textDirty) syncLive()
                                 if (pendingDraft) { pendingExitAction = open; exitConfirmation = true } else open()
                             }
                             ComponentEditContentSection(
                                 item, draft, originalPageId, pendingDraft, repository, palette, modalTrack,
                                 modalTextPrimary, modalTextSecondary, ::syncLive,
+                                onTextEdit = { textDirty = true },
                                 onPickIcon = {
                                     requestComponentPicker { pageId -> PanelFileBrowser.requestComponentIcon(context, pageId, item.id) }
                                 },
@@ -427,16 +447,15 @@ fun ComponentEditModal(
                         }
                         "位置与尺寸" -> {
                             ComponentEditGeometrySection(
-                                item, draft, liveState, resolvedPageIndex, originalPageId, parentContainer, pendingDraft,
-                                repository, palette, modalTrack, modalTextPrimary, modalTextSecondary, ::syncLive,
-                                ::reportWriteResult, ::requestClose
+                                item, draft, liveState, resolvedPageIndex, parentContainer,
+                                repository, palette, modalTrack, modalTextPrimary, ::syncLive
                             )
                             Row(
-                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(modalTrack)
-                                    .clickable { showSpacing = !showSpacing }.padding(horizontal = 12.dp, vertical = 9.dp),
+                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp)).background(modalTrack)
+                                    .clickable { showSpacing = !showSpacing }.padding(horizontal = 10.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text("内边距与外边距（高级）", color = modalTextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                Text("内边距与外边距（高级）", color = modalTextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
                                 Icon(
                                     if (showSpacing) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
                                     contentDescription = null, tint = modalTextSecondary, modifier = Modifier.size(16.dp)
@@ -475,44 +494,49 @@ fun ComponentEditModal(
                             else Text("无线控制器暂不可用，请重新打开卡片属性。", color = modalTextSecondary, fontSize = 12.sp)
                         }
                         "容器与行为", "内部排列", "内部尺寸与间距", "图标与文字留白", "文件夹窗口" -> {
-                            ContainerSubSectionTabs(item.type, section, palette.accent, modalTrack, modalTextSecondary) { section = it }
                             ComponentEditContainerSection(
-                                section, item, draft, liveState, resolvedPageIndex, liveChildren, repository, palette,
+                                item, draft, liveState, resolvedPageIndex, liveChildren, repository, palette,
                                 modalTrack, modalTextPrimary, modalTextSecondary, ::syncLive
                             )
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
-
-                if (pendingDraft) Text("更改尚未应用，输入已保留。", color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
-                ComponentEditBottomBar(
-                    isContainer = item.type in setOf(ComponentType.CONTAINER_BOX, ComponentType.FOLDER),
-                    confirmDelete = confirmDelete,
-                    hasChanges = hasChanges,
-                    pendingDraft = pendingDraft,
-                    accent = palette.accent,
-                    tokens = tokens,
-                    onArmDelete = { confirmDelete = true },
-                    onCancelDelete = { confirmDelete = false },
-                    onConfirmDelete = {
-                        if (!pendingDraft || syncLive()) {
-                            val result = executeCardPropertyAction(repository, propertyTarget, CardPropertyAction.DELETE)
-                            reportWriteResult(result)
-                            if (result == LayoutMutationResult.APPLIED) {
-                                confirmDelete = false
+                if (pendingDraft) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text("更改尚未应用，输入已保留。", color = MaterialTheme.colorScheme.error, fontSize = 11.5.sp)
+                }
+                if (hasChanges || pendingDraft || confirmDelete) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    ComponentEditBottomBar(
+                        isContainer = item.type in setOf(ComponentType.CONTAINER_BOX, ComponentType.FOLDER),
+                        confirmDelete = confirmDelete,
+                        hasChanges = hasChanges,
+                        pendingDraft = pendingDraft,
+                        accent = palette.accent,
+                        tokens = tokens,
+                        onCancelDelete = { confirmDelete = false },
+                        onConfirmDelete = {
+                            if (flushBeforeExit()) {
+                                val result = executeCardPropertyAction(repository, propertyTarget, CardPropertyAction.DELETE)
+                                reportWriteResult(result)
+                                if (result == LayoutMutationResult.APPLIED) {
+                                    confirmDelete = false
+                                    onDismiss()
+                                }
+                            }
+                        },
+                        onRevert = {
+                            val res = repository.tryUpdateComponent(originalPageId, item.id, draft::revertOn)
+                            reportWriteResult(res)
+                            if (res == LayoutMutationResult.APPLIED) {
+                                textDirty = false
                                 onDismiss()
                             }
-                        }
-                    },
-                    onRevert = {
-                        val res = repository.tryUpdateComponent(originalPageId, item.id, draft::revertOn)
-                        reportWriteResult(res)
-                        if (res == LayoutMutationResult.APPLIED) onDismiss()
-                    },
-                    onDone = { if (!pendingDraft || syncLive()) onDismiss() }
-                )
+                        },
+                        onDone = { if (flushBeforeExit()) onDismiss() }
+                    )
+                }
         }
     }
 
@@ -533,6 +557,7 @@ fun ComponentEditModal(
     }
 }
 
+@Suppress("LongParameterList")
 @NonRestartableComposable @Composable
 private fun ComponentEditQuickTabs(
     itemType: ComponentType,
@@ -540,7 +565,9 @@ private fun ComponentEditQuickTabs(
     accent: Color,
     modalTrack: Color,
     modalTextSecondary: Color,
-    onSelectSection: (String) -> Unit
+    dangerColor: Color,
+    onSelectSection: (String) -> Unit,
+    onArmDelete: () -> Unit
 ) {
     val containerActive = section in setOf("容器与行为", "内部排列", "内部尺寸与间距", "图标与文字留白", "文件夹窗口")
     val quickTabs = buildList {
@@ -551,13 +578,26 @@ private fun ComponentEditQuickTabs(
         if (itemType in setOf(ComponentType.CONTAINER_BOX, ComponentType.FOLDER)) add("容器" to "内部排列")
     }
     Row(
-        modifier = Modifier.fillMaxWidth().padding(top = 10.dp).clip(RoundedCornerShape(11.dp))
-            .background(modalTrack).horizontalScroll(rememberScrollState()).padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        quickTabs.forEach { (tabLabel, targetSection) ->
-            val selectedTab = if (targetSection == "内部排列") containerActive else section == targetSection
-            QuickTabChip(tabLabel, selectedTab, accent, modalTextSecondary) { onSelectSection(targetSection) }
+        Row(
+            modifier = Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
+                .background(modalTrack).horizontalScroll(rememberScrollState()).padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            quickTabs.forEach { (tabLabel, targetSection) ->
+                val selectedTab = if (targetSection == "内部排列") containerActive else section == targetSection
+                QuickTabChip(tabLabel, selectedTab, accent, modalTextSecondary) { onSelectSection(targetSection) }
+            }
+        }
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.size(30.dp).clip(RoundedCornerShape(9.dp))
+                .background(dangerColor.copy(alpha = 0.12f)).clickable(onClick = onArmDelete)
+        ) {
+            Icon(Icons.Rounded.DeleteOutline, "删除卡片", tint = dangerColor, modifier = Modifier.size(16.dp))
         }
     }
 }
@@ -575,57 +615,9 @@ private fun QuickTabChip(
     val fw = if (selected) FontWeight.SemiBold else FontWeight.Medium
     Box(
         contentAlignment = Alignment.Center,
-        modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(bg)
-            .clickable(onClick = onClick).padding(horizontal = 11.dp, vertical = 6.dp)
+        modifier = Modifier.clip(RoundedCornerShape(7.dp)).background(bg)
+            .clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 5.dp)
     ) { Text(text = label, fontSize = 11.5.sp, fontWeight = fw, color = fg, maxLines = 1) }
-}
-
-@NonRestartableComposable @Composable
-private fun ContainerSubSectionTabs(
-    itemType: ComponentType,
-    section: String,
-    accent: Color,
-    modalTrack: Color,
-    modalTextSecondary: Color,
-    onSelectSection: (String) -> Unit
-) {
-    val subTabs = buildList {
-        add("排列" to "内部排列")
-        add("留白" to "图标与文字留白")
-        if (itemType == ComponentType.FOLDER) add("窗口" to "文件夹窗口")
-    }
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        subTabs.forEach { (label, target) ->
-            val active = section == target || (target == "内部排列" && section in setOf("容器与行为", "内部尺寸与间距"))
-            ContainerSubTabChip(label, active, accent, modalTrack, modalTextSecondary, { onSelectSection(target) }, Modifier.weight(1f))
-        }
-    }
-}
-
-@NonRestartableComposable @Composable
-private fun ContainerSubTabChip(
-    label: String,
-    active: Boolean,
-    accent: Color,
-    modalTrack: Color,
-    modalTextSecondary: Color,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = modifier.clip(RoundedCornerShape(8.dp))
-            .background(if (active) accent.copy(alpha = 0.16f) else modalTrack)
-            .clickable(onClick = onClick).padding(vertical = 6.dp)
-    ) {
-        Text(
-            label,
-            color = if (active) accent else modalTextSecondary,
-            fontSize = 11.sp,
-            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-            maxLines = 1
-        )
-    }
 }
 
 @NonRestartableComposable @Composable
@@ -676,13 +668,12 @@ private fun ComponentEditBottomBar(
     pendingDraft: Boolean,
     accent: Color,
     tokens: com.example.globalminusone.ui.panel.PanelOverlayTokens,
-    onArmDelete: () -> Unit,
     onCancelDelete: () -> Unit,
     onConfirmDelete: () -> Unit,
     onRevert: () -> Unit,
     onDone: () -> Unit
 ) {
-    val btnShape = RoundedCornerShape(10.dp)
+    val btnShape = RoundedCornerShape(9.dp)
     if (confirmDelete) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -698,34 +689,28 @@ private fun ComponentEditBottomBar(
             )
             Box(
                 contentAlignment = Alignment.Center,
-                modifier = Modifier.height(38.dp).clip(btnShape).background(tokens.chipBg)
+                modifier = Modifier.height(34.dp).clip(btnShape).background(tokens.chipBg)
                     .clickable(onClick = onCancelDelete).padding(horizontal = 12.dp)
             ) { Text("取消", color = tokens.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium) }
             Box(
                 contentAlignment = Alignment.Center,
-                modifier = Modifier.height(38.dp).clip(btnShape).background(tokens.danger)
-                    .clickable(onClick = onConfirmDelete).padding(horizontal = 14.dp)
+                modifier = Modifier.height(34.dp).clip(btnShape).background(tokens.danger)
+                    .clickable(onClick = onConfirmDelete).padding(horizontal = 12.dp)
             ) { Text("确认删除", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
         }
     } else {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier.height(40.dp).clip(btnShape).background(tokens.danger.copy(alpha = 0.12f))
-                    .border(0.7.dp, tokens.danger.copy(alpha = 0.28f), btnShape)
-                    .clickable(onClick = onArmDelete).padding(horizontal = 12.dp)
-            ) { Text("删除", color = tokens.danger, fontSize = 12.5.sp, fontWeight = FontWeight.Medium) }
             if (hasChanges) {
                 Box(
                     contentAlignment = Alignment.Center,
-                    modifier = Modifier.height(40.dp).clip(btnShape).background(tokens.chipBg)
-                        .border(0.8.dp, tokens.border, btnShape).clickable(onClick = onRevert).padding(horizontal = 12.dp)
-                ) { Text("还原改动", color = tokens.textSecondary, fontSize = 12.5.sp, fontWeight = FontWeight.Medium) }
+                    modifier = Modifier.height(34.dp).clip(btnShape).background(tokens.chipBg)
+                        .border(0.7.dp, tokens.border, btnShape).clickable(onClick = onRevert).padding(horizontal = 12.dp)
+                ) { Text("还原改动", color = tokens.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium) }
             }
             Box(
                 contentAlignment = Alignment.Center,
-                modifier = Modifier.weight(1f).height(40.dp).clip(btnShape).background(accent).clickable(onClick = onDone)
-            ) { Text(if (pendingDraft) "重试并完成" else "完成", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
+                modifier = Modifier.weight(1f).height(34.dp).clip(btnShape).background(accent).clickable(onClick = onDone)
+            ) { Text(if (pendingDraft) "重试并完成" else "完成", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold) }
         }
     }
 }
@@ -774,11 +759,11 @@ internal fun PropertyModalBack(onBack: () -> Unit) {
 @Composable
 internal fun PropertySectionCard(title: String? = null, content: @Composable ColumnScope.() -> Unit) {
     val tokens = panelOverlayTokens(LocalPanelPalette.current)
-    val shape = RoundedCornerShape(13.dp)
+    val shape = RoundedCornerShape(11.dp)
     Column(
         modifier = Modifier.fillMaxWidth().clip(shape).background(tokens.cardBg)
-            .border(0.75.dp, tokens.border, shape).padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .border(0.75.dp, tokens.border, shape).padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         if (!title.isNullOrBlank()) {
             Text(title, color = tokens.textSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
@@ -827,13 +812,13 @@ internal fun PropertySpacingFields(values: List<Int>, onChange: (Int, Int) -> Un
 @Composable
 internal fun PropertySwitch(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     val tokens = panelOverlayTokens(LocalPanelPalette.current)
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(10.dp)
     Row(
         modifier = Modifier.fillMaxWidth().clip(shape).background(tokens.cardBg)
-            .border(0.75.dp, tokens.border, shape).padding(horizontal = 12.dp, vertical = 4.dp),
+            .border(0.75.dp, tokens.border, shape).padding(horizontal = 10.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(label, modifier = Modifier.weight(1f), color = tokens.textPrimary, fontSize = 13.sp)
+        Text(label, modifier = Modifier.weight(1f), color = tokens.textPrimary, fontSize = 12.sp)
         Switch(checked = checked, onCheckedChange = onChange)
     }
 }

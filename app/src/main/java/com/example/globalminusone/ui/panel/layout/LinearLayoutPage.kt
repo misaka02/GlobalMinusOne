@@ -57,7 +57,7 @@ fun LinearLayoutPage(page: PageConfig, pageIndex: Int, state: GlobalMinusOneStat
             visit.editing = true
             visit.restoreRevision = viewport.restoreRevision
         }
-        EditableLinearPage(page, pageIndex, state, repository, onOpenEditDialog, viewport.linearAnchor,
+        EditableLinearPage(page, pageIndex, state, repository, viewport.linearAnchor,
             onViewportAnchorChanged = { if (active) viewport.linearAnchor = it }, content = render)
         return
     }

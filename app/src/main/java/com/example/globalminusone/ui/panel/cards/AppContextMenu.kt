@@ -211,11 +211,10 @@ internal fun AppContextMenuTarget(
         val primaryTiles = listOfNotNull(
             when {
                 isPopOutLauncherIcon -> AppContextSheetAction("展开", Icons.Rounded.OpenInNew, true) { openCardOrApp() }
-                openEmbedded != null && packageName.isNotBlank() -> AppContextSheetAction(
-                    "小窗", Icons.Rounded.OpenInNew, embeddedComponent != null
-                ) {
-                    expanded = false; embeddedComponent?.let { openEmbedded(EmbeddedApplicationTarget(it, label)) }
-                }
+                openEmbedded != null && packageName.isNotBlank() && (embeddedComponent != null || targets.resolving) ->
+                    AppContextSheetAction("小窗", Icons.Rounded.OpenInNew, embeddedComponent != null) {
+                        expanded = false; embeddedComponent?.let { openEmbedded(EmbeddedApplicationTarget(it, label)) }
+                    }
                 else -> AppContextSheetAction("打开", Icons.Rounded.OpenInNew, true) { openCardOrApp() }
             },
             onEdit?.let {
@@ -232,9 +231,6 @@ internal fun AppContextMenuTarget(
                 } else failed()
             } }
         )
-        val currentPageLayout = actions?.currentLayout?.pages?.firstOrNull { it.id == env?.pageId }?.layoutType
-        val isTopLevelGridCard = card != null && folderEdit == null && currentPageLayout == PageLayoutType.GRID &&
-            actions?.currentLayout?.pages?.firstOrNull { it.id == env?.pageId }?.components?.any { it.id == card.id } == true
         val segmentedGroups = buildList {
             if (card?.type == ComponentType.APP_ICON && actions != null) {
                 add(
@@ -251,15 +247,10 @@ internal fun AppContextMenuTarget(
                     )
                 )
             }
-            if (card != null && editable) {
-                buildCardSpanSegmentGroup(card, isTopLevelGridCard) { sx, sy ->
-                    if (mutateCard { cur -> applyGridSpanUpdate(cur, sx, sy) }) expanded = false else failed()
-                }?.let(::add)
-            }
         }
         val secondaryActions = buildList {
-            if (openEmbedded != null && packageName.isNotBlank() &&
-                (card?.appLaunchMode == AppLaunchMode.FLOATING || embeddedComponent == null)
+            if (openEmbedded != null && packageName.isNotBlank() && embeddedComponent != null &&
+                card?.appLaunchMode == AppLaunchMode.FLOATING
             ) {
                 add(AppContextSheetAction("全屏打开", Icons.Rounded.OpenInNew) { openCardOrApp() })
             }
@@ -320,16 +311,15 @@ internal fun AppContextMenuTarget(
                 })
             }
         }
+        val canCheckEmbedded = openEmbedded != null && packageName.isNotBlank() && !targets.resolving
         val subtitleLabel = when {
             embeddedComponent != null -> "支持面板小窗"
+            canCheckEmbedded && targets.launch != null -> "暂不支持小窗"
             card != null -> card.type.label
             packageName.isNotBlank() -> "应用"
             else -> editLabel
         }
-        val canCheckEmbedded = openEmbedded != null && packageName.isNotBlank() && !targets.resolving
-        val unavailableNote = if (canCheckEmbedded && embeddedComponent == null && targets.launch != null) {
-            "小窗暂不可用：${targets.embeddedReason ?: "此应用不支持"}"
-        } else null
+        val unavailableNote: String? = null
         val sheetModel = buildAppContextSubViewModel(InlineSubViewRequest(
             subView = subView,
             target = InlineSubViewTarget(
