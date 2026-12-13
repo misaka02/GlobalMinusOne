@@ -12,6 +12,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -22,7 +23,7 @@ import androidx.compose.ui.unit.dp
 import com.example.globalminusone.data.backup.WebDavSyncConfig
 import com.example.globalminusone.data.backup.WebDavSyncCredentialsStore
 
-@Composable
+@NonRestartableComposable @Composable
 internal fun WebDavAutoSyncEntryRow(
     config: WebDavSyncConfig,
     enabled: Boolean,

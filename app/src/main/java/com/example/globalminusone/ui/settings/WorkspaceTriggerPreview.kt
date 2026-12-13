@@ -20,6 +20,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -35,7 +36,7 @@ import com.example.globalminusone.data.TriggerPosition
 import com.example.globalminusone.data.TriggerWay
 import kotlin.math.roundToInt
 
-@Composable
+@NonRestartableComposable @Composable
 internal fun TriggerEdgeLivePreview(config: TriggerConfig, modifier: Modifier = Modifier) {
     val primary = MaterialTheme.colorScheme.primary
     val stripColor = if (config.touchVisible) primary.copy(alpha = config.touchAlpha.coerceIn(0.15f, 1f))
@@ -55,7 +56,7 @@ internal fun TriggerEdgeLivePreview(config: TriggerConfig, modifier: Modifier = 
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 private fun TriggerPreviewStrips(config: TriggerConfig, wPx: Float, hPx: Float, stripColor: Color) {
     val pos = config.triggerPosition
     val showHorizontal = config.triggerWay != TriggerWay.SIDE_PULLDOWN &&
@@ -72,7 +73,7 @@ private fun TriggerPreviewStrips(config: TriggerConfig, wPx: Float, hPx: Float, 
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 private fun TriggerPreviewCenterText(config: TriggerConfig, modifier: Modifier = Modifier) {
     val modeHint = if (config.touchVisible) "触发条可见" else "隐形触发区"
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
@@ -83,7 +84,7 @@ private fun TriggerPreviewCenterText(config: TriggerConfig, modifier: Modifier =
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 private fun TriggerPreviewVerticalStrip(
     left: Boolean,
     config: TriggerConfig,
@@ -111,7 +112,7 @@ private fun TriggerPreviewVerticalStrip(
     )
 }
 
-@Composable
+@NonRestartableComposable @Composable
 private fun TriggerPreviewHorizontalStrip(
     top: Boolean,
     config: TriggerConfig,
@@ -136,7 +137,7 @@ private fun TriggerPreviewHorizontalStrip(
     )
 }
 
-@Composable
+@NonRestartableComposable @Composable
 internal fun SuspensionBallLivePreview(config: SuspensionBallConfig, modifier: Modifier = Modifier) {
     val primary = MaterialTheme.colorScheme.primary
     val ballDp = (config.radiusDp * 0.72f).coerceIn(14f, 44f).dp

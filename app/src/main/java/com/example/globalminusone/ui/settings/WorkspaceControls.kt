@@ -33,6 +33,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,7 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.globalminusone.ui.AppIcons as Icons
 
-@Composable
+@NonRestartableComposable @Composable
 internal fun WorkspaceSectionCard(
     title: String,
     modifier: Modifier = Modifier,
@@ -91,7 +92,7 @@ internal fun WorkspaceSectionCard(
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 internal fun WorkspaceSwitchRow(
     title: String,
     checked: Boolean,
@@ -124,7 +125,7 @@ internal fun WorkspaceSwitchRow(
 }
 
 @OptIn(ExperimentalLayoutApi::class)
-@Composable
+@NonRestartableComposable @Composable
 internal fun WorkspaceOptionStrip(
     title: String,
     options: List<String>,
@@ -263,7 +264,7 @@ private fun WorkspaceSliderHeader(
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 internal fun WorkspaceActionRow(
     title: String,
     subtitle: String,
@@ -308,7 +309,7 @@ internal fun WorkspaceActionRow(
 }
 
 @OptIn(ExperimentalLayoutApi::class)
-@Composable
+@NonRestartableComposable @Composable
 internal fun WorkspaceColorSwatchStrip(
     title: String,
     choices: List<Pair<String, Long>>,

@@ -24,6 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -39,7 +40,7 @@ import com.example.globalminusone.ui.AppIcons as Icons
 
 /** Shared UI 3.0 modal dialog frame replacing stock Material AlertDialogs across Settings. */
 @Suppress("LongParameterList")
-@Composable
+@NonRestartableComposable @Composable
 internal fun WorkspaceDialogFrame(
     title: String,
     onDismiss: () -> Unit,
@@ -146,7 +147,7 @@ private fun WorkspaceDialogHeader(
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 internal fun WorkspaceDialogChoiceRow(
     label: String,
     selected: Boolean,

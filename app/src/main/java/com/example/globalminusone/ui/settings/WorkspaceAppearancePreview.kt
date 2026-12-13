@@ -24,6 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -60,7 +61,7 @@ private val APPEARANCE_PRESETS = listOf(
     AppearancePresetOption("无底悬浮", darkMode = true, cardAlpha = 0, panelAlpha = 0)
 )
 
-@Composable
+@NonRestartableComposable @Composable
 internal fun AppearanceLivePreviewCard(
     themeConfig: ThemeConfig,
     modifier: Modifier = Modifier,
@@ -97,7 +98,7 @@ internal fun AppearanceLivePreviewCard(
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 private fun PreviewMockDesktopWidgets(panelOnRight: Boolean, modifier: Modifier = Modifier) {
     val horiz = if (panelOnRight) Alignment.Start else Alignment.End
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp), horizontalAlignment = horiz) {
@@ -106,7 +107,7 @@ private fun PreviewMockDesktopWidgets(panelOnRight: Boolean, modifier: Modifier 
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 private fun PreviewScaledPanel(
     themeConfig: ThemeConfig,
     screenW: Float,
@@ -163,7 +164,7 @@ private fun PreviewScaledPanel(
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 private fun PreviewMiniDockBar(themeConfig: ThemeConfig) {
     val fallback = if (themeConfig.isDarkMode) 0xFF181E27L else 0xFFF6F7F5L
     val style = resolveDockVisualStyle(
@@ -197,7 +198,7 @@ private fun PreviewMiniDockBar(themeConfig: ThemeConfig) {
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 private fun PreviewStatusBadgeRow(blurPx: Int, widthPct: Int, heightPct: Int, modifier: Modifier = Modifier) {
     Surface(modifier = modifier, shape = RoundedCornerShape(8.dp), color = Color.Black.copy(alpha = 0.45f)) {
         val blurText = if (blurPx > 0) " · 模糊 ${blurPx}px" else ""
@@ -207,7 +208,7 @@ private fun PreviewStatusBadgeRow(blurPx: Int, widthPct: Int, heightPct: Int, mo
 }
 
 @OptIn(ExperimentalLayoutApi::class)
-@Composable
+@NonRestartableComposable @Composable
 internal fun AppearancePresetStrip(themeConfig: ThemeConfig, repository: MinusOneRepository) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("视觉预设", fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)

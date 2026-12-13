@@ -150,14 +150,15 @@ fun NativeBackupEntry(
         Text("分层备份与恢复", style = MaterialTheme.typography.titleMedium)
         Text("支持完整备份、仅导出选中页面或仅设置导出；导入支持完整替换或按模块/单页选择，并在面板尺寸/列数不适配时自动提示。", style = MaterialTheme.typography.bodySmall)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { showExportDialog = true }, enabled = !busy) { Text("导出备份…") }
-            OutlinedButton(
-                onClick = {
+            SyncActionButton("导出备份…", { showExportDialog = true }, enabled = !busy)
+            SyncActionButton(
+                "导入 / 恢复…",
+                {
                     preferPageAppendMode = false
                     open.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
                 },
                 enabled = !busy && restoreAllowed
-            ) { Text("导入 / 恢复…") }
+            )
         }
         val latestConsumePageImport by rememberUpdatedState(onConsumePageImportToken)
         LaunchedEffect(autoLaunchPageImportToken, restoreAllowed, busy) {
@@ -202,10 +203,11 @@ fun NativeBackupEntry(
             )
         }
         if (recovery != null) {
-            TextButton(
-                onClick = { pendingSaveArchive = recovery; saveRecovery.launch("GlobalMinusOne-before-restore.zip") },
-                enabled = !busy
-            ) { Text("另存恢复前备份") }
+            SyncActionButton(
+                "另存恢复前备份",
+                { pendingSaveArchive = recovery; saveRecovery.launch("GlobalMinusOne-before-restore.zip") },
+                enabled = !busy, style = SYNC_BTN_TEXT
+            )
         }
     }
     if (showExportDialog) {

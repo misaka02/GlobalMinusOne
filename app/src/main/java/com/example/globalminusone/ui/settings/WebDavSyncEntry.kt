@@ -2,20 +2,15 @@ package com.example.globalminusone.ui.settings
 
 import android.content.Context
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -332,16 +327,17 @@ private fun WebDavSyncDialogs(
             title = "检测到远端快照有更新",
             subtitle = "标识：${conflict.remoteValidator}",
             onDismiss = onDismissConflict,
-            dismissButton = { TextButton(onClick = onDismissConflict) { Text("取消") } },
+            dismissButton = { SyncActionButton("取消", onDismissConflict, style = SYNC_BTN_TEXT) },
             confirmButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TextButton(enabled = restoreAllowed && !busy, onClick = onConflictPullFirst) { Text("先拉取预览") }
+                    SyncActionButton("先拉取预览", onConflictPullFirst, enabled = restoreAllowed && !busy, style = SYNC_BTN_TEXT)
                     if (!strongEtag) {
-                        OutlinedButton(enabled = !busy, onClick = { onConflictSaveCopy(conflict) }) { Text("存独立副本") }
+                        SyncActionButton("存独立副本", { onConflictSaveCopy(conflict) }, enabled = !busy)
                     }
-                    FilledTonalButton(enabled = !busy, onClick = { onConflictForceUpload(conflict) }) {
-                        Text(if (strongEtag) "覆盖该版本" else "复核后覆盖")
-                    }
+                    SyncActionButton(
+                        if (strongEtag) "覆盖该版本" else "复核后覆盖",
+                        { onConflictForceUpload(conflict) }, enabled = !busy, style = SYNC_BTN_FILLED
+                    )
                 }
             }
         ) {
@@ -373,13 +369,14 @@ private fun WebDavSyncDialogs(
         WorkspaceDialogFrame(
             title = "WebDAV 同步",
             onDismiss = onDismissMessage,
-            confirmButton = { TextButton(onClick = onDismissMessage) { Text("知道了") } }
+            confirmButton = { SyncActionButton("知道了", onDismissMessage, style = SYNC_BTN_TEXT) }
         ) {
             Text(text, Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()))
         }
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun WebDavSyncOverviewSection(
     config: WebDavSyncConfig,
@@ -395,20 +392,13 @@ private fun WebDavSyncOverviewSection(
         if (config.lastSyncSummary.isNotBlank()) append(" · ${config.lastSyncSummary}")
         if (config.conflictPending) append(" · ⚠ 远端冲突待处理")
     }
-    Column(
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)
+    CloudSyncOverviewBlock(
+        title = "WebDAV 端到端加密同步",
+        description = "使用您设置的口令在本地通过 AES-256-GCM 加密整个备份快照后再上传至自有 WebDAV（如坚果云/NAS）；服务端与备份均不包含 API 密钥或账号凭据。",
+        statusLine = statusLine
     ) {
-        Text("WebDAV 端到端加密同步", style = MaterialTheme.typography.titleMedium)
-        Text(
-            "使用您设置的口令在本地通过 AES-256-GCM 加密整个备份快照后再上传至自有 WebDAV（如坚果云/NAS）；服务端与备份均不包含 API 密钥或账号凭据。",
-            style = MaterialTheme.typography.bodySmall
-        )
-        Text(statusLine, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = onOpenConfig, enabled = !busy) { Text("配置服务器") }
-            OutlinedButton(onClick = onUpload, enabled = !busy && configured) { Text("加密上传") }
-            OutlinedButton(onClick = onDownload, enabled = !busy && configured && restoreAllowed) { Text("拉取并恢复…") }
-        }
+        SyncActionButton("配置服务器", onOpenConfig, enabled = !busy)
+        SyncActionButton("加密上传", onUpload, enabled = !busy && configured)
+        SyncActionButton("拉取并恢复…", onDownload, enabled = !busy && configured && restoreAllowed)
     }
 }

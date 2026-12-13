@@ -49,6 +49,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -73,7 +74,7 @@ import com.example.globalminusone.service.GlobalAccessibilityService
 import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.PlatformPinyinProvider
 
-@Composable
+@NonRestartableComposable @Composable
 internal fun EditDraftBlockingScreen(repository: MinusOneRepository, onReturnToPanel: () -> Unit) {
     BackHandler(onBack = onReturnToPanel)
     Box(
@@ -93,7 +94,7 @@ internal fun EditDraftBlockingScreen(repository: MinusOneRepository, onReturnToP
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 internal fun WorkspaceTopHeader(activeTab: MainWorkspaceTab, onOpenSearch: () -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, top = 12.dp, bottom = 8.dp),
@@ -122,7 +123,7 @@ internal fun WorkspaceTopHeader(activeTab: MainWorkspaceTab, onOpenSearch: () ->
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 internal fun WorkspaceBottomNavBar(activeTab: MainWorkspaceTab, onSelectTab: (MainWorkspaceTab) -> Unit) {
     Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow)) {
         HorizontalDivider(thickness = 0.6.dp, color = MaterialTheme.colorScheme.outlineVariant)
@@ -142,7 +143,7 @@ internal fun WorkspaceBottomNavBar(activeTab: MainWorkspaceTab, onSelectTab: (Ma
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 private fun WorkspaceBottomNavTabItem(
     tab: MainWorkspaceTab,
     selected: Boolean,
@@ -173,7 +174,7 @@ private fun WorkspaceBottomNavTabItem(
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 internal fun WorkspaceNavigationRail(
     activeTab: MainWorkspaceTab,
     railWidthDp: Int,
@@ -202,7 +203,7 @@ internal fun WorkspaceNavigationRail(
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 internal fun WorkspaceAdaptiveScaffoldHost(
     activeTab: MainWorkspaceTab,
     onSelectTab: (MainWorkspaceTab) -> Unit,

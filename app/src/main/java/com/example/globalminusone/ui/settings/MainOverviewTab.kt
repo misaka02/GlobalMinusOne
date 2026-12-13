@@ -39,6 +39,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -131,7 +132,7 @@ internal fun MainOverviewTab(
 
 // Hero label & toggle helpers moved cleanly to OverlayEntryFeedbackHelper.kt.
 
-@Composable
+@NonRestartableComposable @Composable
 private fun OverviewServiceHeroCard(
     isServiceRunning: Boolean,
     isPanelExpanded: Boolean,
@@ -178,7 +179,7 @@ private fun OverviewServiceHeroCard(
 
 // Shared hero label resolver moved to OverlayEntryFeedbackHelper.kt.
 
-@Composable
+@NonRestartableComposable @Composable
 private fun OverviewAiQuickRow(
     onOpenChat: () -> Unit,
     onOpenDiagnostics: () -> Unit
@@ -192,7 +193,7 @@ private fun OverviewAiQuickRow(
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 private fun OverviewAiPill(
     icon: ImageVector,
     label: String,
@@ -217,7 +218,7 @@ private fun OverviewAiPill(
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 private fun HeroCardHeaderRow(
     dotColor: Color,
     fgColor: Color,
@@ -243,7 +244,7 @@ private fun HeroCardHeaderRow(
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 private fun HeroCardActionRow(
     isServiceRunning: Boolean,
     serviceEnabled: Boolean,
@@ -271,7 +272,7 @@ private fun HeroCardActionRow(
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 private fun OverviewPermissionsHealthCard(
     permissions: OverviewPermissionStatus,
     expanded: Boolean,

@@ -13,14 +13,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -147,6 +144,7 @@ private class AppUpdateCardState(
 }
 
 @Suppress("LongParameterList")
+@NonRestartableComposable
 @Composable
 private fun AppUpdateCardBody(
     prefs: com.example.globalminusone.system.update.AppUpdatePreferences,
@@ -194,6 +192,7 @@ private fun AppUpdateCardBody(
 }
 
 @Suppress("LongParameterList")
+@NonRestartableComposable
 @Composable
 private fun AppUpdateSettingsDialogs(
     prefs: com.example.globalminusone.system.update.AppUpdatePreferences,
@@ -219,6 +218,7 @@ private fun AppUpdateSettingsDialogs(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun AppUpdateReleasePanel(
     release: AppUpdateRelease,
@@ -247,10 +247,10 @@ private fun AppUpdateReleasePanel(
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             when {
-                downloading -> OutlinedButton(onClick = onCancelDownload) { Text("取消下载") }
+                downloading -> SyncActionButton("取消下载", onCancelDownload)
                 downloadedApk != null && downloadedApk.isFile ->
-                    FilledTonalButton(onClick = { onInstallReady(downloadedApk) }) { Text("立即安装更新") }
-                else -> FilledTonalButton(onClick = onDownload) { Text("下载并校验安装") }
+                    SyncActionButton("立即安装更新", { onInstallReady(downloadedApk) }, style = SYNC_BTN_FILLED)
+                else -> SyncActionButton("下载并校验安装", onDownload, style = SYNC_BTN_FILLED)
             }
         }
     }
@@ -267,16 +267,10 @@ private fun AppUpdateMirrorDialog(
         title = "自定义下载加速代理",
         subtitle = "留空则直连官方 GitHub；通过代理下载的安装包仍强制校验官方 SHA-256 与签名证书",
         onDismiss = onDismiss,
-        confirmButton = { FilledTonalButton(onClick = { onSave(draft) }) { Text("保存") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+        confirmButton = { SyncActionButton("保存", { onSave(draft) }, style = SYNC_BTN_FILLED) },
+        dismissButton = { SyncActionButton("取消", onDismiss, style = SYNC_BTN_TEXT) }
     ) {
-        OutlinedTextField(
-            value = draft,
-            onValueChange = { draft = it },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("HTTPS 代理前缀（例如 https://your-proxy.example）") }
-        )
+        SyncTextField(draft, { draft = it }, "HTTPS 代理前缀（例如 https://your-proxy.example）")
     }
 }
 

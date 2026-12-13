@@ -43,16 +43,18 @@ internal fun BackupExportOptionsDialog(
         subtitle = "支持全量备份或按页面增量导出",
         onDismiss = onDismiss,
         confirmButton = {
-            FilledTonalButton(
-                enabled = mode != BackupExportMode.SELECTED_PAGES || selectedPages.isNotEmpty(),
-                onClick = {
+            SyncActionButton(
+                "导出为 ZIP",
+                {
                     val exportCards = mode != BackupExportMode.SETTINGS_ONLY && includeCustomCards
                     val exportStorage = exportCards && includeCustomCardStorage
                     onConfirm(mode, selectedPages, exportCards, exportStorage)
-                }
-            ) { Text("导出为 ZIP") }
+                },
+                enabled = mode != BackupExportMode.SELECTED_PAGES || selectedPages.isNotEmpty(),
+                style = SYNC_BTN_FILLED
+            )
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+        dismissButton = { SyncActionButton("取消", onDismiss, style = SYNC_BTN_TEXT) }
     ) {
         Column(
             Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()),
@@ -414,6 +416,7 @@ internal fun BackupRestoreOptionsDialog(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun ModuleCheckbox(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(
@@ -425,6 +428,7 @@ private fun ModuleCheckbox(label: String, checked: Boolean, onChange: (Boolean) 
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun PageSelectRow(page: PageConfig, checked: Boolean, onChange: (Boolean) -> Unit) {
     val scope = if (page.subPanelId.isEmpty()) "主面板" else "子面板"

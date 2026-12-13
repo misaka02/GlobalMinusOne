@@ -13,13 +13,39 @@ android {
     namespace = "com.example.globalminusone"
     compileSdk = 37
 
+    val localProps = Properties().apply {
+        val f = rootProject.file("local.properties")
+        if (f.isFile) f.inputStream().use(::load)
+    }
+    fun publicClientIdField(envKey: String, propKey: String, fallback: String): String {
+        val raw = System.getenv(envKey)?.trim()?.takeIf { it.isNotEmpty() }
+            ?: localProps.getProperty(propKey)?.trim()?.takeIf { it.isNotEmpty() }
+            ?: fallback
+        val escaped = raw.replace("\\", "\\\\").replace("\"", "\\\"")
+        return "\"$escaped\""
+    }
+
     defaultConfig {
         applicationId = "com.example.globalminusone"
         minSdk = 26
         targetSdk = 37
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 191
-        versionName = "2.39.0"
+        versionCode = 192
+        versionName = "2.40.0"
+        buildConfigField(
+            "String",
+            "GITHUB_DEFAULT_CLIENT_ID",
+            publicClientIdField("GMO_GITHUB_CLIENT_ID", "gmo.github.clientId", "Ov23liya2ArIiN0mycli")
+        )
+        buildConfigField(
+            "String",
+            "GDRIVE_DEFAULT_CLIENT_ID",
+            publicClientIdField(
+                "GMO_GDRIVE_CLIENT_ID",
+                "gmo.gdrive.clientId",
+                "86741780323-b78baqp88d60utuj19kpd3uqilca10ku.apps.googleusercontent.com"
+            )
+        )
     }
 
     androidResources {

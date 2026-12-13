@@ -1013,7 +1013,6 @@ internal fun MinusOneOverlayContainer(
                     onCloseFileBrowser = { showFileBrowser = false; previewFileShortcut = null },
                     onClosePanel = onRequestClose
                 )
-                PanelOverlayPortalHost(overlayPortal)
 
                 // Editing tools and panel handles share root coordinates, never the content Column.
                 if (isEditMode && isPanelOpen) {
@@ -1095,6 +1094,7 @@ internal fun MinusOneOverlayContainer(
                     panelNumbersOpen = false
                 }
                 }
+                PanelOverlayPortalHost(overlayPortal)
                         if (showEditExitConfirmation) PanelAlertDialog(
                             onDismissRequest = { showEditExitConfirmation = false; afterEditExit = null },
                             title = { Text("保存编辑更改？") },

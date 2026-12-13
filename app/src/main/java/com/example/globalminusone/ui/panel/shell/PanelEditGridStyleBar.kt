@@ -137,7 +137,7 @@ private fun GridStyleInspectorSheetHost(
         "横${metrics.itemGapDp}/纵${metrics.rowGapDp}dp"
     InspectorSheetPortalHost(visible = visible, onDismiss = onDismiss) {
         InspectorSheetContainer(
-            config = InspectorSheetConfig(title = "网格参数", subtitle = sub, showExpandToggle = false),
+            config = InspectorSheetConfig(title = "网格参数", subtitle = sub, showExpandToggle = false, compactFit = true),
             accent = accent,
             tokens = tokens,
             onDismiss = onDismiss

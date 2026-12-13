@@ -1,20 +1,11 @@
 package com.example.globalminusone.data.backup
 
 import android.content.Context
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
-import android.util.Log
-import com.example.globalminusone.data.security.SecretCipherEnvelope
+import com.example.globalminusone.data.security.AndroidKeyStoreSecretBox
 import com.example.globalminusone.data.storage.AppPrefs
-import java.io.IOException
-import java.security.GeneralSecurityException
-import java.security.KeyStore
-import java.security.ProviderException
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -65,9 +56,7 @@ internal fun resetWebDavFlagMirrorForTest() {
 }
 
 internal object WebDavSyncCredentialsStore {
-    private const val TAG = "WebDavSyncStore"
-    private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
-    private const val KEY_ALIAS = "gmo_webdav_sync_secret_v1"
+    private val secretBox = AndroidKeyStoreSecretBox("gmo_webdav_sync_secret_v1", "WebDavSyncStore")
 
     private const val KEY_SERVER_URL = "server_url"
     private const val KEY_USERNAME = "username"
@@ -119,9 +108,9 @@ internal object WebDavSyncCredentialsStore {
         return WebDavSyncConfig(
             serverUrl = p.getString(KEY_SERVER_URL, "").orEmpty(),
             username = p.getString(KEY_USERNAME, "").orEmpty(),
-            password = decryptWebDavField(p.getString(KEY_PASSWORD, "").orEmpty()),
+            password = secretBox.decryptOrEmpty(p.getString(KEY_PASSWORD, "").orEmpty()),
             remotePath = p.getString(KEY_REMOTE_PATH, DEFAULT_WEB_DAV_REMOTE_PATH).orEmpty(),
-            encryptionPassphrase = decryptWebDavField(p.getString(KEY_PASSPHRASE, "").orEmpty()),
+            encryptionPassphrase = secretBox.decryptOrEmpty(p.getString(KEY_PASSPHRASE, "").orEmpty()),
             lastSyncSummary = p.getString(KEY_LAST_SYNC, "").orEmpty(),
             lastRemoteValidator = p.getString(KEY_LAST_VALIDATOR, "").orEmpty(),
             historyRetentionCount = sanitizeHistoryRetentionCount(p.getInt(KEY_HISTORY_RETENTION, 0)),
@@ -132,14 +121,14 @@ internal object WebDavSyncCredentialsStore {
     }
 
     fun save(context: Context, config: WebDavSyncConfig): Boolean = synchronized(stateLock) {
-        val encPass = encryptWebDavOrNull(config.password) ?: return@synchronized false
-        val encPhrase = encryptWebDavOrNull(config.encryptionPassphrase) ?: return@synchronized false
+        val encPass = secretBox.encryptOrNull(config.password) ?: return@synchronized false
+        val encPhrase = secretBox.encryptOrNull(config.encryptionPassphrase) ?: return@synchronized false
         val p = webDavPrefs(context)
         val cleanUrl = config.serverUrl.trim()
         val cleanPath = config.remotePath.trim().ifBlank { DEFAULT_WEB_DAV_REMOTE_PATH }
         val cleanUser = config.username.trim()
-        val prevPass = decryptWebDavField(p.getString(KEY_PASSWORD, "").orEmpty())
-        val prevPassphrase = decryptWebDavField(p.getString(KEY_PASSPHRASE, "").orEmpty())
+        val prevPass = secretBox.decryptOrEmpty(p.getString(KEY_PASSWORD, "").orEmpty())
+        val prevPassphrase = secretBox.decryptOrEmpty(p.getString(KEY_PASSPHRASE, "").orEmpty())
         val prevAutoSync = cachedAutoSyncWifi ?: p.getBoolean(KEY_AUTO_SYNC_WIFI, false)
         val passwordChanged = prevPass != config.password
         val passphraseChanged = prevPassphrase != config.encryptionPassphrase
@@ -319,66 +308,6 @@ private fun applyWebDavConfigFields(
         editor.remove("history_snapshot_paths").remove("last_remote_validator").remove("conflict_pending")
     }
     if (endpointChanged || passphraseChanged) editor.remove("last_auto_sync_digest")
-    if (encPass.isEmpty()) editor.remove("password_enc") else editor.putString("password_enc", encPass)
-    if (encPhrase.isEmpty()) editor.remove("passphrase_enc") else editor.putString("passphrase_enc", encPhrase)
-}
-
-private const val KEYSTORE_TAG = "WebDavSyncStore"
-private const val KEYSTORE_PROVIDER_NAME = "AndroidKeyStore"
-private const val KEYSTORE_ALIAS = "gmo_webdav_sync_secret_v1"
-private val keystoreLock = Any()
-
-private fun getOrCreateWebDavKey(): SecretKey = synchronized(keystoreLock) {
-    val ks = KeyStore.getInstance(KEYSTORE_PROVIDER_NAME).apply { load(null) }
-    val existing = ks.getKey(KEYSTORE_ALIAS, null) as? SecretKey
-    if (existing != null) return@synchronized existing
-    val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER_NAME)
-    val spec = KeyGenParameterSpec.Builder(
-        KEYSTORE_ALIAS,
-        KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-    )
-        .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-        .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-        .setKeySize(256)
-        .build()
-    gen.init(spec)
-    gen.generateKey()
-}
-
-private fun encryptWebDavOrNull(raw: String): String? {
-    if (raw.isEmpty()) return ""
-    return try {
-        SecretCipherEnvelope.encryptWithKey(raw, getOrCreateWebDavKey())
-    } catch (e: GeneralSecurityException) {
-        Log.w(KEYSTORE_TAG, "Failed encrypting WebDAV secret", e)
-        null
-    } catch (e: IllegalStateException) {
-        Log.w(KEYSTORE_TAG, "Keystore unavailable", e)
-        null
-    } catch (e: IOException) {
-        Log.w(KEYSTORE_TAG, "Keystore I/O failed", e)
-        null
-    } catch (e: ProviderException) {
-        Log.w(KEYSTORE_TAG, "Keystore provider error", e)
-        null
-    }
-}
-
-private fun decryptWebDavField(stored: String): String {
-    if (stored.isBlank() || !SecretCipherEnvelope.isEncrypted(stored)) return ""
-    return try {
-        SecretCipherEnvelope.decryptWithKey(stored, getOrCreateWebDavKey())
-    } catch (e: GeneralSecurityException) {
-        Log.w(KEYSTORE_TAG, "Failed decrypting WebDAV secret", e)
-        ""
-    } catch (e: IllegalArgumentException) {
-        Log.w(KEYSTORE_TAG, "Corrupt WebDAV secret envelope", e)
-        ""
-    } catch (e: IOException) {
-        Log.w(KEYSTORE_TAG, "Keystore I/O decrypt error", e)
-        ""
-    } catch (e: ProviderException) {
-        Log.w(KEYSTORE_TAG, "Keystore provider error", e)
-        ""
-    }
+    AndroidKeyStoreSecretBox.putOrRemove(editor, "password_enc", encPass)
+    AndroidKeyStoreSecretBox.putOrRemove(editor, "passphrase_enc", encPhrase)
 }

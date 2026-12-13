@@ -24,6 +24,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -39,7 +40,7 @@ import com.example.globalminusone.ui.AppIcons as Icons
 @Suppress("CompositionLocalAllowlist")
 internal val LocalEmbeddedSettingsTab = compositionLocalOf { false }
 
-@Composable
+@NonRestartableComposable @Composable
 internal fun SubPageTopBar(
     title: String,
     onBack: () -> Unit
@@ -83,7 +84,7 @@ internal fun SubPageTopBar(
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 internal fun PreferenceCategoryTitle(title: String) {
     Text(
         text = title,
@@ -94,7 +95,7 @@ internal fun PreferenceCategoryTitle(title: String) {
     )
 }
 
-@Composable
+@NonRestartableComposable @Composable
 internal fun PreferenceItem(
     title: String,
     summary: String = "",
@@ -196,7 +197,7 @@ internal class SliderDragThrottle(private val intervalMs: Long = 80L) {
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 internal fun PreferenceDivider() {
     HorizontalDivider(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -205,7 +206,7 @@ internal fun PreferenceDivider() {
     )
 }
 
-@Composable
+@NonRestartableComposable @Composable
 internal fun SingleChoiceDialog(
     title: String,
     options: List<String>,
@@ -236,7 +237,7 @@ internal fun SingleChoiceDialog(
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 internal fun GestureActionChoiceDialog(
     title: String,
     currentAction: GestureAction,

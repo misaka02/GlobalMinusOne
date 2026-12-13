@@ -8,14 +8,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -24,7 +21,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.globalminusone.data.backup.DEFAULT_WEB_DAV_REMOTE_PATH
 import com.example.globalminusone.data.backup.WEB_DAV_PROVIDER_PRESETS
@@ -69,7 +65,7 @@ internal fun WebDavConfigDialog(
         title = "配置 WebDAV 加密同步",
         subtitle = "公网地址强制 HTTPS；加密口令仅本地持有，遗忘后无法恢复远端快照",
         onDismiss = { if (!saving) onDismiss() },
-        dismissButton = { TextButton(enabled = !saving, onClick = onDismiss) { Text("取消") } },
+        dismissButton = { SyncActionButton("取消", onDismiss, enabled = !saving, style = SYNC_BTN_TEXT) },
         confirmButton = {
             WebDavConfigConfirmRow(
                 testing = testing, saving = saving, canSave = passphrase.length >= 6 && serverUrl.isNotBlank(),
@@ -109,6 +105,7 @@ internal fun WebDavConfigDialog(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun WebDavConfigConfirmRow(
     testing: Boolean,
@@ -118,13 +115,12 @@ private fun WebDavConfigConfirmRow(
     onSave: () -> Unit
 ) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        TextButton(enabled = !testing && !saving, onClick = onTest) { Text("测试连接") }
-        FilledTonalButton(enabled = !saving && canSave, onClick = onSave) {
-            Text(if (saving) "保存中…" else "保存")
-        }
+        SyncActionButton("测试连接", onTest, enabled = !testing && !saving, style = SYNC_BTN_TEXT)
+        SyncActionButton(if (saving) "保存中…" else "保存", onSave, enabled = !saving && canSave, style = SYNC_BTN_FILLED)
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun WebDavPresetSelectorRow(
     currentUrl: String,
@@ -151,6 +147,7 @@ private fun WebDavPresetSelectorRow(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun WebDavHistoryRetentionRow(
     retentionCount: Int,
@@ -176,6 +173,7 @@ private fun WebDavHistoryRetentionRow(
 }
 
 @Suppress("LongParameterList")
+@NonRestartableComposable
 @Composable
 private fun WebDavConfigFormFields(
     serverUrl: String,
@@ -197,34 +195,17 @@ private fun WebDavConfigFormFields(
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         headerContent()
-        OutlinedTextField(
-            value = serverUrl, onValueChange = onServerUrlChange,
-            label = { Text("服务器地址（如 https://dav.jianguoyun.com/dav）") },
-            singleLine = true, modifier = Modifier.fillMaxWidth()
-        )
-        OutlinedTextField(
-            value = username, onValueChange = onUsernameChange,
-            label = { Text("账号 / 用户名") }, singleLine = true, modifier = Modifier.fillMaxWidth()
-        )
-        OutlinedTextField(
-            value = password, onValueChange = onPasswordChange,
-            label = { Text("WebDAV 应用密码") }, singleLine = true,
-            visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth()
-        )
-        OutlinedTextField(
-            value = remotePath, onValueChange = onRemotePathChange,
-            label = { Text("远端快照路径") }, singleLine = true, modifier = Modifier.fillMaxWidth()
-        )
-        OutlinedTextField(
-            value = passphrase, onValueChange = onPassphraseChange,
-            label = { Text("端到端加密口令（至少 6 位）") }, singleLine = true,
-            visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth()
-        )
+        SyncTextField(serverUrl, onServerUrlChange, "服务器地址（如 https://dav.jianguoyun.com/dav）")
+        SyncTextField(username, onUsernameChange, "账号 / 用户名")
+        SyncTextField(password, onPasswordChange, "WebDAV 应用密码", password = true)
+        SyncTextField(remotePath, onRemotePathChange, "远端快照路径")
+        SyncTextField(passphrase, onPassphraseChange, "端到端加密口令（至少 6 位）", password = true)
         footerContent()
         testStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
     }
 }
 
+@NonRestartableComposable
 @Composable
 internal fun WebDavSnapshotPickerDialog(
     config: WebDavSyncConfig,
@@ -235,19 +216,21 @@ internal fun WebDavSnapshotPickerDialog(
         title = "选择要拉取的 WebDAV 快照",
         subtitle = "包含当前主快照与本地记录的远端时间戳历史副本",
         onDismiss = onDismiss,
-        confirmButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+        confirmButton = { SyncActionButton("取消", onDismiss, style = SYNC_BTN_TEXT) }
     ) {
         Column(
             modifier = Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            FilledTonalButton(onClick = { onSelect(config.remotePath) }, modifier = Modifier.fillMaxWidth()) {
-                Text("当前主快照 · ${config.remotePath.substringAfterLast('/')}")
-            }
+            SyncActionButton(
+                "当前主快照 · ${config.remotePath.substringAfterLast('/')}",
+                { onSelect(config.remotePath) }, modifier = Modifier.fillMaxWidth(), style = SYNC_BTN_FILLED
+            )
             config.historySnapshotPaths.asReversed().forEach { path ->
-                OutlinedButton(onClick = { onSelect(path) }, modifier = Modifier.fillMaxWidth()) {
-                    Text("历史副本 · ${path.substringAfterLast('/')}")
-                }
+                SyncActionButton(
+                    "历史副本 · ${path.substringAfterLast('/')}",
+                    { onSelect(path) }, modifier = Modifier.fillMaxWidth()
+                )
             }
         }
     }

@@ -167,9 +167,11 @@ internal fun ConfigSettingsScreen(
                 onConsumePageImportToken = onConsumePageImportToken
             )
             HorizontalDivider(Modifier.padding(horizontal = 20.dp))
-            WebDavSyncEntry(repository)
+            GitHubSyncEntry(repository)
             HorizontalDivider(Modifier.padding(horizontal = 20.dp))
             GoogleDriveSyncEntry(repository)
+            HorizontalDivider(Modifier.padding(horizontal = 20.dp))
+            WebDavSyncEntry(repository)
             HorizontalDivider(Modifier.padding(horizontal = 20.dp))
             PanelsImportEntry(repository)
         }

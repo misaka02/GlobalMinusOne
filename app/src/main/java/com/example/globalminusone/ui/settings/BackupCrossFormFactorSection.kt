@@ -14,6 +14,7 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -24,7 +25,7 @@ import com.example.globalminusone.data.backup.CrossFormFactorAssessment
 import com.example.globalminusone.data.backup.MissingAppsReport
 
 @Suppress("LongParameterList")
-@Composable
+@NonRestartableComposable @Composable
 internal fun BackupCrossFormFactorSection(
     assessment: CrossFormFactorAssessment,
     showCrossFormFactorCard: Boolean,
@@ -52,7 +53,7 @@ internal fun BackupCrossFormFactorSection(
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 private fun CrossFormFactorModeCard(
     assessment: CrossFormFactorAssessment,
     selectedMode: BackupCrossFormFactorMode,
@@ -88,7 +89,7 @@ private fun CrossFormFactorModeCard(
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 private fun MissingItemsCleanupCard(
     missingApps: MissingAppsReport,
     skipMissingApps: Boolean,

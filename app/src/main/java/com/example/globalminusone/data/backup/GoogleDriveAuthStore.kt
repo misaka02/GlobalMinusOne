@@ -2,23 +2,15 @@ package com.example.globalminusone.data.backup
 
 import android.content.Context
 import android.net.Uri
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
-import android.util.Log
-import com.example.globalminusone.data.security.SecretCipherEnvelope
+import com.example.globalminusone.BuildConfig
+import com.example.globalminusone.data.security.AndroidKeyStoreSecretBox
 import com.example.globalminusone.data.storage.AppPrefs
-import java.io.IOException
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
-import java.security.GeneralSecurityException
-import java.security.KeyStore
 import java.security.MessageDigest
-import java.security.ProviderException
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicLong
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -35,7 +27,16 @@ internal data class GoogleDriveSyncConfig(
     val lastRemoteValidator: String = "",
     val lastRemoteFileId: String = ""
 ) {
-    val isAuthorized: Boolean get() = clientId.isNotBlank() && refreshToken.isNotBlank()
+    fun effectiveClientId(defaultClientId: String = GoogleDriveAuthStore.builtInClientId()): String =
+        clientId.trim().ifBlank { defaultClientId.trim() }
+
+    fun effectiveClientSecret(): String =
+        if (clientId.isNotBlank()) clientSecret.trim() else ""
+
+    fun usesBuiltInClient(defaultClientId: String = GoogleDriveAuthStore.builtInClientId()): Boolean =
+        clientId.isBlank() && defaultClientId.isNotBlank()
+
+    val isAuthorized: Boolean get() = effectiveClientId().isNotBlank() && refreshToken.isNotBlank()
     val isReadyForSync: Boolean
         get() = isAuthorized && encryptionPassphrase.length >= CloudBackupArchiveHelper.MIN_PASSPHRASE_LENGTH
 }
@@ -86,7 +87,10 @@ internal object GoogleDriveAuthStore {
     private const val KEY_LAST_VALIDATOR = "last_remote_validator"
     private const val KEY_LAST_FILE_ID = "last_remote_file_id"
 
+    private val secretBox = AndroidKeyStoreSecretBox("gmo_gdrive_sync_secret_v1", "GoogleDriveAuthStore")
     private val stateLock = Any()
+
+    fun builtInClientId(): String = BuildConfig.GDRIVE_DEFAULT_CLIENT_ID.trim()
     private val eventSeq = AtomicLong(0L)
     private var pendingSession: PendingGoogleOAuthSession? = null
 
@@ -265,10 +269,10 @@ internal object GoogleDriveAuthStore {
         val prefs = AppPrefs.open(context, AppPrefs.GOOGLE_DRIVE_SYNC)
         GoogleDriveSyncConfig(
             clientId = prefs.getString(KEY_CLIENT_ID, "").orEmpty(),
-            clientSecret = decryptField(prefs.getString(KEY_CLIENT_SECRET_ENC, "").orEmpty()),
-            encryptionPassphrase = decryptField(prefs.getString(KEY_PASSPHRASE_ENC, "").orEmpty()),
-            refreshToken = decryptField(prefs.getString(KEY_REFRESH_TOKEN_ENC, "").orEmpty()),
-            accessToken = decryptField(prefs.getString(KEY_ACCESS_TOKEN_ENC, "").orEmpty()),
+            clientSecret = secretBox.decryptOrEmpty(prefs.getString(KEY_CLIENT_SECRET_ENC, "").orEmpty()),
+            encryptionPassphrase = secretBox.decryptOrEmpty(prefs.getString(KEY_PASSPHRASE_ENC, "").orEmpty()),
+            refreshToken = secretBox.decryptOrEmpty(prefs.getString(KEY_REFRESH_TOKEN_ENC, "").orEmpty()),
+            accessToken = secretBox.decryptOrEmpty(prefs.getString(KEY_ACCESS_TOKEN_ENC, "").orEmpty()),
             accessTokenExpiresAtMs = prefs.getLong(KEY_ACCESS_EXPIRES_MS, 0L),
             lastSyncSummary = prefs.getString(KEY_LAST_SYNC, "").orEmpty(),
             lastRemoteValidator = prefs.getString(KEY_LAST_VALIDATOR, "").orEmpty(),
@@ -285,12 +289,11 @@ internal object GoogleDriveAuthStore {
         val prefs = AppPrefs.open(context, AppPrefs.GOOGLE_DRIVE_SYNC)
         val cleanClientId = clientId.trim()
         val prevClientId = prefs.getString(KEY_CLIENT_ID, "").orEmpty()
-        val encSecret = encryptOrNull(clientSecret.trim()) ?: return false
-        val encPhrase = encryptOrNull(encryptionPassphrase) ?: return false
-        val editor = prefs.edit()
-            .putString(KEY_CLIENT_ID, cleanClientId)
-        putOrRemove(editor, KEY_CLIENT_SECRET_ENC, encSecret)
-        putOrRemove(editor, KEY_PASSPHRASE_ENC, encPhrase)
+        val encSecret = secretBox.encryptOrNull(clientSecret.trim()) ?: return false
+        val encPhrase = secretBox.encryptOrNull(encryptionPassphrase) ?: return false
+        val editor = prefs.edit().putString(KEY_CLIENT_ID, cleanClientId)
+        AndroidKeyStoreSecretBox.putOrRemove(editor, KEY_CLIENT_SECRET_ENC, encSecret)
+        AndroidKeyStoreSecretBox.putOrRemove(editor, KEY_PASSPHRASE_ENC, encPhrase)
         if (cleanClientId != prevClientId) {
             editor.remove(KEY_REFRESH_TOKEN_ENC)
                 .remove(KEY_ACCESS_TOKEN_ENC)
@@ -310,14 +313,13 @@ internal object GoogleDriveAuthStore {
         refreshToken: String? = null
     ): Boolean = synchronized(stateLock) {
         val prefs = AppPrefs.open(context, AppPrefs.GOOGLE_DRIVE_SYNC)
-        val encAccess = encryptOrNull(accessToken) ?: return false
+        val encAccess = secretBox.encryptOrNull(accessToken) ?: return false
         val encRefresh = if (refreshToken != null) {
-            encryptOrNull(refreshToken) ?: return false
+            secretBox.encryptOrNull(refreshToken) ?: return false
         } else null
-        val editor = prefs.edit()
-            .putLong(KEY_ACCESS_EXPIRES_MS, expiresAtMs)
-        putOrRemove(editor, KEY_ACCESS_TOKEN_ENC, encAccess)
-        if (encRefresh != null) putOrRemove(editor, KEY_REFRESH_TOKEN_ENC, encRefresh)
+        val editor = prefs.edit().putLong(KEY_ACCESS_EXPIRES_MS, expiresAtMs)
+        AndroidKeyStoreSecretBox.putOrRemove(editor, KEY_ACCESS_TOKEN_ENC, encAccess)
+        if (encRefresh != null) AndroidKeyStoreSecretBox.putOrRemove(editor, KEY_REFRESH_TOKEN_ENC, encRefresh)
         val ok = editor.commit()
         if (ok) _metadataVersion.update { it + 1L }
         ok
@@ -351,73 +353,5 @@ internal object GoogleDriveAuthStore {
             .commit()
         if (ok) _metadataVersion.update { it + 1L }
         ok
-    }
-}
-
-private const val GDRIVE_KS_TAG = "GoogleDriveAuthStore"
-private const val GDRIVE_KS_PROVIDER = "AndroidKeyStore"
-private const val GDRIVE_KS_ALIAS = "gmo_gdrive_sync_secret_v1"
-private val gdriveKeystoreLock = Any()
-
-private fun putOrRemove(
-    editor: android.content.SharedPreferences.Editor,
-    key: String,
-    value: String
-) {
-    if (value.isEmpty()) editor.remove(key) else editor.putString(key, value)
-}
-
-private fun getOrCreateKey(): SecretKey = synchronized(gdriveKeystoreLock) {
-    val ks = KeyStore.getInstance(GDRIVE_KS_PROVIDER).apply { load(null) }
-    val existing = ks.getKey(GDRIVE_KS_ALIAS, null) as? SecretKey
-    if (existing != null) return@synchronized existing
-    val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, GDRIVE_KS_PROVIDER)
-    val spec = KeyGenParameterSpec.Builder(
-        GDRIVE_KS_ALIAS,
-        KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-    )
-        .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-        .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-        .setKeySize(256)
-        .build()
-    gen.init(spec)
-    gen.generateKey()
-}
-
-private fun encryptOrNull(raw: String): String? {
-    if (raw.isEmpty()) return ""
-    return try {
-        SecretCipherEnvelope.encryptWithKey(raw, getOrCreateKey())
-    } catch (e: GeneralSecurityException) {
-        Log.w(GDRIVE_KS_TAG, "Failed encrypting Google Drive secret", e)
-        null
-    } catch (e: IllegalStateException) {
-        Log.w(GDRIVE_KS_TAG, "Keystore unavailable", e)
-        null
-    } catch (e: IOException) {
-        Log.w(GDRIVE_KS_TAG, "Keystore I/O error", e)
-        null
-    } catch (e: ProviderException) {
-        Log.w(GDRIVE_KS_TAG, "Keystore provider error", e)
-        null
-    }
-}
-
-private fun decryptField(stored: String): String {
-    if (stored.isBlank() || !SecretCipherEnvelope.isEncrypted(stored)) return ""
-    return try {
-        SecretCipherEnvelope.decryptWithKey(stored, getOrCreateKey())
-    } catch (e: GeneralSecurityException) {
-        Log.w(GDRIVE_KS_TAG, "Failed decrypting Google Drive secret", e)
-        ""
-    } catch (e: IllegalArgumentException) {
-        Log.w(GDRIVE_KS_TAG, "Corrupt Google Drive secret envelope", e)
-        ""
-    } catch (e: IOException) {
-        Log.w(GDRIVE_KS_TAG, "Keystore I/O decrypt error", e)
-        ""
-    } catch (e: ProviderException) {
-        Log.w(GDRIVE_KS_TAG, "Keystore provider decrypt error", e)
-        ""
     }
 }

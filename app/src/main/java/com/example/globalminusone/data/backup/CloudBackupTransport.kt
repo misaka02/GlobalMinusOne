@@ -4,10 +4,26 @@ import android.content.Context
 import com.example.globalminusone.data.MinusOneRepository
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 internal enum class CloudBackupProvider(val displayName: String) {
     WEBDAV("WebDAV"),
-    GOOGLE_DRIVE("Google Drive")
+    GOOGLE_DRIVE("Google Drive"),
+    GITHUB("GitHub")
 }
 
 internal data class CloudRemoteSnapshotMeta(
@@ -65,54 +81,68 @@ internal object CloudBackupArchiveHelper {
         val plainZip = WebDavEncryptedArchiveCodec.decryptSnapshot(encryptedBytes, passphrase)
         return NativeBackupCodec.read(ByteArrayInputStream(plainZip))
     }
-}
 
-/**
- * Lightweight [CloudBackupTransport] adapter for existing WebDAV configurations.
- */
-internal class WebDavCloudTransport(
-    private val context: Context,
-    private val repository: MinusOneRepository,
-    private val config: WebDavSyncConfig
-) : CloudBackupTransport {
-    override val provider: CloudBackupProvider = CloudBackupProvider.WEBDAV
-
-    override suspend fun probe(): Result<CloudRemoteSnapshotMeta> =
-        WebDavSyncClient.testConnection(config).map { summary ->
-            CloudRemoteSnapshotMeta(
-                exists = config.lastRemoteValidator.isNotBlank(),
-                validator = config.lastRemoteValidator,
-                modifiedTime = summary
-            )
-        }
-
-    override suspend fun upload(encryptedBytes: ByteArray): Result<CloudRemoteSnapshotMeta> =
-        WebDavSyncClient.uploadEncryptedSnapshot(context, repository, config).map { outcome ->
-            val summary = when (outcome) {
-                is WebDavUploadOutcome.Success -> outcome.summary
-                is WebDavUploadOutcome.Conflict -> error("检测到远端冲突：${outcome.remoteValidator}")
-                is WebDavUploadOutcome.StaleConfig -> error(outcome.reason)
+    fun readBoundedBytes(conn: HttpURLConnection, maxBytes: Int = MAX_ENCRYPTED_BYTES): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0L
+        conn.inputStream.use { input ->
+            while (true) {
+                val read = input.read(buf)
+                if (read < 0) break
+                total += read
+                if (total > maxBytes) throw IllegalArgumentException("远端备份体积超出安全上限，已中止下载")
+                out.write(buf, 0, read)
             }
-            CloudRemoteSnapshotMeta(
-                exists = true,
-                validator = WebDavSyncCredentialsStore.load(context).lastRemoteValidator,
-                sizeBytes = encryptedBytes.size.toLong(),
-                modifiedTime = summary
-            )
         }
+        return out.toByteArray()
+    }
 
-    override suspend fun download(): Result<Pair<ByteArray, CloudRemoteSnapshotMeta>> =
-        WebDavSyncClient.downloadAndPreviewSnapshot(context, repository, config).map { preview ->
-            val rawOut = ByteArrayOutputStream()
-            NativeBackupCodec.write(rawOut, preview.backup)
-            val reEncrypted = WebDavEncryptedArchiveCodec.encryptSnapshot(
-                rawOut.toByteArray(),
-                config.encryptionPassphrase
-            )
-            reEncrypted to CloudRemoteSnapshotMeta(
-                exists = true,
-                validator = preview.remoteValidator,
-                sizeBytes = reEncrypted.size.toLong()
-            )
+    fun readErrorSnippet(conn: HttpURLConnection, maxChars: Int = 240): String = try {
+        conn.errorStream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText().take(maxChars) }.orEmpty()
+    } catch (_: IOException) {
+        ""
+    }
+
+    fun urlEncode(value: String): String = URLEncoder.encode(value, StandardCharsets.UTF_8.name())
+
+    val json = Json { ignoreUnknownKeys = true }
+
+    fun optStr(obj: JsonObject, key: String): String =
+        (obj[key] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+
+    fun validateHttpsHost(rawUrl: String, allowedHosts: Set<String>, label: String) {
+        val parsed = URL(rawUrl)
+        val host = parsed.host.lowercase(Locale.ROOT)
+        if (host != "127.0.0.1" && host != "localhost" && host != "::1") {
+            require(parsed.protocol.equals("https", ignoreCase = true)) { "${label}仅允许 HTTPS 连接" }
+            require(host in allowedHosts) { "已拦截非 $label 官方域名的请求：$host" }
         }
+    }
+
+    fun formatUploadSummary(payload: NativeBackupPayload, encryptedBytes: Int): String {
+        val stamp = SimpleDateFormat("MM-dd HH:mm", Locale.ROOT).format(Date())
+        val cards = if (payload.customCardPackages.isNotEmpty()) {
+            " · ${payload.customCardPackages.size} 张自定义卡片"
+        } else ""
+        return "$stamp 已上传（${payload.state.pages.size} 页$cards · ${encryptedBytes / 1024} KB）"
+    }
+
+    suspend fun <T> runCloudIo(
+        dispatcher: CoroutineDispatcher,
+        label: String,
+        block: () -> T
+    ): Result<T> = withContext(dispatcher) {
+        try {
+            Result.success(block())
+        } catch (e: IOException) {
+            Result.failure(IllegalStateException(e.message ?: "$label 网络请求失败", e))
+        } catch (e: SerializationException) {
+            Result.failure(IllegalStateException("$label 响应解析失败：${e.message}", e))
+        } catch (e: IllegalArgumentException) {
+            Result.failure(e)
+        } catch (e: IllegalStateException) {
+            Result.failure(e)
+        }
+    }
 }

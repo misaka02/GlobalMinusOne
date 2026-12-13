@@ -22,6 +22,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -159,7 +160,7 @@ private fun rememberDockTokens(
 }
 
 @Suppress("LongParameterList")
-@Composable
+@NonRestartableComposable @Composable
 private fun ThumbDockBarSurface(
     realPage: Int,
     pages: List<PageConfig>,
@@ -289,7 +290,7 @@ private fun formatDockPageLabel(realPage: Int, pages: List<PageConfig>, compact:
     return if (pageName != null) "$base · $pageName" else base
 }
 
-@Composable
+@NonRestartableComposable @Composable
 private fun ThumbDockPageDots(realPage: Int, count: Int, accent: Color, tokens: PanelOverlayTokens) {
     Row(horizontalArrangement = Arrangement.spacedBy(2.5.dp), verticalAlignment = Alignment.CenterVertically) {
         repeat(count) { idx ->
@@ -305,7 +306,7 @@ private fun ThumbDockPageDots(realPage: Int, count: Int, accent: Color, tokens: 
 }
 
 @Suppress("LongParameterList")
-@Composable
+@NonRestartableComposable @Composable
 private fun ThumbQuickToolsCluster(
     inlineTools: Boolean,
     quickToolsExpanded: Boolean,
@@ -335,7 +336,7 @@ private fun ThumbQuickToolsCluster(
 }
 
 @Suppress("LongParameterList")
-@Composable
+@NonRestartableComposable @Composable
 private fun ThumbPrimaryActionCluster(
     layoutLocked: Boolean,
     compactPrimary: Boolean,
@@ -419,7 +420,7 @@ private fun NarrowPanelQuickToolsPopup(
     }
 }
 
-@Composable
+@NonRestartableComposable @Composable
 private fun NarrowToolChip(
     icon: ImageVector,
     label: String,

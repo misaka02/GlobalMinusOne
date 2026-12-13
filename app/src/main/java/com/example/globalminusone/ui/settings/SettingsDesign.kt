@@ -21,6 +21,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -89,6 +90,7 @@ private class BoxedGroupLazyListScope(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun BoxedGroupChildContainer(content: @Composable () -> Unit) {
     val bgColor = MaterialTheme.colorScheme.surfaceContainerLowest
@@ -128,6 +130,7 @@ internal fun LazyListScope.settingsGroup(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun SettingsGroupHeader(
     title: String,
@@ -222,6 +225,7 @@ private fun Modifier.drawGroupHeaderBorder(expanded: Boolean, borderColor: Color
         }
     }
 
+@NonRestartableComposable
 @Composable
 private fun SettingsGroupFooterCap() {
     val bgColor = MaterialTheme.colorScheme.surfaceContainerLowest
@@ -249,6 +253,7 @@ private fun SettingsGroupFooterCap() {
     }
 }
 
+@NonRestartableComposable
 @Composable
 internal fun SettingsHint(text: String) {
     Text(

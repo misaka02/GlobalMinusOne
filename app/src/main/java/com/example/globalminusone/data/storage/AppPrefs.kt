@@ -100,6 +100,11 @@ object AppPrefs {
         policy = AppPrefsPolicy.SECRET_NEVER_BACKUP,
         reason = "Google Drive OAuth2 令牌与端到端加密口令，禁止随备份导出"
     )
+    val GITHUB_SYNC = AppPrefsSpec(
+        name = "gmo_github_sync_v1",
+        policy = AppPrefsPolicy.SECRET_NEVER_BACKUP,
+        reason = "GitHub OAuth/PAT 令牌与端到端加密口令，禁止随备份导出"
+    )
 
     val NATIVE_BACKUP_IDENTITY = AppPrefsSpec(
         name = "native_backup_identity",
@@ -166,7 +171,7 @@ object AppPrefs {
         MAIN_STATE, BROWSER_LIBRARY, BROWSER_SETTINGS, AI_SESSIONS,
         AI_MODEL_POOL, AI_AGENT_PRIVACY, AI_WINDOW, EMBEDDED_APP_WINDOW,
         A11Y_KEEPALIVE, OCR_EXTENSION, TRANSFER_STASH,
-        SCREEN_ASSISTANT_SECRETS, WEBDAV_SYNC, GOOGLE_DRIVE_SYNC,
+        SCREEN_ASSISTANT_SECRETS, WEBDAV_SYNC, GOOGLE_DRIVE_SYNC, GITHUB_SYNC,
         NATIVE_BACKUP_IDENTITY, PRIVATE_WEB_PROFILES, ACTIVITY_STATISTICS,
         AI_USAGE_STATS, KBD_LAUNCHER_RECENCY, TRANSLATE_DISCLOSURE,
         WIDGET_AUTH_GUARD, EMBEDDED_APP_BACKEND, RADIO_CONTROL,

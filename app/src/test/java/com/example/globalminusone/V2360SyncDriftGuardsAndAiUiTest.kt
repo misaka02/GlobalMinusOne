@@ -471,7 +471,8 @@ class V2360SyncDriftGuardsAndAiUiTest {
             "scenario_pending_restore" to "情景模式切出应用后待恢复音量/亮度的瞬态记录",
             "edit_tools" to "编辑模式工具条展开/折叠瞬态界面状态",
             "gmo_app_update_v1" to "在线检查更新频道、可选代理前缀与本机最近检测缓存",
-            "gmo_google_drive_sync_v1" to "Google Drive OAuth2 令牌与端到端加密口令，禁止随备份导出"
+            "gmo_google_drive_sync_v1" to "Google Drive OAuth2 令牌与端到端加密口令，禁止随备份导出",
+            "gmo_github_sync_v1" to "GitHub OAuth/PAT 令牌与端到端加密口令，禁止随备份导出"
         )
     }
 }
