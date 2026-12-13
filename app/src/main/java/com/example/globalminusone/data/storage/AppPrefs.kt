@@ -95,6 +95,11 @@ object AppPrefs {
         policy = AppPrefsPolicy.SECRET_NEVER_BACKUP,
         reason = "WebDAV 服务器凭据与端到端加密口令，禁止随备份导出"
     )
+    val GOOGLE_DRIVE_SYNC = AppPrefsSpec(
+        name = "gmo_google_drive_sync_v1",
+        policy = AppPrefsPolicy.SECRET_NEVER_BACKUP,
+        reason = "Google Drive OAuth2 令牌与端到端加密口令，禁止随备份导出"
+    )
 
     val NATIVE_BACKUP_IDENTITY = AppPrefsSpec(
         name = "native_backup_identity",
@@ -151,16 +156,21 @@ object AppPrefs {
         policy = AppPrefsPolicy.EXCLUDE_RUNTIME,
         reason = "编辑模式工具条展开/折叠瞬态界面状态"
     )
+    val APP_UPDATE_PREFS = AppPrefsSpec(
+        name = "gmo_app_update_v1",
+        policy = AppPrefsPolicy.EXCLUDE_RUNTIME,
+        reason = "在线检查更新频道、可选代理前缀与本机最近检测缓存"
+    )
 
     val allSpecs: List<AppPrefsSpec> = listOf(
         MAIN_STATE, BROWSER_LIBRARY, BROWSER_SETTINGS, AI_SESSIONS,
         AI_MODEL_POOL, AI_AGENT_PRIVACY, AI_WINDOW, EMBEDDED_APP_WINDOW,
         A11Y_KEEPALIVE, OCR_EXTENSION, TRANSFER_STASH,
-        SCREEN_ASSISTANT_SECRETS, WEBDAV_SYNC,
+        SCREEN_ASSISTANT_SECRETS, WEBDAV_SYNC, GOOGLE_DRIVE_SYNC,
         NATIVE_BACKUP_IDENTITY, PRIVATE_WEB_PROFILES, ACTIVITY_STATISTICS,
         AI_USAGE_STATS, KBD_LAUNCHER_RECENCY, TRANSLATE_DISCLOSURE,
         WIDGET_AUTH_GUARD, EMBEDDED_APP_BACKEND, RADIO_CONTROL,
-        SCENARIO_PENDING_RESTORE, EDIT_TOOLS
+        SCENARIO_PENDING_RESTORE, EDIT_TOOLS, APP_UPDATE_PREFS
     )
 
     val byName: Map<String, AppPrefsSpec> = allSpecs.associateBy { it.name }

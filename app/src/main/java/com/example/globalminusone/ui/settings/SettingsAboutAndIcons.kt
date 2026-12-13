@@ -27,109 +27,79 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.MinusOneRepository
+import com.example.globalminusone.ui.AppIcons
 
 // ======================================================================================
 // 矢量图标定义
 // ======================================================================================
 
-internal fun customIcon(name: String, pathData: String): ImageVector {
-    return ImageVector.Builder(
-        name = name,
-        defaultWidth = 24.dp,
-        defaultHeight = 24.dp,
-        viewportWidth = 24f,
-        viewportHeight = 24f
-    ).addPath(
-        pathData = PathParser().parsePathString(pathData).toNodes(),
-        fill = SolidColor(Color.Black)
-    ).build()
-}
+internal fun customIcon(name: String, pathData: String): ImageVector = AppIcons.cached(name, pathData)
 
-internal val IconAccessibility: ImageVector by lazy {
-    customIcon(
+internal val IconAccessibility: ImageVector
+    get() = customIcon(
         "IconAccessibility",
         "M12 2c1.1 0 2 .9 2 2s-.9 2-2 2-2-.9-2-2 .9-2 2-2zm9 7h-6v13h-2v-6h-2v6H9V9H3V7h18v2z"
     )
-}
 
-internal val IconOverlayWindow: ImageVector by lazy {
-    customIcon(
+internal val IconOverlayWindow: ImageVector
+    get() = customIcon(
         "IconOverlayWindow",
         "M19 4H5c-1.11 0-2 .9-2 2v12c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 14H5V9h14v9zm0-11H5V6h14v1z"
     )
-}
 
-internal val IconFloppy: ImageVector by lazy {
-    customIcon(
+internal val IconFloppy: ImageVector
+    get() = customIcon(
         "IconFloppy",
         "M17 3H5c-1.11 0-2 .9-2 2v14c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V7l-4-4zm-5 16c-1.66 0-3-1.34-3-3s1.34-3 3-3 3 1.34 3 3-1.34 3-3 3zm3-10H5V5h10v4z"
     )
-}
 
-internal val IconDoNotDisturb: ImageVector by lazy {
-    customIcon(
-        "IconDoNotDisturb",
-        "M12 22c1.1 0 2-.9 2-2h-4c0 1.1.9 2 2 2zm6-6v-5c0-3.07-1.63-5.64-4.5-6.32V4c0-.83-.67-1.5-1.5-1.5s-1.5.67-1.5 1.5v.68C7.64 5.36 6 7.92 6 11v5l-2 2v1h16v-1l-2-2z"
-    )
-}
-
-internal val IconBarChart: ImageVector by lazy {
-    customIcon(
+internal val IconBarChart: ImageVector
+    get() = customIcon(
         "IconBarChart",
         "M4 9h4v11H4zm6-5h4v16h-4zm6 8h4v8h-4z"
     )
-}
 
-internal val IconPhoneAndroid: ImageVector by lazy {
-    customIcon(
+internal val IconPhoneAndroid: ImageVector
+    get() = customIcon(
         "IconPhoneAndroid",
         "M17 1.01L7 1c-1.1 0-2 .9-2 2v18c0 1.1.9 2 2 2h10c1.1 0 2-.9 2-2V3c0-1.1-.9-1.99-2-1.99zM17 19H7V5h10v14z"
     )
-}
 
-internal val IconProhibited: ImageVector by lazy {
-    customIcon(
+internal val IconProhibited: ImageVector
+    get() = customIcon(
         "IconProhibited",
         "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.42 0-8-3.58-8-8 0-1.85.63-3.55 1.69-4.9L16.9 18.31C15.55 19.37 13.85 20 12 20zm6.31-3.1L7.1 5.69C8.45 4.63 10.15 4 12 4c4.42 0 8 3.58 8 8 0 1.85-.63 3.55-1.69 4.9z"
     )
-}
 
-internal val IconAndroid: ImageVector by lazy {
-    customIcon(
+internal val IconAndroid: ImageVector
+    get() = customIcon(
         "IconAndroid",
         "M6 18c0 .55.45 1 1 1h1v3.5c0 .83.67 1.5 1.5 1.5s1.5-.67 1.5-1.5V19h4v3.5c0 .83.67 1.5 1.5 1.5s1.5-.67 1.5-1.5V19h1c.55 0 1-.45 1-1V8H6v10zM3.5 8C2.67 8 2 8.67 2 9.5v7c0 .83.67 1.5 1.5 1.5S5 17.33 5 16.5v-7C5 8.67 4.33 8 3.5 8zm17 0c-.83 0-1.5.67-1.5 1.5v7c0 .83.67 1.5 1.5 1.5s1.5-.67 1.5-1.5v-7c0-.83-.67-1.5-1.5-1.5zm-4.97-4.84l1.3-1.3c.2-.2.2-.51 0-.71-.2-.2-.51-.2-.71 0l-1.48 1.48C13.85 2.23 12.95 2 12 2c-.96 0-1.86.23-2.66.63L7.85 1.15c-.2-.2-.51-.2-.71 0-.2.2-.2.51 0 .71l1.31 1.31C6.97 4.26 6 6.01 6 8h12c0-1.99-.97-3.75-2.47-4.84zM10 5H9V4h1v1zm5 0h-1V4h1v1z"
     )
-}
 
-internal val IconPuzzle: ImageVector by lazy {
-    customIcon(
+internal val IconPuzzle: ImageVector
+    get() = customIcon(
         "IconPuzzle",
         "M20.5 11H19V7c0-1.1-.9-2-2-2h-4V3.5C13 2.12 11.88 1 10.5 1S8 2.12 8 3.5V5H4c-1.1 0-1.99.9-1.99 2v3.8H3.5c1.49 0 2.7 1.21 2.7 2.7s-1.21 2.7-2.7 2.7H2V20c0 1.1.9 2 2 2h3.8v-1.5c0-1.49 1.21-2.7 2.7-2.7 1.49 0 2.7 1.21 2.7 2.7V22H17c1.1 0 2-.9 2-2v-4h1.5c1.38 0 2.5-1.12 2.5-2.5s-1.12-2.5-2.5-2.5z"
     )
-}
 
-internal val IconHelp: ImageVector by lazy {
-    customIcon(
+internal val IconHelp: ImageVector
+    get() = customIcon(
         "IconHelp",
         "M11 18h2v-2h-2v2zm1-16C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8zm0-14c-2.21 0-4 1.79-4 4h2c0-1.1.9-2 2-2s2 .9 2 2c0 2-3 1.75-3 5h2c0-2.25 3-2.5 3-5 0-2.21-1.79-4-4-4z"
     )
-}
 
-internal val IconInfo: ImageVector by lazy {
-    customIcon(
+internal val IconInfo: ImageVector
+    get() = customIcon(
         "IconInfo",
         "M11 17h2v-6h-2v6zm1-15C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8zm-1-13h2v2h-2v-2z"
     )
-}
 
 // ======================================================================================
 // 关于页面 ("ABOUT") 与使用教程弹窗
@@ -222,6 +192,8 @@ internal fun AboutSettingsScreen(
                     }
                 }
             }
+
+            item { AppUpdateSettingsCard() }
 
             item { PreferenceCategoryTitle(title = "项目与开发者信息") }
 

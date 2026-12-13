@@ -211,11 +211,12 @@ internal fun SingleChoiceDialog(
     options: List<String>,
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    subtitle: String = "点击选项立即生效"
 ) {
     WorkspaceDialogFrame(
         title = title,
-        subtitle = "点击选项立即生效",
+        subtitle = subtitle,
         onDismiss = onDismiss,
         confirmButton = {
             TextButton(onClick = onDismiss) {
@@ -242,25 +243,13 @@ internal fun GestureActionChoiceDialog(
     onSelect: (GestureAction) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val actions = GestureAction.values()
-    WorkspaceDialogFrame(
+    val actions = GestureAction.entries
+    SingleChoiceDialog(
         title = title,
-        subtitle = "选择手势触发后的快捷动作",
+        options = actions.map { it.label },
+        selectedIndex = actions.indexOf(currentAction),
+        onSelect = { onSelect(actions[it]) },
         onDismiss = onDismiss,
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("关闭", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-    ) {
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(actions, key = { it.name }) { action ->
-                WorkspaceDialogChoiceRow(
-                    label = action.label,
-                    selected = action == currentAction,
-                    onClick = { onSelect(action) }
-                )
-            }
-        }
-    }
+        subtitle = "选择手势触发后的快捷动作"
+    )
 }

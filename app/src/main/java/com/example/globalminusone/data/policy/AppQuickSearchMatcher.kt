@@ -150,124 +150,51 @@ class PinyinIndexProvider(
             }
         }
 
-        private val CURATED_HANZI_PINYIN: Map<Char, List<String>> = mapOf(
-            '乐' to listOf("yue", "le"), '长' to listOf("zhang", "chang"), '重' to listOf("zhong", "chong"), '调' to listOf("tiao", "diao"),
-            '传' to listOf("chuan", "zhuan"), '率' to listOf("lv", "shuai"), '数' to listOf("shu"), '便' to listOf("bian"),
-            '校' to listOf("xiao", "jiao"), '秘' to listOf("mi", "bi"), '差' to listOf("cha"), '和' to listOf("he"),
-            '度' to listOf("du"), '省' to listOf("sheng"), '卡' to listOf("ka"), '背' to listOf("bei"),
-            '落' to listOf("luo"), '露' to listOf("lu"), '降' to listOf("jiang"), '着' to listOf("zhao", "zhe"),
-            '藏' to listOf("cang", "zang"), '微' to listOf("wei"), '信' to listOf("xin"), '支' to listOf("zhi"),
-            '付' to listOf("fu"), '宝' to listOf("bao"), '抖' to listOf("dou"), '音' to listOf("yin"),
-            '哔' to listOf("bi"), '哩' to listOf("li"), '淘' to listOf("tao"), '京' to listOf("jing"),
-            '东' to listOf("dong"), '德' to listOf("de"), '百' to listOf("bai"), '地' to listOf("di"),
-            '网' to listOf("wang"), '易' to listOf("yi"), '云' to listOf("yun"), '团' to listOf("tuan"),
-            '拼' to listOf("pin"), '红' to listOf("hong"), '知' to listOf("zhi"), '乎' to listOf("hu"),
-            '博' to listOf("bo"), '手' to listOf("shou"), '闲' to listOf("xian"), '鱼' to listOf("yu"),
-            '夸' to listOf("kua"), '克' to listOf("ke"), '铁' to listOf("tie"), '银' to listOf("yin"),
-            '建' to listOf("jian"), '工' to listOf("gong"), '农' to listOf("nong"), '招' to listOf("zhao"),
-            '商' to listOf("shang"), '相' to listOf("xiang"), '册' to listOf("ce"), '设' to listOf("she"),
-            '置' to listOf("zhi"), '文' to listOf("wen"), '流' to listOf("liu"), '览' to listOf("lan"),
-            '器' to listOf("qi"), '计' to listOf("ji"), '算' to listOf("suan"), '日' to listOf("ri"),
-            '历' to listOf("li"), '时' to listOf("shi"), '钟' to listOf("zhong"), '闹' to listOf("nao"),
-            '气' to listOf("qi"), '短' to listOf("duan"), '话' to listOf("hua"), '通' to listOf("tong"),
-            '讯' to listOf("xun"), '忘' to listOf("wang"), '签' to listOf("qian"), '笔' to listOf("bi"),
-            '记' to listOf("ji"), '邮' to listOf("you"), '箱' to listOf("xiang"), '视' to listOf("shi"),
-            '游' to listOf("you"), '戏' to listOf("xi"), '店' to listOf("dian"), '应' to listOf("ying"),
-            '用' to listOf("yong"), '市' to listOf("shi"), '场' to listOf("chang"), '管' to listOf("guan"),
-            '家' to listOf("jia"), '安' to listOf("an"), '卫' to listOf("wei"), '士' to listOf("shi"),
-            '酷' to listOf("ku"), '狗' to listOf("gou"), '我' to listOf("wo"), '瓣' to listOf("ban"),
-            '携' to listOf("xie"), '程' to listOf("cheng"), '猪' to listOf("zhu"), '饿' to listOf("e"),
-            '了' to listOf("le"), '么' to listOf("me"), '滴' to listOf("di"), '虎' to listOf("hu"),
-            '扑' to listOf("pu"), '吧' to listOf("ba"), '漫' to listOf("man"), '画' to listOf("hua"),
-            '喜' to listOf("xi"), '马' to listOf("ma"), '拉' to listOf("la"), '雅' to listOf("ya"),
-            '爱' to listOf("ai"), '奇' to listOf("qi"), '艺' to listOf("yi"), '腾' to listOf("teng"),
-            '麦' to listOf("mai"), '芒' to listOf("mang"), '果' to listOf("guo"), '斗' to listOf("dou"),
-            '牙' to listOf("ya"), '丁' to listOf("ding"), '钉' to listOf("ding"), '书' to listOf("shu"),
-            '飞' to listOf("fei"), '企' to listOf("qi"), '业' to listOf("ye"), '金' to listOf("jin"),
-            '山' to listOf("shan"), '霸' to listOf("ba"), '有' to listOf("you"), '道' to listOf("dao"),
-            '欧' to listOf("ou"), '路' to listOf("lu"), '翻' to listOf("fan"), '译' to listOf("yi"),
-            '豆' to listOf("dou"), '包' to listOf("bao"), '元' to listOf("yuan"), '千' to listOf("qian"),
-            '问' to listOf("wen"), '星' to listOf("xing"), '火' to listOf("huo"), '即' to listOf("ji"),
-            '刻' to listOf("ke"), '买' to listOf("mai"), '菜' to listOf("cai"), '盒' to listOf("he"),
-            '叮' to listOf("ding"), '咚' to listOf("dong"), '丰' to listOf("feng"), '鸟' to listOf("niao"),
-            '驿' to listOf("yi"), '站' to listOf("zhan"), '花' to listOf("hua"), '生' to listOf("sheng"),
-            '咪' to listOf("mi"), '咕' to listOf("gu"), '悦' to listOf("yue"), '读' to listOf("du"),
-            '起' to listOf("qi"), '点' to listOf("dian"), '晋' to listOf("jin"), '江' to listOf("jiang"),
-            '番' to listOf("fan"), '茄' to listOf("qie"), '极' to listOf("ji"), '聊' to listOf("liao"),
-            '天' to listOf("tian"), '航' to listOf("hang"), '打' to listOf("da"), '车' to listOf("che"),
-            '外' to listOf("wai"), '卖' to listOf("mai"), '购' to listOf("gou"), '物' to listOf("wu"),
-            '社' to listOf("she"), '交' to listOf("jiao"), '办' to listOf("ban"), '公' to listOf("gong"),
-            '修' to listOf("xiu"), '剪' to listOf("jian"), '映' to listOf("ying"), '美' to listOf("mei"),
-            '颜' to listOf("yan"), '图' to listOf("tu"), '录' to listOf("lu"), '屏' to listOf("ping"),
-            '幕' to listOf("mu"), '负' to listOf("fu"), '一' to listOf("yi"), '全' to listOf("quan"),
-            '局' to listOf("ju"), '无' to listOf("wu"), '障' to listOf("zhang"), '碍' to listOf("ai"),
-            '悬' to listOf("xuan"), '浮' to listOf("fu"), '球' to listOf("qiu"), '权' to listOf("quan"),
-            '限' to listOf("xian"), '检' to listOf("jian"), '查' to listOf("cha"), '后' to listOf("hou"),
-            '台' to listOf("tai"), '弹' to listOf("tan", "dan"), '出' to listOf("chu"), '界' to listOf("jie"),
-            '面' to listOf("mian"), '池' to listOf("chi"), '优' to listOf("you"), '化' to listOf("hua"),
-            '白' to listOf("bai"), '名' to listOf("ming"), '黑' to listOf("hei"), '储' to listOf("chu"),
-            '勿' to listOf("wu"), '扰' to listOf("rao"), '据' to listOf("ju"), '眼' to listOf("yan"),
-            '滤' to listOf("lv"), '色' to listOf("se"), '温' to listOf("wen"), '光' to listOf("guang"),
-            '夜' to listOf("ye"), '间' to listOf("jian"), '主' to listOf("zhu"), '题' to listOf("ti"),
-            '暗' to listOf("an"), '浅' to listOf("qian"), '亮' to listOf("liang"), '配' to listOf("pei"),
-            '态' to listOf("tai"), '取' to listOf("qu"), '莫' to listOf("mo"), '奈' to listOf("nai"),
-            '斯' to listOf("si"), '高' to listOf("gao"), '模' to listOf("mo"), '糊' to listOf("hu"),
-            '遮' to listOf("zhe"), '罩' to listOf("zhao"), '底' to listOf("di"), '框' to listOf("kuang"),
-            '透' to listOf("tou"), '圆' to listOf("yuan"), '角' to listOf("jiao"), '距' to listOf("ju"),
-            '尺' to listOf("chi"), '寸' to listOf("cun"), '宽' to listOf("kuan"), '格' to listOf("ge"),
-            '列' to listOf("lie"), '异' to listOf("yi"), '形' to listOf("xing"), '覆' to listOf("fu"),
-            '盖' to listOf("gai"), '挖' to listOf("wa"), '孔' to listOf("kong"), '刘' to listOf("liu"),
-            '海' to listOf("hai"), '触' to listOf("chu"), '发' to listOf("fa"), '侧' to listOf("ce"),
-            '滑' to listOf("hua"), '边' to listOf("bian"), '缘' to listOf("yuan"), '灵' to listOf("ling"),
-            '敏' to listOf("min"), '震' to listOf("zhen"), '避' to listOf("bi"), '让' to listOf("rang"),
-            '输' to listOf("shu"), '入' to listOf("ru"), '法' to listOf("fa"), '击' to listOf("ji"),
-            '双' to listOf("shuang"), '上' to listOf("shang"), '下' to listOf("xia"), '左' to listOf("zuo"),
-            '右' to listOf("you"), '呼' to listOf("hu"), '频' to listOf("pin"), '渐' to listOf("jian"),
-            '吸' to listOf("xi"), '附' to listOf("fu"), '鼠' to listOf("shu"), '标' to listOf("biao"),
-            '移' to listOf("yi"), '速' to listOf("su"), '行' to listOf("xing", "hang"), '半' to listOf("ban"),
-            '径' to listOf("jing"), '定' to listOf("ding"), '保' to listOf("bao"), '护' to listOf("hu"),
-            '误' to listOf("wu"), '操' to listOf("cao"), '作' to listOf("zuo"), '横' to listOf("heng"),
-            '关' to listOf("guan"), '闭' to listOf("bi"), '收' to listOf("shou"), '自' to listOf("zi"),
-            '跳' to listOf("tiao"), '转' to listOf("zhuan"), '辅' to listOf("fu"), '助' to listOf("zhu"),
-            '层' to listOf("ceng"), '级' to listOf("ji"), '分' to listOf("fen"), '情' to listOf("qing"),
-            '式' to listOf("shi"), '则' to listOf("ze"), '规' to listOf("gui"), '验' to listOf("yan"),
-            '证' to listOf("zheng"), '码' to listOf("ma"), '复' to listOf("fu"), '制' to listOf("zhi"),
-            '醒' to listOf("xing"), '提' to listOf("ti"), '示' to listOf("shi"), '轻' to listOf("qing"),
-            '识' to listOf("shi"), '字' to listOf("zi"), '抠' to listOf("kou"), '库' to listOf("ku"),
-            '词' to listOf("ci"), '典' to listOf("dian"), '离' to listOf("li"), '线' to listOf("xian"),
-            '在' to listOf("zai"), '免' to listOf("mian"), '装' to listOf("zhuang"), '扩' to listOf("kuo"),
-            '展' to listOf("zhan"), '型' to listOf("xing"), '镜' to listOf("jing"), '像' to listOf("xiang"),
-            '加' to listOf("jia"), '载' to listOf("zai"), '大' to listOf("da"), '语' to listOf("yu"),
-            '言' to listOf("yan"), '密' to listOf("mi"), '钥' to listOf("yue"), '接' to listOf("jie"),
-            '口' to listOf("kou"), '小' to listOf("xiao"), '布' to listOf("bu"), '联' to listOf("lian"),
-            '桥' to listOf("qiao"), '特' to listOf("te"), '备' to listOf("bei"), '份' to listOf("fen"),
-            '导' to listOf("dao"), '还' to listOf("huan"), '原' to listOf("yuan"), '迁' to listOf("qian"),
-            '方' to listOf("fang"), '案' to listOf("an"), '教' to listOf("jiao"), '帮' to listOf("bang"),
-            '常' to listOf("chang"), '见' to listOf("jian"), '源' to listOf("yuan"), '许' to listOf("xu"),
-            '隐' to listOf("yin"), '私' to listOf("si"), '政' to listOf("zheng"), '策' to listOf("ce"),
-            '合' to listOf("he"), '声' to listOf("sheng"), '明' to listOf("ming"), '版' to listOf("ban"),
-            '本' to listOf("ben"), '于' to listOf("yu"), '删' to listOf("shan"), '除' to listOf("chu"),
-            '退' to listOf("tui"), '抽' to listOf("chou"), '屉' to listOf("ti"), '近' to listOf("jin"),
-            '运' to listOf("yun"), '键' to listOf("jian"), '盘' to listOf("pan"), '快' to listOf("kuai"),
-            '九' to listOf("jiu"), '宫' to listOf("gong"), '搜' to listOf("sou"), '索' to listOf("suo"),
-            '容' to listOf("rong"), '夹' to listOf("jia"), '桶' to listOf("tong"), '筒' to listOf("tong"),
-            '蓝' to listOf("lan"), '静' to listOf("jing"), '响' to listOf("xiang"), '铃' to listOf("ling"),
-            '热' to listOf("re"), '位' to listOf("wei"), '锁' to listOf("suo"), '桌' to listOf("zhuo"),
-            '返' to listOf("fan"), '回' to listOf("hui"), '截' to listOf("jie"), '扫' to listOf("sao"),
-            '贴' to listOf("tie"), '切' to listOf("qie"), '换' to listOf("huan"), '壁' to listOf("bi"),
-            '纸' to listOf("zhi"), '体' to listOf("ti"), '缩' to listOf("suo"), '放' to listOf("fang"),
-            '顺' to listOf("shun"), '序' to listOf("xu"), '组' to listOf("zu"), '件' to listOf("jian"),
-            '二' to listOf("er"), '次' to listOf("ci"), '等' to listOf("deng"), '待' to listOf("dai"),
-            '窗' to listOf("chuang"), '最' to listOf("zui"), '前' to listOf("qian"), '景' to listOf("jing"),
-            '深' to listOf("shen"), '实' to listOf("shi"), '感' to listOf("gan"), '跟' to listOf("gen"),
-            '随' to listOf("sui"), '统' to listOf("tong"), '系' to listOf("xi"), '单' to listOf("dan"),
-            '多' to listOf("duo"), '能' to listOf("neng"), '耗' to listOf("hao"), '电' to listOf("dian"),
-            '量' to listOf("liang"), '内' to listOf("nei"), '存' to listOf("cun"), '详' to listOf("xiang"),
-            '解' to listOf("jie"), '条' to listOf("tiao"), '魔' to listOf("mo"), '赞' to listOf("zan"),
-            '赏' to listOf("shang"), '反' to listOf("fan"), '馈' to listOf("kui"), '选' to listOf("xuan"),
-            '项' to listOf("xiang"), '启' to listOf("qi"), '动' to listOf("dong"), '开' to listOf("kai"),
-            '机' to listOf("ji")
-        ).filterValues { it.isNotEmpty() }
+        private val CURATED_HANZI_PINYIN: Map<Char, List<String>> by lazy {
+            parseCuratedHanziPinyin(
+                singleTable = "ai:爱碍;an:安暗案;ba:吧霸;bai:百白;ban:瓣办半版;bang:帮;bao:宝包保;bei:背备;ben:本;bi:哔笔避闭壁;bian:便边;biao:标;bo:博;" +
+            "bu:布;cai:菜;cao:操;ce:册侧策;ceng:层;cha:差查;chang:场常;che:车;cheng:程;chi:池尺;chou:抽;chu:出储触除;chuang:窗;" +
+            "ci:词次;cun:寸存;da:打大;dai:待;dan:单;dao:道导;de:德;deng:等;di:地滴底;dian:店点典电;ding:丁钉叮定;dong:东咚动;dou:抖斗豆;" +
+            "du:度读;duan:短;duo:多;e:饿;er:二;fa:发法;fan:翻番返反;fang:方放;fei:飞;fen:分份;feng:丰;fu:付负浮覆附辅复;gai:盖;gan:感;" +
+            "gao:高;ge:格;gen:跟;gong:工公宫;gou:狗购;gu:咕;guan:管关;guang:光;gui:规;guo:果;hai:海;hang:航;hao:耗;he:和盒合;" +
+            "hei:黑;heng:横;hong:红;hou:后;hu:乎虎糊呼护;hua:话画花化滑;huan:还换;hui:回;huo:火;ji:计记即极击级机;jia:家加夹;" +
+            "jian:建剪检间渐见键件;jiang:降江;jiao:交角教;jie:界接截解;jin:金晋近;jing:京径镜静景;jiu:九;ju:局据距;ka:卡;kai:开;ke:克刻;" +
+            "kong:孔;kou:抠口;ku:酷库;kua:夸;kuai:快;kuan:宽;kuang:框;kui:馈;kuo:扩;la:拉;lan:览蓝;le:了;li:哩历离;lian:联;" +
+            "liang:亮量;liao:聊;lie:列;ling:灵铃;liu:流刘;lu:露路录;luo:落;lv:滤;ma:马码;mai:麦买卖;man:漫;mang:芒;me:么;mei:美;" +
+            "mi:咪密;mian:面免;min:敏;ming:名明;mo:莫模魔;mu:幕;nai:奈;nao:闹;nei:内;neng:能;niao:鸟;nong:农;ou:欧;pan:盘;pei:配;" +
+            "pin:拼频;ping:屏;pu:扑;qi:器气奇企起启;qian:签千浅迁前;qiao:桥;qie:茄切;qing:情轻;qiu:球;qu:取;quan:全权;rang:让;rao:扰;" +
+            "re:热;ri:日;rong:容;ru:入;sao:扫;se:色;shan:山删;shang:商上赏;she:设社;shen:深;sheng:省生声;shi:时视市士式示识实;shou:手收;" +
+            "shu:数书输鼠;shuang:双;shun:顺;si:斯私;sou:搜;su:速;suan:算;sui:随;suo:索锁缩;tai:台态;tao:淘;te:特;teng:腾;ti:题提屉体;" +
+            "tian:天;tiao:跳条;tie:铁贴;tong:通桶筒统;tou:透;tu:图;tuan:团;tui:退;wa:挖;wai:外;wang:网忘;wei:微卫位;wen:文问温;wo:我;" +
+            "wu:物无勿误;xi:戏喜吸系;xia:下;xian:闲限线;xiang:相箱像响详项;xiao:小;xie:携;xin:信;xing:星形醒型;xiu:修;xu:许序;xuan:悬选;" +
+            "xun:讯;ya:雅牙;yan:颜眼验言;ye:业夜;yi:易艺译驿一异移;yin:音银隐;ying:应映;yong:用;you:邮游有优右;yu:鱼语于;yuan:元圆缘原源;yue:悦钥;" +
+            "yun:云运;zai:在载;zan:赞;ze:则;zhan:站展;zhang:障;zhao:招罩;zhe:遮;zhen:震;zheng:证政;zhi:支知置制纸;zhong:钟;" +
+            "zhu:猪主助;zhuan:转;zhuang:装;zhuo:桌;zi:自字;zu:组;zui:最;zuo:左作",
+                polyTable = "乐:yue,le;长:zhang,chang;重:zhong,chong;调:tiao,diao;传:chuan,zhuan;率:lv,shuai;校:xiao,jiao;秘:mi,bi;" +
+            "着:zhao,zhe;藏:cang,zang;弹:tan,dan;行:xing,hang"
+            )
+        }
+
+        private fun parseCuratedHanziPinyin(
+            singleTable: String,
+            polyTable: String
+        ): Map<Char, List<String>> {
+            val out = HashMap<Char, List<String>>(512)
+            for (group in singleTable.split(';')) {
+                val sep = group.indexOf(':')
+                if (sep <= 0) continue
+                val reading = listOf(group.substring(0, sep))
+                for (idx in (sep + 1) until group.length) {
+                    out[group[idx]] = reading
+                }
+            }
+            for (entry in polyTable.split(';')) {
+                val sep = entry.indexOf(':')
+                if (sep != 1) continue
+                out[entry[0]] = entry.substring(2).split(',')
+            }
+            return out
+        }
     }
 }
 

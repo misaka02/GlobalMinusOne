@@ -45,3 +45,21 @@
     @android.webkit.JavascriptInterface <methods>;
 }
 -keep class com.example.globalminusone.ui.panel.customcard.WebCardRuntimeBridge { *; }
+
+# Strip Compose tooling source-info strings and systrace markers in Release builds
+# (preserves standard Kotlin/JVM stack traces and line numbers completely).
+-assumenosideeffects class androidx.compose.runtime.ComposerKt {
+    public static void sourceInformation(...);
+    public static void sourceInformationMarkerStart(...);
+    public static void sourceInformationMarkerEnd(...);
+    public static void traceEventStart(...);
+    public static void traceEventEnd(...);
+    public static boolean isTraceInProgress() return false;
+}
+
+# Strip kotlinx.coroutines debug & stacktrace-recovery overhead in Release builds
+-assumenosideeffects class kotlinx.coroutines.DebugKt {
+    public static boolean getDEBUG() return false;
+    public static boolean getASSERTIONS_ENABLED() return false;
+    public static boolean getRECOVER_STACK_TRACES() return false;
+}

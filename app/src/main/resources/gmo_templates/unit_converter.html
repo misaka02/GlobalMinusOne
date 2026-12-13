@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>随手换算工具</title>
+<script type="application/gmo-manifest+json">
+{
+  "schemaVersion": 1,
+  "id": "sample.web.converter",
+  "name": "随手换算工具（HTML）",
+  "version": "1.0.0",
+  "author": "GlobalMinusOne",
+  "description": "长度/温度/存储/HEX颜色互转，点击右上角展开浮舱可使用系统键盘输入",
+  "runtime": "WEBVIEW",
+  "entry": "index.html",
+  "defaultW": 32,
+  "defaultH": 16,
+  "permissions": ["clipboard.write", "stash.write"]
+}
+</script>
+<style>
+  *{box-sizing:border-box}
+  body{padding:10px;display:flex;flex-direction:column;gap:8px;color:var(--gmo-fg)}
+  .row{display:flex;gap:6px;align-items:center}
+  select,input{flex:1;min-width:0;border:1px solid var(--gmo-border);background:var(--gmo-surface);color:var(--gmo-fg);border-radius:8px;padding:6px 8px;font-size:12px}
+  .out{font-size:14px;font-weight:700;font-variant-numeric:tabular-nums;color:var(--gmo-accent);min-height:20px}
+  button{border:1px solid var(--gmo-border);background:var(--gmo-surface);color:var(--gmo-fg);border-radius:8px;padding:5px 10px;font-size:11px}
+</style>
+</head>
+<body>
+<div class="row">
+  <select id="mode">
+    <option value="len">km ↔ mi</option>
+    <option value="temp">°C ↔ °F</option>
+    <option value="data">MB ↔ GB</option>
+    <option value="hex">HEX → RGB</option>
+  </select>
+  <button onclick="GMO.expandPod()">展开输入</button>
+</div>
+<input id="inp" placeholder="输入数值或 #2196F3" value="10" />
+<div class="out" id="res">10 km = 6.214 mi</div>
+<div class="row">
+  <button onclick="GMO.copy(res.textContent)">复制结果</button>
+  <button onclick="GMO.stash(res.textContent)">存中转站</button>
+</div>
+<script>
+  const mode=document.getElementById('mode'), inp=document.getElementById('inp'), res=document.getElementById('res');
+  function calc(){
+    const m=mode.value, raw=inp.value.trim(), n=parseFloat(raw);
+    if(m==='hex'){
+      const c=raw.replace('#','');
+      if(/^[0-9a-f]{6}$/i.test(c)){
+        const r=parseInt(c.slice(0,2),16), g=parseInt(c.slice(2,4),16), b=parseInt(c.slice(4,6),16);
+        res.textContent='#'+c.toUpperCase()+' = rgb('+r+', '+g+', '+b+')';
+      } else res.textContent='请输入 6 位 HEX（如 #2196F3）';
+      return;
+    }
+    if(Number.isNaN(n)){ res.textContent='请输入有效数字'; return; }
+    if(m==='len') res.textContent=n+' km = '+(n*0.621371).toFixed(3)+' mi';
+    if(m==='temp') res.textContent=n+' °C = '+((n*9/5)+32).toFixed(1)+' °F';
+    if(m==='data') res.textContent=n+' MB = '+(n/1024).toFixed(3)+' GB';
+  }
+  mode.onchange=calc; inp.oninput=calc; calc();
+</script>
+</body>
+</html>

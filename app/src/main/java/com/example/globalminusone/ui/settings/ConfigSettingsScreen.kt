@@ -169,6 +169,8 @@ internal fun ConfigSettingsScreen(
             HorizontalDivider(Modifier.padding(horizontal = 20.dp))
             WebDavSyncEntry(repository)
             HorizontalDivider(Modifier.padding(horizontal = 20.dp))
+            GoogleDriveSyncEntry(repository)
+            HorizontalDivider(Modifier.padding(horizontal = 20.dp))
             PanelsImportEntry(repository)
         }
 
@@ -216,7 +218,7 @@ internal fun ConfigSettingsScreen(
 
     // 导入配置码弹窗
     if (showImportDialog) {
-        ImportConfigCodeDialog(
+        LegacyConfigCodeImportDialog(
             repository = repository,
             onDismiss = { showImportDialog = false }
         )
@@ -428,14 +430,6 @@ internal fun MiniContainerCard(
             }
         }
     }
-}
-
-@Composable
-internal fun ImportConfigCodeDialog(
-    repository: MinusOneRepository,
-    onDismiss: () -> Unit
-) {
-    LegacyConfigCodeImportDialog(repository, onDismiss)
 }
 
 @Composable

@@ -1,5 +1,7 @@
 import java.io.File
 import java.util.Properties
+import org.jetbrains.kotlin.compose.compiler.gradle.ComposeFeatureFlag
+import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
 plugins {
     alias(libs.plugins.android.application)
@@ -16,8 +18,8 @@ android {
         minSdk = 26
         targetSdk = 37
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 187
-        versionName = "2.37.1"
+        versionCode = 188
+        versionName = "2.38.0"
     }
 
     androidResources {
@@ -116,7 +118,20 @@ kotlin {
     jvmToolchain(17)
 }
 
+tasks.withType<KotlinCompile>().configureEach {
+    if (name.contains("Release", ignoreCase = true)) {
+        compilerOptions.freeCompilerArgs.addAll(
+            "-Xno-param-assertions",
+            "-Xno-call-assertions",
+            "-Xno-receiver-assertions"
+        )
+    }
+}
+
 composeCompiler {
+    includeSourceInformation = false
+    includeTraceMarkers = false
+    featureFlags.add(ComposeFeatureFlag.OptimizeNonSkippingGroups)
     if (providers.environmentVariable("GMO_COMPOSE_METRICS").orNull == "1" ||
         providers.gradleProperty("enableComposeCompilerReports").orNull == "true"
     ) {
@@ -165,7 +180,7 @@ dependencies {
 
     // Compose UI & Material3 (without bloated material-icons-extended)
     implementation(libs.androidx.compose.ui)
-    implementation(libs.androidx.compose.ui.tooling.preview)
+    debugImplementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.compose.material3)
 
     // Tooling & Tests

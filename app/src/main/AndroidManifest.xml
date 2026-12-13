@@ -5,6 +5,7 @@
     <!-- 核心悬浮窗与系统级能力权限 -->
     <!-- 独立浏览器直接访问用户输入的网页，不借用外部浏览器联网。 -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Opens Android's own uninstall confirmation from app cards; no silent deletion privilege. -->
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
@@ -144,6 +145,24 @@
             android:taskAffinity=""
             android:excludeFromRecents="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!-- 可选 Google Drive OAuth 2.0 PKCE 回调接收页（exported="true" 供系统浏览器回调；OAuthRedirectActivity 严格校验内存一次性 CSRF state 并忽略任意 extra） -->
+        <activity
+            android:name=".OAuthRedirectActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:noHistory="true"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="com.example.globalminusone"
+                    android:host="oauth2redirect" />
+            </intent-filter>
+        </activity>
 
         <activity
             android:name=".ShareToStashActivity"

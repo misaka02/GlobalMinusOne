@@ -1,0 +1,51 @@
+{
+  "manifest": {
+    "schemaVersion": 1,
+    "id": "sample.github.repo",
+    "name": "GitHub 仓库探针",
+    "version": "1.0.0",
+    "author": "GlobalMinusOne",
+    "description": "通过受控 HTTPS 白名单获取仓库星标与开放 Issue",
+    "runtime": "DECLARATIVE",
+    "entry": "card.json",
+    "defaultW": 32,
+    "defaultH": 13,
+    "minRefreshSec": 300,
+    "permissions": ["network", "open.uri"],
+    "allowedDomains": ["api.github.com"],
+    "propsSchema": [
+      {"key": "repo", "label": "仓库路径 (owner/name)", "defaultValue": "misaka02/GlobalMinusOne", "placeholder": "owner/repo"}
+    ]
+  },
+  "spec": {
+    "refreshSec": 300,
+    "dataSource": {
+      "url": "https://api.github.com/repos/{{props.repo}}",
+      "headers": {"Accept": "application/vnd.github+json"}
+    },
+    "body": [
+      {
+        "type": "row",
+        "children": [
+          {"type": "text", "text": "{{data.full_name}}", "tone": "accent"},
+          {"type": "badge", "text": "{{data.language}}"}
+        ]
+      },
+      {
+        "type": "row",
+        "children": [
+          {"type": "metric", "label": "Stars", "value": "{{data.stargazers_count}}"},
+          {"type": "metric", "label": "Forks", "value": "{{data.forks_count}}"},
+          {"type": "metric", "label": "Issues", "value": "{{data.open_issues_count}}"}
+        ]
+      },
+      {
+        "type": "row",
+        "children": [
+          {"type": "button", "label": "刷新", "action": {"type": "refresh"}},
+          {"type": "button", "label": "打开仓库", "action": {"type": "open_uri", "url": "{{data.html_url}}"}}
+        ]
+      }
+    ]
+  }
+}

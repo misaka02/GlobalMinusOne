@@ -1,0 +1,43 @@
+{
+  "manifest": {
+    "schemaVersion": 1,
+    "id": "sample.device.pulse",
+    "name": "设备状态速览",
+    "version": "1.0.0",
+    "author": "GlobalMinusOne",
+    "description": "实时显示电量、内存与存储状态，支持展开查看网速和当前应用",
+    "runtime": "DECLARATIVE",
+    "entry": "card.json",
+    "defaultW": 32,
+    "defaultH": 12,
+    "minRefreshSec": 5,
+    "permissions": ["system.metrics"]
+  },
+  "spec": {
+    "refreshSec": 5,
+    "body": [
+      {
+        "type": "row",
+        "children": [
+          {"type": "metric", "label": "电量", "value": "{{host.battery}}%", "tone": "accent"},
+          {"type": "metric", "label": "内存", "value": "{{host.ramPercent}}%"},
+          {"type": "metric", "label": "存储", "value": "{{host.romPercent}}%"}
+        ]
+      },
+      {"type": "progress", "label": "内存占用 {{host.ramUsedGb}}/{{host.ramTotalGb}} GB", "progress": "{{host.ramPercent}}"},
+      {
+        "type": "row",
+        "children": [
+          {"type": "badge", "text": "{{host.charging}}"},
+          {"type": "button", "label": "展开详情", "action": {"type": "expand_pod"}}
+        ]
+      }
+    ],
+    "expandedBody": [
+      {"type": "metric", "label": "下载速率", "value": "{{host.rxSpeed}}"},
+      {"type": "metric", "label": "上传速率", "value": "{{host.txSpeed}}"},
+      {"type": "metric", "label": "当前应用", "value": "{{host.activeApp}}"},
+      {"type": "metric", "label": "时间", "value": "{{host.date}} {{host.time}}"}
+    ]
+  }
+}

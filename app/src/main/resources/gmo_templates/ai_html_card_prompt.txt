@@ -1,0 +1,68 @@
+请为 Android 负一屏应用 GlobalMinusOne 编写一个可直接导入的单文件 `.html` 交互卡片，严格遵守以下唯一可信契约：
+【最小完整骨架】
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>卡片名</title>
+<script type="application/gmo-manifest+json">
+{
+  "schemaVersion": 1,
+  "id": "user.my.htmlcard",
+  "name": "卡片名",
+  "version": "1.0.0",
+  "runtime": "WEBVIEW",
+  "entry": "index.html",
+  "defaultW": 32,
+  "defaultH": 16,
+  "permissions": ["system.metrics", "storage"],
+  "allowedDomains": []
+}
+</script>
+<style>
+  *{box-sizing:border-box}
+  body{padding:10px;color:var(--gmo-fg);font-size:12px}
+  button{background:var(--gmo-accent);color:#fff;border:0;border-radius:8px;padding:6px 10px}
+</style>
+</head>
+<body>
+  <div id="out">加载中...</div>
+  <script>
+    async function init(){
+      const m = await GMO.metrics();
+      document.getElementById('out').textContent = m.battery + '% · ' + m.activeAppName;
+    }
+    init().catch(e => { document.getElementById('out').textContent = '异常: ' + e.message; });
+    window.addEventListener('gmo:visibilitychange', e => { if(e.detail.visible) init(); });
+  </script>
+</body>
+</html>
+【重要禁令（防止空壳与报错）】
+- 严禁调用原生 fetch() / XMLHttpRequest 请求外部网址（CSP 已被拦截），联网必须用 `await GMO.fetch(url, opts)` 或 `await GMO.fetchJson(url, opts)`！
+- GMO.fetch(url, {method:'GET'|'POST', headers:{}, body:'', timeoutSec:8}) 返回 `{ok, status, text, body, json()}`（注意 `res.text` 是字符串，`await res.json()` 解析 JSON）。
+- 若用 GMO.fetch 必须声明 `"network"` 权限并把精确 HTTPS 域名放进 `allowedDomains`。
+- 所有敏感/宿主权限按需写入 permissions，仅限：
+  "system.metrics", "storage", "clipboard.read", "clipboard.write", "stash.write", "stash.read",
+  "notes.read", "notes.write", "apps.read", "apps.launch", "usage.read", "media.control", "open.uri", "network"。
+【window.GMO 完整异步 API（全部返回 Promise，严禁编造其他未列出 API）】
+- GMO.capabilities() -> {permissions: string[], allowedDomains: string[]}
+- GMO.getProps() -> Record<string, string>
+- GMO.getTheme() -> {bg, surface, fg, fgMuted, accent, border, radiusDp, isDark}
+- GMO.metrics() -> 包含 time, timeSec, date, fullDate, weekday, timestampMs, deviceModel；声明 system.metrics 后额外包含：
+  battery, charging, isCharging, batteryTemp, batteryVoltageMv, batteryCurrentMa, batteryPowerW,
+  ramPercent, ramUsedGb, ramTotalGb, romPercent, romUsedGb, romTotalGb, rxSpeed, txSpeed, rxBytesPerSec, txBytesPerSec,
+  activeApp, activeAppName, mediaVolume, ringVolume, ringerMode, brightness, isMusicActive, networkType,
+  uptimeMinutes, uptimeText, notificationsToday, unlocksToday。
+- GMO.storage.get(key?) / set(key, val) / remove(key)（需 storage，持久化 256KB）
+- GMO.copy(text)（需 clipboard.write） | GMO.readClipboard() -> string（需 clipboard.read）
+- GMO.clipboardHistory(limit=20) -> [{id,text,pinned,timestamp}]（需 clipboard.read）
+- GMO.stash(text)（需 stash.write） | GMO.stashList(limit=20) -> [{id,kind,title,text,pinned,createdAtMs}]（需 stash.read）
+- GMO.notes.get() / notes.set(text)（需 notes.read / notes.write）
+- GMO.todos.list() -> [{id,content,done,createdAt}] / todos.add(text) / todos.toggle(id)
+- GMO.apps.list(query?, limit=60) -> [{packageName,label}] / apps.launch(packageName)（需 apps.read / apps.launch）
+- GMO.usage.today(limit=10) -> {granted, totalMinutes, topApps:[{packageName,label,minutes}]}（需 usage.read）
+- GMO.media.status() -> {isPlaying,volumePercent,ringerMode} / media.command('play_pause'|'next'|'prev'|'volume_up'|'volume_down')
+- GMO.openUri(httpsUrl)（需 open.uri） | GMO.toast(msg) | GMO.expandPod()（展开为独立大浮舱；卡片内 `<input>`/`<textarea>` 已支持直接聚焦弹键盘输入）
+- 主题 CSS 变量：--gmo-bg, --gmo-surface, --gmo-fg, --gmo-fg-muted, --gmo-accent, --gmo-border, --gmo-radius。
+【界面要求】所有异步调用必须加 try/catch 并在界面展示错误信息；只输出完整单文件 HTML，不要多余解释。

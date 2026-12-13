@@ -1,0 +1,40 @@
+{
+  "manifest": {
+    "schemaVersion": 1,
+    "id": "sample.habit.counter",
+    "name": "轻量打卡计数",
+    "version": "1.0.0",
+    "author": "GlobalMinusOne",
+    "description": "使用卡片私有键值存储记录每日饮水或专注次数",
+    "runtime": "DECLARATIVE",
+    "entry": "card.json",
+    "defaultW": 32,
+    "defaultH": 12,
+    "minRefreshSec": 0,
+    "permissions": ["storage", "clipboard.write"],
+    "propsSchema": [
+      {"key": "label", "label": "项目名称", "defaultValue": "今日喝水", "placeholder": "例如：番茄专注 / 喝水"},
+      {"key": "unit", "label": "单位", "defaultValue": "杯", "placeholder": "次 / 杯 / 组"}
+    ]
+  },
+  "spec": {
+    "body": [
+      {
+        "type": "row",
+        "children": [
+          {"type": "metric", "label": "{{props.label}}", "value": "{{storage.count}} {{props.unit}}", "tone": "accent"},
+          {"type": "badge", "text": "私有存储"}
+        ]
+      },
+      {
+        "type": "row",
+        "children": [
+          {"type": "button", "label": "+1", "tone": "accent", "action": {"type": "storage_inc", "key": "count", "delta": 1}},
+          {"type": "button", "label": "-1", "action": {"type": "storage_inc", "key": "count", "delta": -1}},
+          {"type": "button", "label": "归零", "action": {"type": "storage_set", "key": "count", "value": "0"}},
+          {"type": "button", "label": "复制", "action": {"type": "copy", "value": "{{props.label}}：{{storage.count}} {{props.unit}}"}}
+        ]
+      }
+    ]
+  }
+}

@@ -58,11 +58,13 @@ cfg_backup_restore	完整备份到文件与恢复备份	将 state_json_v5 完整
 cfg_panels_import	迁移导入 Panels 布局（整页 / 单个文件夹）	读取 Panels 备份包并保留原列数网格结构导入到全局负一屏	配置管理	CONFIG			panels;迁移;panels导入;导入布局
 help_tutorial	使用教程与常见问题帮助	查看边缘呼出、编辑卡片、文件夹与识屏提图操作指南	配置与帮助	TUTORIAL			教程;使用教程;帮助;怎么用;常见问题;指南;tutorial
 about_version	关于与版本信息、开发者及开源仓库	查看当前版本号、签名证书指纹与 GitHub 项目地址	配置与帮助	ABOUT			关于;版本号;github;开源地址;开发者;反馈;about
+about_online_update	在线检查更新与下载安装	从 GitHub Releases 检查稳定版/抢先体验版，支持可选 HTTPS 代理与四重安全校验安装	配置与帮助	ABOUT			更新;检查更新;在线更新;下载更新;新版本;抢先版;稳定版;代理;update;upgrade;release
 about_licenses_privacy	开源许可、第三方声明与隐私政策	查阅隐私合规说明及第三方开源组件许可列表	配置与帮助	ABOUT			开源许可;第三方;声明;隐私政策;隐私;合规;license
 about_reset_default	恢复初始默认布局	清除当前卡片排版与自定义设置，还原为出厂默认页面	配置与帮助	ABOUT			恢复默认;重置布局;出厂设置;清空重来;reset
 tools_self_agent	AI 管家与共享模型池	专属操作全局负一屏配置、自动生成/自修自定义卡片、联动区域截屏与随时切换模型	AI 与诊断	AI_AGENT			ai;agent;管家;模型;deepseek;openai;截屏;ollama
 tools_runtime_diagnostics	运行监控与脱敏诊断日志	无需配置 AI 即可查看服务存活、权限、悬浮层回退、卡片报错、崩溃快照并复制脱敏报告	AI 与诊断	DIAGNOSTICS	DIAGNOSTICS		诊断;日志;崩溃;报错;监控;log;crash
 cfg_webdav_sync	WebDAV 端到端加密同步	配置坚果云/NAS/WebDAV 地址与端到端加密口令，支持冲突检测与选择性恢复	配置与帮助	CONFIG			webdav;同步;云备份;坚果云;nas;端到端加密
+cfg_google_drive_sync	Google Drive 端到端加密同步	通过纯 HTTPS + OAuth 2.0 PKCE 授权读写 Google Drive appDataFolder 隔离区，零 GMS 依赖且全量端到端加密	配置与帮助	CONFIG			google drive;谷歌网盘;gdrive;云同步;oauth;appdata;端到端加密;同步;云备份
 extend_custom_cards	自定义卡片导入、管理与开发指南	导入 .gmocard.json / .html / .gmocard.zip 卡片或粘贴代码，查看 API 与 AI 提示词	扩展设置	CUSTOM_CARDS	自定义卡片		自定义卡片;导入卡片;卡片插件;html;json;gmocard;开发指南;ai写卡;custom card
 extend_spotlight_prefix	Spotlight 快搜自定义指令前缀与本地动作	管理如 b / gh / /shot / /ocr / /lock 等检索前缀与直达指令	扩展设置	EXTEND			spotlight;快搜;指令;前缀;斜杠;算术;shortcut
 card_markdown_note	Markdown 便签卡片与按日日记追加	绑定本地 .md 文件或目录按日自动建档、模板变量渲染与 4MB 上限保护	扩展设置	EXTEND			markdown;md;日记;便签;追加;saf
@@ -236,7 +238,7 @@ AI_AGENT	工具 > AI 管家	内置 AI 管家对话、共享模型池与隐私授
 DIAGNOSTICS	工具 > 运行诊断	离线运行体检、错误日志筛选、异常自修与无障碍保活
 EXTEND	工具 > 扩展功能	通知提醒、验证码复制、情景模式、护眼与自定义卡片
 CUSTOM_CARDS	工具 > 扩展功能 (自定义卡片)	管理与导入自定义 JSON/HTML/ZIP 卡片
-CONFIG	工具 > 配置与备份	配置方案切换、ZIP/WebDAV 全量备份恢复与 Panels 导入
+CONFIG	工具 > 配置与备份	配置方案切换、ZIP/WebDAV/Google Drive 全量备份恢复与 Panels 导入
 PERMISSIONS	概览 (权限列表)	查看并申请悬浮窗、无障碍、保活与存储权限
 TUTORIAL	概览 > 使用教程	查看手势、编辑、小窗与自定义卡片帮助指南
 ABOUT	概览 > 关于	版本信息、签名指纹、开源许可与恢复默认布局

@@ -6,12 +6,14 @@ import android.os.Build
 import android.provider.OpenableColumns
 import androidx.core.content.pm.PackageInfoCompat
 import com.example.globalminusone.data.storage.AppPrefs
+import com.example.globalminusone.system.update.GITHUB_OFFICIAL_RELEASES_BASE
+import com.example.globalminusone.system.update.GITHUB_REPO_API_BASE
+import com.example.globalminusone.system.update.GitHubHttpException
+import com.example.globalminusone.system.update.GitHubReleaseApiClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -30,73 +32,31 @@ import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URI
-import java.net.URL
 import java.net.URLDecoder
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.Locale
-import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.ZipFile
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 
 internal const val MAX_OCR_METADATA_BYTES = 256 * 1024
 private const val LOCAL_IMPORT_ORIGIN = "https://local-import.invalid/"
 
 internal data class CatalogHttpResponse(val code: Int, val body: ByteArray)
 
-internal class CatalogHttpException(val code: Int, message: String) : IOException(message)
+internal class CatalogHttpException(val code: Int, message: String, cause: Throwable? = null) : IOException(message, cause)
 
 internal fun interface CatalogHttp {
     fun get(url: String, accept: String?, maxBytes: Int): CatalogHttpResponse
 }
 
 internal object OcrCatalogNetwork : CatalogHttp {
-    override fun get(url: String, accept: String?, maxBytes: Int): CatalogHttpResponse {
-        var current = url
-        repeat(5) {
-            val uri = URI(current)
-            require(uri.scheme.equals("https", true) && !uri.host.isNullOrBlank()) { "仅支持 HTTPS 资源请求" }
-            val conn = (URL(current).openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = false
-                connectTimeout = 12_000
-                readTimeout = 15_000
-                requestMethod = "GET"
-                setRequestProperty("User-Agent", "GlobalMinusOne-OCR/2.4")
-                if (!accept.isNullOrBlank()) setRequestProperty("Accept", accept)
-            }
-            try {
-                val code = conn.responseCode
-                if (code in 301..308 && code != 304 && code != 305) {
-                    val loc = conn.getHeaderField("Location").orEmpty().trim().ifEmpty {
-                        throw CatalogHttpException(code, "Redirect missing Location")
-                    }
-                    current = uri.resolve(loc).toString()
-                    return@repeat
-                }
-                if (code >= 400) throw CatalogHttpException(code, "HTTP $code")
-                val out = ByteArrayOutputStream()
-                val buf = ByteArray(8192)
-                var total = 0
-                (conn.inputStream ?: throw IOException("Empty HTTP body")).use { input ->
-                    while (true) {
-                        val n = input.read(buf)
-                        if (n <= 0) break
-                        total += n
-                        if (total > maxBytes) throw IOException("响应体超过最大限制 ($maxBytes bytes)")
-                        out.write(buf, 0, n)
-                    }
-                }
-                return CatalogHttpResponse(code, out.toByteArray())
-            } finally {
-                conn.disconnect()
-            }
-        }
-        throw IOException("HTTP 重定向次数过多")
+    override fun get(url: String, accept: String?, maxBytes: Int): CatalogHttpResponse = try {
+        GitHubReleaseApiClient.get(url, accept, maxBytes).let { CatalogHttpResponse(it.code, it.body) }
+    } catch (e: GitHubHttpException) {
+        throw CatalogHttpException(e.code, e.message ?: "HTTP ${e.code}", e)
     }
 }
 
@@ -121,23 +81,10 @@ internal object OcrCatalogPolicy {
         }.sortedWith(compareByDescending<Entry> { it.updated }.thenBy { it.order }).map { it.tag }.distinct().toList()
     }
 
-    fun normalizeMirrorPrefix(raw: String): String {
-        val trimmed = raw.trim().trimEnd('/')
-        if (trimmed.isEmpty()) return ""
-        val uri = runCatching { URI(trimmed) }.getOrNull()
-            ?: throw IllegalArgumentException("加速前缀格式无效，请输入完整 https:// 地址")
-        require(uri.scheme.equals("https", true) && !uri.host.isNullOrBlank() && uri.rawUserInfo == null && uri.rawQuery == null && uri.rawFragment == null) {
-            "加速前缀必须为不含账号密码与查询参数的 HTTPS 地址"
-        }
-        return trimmed
-    }
+    fun normalizeMirrorPrefix(raw: String): String = GitHubReleaseApiClient.normalizeMirrorPrefix(raw)
 
-    fun applyMirrorPrefix(officialUrl: String, mirrorPrefix: String): String {
-        val prefix = normalizeMirrorPrefix(mirrorPrefix)
-        if (prefix.isEmpty()) return officialUrl
-        val uri = runCatching { URI(officialUrl) }.getOrNull() ?: return officialUrl
-        return if (uri.scheme.equals("https", true) && uri.host.equals("github.com", true)) "$prefix/$officialUrl" else officialUrl
-    }
+    fun applyMirrorPrefix(officialUrl: String, mirrorPrefix: String): String =
+        GitHubReleaseApiClient.applyMirrorPrefix(officialUrl, mirrorPrefix)
 }
 
 internal object OcrMirrorStore {
@@ -163,54 +110,9 @@ internal object OcrCancellableHttp {
         readTimeoutMs: Int = 20_000,
         maxRedirects: Int = 8,
         onResponse: (HttpURLConnection, AtomicBoolean) -> T
-    ): T = suspendCancellableCoroutine { cont ->
-        val activeConn = AtomicReference<HttpURLConnection?>(null)
-        val cancelled = AtomicBoolean(false)
-        val worker = CompletableFuture.runAsync({
-            var curConn: HttpURLConnection? = null
-            try {
-                var target = URL(initialUrl.trim())
-                var connected: HttpURLConnection? = null
-                for (redirect in 0..maxRedirects) {
-                    if (cancelled.get()) throw CancellationException("HTTP request cancelled")
-                    require(target.protocol.equals("https", true) && target.userInfo == null && target.host.isNotBlank()) {
-                        "网络请求必须使用不含账号密码的 HTTPS 地址"
-                    }
-                    val conn = (target.openConnection() as HttpURLConnection).apply {
-                        connectTimeout = connectTimeoutMs
-                        readTimeout = readTimeoutMs
-                        instanceFollowRedirects = false
-                    }
-                    curConn = conn
-                    activeConn.set(conn)
-                    val status = conn.responseCode
-                    if (status in listOf(301, 302, 303, 307, 308)) {
-                        target = URL(target, conn.getHeaderField("Location") ?: error("重定向缺少目标地址"))
-                        activeConn.set(null)
-                        conn.disconnect()
-                        curConn = null
-                        continue
-                    }
-                    connected = conn
-                    break
-                }
-                val finalConn = checkNotNull(connected) { "网络请求重定向次数过多" }
-                if (cancelled.get()) throw CancellationException("HTTP request cancelled")
-                val value = onResponse(finalConn, cancelled)
-                if (cont.isActive) cont.resume(value)
-            } catch (t: Throwable) {
-                if (cont.isActive) cont.resumeWithException(t)
-            } finally {
-                activeConn.getAndSet(null)?.let { runCatching { it.disconnect() } }
-                runCatching { curConn?.disconnect() }
-            }
-        }, Dispatchers.IO.asExecutor())
-        cont.invokeOnCancellation {
-            cancelled.set(true)
-            Dispatchers.IO.asExecutor().execute { runCatching { activeConn.getAndSet(null)?.disconnect() } }
-            worker.cancel(true)
-        }
-    }
+    ): T = GitHubReleaseApiClient.runCancellableHttps(
+        initialUrl, connectTimeoutMs, readTimeoutMs, maxRedirects, onResponse
+    )
 }
 
 @Serializable
@@ -426,8 +328,8 @@ internal class NativeOcrPublishedCatalog(
     }
 
     companion object {
-        private const val GITHUB_API = "https://api.github.com/repos/misaka02/GlobalMinusOne"
-        private const val OFFICIAL_RELEASES = "https://github.com/misaka02/GlobalMinusOne/releases"
+        private const val GITHUB_API = GITHUB_REPO_API_BASE
+        private const val OFFICIAL_RELEASES = GITHUB_OFFICIAL_RELEASES_BASE
         private const val CATALOG_NAME = "native-ocr-catalog-v1.json"
         private val DIGEST = Regex("sha256:[0-9a-f]{64}")
         private val TAG = Regex("ocr-native-arm64-v([1-9][0-9]{0,17})")
@@ -1054,28 +956,15 @@ internal class OcrModelStore(private val context: Context) {
         }
 
         private fun copyVerified(input: InputStream, dest: File, asset: OcrFileAsset, onRead: (Long) -> Unit) {
-            val md = MessageDigest.getInstance("SHA-256")
-            val buf = ByteArray(64 * 1024)
-            var total = 0L
-            var lastTick = -1L
-            dest.outputStream().use { out ->
-                while (true) {
-                    val n = input.read(buf)
-                    if (n < 0) break
-                    total += n
-                    check(total <= asset.bytes) { "${asset.name} 大于指定长度" }
-                    out.write(buf, 0, n)
-                    md.update(buf, 0, n)
-                    if (lastTick != total / 262144L) {
-                        lastTick = total / 262144L
-                        onRead(total)
-                    }
-                }
-                check(total == asset.bytes && md.digest().joinToString("") { "%02x".format(it.toInt() and 255) } == asset.sha256) {
-                    "${asset.name} 校验失败"
-                }
-                out.fd.sync()
-            }
+            val (_, actualSha) = GitHubReleaseApiClient.copyStreamWithSha256(
+                input = input,
+                dest = dest,
+                maxBytes = asset.bytes,
+                exactBytes = asset.bytes,
+                label = asset.name,
+                onProgress = onRead
+            )
+            check(actualSha == asset.sha256) { "${asset.name} 校验失败" }
         }
     }
 }

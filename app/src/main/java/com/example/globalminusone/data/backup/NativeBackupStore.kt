@@ -189,11 +189,18 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
     }
 
     /** Recovery archive is complete and closed before any replacement. Keep it on any error. */
-    fun restore(backup: DecodedNativeBackup): File {
+    fun restore(
+        backup: DecodedNativeBackup,
+        crossFormFactorModeOverride: BackupCrossFormFactorMode? = null
+    ): File {
         val settingsOnly = backup.payload.isSettingsOnlyExport()
-        val autoCrossMode = resolveHostScreenMetrics(context)?.let { (profile, _) ->
+        val autoCrossMode = crossFormFactorModeOverride ?: resolveHostScreenMetrics(context)?.let { (profile, _) ->
             val assess = CrossFormFactorBackupAdapter.assess(backup.payload.state, backup.payload.exportSummary, profile)
-            if (assess.isCrossFormFactor) BackupCrossFormFactorMode.SMART_ADAPT else BackupCrossFormFactorMode.EXACT_CLONE
+            if (assess.isCrossFormFactor || (profile.isLargeScreen && !assess.hasExplicitSourceMetrics)) {
+                BackupCrossFormFactorMode.SMART_ADAPT
+            } else {
+                BackupCrossFormFactorMode.EXACT_CLONE
+            }
         } ?: BackupCrossFormFactorMode.EXACT_CLONE
         return restoreSelective(
             backup,
@@ -471,29 +478,11 @@ private fun validateImageDimensions(bytes: ByteArray) {
 }
 
 private fun snapshotPrefs(prefs: SharedPreferences): Map<String, BackupPreference> = prefs.all.mapValues { (_, value) ->
-    when (value) {
-        is String -> BackupPreference("string", value)
-        is Boolean -> BackupPreference("boolean", value.toString())
-        is Int -> BackupPreference("int", value.toString())
-        is Long -> BackupPreference("long", value.toString())
-        is Float -> BackupPreference("float", value.toString())
-        is Set<*> -> BackupPreference("set", values = value.map { it as String })
-        else -> error("不支持的浏览器设置类型")
-    }
+    toBackupPreference(value) ?: error("不支持的浏览器设置类型")
 }
 
 private fun replacePrefs(prefs: SharedPreferences, values: Map<String, BackupPreference>): Boolean {
     val editor = prefs.edit().clear()
-    values.forEach { (key, value) ->
-        when (value.type) {
-            "string" -> editor.putString(key, value.value)
-            "boolean" -> editor.putBoolean(key, value.value.toBooleanStrict())
-            "int" -> editor.putInt(key, value.value.toInt())
-            "long" -> editor.putLong(key, value.value.toLong())
-            "float" -> editor.putFloat(key, value.value.toFloat())
-            "set" -> editor.putStringSet(key, value.values.toSet())
-            else -> error("不支持的浏览器设置类型")
-        }
-    }
+    values.forEach { (key, value) -> writeBackupPreference(editor, key, value) }
     return editor.commit()
 }

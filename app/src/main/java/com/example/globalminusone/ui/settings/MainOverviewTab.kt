@@ -58,8 +58,11 @@ import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.service.OverlayService
 import com.example.globalminusone.system.startActivitySafely
+import com.example.globalminusone.system.update.AppUpdateManager
 import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.collectStateSlice
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 internal fun MainOverviewTab(
@@ -79,6 +82,11 @@ internal fun MainOverviewTab(
     val serviceEnabled by repository.collectStateSlice { it.triggerConfig.serviceEnabled }
     val isPanelExpanded by repository.isPanelExpanded.collectAsState()
     var pendingTransition by remember { mutableStateOf(PendingOverlayTransition.NONE) }
+    var cachedUpdateVersion by remember { mutableStateOf(AppUpdateManager.hasCachedNewerVersion(context)) }
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) { AppUpdateManager.cleanupStaleUpdateApks(context) }
+        cachedUpdateVersion = AppUpdateManager.checkSilentlyIfDue(context)
+    }
     LaunchedEffect(pendingTransition, isServiceRunning, isPanelExpanded) {
         val activePending = pendingTransition
         if (activePending == PendingOverlayTransition.NONE) return@LaunchedEffect
@@ -114,7 +122,9 @@ internal fun MainOverviewTab(
         item { OverviewPermissionsHealthCard(permissions, permissionsExpanded, onTogglePermissions, onCollapsePermissions) }
         item { OverviewDailyControlsCard(repository = repository) }
         item {
-            OverviewQuickUtilityGrid({ onOpenTab(MainWorkspaceTab.APPEARANCE) }, onOpenBackupTools, onOpenTutorial, onOpenAbout)
+            OverviewQuickUtilityGrid(
+                { onOpenTab(MainWorkspaceTab.APPEARANCE) }, onOpenBackupTools, onOpenTutorial, onOpenAbout, cachedUpdateVersion
+            )
         }
     }
 }
@@ -401,7 +411,8 @@ private fun OverviewQuickUtilityGrid(
     onOpenAppearance: () -> Unit,
     onOpenBackup: () -> Unit,
     onOpenTutorial: () -> Unit,
-    onOpenAbout: () -> Unit
+    onOpenAbout: () -> Unit,
+    updateAvailableVersion: String? = null
 ) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -410,7 +421,11 @@ private fun OverviewQuickUtilityGrid(
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OverviewUtilityTile(Icons.AutoAwesome, "使用指南", "手势与高级操作提示", onOpenTutorial, Modifier.weight(1f))
-            OverviewUtilityTile(Icons.Info, "关于项目", "版本与开源声明", onOpenAbout, Modifier.weight(1f))
+            OverviewUtilityTile(
+                Icons.Info, "关于项目",
+                updateAvailableVersion?.let { "发现新版本 v$it" } ?: "版本、在线更新与声明",
+                onOpenAbout, Modifier.weight(1f), showBadgeDot = updateAvailableVersion != null
+            )
         }
     }
 }
@@ -421,7 +436,8 @@ private fun OverviewUtilityTile(
     title: String,
     subtitle: String,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    showBadgeDot: Boolean = false
 ) {
     Surface(
         onClick = onClick,
@@ -441,10 +457,20 @@ private fun OverviewUtilityTile(
                 contentAlignment = Alignment.Center
             ) {
                 Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                if (showBadgeDot) {
+                    Box(
+                        Modifier.align(Alignment.TopEnd).padding(3.dp).size(7.dp)
+                            .clip(CircleShape).background(MaterialTheme.colorScheme.error)
+                    )
+                }
             }
             Column(Modifier.weight(1f)) {
                 Text(title, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
-                Text(subtitle, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                Text(
+                    subtitle, fontSize = 11.sp,
+                    color = if (showBadgeDot) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
+                )
             }
         }
     }

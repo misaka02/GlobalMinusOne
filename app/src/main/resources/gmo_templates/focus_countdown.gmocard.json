@@ -1,0 +1,71 @@
+{
+  "manifest": {
+    "schemaVersion": 1,
+    "id": "sample.focus.countdown",
+    "name": "专注计时与日程倒数",
+    "version": "1.0.0",
+    "author": "GlobalMinusOne",
+    "description": "演示 tabs、ring_progress、timer、countdown 与 collapsible 高级组件",
+    "runtime": "DECLARATIVE",
+    "entry": "card.json",
+    "defaultW": 32,
+    "defaultH": 16,
+    "permissions": ["storage"],
+    "props": [
+      { "key": "goalDate", "label": "目标日期(yyyy-MM-dd)", "defaultValue": "2027-01-01" },
+      { "key": "goalTitle", "label": "倒数标题", "defaultValue": "新年目标" }
+    ]
+  },
+  "spec": {
+    "refreshSec": 60,
+    "body": [
+      {
+        "type": "tabs",
+        "key": "tab",
+        "value": "countdown",
+        "options": [
+          { "label": "日程倒数", "value": "countdown" },
+          { "label": "正计时器", "value": "timer" }
+        ]
+      },
+      {
+        "type": "row",
+        "visibleIf": "(storage.tab || 'countdown') == 'countdown'",
+        "spacing": 10,
+        "children": [
+          {
+            "type": "ring_progress",
+            "progress": "{{clamp(365 - daysuntil(props.goalDate), 0, 365) / 3.65}}",
+            "label": "{{daysuntil(props.goalDate)}}天",
+            "tone": "accent",
+            "height": 54
+          },
+          {
+            "type": "column",
+            "weight": 1,
+            "children": [
+              { "type": "text", "text": "{{props.goalTitle}} ({{props.goalDate}})", "fontWeight": "bold", "fontSize": 13 },
+              { "type": "countdown", "targetMs": "{{props.goalDate}}", "label": "距离目标还有", "tone": "accent" }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "column",
+        "visibleIf": "(storage.tab || '') == 'timer'",
+        "spacing": 6,
+        "children": [
+          { "type": "timer", "key": "focusStart", "label": "专注已进行", "tone": "success" },
+          {
+            "type": "row",
+            "spacing": 6,
+            "children": [
+              { "type": "button", "label": "开始计时", "weight": 1, "action": { "type": "storage_set", "key": "focusStart", "value": "{{nowms()}}" } },
+              { "type": "button", "label": "重置", "confirm": "确定清空当前专注计时吗？", "action": { "type": "storage_remove", "key": "focusStart" } }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

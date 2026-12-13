@@ -17,6 +17,7 @@ import com.example.globalminusone.data.ShowSideMode
 import com.example.globalminusone.data.ThemeConfig
 import com.example.globalminusone.data.TriggerPosition
 import com.example.globalminusone.data.operations.SubPanelConfig
+import com.example.globalminusone.data.policy.BOTTOM_DEFAULT_HEIGHT_PERCENT
 import com.example.globalminusone.data.policy.ScreenFormFactor
 import com.example.globalminusone.data.policy.ScreenFormFactorPolicy
 import com.example.globalminusone.data.policy.ScreenLayoutProfile
@@ -165,43 +166,31 @@ internal object CrossFormFactorPageScaler {
         return if (hostProfile.isLargeScreen && !curTheme.ignoreLargeScreenWidthCap) raw.coerceAtMost(560f) else raw
     }
 
-    @Suppress("LongParameterList")
-    fun adaptSubPanel(
-        sp: SubPanelConfig,
-        srcRefW: Float,
-        hostW: Float,
-        hostH: Float,
-        srcFactor: ScreenFormFactor,
-        hostFactor: ScreenFormFactor
-    ): SubPanelConfig {
-        val subDual = if (sp.inheritGeometry) null
-        else CrossFormFactorGeometryHelper.mapSidePanelDualPercents(srcRefW, sp.panelWidthPercent, hostW, hostH, srcFactor, hostFactor)
-        val nextW = subDual?.portraitPercent ?: sp.panelWidthPercent
-        val nextH = if (sp.inheritGeometry) sp.panelHeightPercent
-        else CrossFormFactorGeometryHelper.adaptPortraitHeight(sp.panelHeightPercent, hostFactor)
-        val nextLand = if (subDual != null && hostFactor == ScreenFormFactor.TABLET_OR_UNFOLDED) {
+    fun adaptSubPanel(sp: SubPanelConfig, ctx: CrossFormFactorScreenContext): SubPanelConfig {
+        val adapted = if (sp.inheritGeometry) null else CrossFormFactorGeometryHelper.adaptPanelGeometry(
             PanelGeometryOverride(
-                panelWidthPercent = subDual.landscapePercent,
-                panelHeightPercent = CrossFormFactorGeometryHelper.adaptLandscapeHeight(sp.panelHeightPercent),
-                panelHorizontalOffsetPercent = 0,
+                panelWidthPercent = sp.panelWidthPercent,
+                panelHeightPercent = sp.panelHeightPercent,
+                panelHorizontalOffsetPercent = sp.panelHorizontalOffsetPercent,
                 panelVerticalPositionPercent = sp.panelVerticalPositionPercent,
                 edgeMarginPercent = sp.edgeMarginPercent
-            ).normalized()
-        } else {
-            null
-        }
-        val nextTheme = sp.themeOverride?.let { ot ->
-            val otDual = CrossFormFactorGeometryHelper.mapSidePanelDualPercents(
-                srcRefW, ot.panelWidthPercent, hostW, hostH, srcFactor, hostFactor
-            )
-            val otScale = (otDual.targetDp / (srcRefW * ot.panelWidthPercent.coerceIn(30, 100) / 100f).coerceAtLeast(180f))
-                .coerceIn(0.75f, 1.45f)
-            CrossFormFactorGeometryHelper.adaptMainTheme(ot, otDual, hostFactor, otScale)
-        }
-        return sp.copy(
-            panelWidthPercent = nextW, panelHeightPercent = nextH,
-            landscapeGeometryOverride = nextLand, themeOverride = nextTheme
+            ),
+            ctx
         )
+        val nextTheme = sp.themeOverride?.let { CrossFormFactorGeometryHelper.adaptMainTheme(it, ctx) }
+        return if (adapted == null) {
+            sp.copy(landscapeGeometryOverride = null, themeOverride = nextTheme)
+        } else {
+            sp.copy(
+                panelWidthPercent = adapted.portrait.panelWidthPercent,
+                panelHeightPercent = adapted.portrait.panelHeightPercent,
+                panelHorizontalOffsetPercent = adapted.portrait.panelHorizontalOffsetPercent,
+                panelVerticalPositionPercent = adapted.portrait.panelVerticalPositionPercent,
+                edgeMarginPercent = adapted.portrait.edgeMarginPercent,
+                landscapeGeometryOverride = adapted.landscape,
+                themeOverride = nextTheme
+            )
+        }
     }
 
     fun resolveSourcePagePanelDp(theme: ThemeConfig, sub: SubPanelConfig?, srcRefW: Float): Float {
@@ -279,94 +268,98 @@ internal object CrossFormFactorPageScaler {
         return item.copy(x = nextX, y = nextY, w = nextW, h = nextH)
     }
 
-    @Suppress("LongParameterList")
     fun adaptTriggerSpots(
         incomingSpots: List<TriggerSpotConfig>,
         currentSpots: List<TriggerSpotConfig>,
-        srcRefW: Float,
-        hostW: Float,
-        hostH: Float,
-        srcFactor: ScreenFormFactor,
-        hostFactor: ScreenFormFactor
+        ctx: CrossFormFactorScreenContext
     ): List<TriggerSpotConfig> {
-        val phoneToTablet = srcFactor == ScreenFormFactor.PHONE && hostFactor == ScreenFormFactor.TABLET_OR_UNFOLDED
-        if (phoneToTablet) {
+        if (ctx.isPhoneToTablet) {
             val independentIncoming = incomingSpots.filter { it.bindingMode == TriggerSpotBindingMode.INDEPENDENT_PANEL }
             if (independentIncoming.isEmpty()) return currentSpots
-            return independentIncoming.map { spot ->
-                adaptSingleSpot(spot, srcRefW, hostW, hostH, srcFactor, hostFactor, true)
-            }
+            return independentIncoming.map { adaptSingleSpot(it, ctx, true) }
         }
-        return incomingSpots.map { spot ->
-            adaptSingleSpot(spot, srcRefW, hostW, hostH, srcFactor, hostFactor, false)
-        }
+        return incomingSpots.map { adaptSingleSpot(it, ctx, false) }
     }
 
-    @Suppress("LongParameterList")
     private fun adaptSingleSpot(
         spot: TriggerSpotConfig,
-        srcRefW: Float,
-        hostW: Float,
-        hostH: Float,
-        srcFactor: ScreenFormFactor,
-        hostFactor: ScreenFormFactor,
+        ctx: CrossFormFactorScreenContext,
         forTablet: Boolean
     ): TriggerSpotConfig {
         val isBottom = spot.openAnchorMode == ShowSideMode.BOTTOM ||
             (spot.openAnchorMode == ShowSideMode.FOLLOW_TRIGGER && spot.edge == TriggerPosition.BOTTOM)
-        val geo = spot.geometryOverride
-        val dual = geo?.let { resolveSpotDualWidths(it.panelWidthPercent, isBottom, srcRefW, hostW, hostH, srcFactor, hostFactor) }
-        val nextGeo = if (geo != null && dual != null) {
-            buildSpotOverride(geo, dual.portraitPercent, isBottom, forTablet, landscape = false, hostFactor = hostFactor)
-        } else null
-        val nextLand = if (geo != null && dual != null && forTablet) {
-            buildSpotOverride(geo, dual.landscapePercent, isBottom, true, landscape = true, hostFactor = hostFactor)
-        } else null
+        val adapted = spot.geometryOverride?.let { CrossFormFactorGeometryHelper.adaptPanelGeometry(it, ctx, isBottom) }
         val nextBehavior = if (forTablet && spot.landscapeBehavior == LandscapeTriggerBehavior.HIDE) {
             LandscapeTriggerBehavior.ALLOW_DIRECT
         } else spot.landscapeBehavior
         return spot.copy(
-            geometryOverride = nextGeo,
-            landscapeGeometryOverride = nextLand,
+            geometryOverride = adapted?.portrait,
+            landscapeGeometryOverride = if (forTablet) adapted?.landscape else null,
             landscapeBehavior = nextBehavior,
             touchWidthPercent = if (forTablet) spot.touchWidthPercent.coerceIn(1, 3) else spot.touchWidthPercent
         )
     }
 
     @Suppress("LongParameterList")
-    private fun resolveSpotDualWidths(
-        widthPct: Int,
-        isBottom: Boolean,
-        srcRefW: Float,
-        hostW: Float,
-        hostH: Float,
-        srcFactor: ScreenFormFactor,
-        hostFactor: ScreenFormFactor
-    ): DualOrientationWidths = if (isBottom) {
-        CrossFormFactorGeometryHelper.mapBottomPanelDualPercents(srcRefW, widthPct, hostW, hostH, hostFactor)
-    } else {
-        CrossFormFactorGeometryHelper.mapSidePanelDualPercents(srcRefW, widthPct, hostW, hostH, srcFactor, hostFactor)
+    fun adaptPanelHeightPercent(
+        rawH: Int,
+        srcRefH: Float,
+        targetScreenH: Float,
+        scale: Float,
+        hostFactor: ScreenFormFactor,
+        landscape: Boolean,
+        isBottom: Boolean = false
+    ): Int {
+        val safeSrcH = srcRefH.coerceAtLeast(560f)
+        val safeTargetH = targetScreenH.coerceAtLeast(320f)
+        if (isBottom) {
+            val effRaw = if (rawH == 100) BOTTOM_DEFAULT_HEIGHT_PERCENT else rawH.coerceIn(30, 95)
+            val pct = ((safeSrcH * effRaw / 100f) * scale / safeTargetH * 100f).roundToInt()
+            val maxPct = if (landscape) 82 else if (hostFactor == ScreenFormFactor.TABLET_OR_UNFOLDED) 75 else 85
+            return pct.coerceIn(35, maxPct)
+        }
+        val clamped = rawH.coerceIn(30, 100)
+        if (clamped >= 90) {
+            return when {
+                landscape -> clamped.coerceIn(88, 98)
+                hostFactor == ScreenFormFactor.TABLET_OR_UNFOLDED -> clamped.coerceIn(82, 92)
+                else -> clamped.coerceIn(88, 100)
+            }
+        }
+        val targetPanelH = (safeSrcH * clamped / 100f) * scale
+        return ((targetPanelH / safeTargetH) * 100f).roundToInt().coerceIn(30, 96)
     }
 
     @Suppress("LongParameterList")
-    private fun buildSpotOverride(
-        geo: PanelGeometryOverride,
-        widthPct: Int,
-        isBottom: Boolean,
-        forTablet: Boolean,
-        landscape: Boolean,
-        hostFactor: ScreenFormFactor
-    ): PanelGeometryOverride {
-        val hPct = when {
-            landscape && isBottom -> geo.panelHeightPercent.coerceIn(50, 82)
-            landscape -> CrossFormFactorGeometryHelper.adaptLandscapeHeight(geo.panelHeightPercent)
-            isBottom && forTablet -> geo.panelHeightPercent.coerceIn(45, 75)
-            else -> CrossFormFactorGeometryHelper.adaptPortraitHeight(geo.panelHeightPercent, hostFactor)
-        }
-        return PanelGeometryOverride(
-            panelWidthPercent = widthPct, panelHeightPercent = hPct, panelHorizontalOffsetPercent = 0,
-            panelVerticalPositionPercent = geo.panelVerticalPositionPercent, edgeMarginPercent = geo.edgeMarginPercent
-        ).normalized()
+    fun adaptHorizontalOffsetPercent(
+        rawOffsetPct: Int,
+        srcRefW: Float,
+        srcWidthPct: Int,
+        targetScreenW: Float,
+        targetWidthPct: Int,
+        scale: Float,
+        isBottom: Boolean = false
+    ): Int {
+        val clamped = rawOffsetPct.coerceIn(0, 100)
+        if (clamped == 0 || clamped == 50 || clamped == 100) return clamped
+        if (isBottom && (clamped == 1 || clamped in 49..52)) return clamped
+        val srcGap = (srcRefW * (100 - srcWidthPct.coerceIn(30, 100)) / 100f).coerceAtLeast(0f)
+        val targetGap = (targetScreenW * (100 - targetWidthPct.coerceIn(30, 100)) / 100f).coerceAtLeast(0f)
+        if (srcGap <= 1f || targetGap <= 1f) return if (targetGap <= 1f) 0 else clamped
+        val frac = if (isBottom) (clamped - 1) / 99f else clamped / 100f
+        val nearStart = frac < 0.5f
+        val srcEdgeDist = srcGap * (if (nearStart) frac else 1f - frac)
+        val targetFrac = ((srcEdgeDist * scale) / targetGap).coerceIn(0.01f, 0.49f)
+        val mappedFrac = if (nearStart) targetFrac else 1f - targetFrac
+        return if (isBottom) (1 + (mappedFrac * 99f).roundToInt()).coerceIn(1, 100)
+        else (mappedFrac * 100f).roundToInt().coerceIn(1, 99)
+    }
+
+    fun adaptEdgeMarginPercent(rawMarginPct: Int, srcRefW: Float, targetScreenW: Float): Int {
+        val clamped = rawMarginPct.coerceIn(0, 20)
+        if (clamped == 0) return 0
+        val srcDp = srcRefW.coerceAtLeast(320f) * clamped / 100f
+        return ((srcDp / targetScreenW.coerceAtLeast(320f)) * 100f).roundToInt().coerceIn(1, 20)
     }
 }
 

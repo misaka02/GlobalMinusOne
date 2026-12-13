@@ -219,7 +219,7 @@ private fun validatePreferenceValue(pref: BackupPreference) {
     }
 }
 
-private fun toBackupPreference(value: Any?): BackupPreference? = when (value) {
+internal fun toBackupPreference(value: Any?): BackupPreference? = when (value) {
     is String -> BackupPreference("string", value)
     is Boolean -> BackupPreference("boolean", value.toString())
     is Int -> BackupPreference("int", value.toString())
@@ -229,7 +229,7 @@ private fun toBackupPreference(value: Any?): BackupPreference? = when (value) {
     else -> null
 }
 
-private fun writeBackupPreference(editor: SharedPreferences.Editor, key: String, value: BackupPreference) {
+internal fun writeBackupPreference(editor: SharedPreferences.Editor, key: String, value: BackupPreference) {
     when (value.type) {
         "string" -> editor.putString(key, value.value)
         "boolean" -> editor.putBoolean(key, value.value.toBooleanStrict())

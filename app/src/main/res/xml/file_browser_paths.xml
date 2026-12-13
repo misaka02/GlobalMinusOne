@@ -9,4 +9,5 @@
     <files-path name="image_clipboard" path="image_clipboard/" />
     <files-path name="transfer_stash" path="transfer_stash/" />
     <cache-path name="custom_card_exports" path="custom_card_exports/" />
+    <cache-path name="app_updates" path="app-updates/" />
 </paths>

@@ -7,11 +7,16 @@ import com.example.globalminusone.data.FileBrowserConfig
 import com.example.globalminusone.data.GlobalMinusOneState
 import com.example.globalminusone.data.PageConfig
 import com.example.globalminusone.data.PageLayoutType
+import com.example.globalminusone.data.PanelAnchor
+import com.example.globalminusone.data.ShowSideMode
 import com.example.globalminusone.data.operations.SubPanelConfig
 import com.example.globalminusone.data.operations.flattenComponents
+import com.example.globalminusone.data.policy.PanelGeometryInput
 import com.example.globalminusone.data.policy.ScreenLayoutProfile
 import com.example.globalminusone.data.policy.ShellCommandSpec
 import com.example.globalminusone.data.policy.ShellExecutionMode
+import com.example.globalminusone.data.policy.resolveEffectiveGeometryTheme
+import com.example.globalminusone.data.policy.resolvePanelAnchorBounds
 import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -34,18 +39,13 @@ enum class PageImportMode(val label: String) {
 @Immutable
 @Serializable
 data class BackupSourceSummary(
-    val panelWidthPercent: Int = 70,
-    val panelHeightPercent: Int = 100,
-    val gridColumns: Int = 32,
-    val exportMode: String = "FULL",
-    val includesBrowserData: Boolean? = null,
-    val includesProfiles: Boolean? = null,
-    val sourceWidthDp: Int = 0,
-    val sourceHeightDp: Int = 0,
-    val sourceSmallestWidthDp: Int = 0,
-    val sourceDensity: Float = 0f,
-    val sourceFormFactor: String = "",
-    val sourceOrientation: String = ""
+    val panelWidthPercent: Int = 70, val panelHeightPercent: Int = 100, val gridColumns: Int = 32,
+    val exportMode: String = "FULL", val includesBrowserData: Boolean? = null, val includesProfiles: Boolean? = null,
+    val sourceWidthDp: Int = 0, val sourceHeightDp: Int = 0, val sourceSmallestWidthDp: Int = 0,
+    val sourceDensity: Float = 0f, val sourceFormFactor: String = "", val sourceOrientation: String = "",
+    val panelHorizontalOffsetPercent: Int = 0, val panelVerticalPositionPercent: Int = 50,
+    val edgeMarginPercent: Int = 0, val defaultShowSide: String = "",
+    val sourcePanelWidthDp: Int = 0, val sourcePanelHeightDp: Int = 0
 )
 
 @Immutable
@@ -96,20 +96,13 @@ fun BackupImportSelection.sanitizeForPayload(payload: NativeBackupPayload): Back
     val allowProfiles = importProfiles && payload.includesProfiles()
     return when {
         payload.isSettingsOnlyExport() -> copy(
-            selectedPageIds = emptySet(),
-            importBrowserData = allowBrowser,
-            importProfiles = allowProfiles,
-            restoreFullUserData = false
+            selectedPageIds = emptySet(), importBrowserData = allowBrowser,
+            importProfiles = allowProfiles, restoreFullUserData = false
         )
         !payload.isFullBackupExport() -> copy(
-            importBrowserData = allowBrowser,
-            importProfiles = allowProfiles,
-            restoreFullUserData = false
+            importBrowserData = allowBrowser, importProfiles = allowProfiles, restoreFullUserData = false
         )
-        else -> copy(
-            importBrowserData = allowBrowser,
-            importProfiles = allowProfiles
-        )
+        else -> copy(importBrowserData = allowBrowser, importProfiles = allowProfiles)
     }
 }
 
@@ -159,20 +152,44 @@ fun buildBackupSourceSummary(
     mode: BackupExportMode,
     hostProfile: ScreenLayoutProfile? = null,
     hostDensity: Float = 0f
-): BackupSourceSummary = BackupSourceSummary(
-    panelWidthPercent = state.themeConfig.panelWidthPercent,
-    panelHeightPercent = state.themeConfig.panelHeightPercent,
-    gridColumns = state.advancedConfig.gridColumns,
-    exportMode = mode.name,
-    includesBrowserData = mode == BackupExportMode.FULL,
-    includesProfiles = mode == BackupExportMode.FULL,
-    sourceWidthDp = hostProfile?.widthDp?.roundToInt() ?: 0,
-    sourceHeightDp = hostProfile?.heightDp?.roundToInt() ?: 0,
-    sourceSmallestWidthDp = hostProfile?.smallestWidthDp?.roundToInt() ?: 0,
-    sourceDensity = if (hostDensity.isFinite() && hostDensity > 0f) hostDensity else 0f,
-    sourceFormFactor = hostProfile?.formFactor?.name.orEmpty(),
-    sourceOrientation = hostProfile?.let { if (it.isLandscape) "LANDSCAPE" else "PORTRAIT" }.orEmpty()
-)
+): BackupSourceSummary {
+    val activeTheme = if (hostProfile != null) {
+        resolveEffectiveGeometryTheme(state.themeConfig, hostProfile.isLandscape, hostProfile.isLargeScreen)
+    } else state.themeConfig
+    val base = BackupSourceSummary(
+        panelWidthPercent = activeTheme.panelWidthPercent, panelHeightPercent = activeTheme.panelHeightPercent,
+        gridColumns = state.advancedConfig.gridColumns, exportMode = mode.name,
+        includesBrowserData = mode == BackupExportMode.FULL, includesProfiles = mode == BackupExportMode.FULL,
+        sourceDensity = if (hostDensity.isFinite() && hostDensity > 0f) hostDensity else 0f,
+        panelHorizontalOffsetPercent = activeTheme.panelHorizontalOffsetPercent,
+        panelVerticalPositionPercent = activeTheme.panelVerticalPositionPercent,
+        edgeMarginPercent = activeTheme.edgeMarginPercent,
+        defaultShowSide = state.triggerConfig.defaultShowSide.name
+    )
+    if (hostProfile == null) return base
+    val anchor = when (state.triggerConfig.defaultShowSide) {
+        ShowSideMode.BOTTOM -> PanelAnchor.BOTTOM
+        ShowSideMode.RIGHT -> PanelAnchor.RIGHT
+        else -> PanelAnchor.LEFT
+    }
+    val boundsDp = if (hostProfile.widthDp > 0f && hostProfile.heightDp > 0f) {
+        resolvePanelAnchorBounds(
+            PanelGeometryInput(
+                hostProfile.widthDp, hostProfile.heightDp, state.themeConfig, anchor, 1f,
+                hostProfile.smallestWidthDp, hostProfile.isLandscape, hostProfile.isLargeScreen
+            )
+        )
+    } else null
+    return base.copy(
+        sourceWidthDp = hostProfile.widthDp.roundToInt(),
+        sourceHeightDp = hostProfile.heightDp.roundToInt(),
+        sourceSmallestWidthDp = hostProfile.smallestWidthDp.roundToInt(),
+        sourceFormFactor = hostProfile.formFactor.name,
+        sourceOrientation = if (hostProfile.isLandscape) "LANDSCAPE" else "PORTRAIT",
+        sourcePanelWidthDp = boundsDp?.width?.roundToInt() ?: 0,
+        sourcePanelHeightDp = boundsDp?.height?.roundToInt() ?: 0
+    )
+}
 
 /** Detects layout/dimension mismatches between imported backup and the host device's panel settings. */
 fun analyzeBackupCompatibility(
@@ -225,11 +242,17 @@ private fun collectReferencedSubPanels(
     val keptPages = LinkedHashMap<String, PageConfig>()
     val keptSubPanels = LinkedHashMap<String, SubPanelConfig>()
     val queue = ArrayDeque<String>()
+    fun enqueueLinks(items: List<ComponentItem>) {
+        items.forEach { item ->
+            if (item.type == ComponentType.SUB_PANEL_ENTRY && item.subPanelId.isNotBlank()) queue.addLast(item.subPanelId)
+            if (item.containerComponents.isNotEmpty()) enqueueLinks(item.containerComponents)
+        }
+    }
     extraSubPanelIds.filter { it.isNotBlank() }.forEach(queue::addLast)
     seedPages.forEach { p ->
         keptPages[p.id] = p
         if (p.subPanelId.isNotBlank()) queue.addLast(p.subPanelId)
-        enqueueSubPanelLinksFromComponents(p.components, queue)
+        enqueueLinks(p.components)
     }
     while (queue.isNotEmpty()) {
         val spId = queue.removeFirst()
@@ -238,19 +261,10 @@ private fun collectReferencedSubPanels(
         keptSubPanels[spId] = sp
         allPages.filter { it.subPanelId == spId && it.id !in keptPages }.forEach { p ->
             keptPages[p.id] = p
-            enqueueSubPanelLinksFromComponents(p.components, queue)
+            enqueueLinks(p.components)
         }
     }
     return keptPages.values.toList() to keptSubPanels.values.toList()
-}
-
-private fun enqueueSubPanelLinksFromComponents(items: List<ComponentItem>, queue: ArrayDeque<String>) {
-    items.forEach { item ->
-        if (item.type == ComponentType.SUB_PANEL_ENTRY && item.subPanelId.isNotBlank()) {
-            queue.addLast(item.subPanelId)
-        }
-        if (item.containerComponents.isNotEmpty()) enqueueSubPanelLinksFromComponents(item.containerComponents, queue)
-    }
 }
 
 /** Filters [state] cleanly according to export [mode] and [selectedPageIds]. */
@@ -264,32 +278,27 @@ fun scopeStateForExport(
         BackupExportMode.FULL -> clean
         BackupExportMode.SETTINGS_ONLY -> {
             val placeholder = PageConfig(name = "设置模板占位页", layoutType = PageLayoutType.GRID)
-            clean.copy(
+            stripUserDataForTemplate(clean).copy(
                 themeConfig = clean.themeConfig.copy(bgImageUri = ""),
-                advancedConfig = BackupTemplateSanitizer.sanitizeAdvancedConfigForTemplate(clean.advancedConfig),
                 pages = listOf(placeholder),
-                currentPageIndex = 0,
                 subPanels = emptyList(),
                 triggerSpots = BackupTemplateSanitizer.mergeTriggerSpotsForBackup(
                     emptyList(), clean.triggerSpots, true, emptySet()
                 ),
-                subPanelLibrary = emptyList(),
-                profiles = emptyList(),
-                activeProfileId = "",
-                favoriteApps = emptyList(),
                 appAppearanceOverrides = emptyMap(),
-                todos = emptyList(),
-                clipboardHistory = emptyList(),
-                fileBrowserConfig = FileBrowserConfig(),
-                boundWidgets = emptyList(),
-                noteText = "",
-                cards = emptyList(),
-                quickActions = emptyList()
+                boundWidgets = emptyList()
             )
         }
         BackupExportMode.SELECTED_PAGES -> scopeSelectedPagesForExport(clean, selectedPageIds)
     }
 }
+
+private fun stripUserDataForTemplate(clean: GlobalMinusOneState): GlobalMinusOneState = clean.copy(
+    advancedConfig = BackupTemplateSanitizer.sanitizeAdvancedConfigForTemplate(clean.advancedConfig),
+    currentPageIndex = 0, subPanelLibrary = emptyList(), profiles = emptyList(), activeProfileId = "",
+    favoriteApps = emptyList(), todos = emptyList(), clipboardHistory = emptyList(),
+    fileBrowserConfig = FileBrowserConfig(), noteText = "", cards = emptyList(), quickActions = emptyList()
+)
 
 private fun scopeSelectedPagesForExport(
     clean: GlobalMinusOneState,
@@ -312,26 +321,13 @@ private fun scopeSelectedPagesForExport(
         .mapNotNullTo(HashSet()) { item ->
             item.widgetId.takeIf { item.type == ComponentType.APP_WIDGET && it >= 0 }
         }
-    return clean.copy(
-        advancedConfig = BackupTemplateSanitizer.sanitizeAdvancedConfigForTemplate(clean.advancedConfig),
+    return stripUserDataForTemplate(clean).copy(
         pages = normalizedPages,
-        currentPageIndex = 0,
         subPanels = collectedSubPanels,
-        subPanelLibrary = emptyList(),
-        profiles = emptyList(),
-        activeProfileId = "",
-        favoriteApps = emptyList(),
         appAppearanceOverrides = BackupTemplateSanitizer.filterAppAppearanceOverridesForPages(
-            clean.appAppearanceOverrides,
-            normalizedPages
+            clean.appAppearanceOverrides, normalizedPages
         ),
-        todos = emptyList(),
-        clipboardHistory = emptyList(),
-        fileBrowserConfig = FileBrowserConfig(),
-        boundWidgets = clean.boundWidgets.filter { it.appWidgetId in activeWidgetIds },
-        noteText = "",
-        cards = emptyList(),
-        quickActions = emptyList()
+        boundWidgets = clean.boundWidgets.filter { it.appWidgetId in activeWidgetIds }
     )
 }
 

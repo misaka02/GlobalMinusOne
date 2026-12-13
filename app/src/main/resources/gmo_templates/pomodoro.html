@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>番茄专注计时</title>
+<script type="application/gmo-manifest+json">
+{
+  "schemaVersion": 1,
+  "id": "sample.web.pomodoro",
+  "name": "番茄专注计时（HTML）",
+  "version": "1.0.0",
+  "author": "GlobalMinusOne",
+  "description": "SVG 进度环专注计时，持久化完成数并跟随面板主题色",
+  "runtime": "WEBVIEW",
+  "entry": "index.html",
+  "defaultW": 32,
+  "defaultH": 16,
+  "permissions": ["storage", "clipboard.write"]
+}
+</script>
+<style>
+  *{box-sizing:border-box}
+  body{padding:10px;display:flex;align-items:center;gap:12px;user-select:none}
+  .ring{width:74px;height:74px;flex-shrink:0}
+  .meta{flex:1;min-width:0}
+  .time{font-size:22px;font-weight:700;font-variant-numeric:tabular-nums;color:var(--gmo-fg)}
+  .sub{font-size:11px;color:var(--gmo-fg-muted);margin:2px 0 8px}
+  .row{display:flex;gap:6px;flex-wrap:wrap}
+  button{border:1px solid var(--gmo-border);background:var(--gmo-surface);color:var(--gmo-fg);border-radius:8px;padding:4px 9px;font-size:11px}
+  button.pri{background:var(--gmo-accent);color:#fff;border-color:transparent}
+</style>
+</head>
+<body>
+<svg class="ring" viewBox="0 0 80 80">
+  <circle cx="40" cy="40" r="33" fill="none" stroke="var(--gmo-border)" stroke-width="6"/>
+  <circle id="arc" cx="40" cy="40" r="33" fill="none" stroke="var(--gmo-accent)" stroke-width="6"
+    stroke-linecap="round" stroke-dasharray="207.3" stroke-dashoffset="0" transform="rotate(-90 40 40)"/>
+</svg>
+<div class="meta">
+  <div class="time" id="disp">25:00</div>
+  <div class="sub">已完成 <b id="done">0</b> 轮 · <span id="st">就绪</span></div>
+  <div class="row">
+    <button class="pri" id="toggle">开始</button>
+    <button id="reset">重置</button>
+    <button id="min15">15m</button>
+    <button id="copyBtn">复制</button>
+  </div>
+</div>
+<script>
+  let s={total:1500,left:1500,running:false,endAt:0,done:0}, timer=null, stateGen=0, saveChain=Promise.resolve();
+  const C=207.3, disp=document.getElementById('disp'), arc=document.getElementById('arc'),
+        doneEl=document.getElementById('done'), st=document.getElementById('st'), tgl=document.getElementById('toggle');
+  function stopTimer(){ if(timer){clearInterval(timer);timer=null;} }
+  function saveState(){
+    stateGen++;
+    const snap=JSON.stringify(s);
+    saveChain=saveChain.then(()=>GMO.storage.set('state', snap)).catch(()=>{});
+    return saveChain;
+  }
+  function currentLeft(){
+    return s.running && s.endAt>0 ? Math.max(0, Math.ceil((s.endAt-Date.now())/1000)) : s.left;
+  }
+  function draw(){
+    const l=currentLeft();
+    const m=String(Math.floor(l/60)).padStart(2,'0'), sec=String(l%60).padStart(2,'0');
+    disp.textContent=m+':'+sec;
+    arc.style.strokeDashoffset=String(C*(1-l/Math.max(1,s.total)));
+    doneEl.textContent=s.done; tgl.textContent=s.running?'暂停':'开始';
+    if(s.running && !timer) timer=setInterval(tick,500);
+    if(!s.running) stopTimer();
+  }
+  function tick(){
+    if(!s.running) return;
+    const l=currentLeft(); s.left=l;
+    if(l<=0){ s.running=false; s.endAt=0; s.left=0; s.done+=1; st.textContent='已完成一轮'; stopTimer(); saveState(); }
+    draw();
+  }
+  function loadState(){
+    const gen=stateGen;
+    GMO.storage.get('state').then(raw=>{
+      if(gen!==stateGen) return;
+      if(raw){
+        try{ s=Object.assign({total:1500,left:1500,running:false,endAt:0,done:0}, JSON.parse(raw)); }catch(_){}
+      }
+      if(s.running && s.endAt>0 && Date.now()>=s.endAt){
+        s.running=false; s.endAt=0; s.left=0; s.done+=1; st.textContent='已完成一轮'; saveState();
+      } else {
+        st.textContent=s.running?'专注中':'就绪';
+      }
+      draw();
+    }).catch(draw);
+  }
+  tgl.onclick=()=>{
+    if(s.running){ s.left=currentLeft(); s.running=false; s.endAt=0; st.textContent='已暂停'; }
+    else{ if(s.left<=0)s.left=s.total; s.running=true; s.endAt=Date.now()+s.left*1000; st.textContent='专注中'; }
+    saveState(); draw();
+  };
+  document.getElementById('reset').onclick=()=>{ s.running=false; s.endAt=0; s.total=1500; s.left=1500; st.textContent='就绪'; saveState(); draw(); };
+  document.getElementById('min15').onclick=()=>{ s.running=false; s.endAt=0; s.total=900; s.left=900; st.textContent='15分钟'; saveState(); draw(); };
+  document.getElementById('copyBtn').onclick=()=>GMO.copy('番茄专注已完成 '+s.done+' 轮');
+  loadState();
+  window.addEventListener('gmo:visibilitychange', e=>{ if(e.detail.visible) loadState(); else stopTimer(); });
+</script>
+</body>
+</html>
