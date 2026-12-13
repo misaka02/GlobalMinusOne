@@ -7,8 +7,8 @@ import com.example.globalminusone.data.GlobalMinusOneState
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.agent.AppSettingsDictionary
 import com.example.globalminusone.data.ai.AiUsageSlot
-import com.example.globalminusone.data.backup.INDEPENDENT_BROWSER_PREFS_NAME
 import com.example.globalminusone.data.backup.WebDavSyncCredentialsStore
+import com.example.globalminusone.data.storage.AppPrefs
 import com.example.globalminusone.data.customcard.CustomCardPackageStore
 import com.example.globalminusone.data.diagnostics.AgentLogRedactor
 import com.example.globalminusone.system.accessibility.AccessibilityKeepAliveStore
@@ -286,8 +286,8 @@ private fun buildWebDavObject(context: Context) = buildJsonObject {
 }
 
 private fun buildBrowserObject(context: Context) = buildJsonObject {
-    val prefs = context.getSharedPreferences(INDEPENDENT_BROWSER_PREFS_NAME, Context.MODE_PRIVATE)
-    val lib = context.getSharedPreferences("independent_browser", Context.MODE_PRIVATE)
+    val prefs = AppPrefs.open(context, AppPrefs.BROWSER_SETTINGS)
+    val lib = AppPrefs.open(context, AppPrefs.BROWSER_LIBRARY)
     put("searchEngine", prefs.getString("search_engine", "BAIDU").orEmpty())
     put("nightMode", prefs.getBoolean("night_mode", false))
     put("adBlock", prefs.getBoolean("ad_block", true))

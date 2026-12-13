@@ -99,6 +99,7 @@ internal fun SubPanelEditorModal(
             SubPanelKindSelector(subPanel = subPanel, repository = repository, tokens = tokens, accent = palette.accent)
             SubPanelGeometrySection(subPanel, repository, palette.accent, tokens)
             SubPanelAppearanceSection(subPanel, repository, palette, tokens)
+            SubPanelStartupAndThemeOverrideSection(subPanel, ownedPages, repository, palette.accent, tokens)
             HorizontalDivider(color = tokens.divider, thickness = 0.6.dp)
             if (subPanel.kind == SubPanelKind.CARDS) {
                 SubPanelPagesSection(subPanel, ownedPages, currentTruePageIndex, repository, palette.accent, tokens, onSelectPage)

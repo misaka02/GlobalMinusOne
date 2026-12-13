@@ -9,10 +9,12 @@ import com.example.globalminusone.data.PageConfig
 import com.example.globalminusone.data.PageLayoutType
 import com.example.globalminusone.data.operations.SubPanelConfig
 import com.example.globalminusone.data.operations.flattenComponents
+import com.example.globalminusone.data.policy.ScreenLayoutProfile
 import com.example.globalminusone.data.policy.ShellCommandSpec
 import com.example.globalminusone.data.policy.ShellExecutionMode
 import java.util.UUID
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 
@@ -37,7 +39,13 @@ data class BackupSourceSummary(
     val gridColumns: Int = 32,
     val exportMode: String = "FULL",
     val includesBrowserData: Boolean? = null,
-    val includesProfiles: Boolean? = null
+    val includesProfiles: Boolean? = null,
+    val sourceWidthDp: Int = 0,
+    val sourceHeightDp: Int = 0,
+    val sourceSmallestWidthDp: Int = 0,
+    val sourceDensity: Float = 0f,
+    val sourceFormFactor: String = "",
+    val sourceOrientation: String = ""
 )
 
 @Immutable
@@ -54,7 +62,9 @@ data class BackupImportSelection(
     val applySourcePanelGeometry: Boolean = false,
     val restoreFullUserData: Boolean = false,
     val importCompanionSettings: Boolean = true,
-    val importAiSessions: Boolean = false
+    val importAiSessions: Boolean = false,
+    val crossFormFactorMode: BackupCrossFormFactorMode = BackupCrossFormFactorMode.EXACT_CLONE,
+    val skipMissingApps: Boolean = false
 )
 
 /**
@@ -104,21 +114,14 @@ fun BackupImportSelection.sanitizeForPayload(payload: NativeBackupPayload): Back
 
 private fun sanitizeShellComponents(items: List<ComponentItem>): List<ComponentItem> =
     items.map { item ->
-        val updatedChild = if (item.containerComponents.isEmpty()) {
-            item.containerComponents
-        } else {
-            sanitizeShellComponents(item.containerComponents)
-        }
+        val updatedChild = if (item.containerComponents.isEmpty()) item.containerComponents
+        else sanitizeShellComponents(item.containerComponents)
         val nextIntentUri = if (item.type == ComponentType.SHELL_COMMAND) {
             val spec = ShellCommandSpec.fromComponent(item)
             if (spec.mode != ShellExecutionMode.NORMAL && !spec.requireConfirm) {
                 spec.copy(requireConfirm = true).encodeToIntentUri()
-            } else {
-                item.intentUri
-            }
-        } else {
-            item.intentUri
-        }
+            } else item.intentUri
+        } else item.intentUri
         item.copy(intentUri = nextIntentUri, containerComponents = updatedChild)
     }
 
@@ -144,28 +147,31 @@ fun sanitizeExternalBackupShellCards(state: GlobalMinusOneState): GlobalMinusOne
             else profile.copy(stateJson = NativeBackupCodec.json.encodeToString(cleanedSnapshot))
         }
     }
-    return state.copy(
-        pages = sanitizedPages,
-        subPanelLibrary = sanitizedLibrary,
-        profiles = sanitizedProfiles
-    )
+    return state.copy(pages = sanitizedPages, subPanelLibrary = sanitizedLibrary, profiles = sanitizedProfiles)
 }
 
 @Immutable
-data class BackupCompatibilityIssue(
-    val title: String,
-    val detail: String
-)
+data class BackupCompatibilityIssue(val title: String, val detail: String)
 
-fun buildBackupSourceSummary(state: GlobalMinusOneState, mode: BackupExportMode): BackupSourceSummary =
-    BackupSourceSummary(
-        panelWidthPercent = state.themeConfig.panelWidthPercent,
-        panelHeightPercent = state.themeConfig.panelHeightPercent,
-        gridColumns = state.advancedConfig.gridColumns,
-        exportMode = mode.name,
-        includesBrowserData = mode == BackupExportMode.FULL,
-        includesProfiles = mode == BackupExportMode.FULL
-    )
+fun buildBackupSourceSummary(
+    state: GlobalMinusOneState,
+    mode: BackupExportMode,
+    hostProfile: ScreenLayoutProfile? = null,
+    hostDensity: Float = 0f
+): BackupSourceSummary = BackupSourceSummary(
+    panelWidthPercent = state.themeConfig.panelWidthPercent,
+    panelHeightPercent = state.themeConfig.panelHeightPercent,
+    gridColumns = state.advancedConfig.gridColumns,
+    exportMode = mode.name,
+    includesBrowserData = mode == BackupExportMode.FULL,
+    includesProfiles = mode == BackupExportMode.FULL,
+    sourceWidthDp = hostProfile?.widthDp?.roundToInt() ?: 0,
+    sourceHeightDp = hostProfile?.heightDp?.roundToInt() ?: 0,
+    sourceSmallestWidthDp = hostProfile?.smallestWidthDp?.roundToInt() ?: 0,
+    sourceDensity = if (hostDensity.isFinite() && hostDensity > 0f) hostDensity else 0f,
+    sourceFormFactor = hostProfile?.formFactor?.name.orEmpty(),
+    sourceOrientation = hostProfile?.let { if (it.isLandscape) "LANDSCAPE" else "PORTRAIT" }.orEmpty()
+)
 
 /** Detects layout/dimension mismatches between imported backup and the host device's panel settings. */
 fun analyzeBackupCompatibility(
@@ -212,39 +218,38 @@ fun analyzeBackupCompatibility(
 private fun collectReferencedSubPanels(
     seedPages: List<PageConfig>,
     allSubPanels: Map<String, SubPanelConfig>,
-    allPages: List<PageConfig>
+    allPages: List<PageConfig>,
+    extraSubPanelIds: Collection<String> = emptyList()
 ): Pair<List<PageConfig>, List<SubPanelConfig>> {
     val keptPages = LinkedHashMap<String, PageConfig>()
     val keptSubPanels = LinkedHashMap<String, SubPanelConfig>()
     val queue = ArrayDeque<String>()
-
-    fun enqueueFromComponents(items: List<ComponentItem>) {
-        items.forEach { item ->
-            if (item.type == ComponentType.SUB_PANEL_ENTRY && item.subPanelId.isNotBlank()) {
-                queue.addLast(item.subPanelId)
-            }
-            enqueueFromComponents(item.containerComponents)
-        }
-    }
-
+    extraSubPanelIds.filter { it.isNotBlank() }.forEach(queue::addLast)
     seedPages.forEach { p ->
         keptPages[p.id] = p
         if (p.subPanelId.isNotBlank()) queue.addLast(p.subPanelId)
-        enqueueFromComponents(p.components)
+        enqueueSubPanelLinksFromComponents(p.components, queue)
     }
     while (queue.isNotEmpty()) {
         val spId = queue.removeFirst()
         if (spId in keptSubPanels) continue
         val sp = allSubPanels[spId] ?: continue
         keptSubPanels[spId] = sp
-        allPages.filter { it.subPanelId == spId }.forEach { p ->
-            if (p.id !in keptPages) {
-                keptPages[p.id] = p
-                enqueueFromComponents(p.components)
-            }
+        allPages.filter { it.subPanelId == spId && it.id !in keptPages }.forEach { p ->
+            keptPages[p.id] = p
+            enqueueSubPanelLinksFromComponents(p.components, queue)
         }
     }
     return keptPages.values.toList() to keptSubPanels.values.toList()
+}
+
+private fun enqueueSubPanelLinksFromComponents(items: List<ComponentItem>, queue: ArrayDeque<String>) {
+    items.forEach { item ->
+        if (item.type == ComponentType.SUB_PANEL_ENTRY && item.subPanelId.isNotBlank()) {
+            queue.addLast(item.subPanelId)
+        }
+        if (item.containerComponents.isNotEmpty()) enqueueSubPanelLinksFromComponents(item.containerComponents, queue)
+    }
 }
 
 /** Filters [state] cleanly according to export [mode] and [selectedPageIds]. */
@@ -264,6 +269,9 @@ fun scopeStateForExport(
                 pages = listOf(placeholder),
                 currentPageIndex = 0,
                 subPanels = emptyList(),
+                triggerSpots = BackupTemplateSanitizer.mergeTriggerSpotsForBackup(
+                    emptyList(), clean.triggerSpots, true, emptySet()
+                ),
                 subPanelLibrary = emptyList(),
                 profiles = emptyList(),
                 activeProfileId = "",
@@ -371,29 +379,26 @@ fun mergeSelectedBackupState(
         current.themeConfig
     }
 
+    val spotSubIds = if (selection.importTriggersAndBall) {
+        BackupTemplateSanitizer.referencedSubPanelIdsFromSpots(incoming.triggerSpots)
+    } else emptyList()
+    var subPanelIdMap: Map<String, String> = emptyMap()
     val chosenSeed = if (selection.selectedPageIds.isEmpty()) emptyList() else incoming.pages.filter { it.id in selection.selectedPageIds }
     val (nextPages, nextSubPanels, nextPageIndex) = if (chosenSeed.isEmpty()) {
         Triple(current.pages, current.subPanels, current.currentPageIndex)
     } else if (selection.pageImportMode == PageImportMode.REPLACE_ALL) {
         val (keptPages, keptSubs) = collectReferencedSubPanels(
-            chosenSeed,
-            incoming.subPanels.associateBy { it.id },
-            incoming.pages
+            chosenSeed, incoming.subPanels.associateBy { it.id }, incoming.pages, spotSubIds
         )
-        val mainSafePages = if (keptPages.any { it.subPanelId.isEmpty() }) {
-            keptPages
-        } else {
-            listOf(keptPages.first().copy(subPanelId = "")) + keptPages.drop(1)
-        }
+        val mainSafePages = if (keptPages.any { it.subPanelId.isEmpty() }) keptPages
+        else listOf(keptPages.first().copy(subPanelId = "")) + keptPages.drop(1)
         val referencedSubIds = mainSafePages.mapNotNullTo(HashSet()) { it.subPanelId.takeIf(String::isNotEmpty) }
         Triple(mainSafePages, keptSubs.filter { it.id in referencedSubIds }, 0)
     } else {
         val (keptPages, keptSubs) = collectReferencedSubPanels(
-            chosenSeed,
-            incoming.subPanels.associateBy { it.id },
-            incoming.pages
+            chosenSeed, incoming.subPanels.associateBy { it.id }, incoming.pages, spotSubIds
         )
-        val subPanelIdMap = keptSubs.associate { it.id to UUID.randomUUID().toString() }
+        subPanelIdMap = keptSubs.associate { it.id to UUID.randomUUID().toString() }
         val remappedSubs = keptSubs.map { sp -> sp.copy(id = subPanelIdMap.getValue(sp.id)) }
         val curMainIndex = current.currentPageIndex.coerceIn(0, (current.pages.size - 1).coerceAtLeast(0))
         val targetOwnerSubPanel = current.pages.getOrNull(curMainIndex)?.subPanelId.orEmpty()
@@ -461,6 +466,10 @@ fun mergeSelectedBackupState(
         appearanceConfig = if (selection.importThemeAndPanel) incoming.appearanceConfig else current.appearanceConfig,
         advancedConfig = resolvedAdvancedConfig,
         triggerConfig = if (selection.importTriggersAndBall) incoming.triggerConfig else current.triggerConfig,
+        triggerSpots = BackupTemplateSanitizer.mergeTriggerSpotsForBackup(
+            current.triggerSpots, incoming.triggerSpots, selection.importTriggersAndBall,
+            nextSubPanels.mapTo(HashSet()) { it.id }, subPanelIdMap
+        ),
         suspensionBallConfig = if (selection.importTriggersAndBall) incoming.suspensionBallConfig else current.suspensionBallConfig,
         profiles = if (selection.importProfiles) incoming.profiles else current.profiles,
         activeProfileId = if (selection.importProfiles) incoming.activeProfileId else current.activeProfileId,

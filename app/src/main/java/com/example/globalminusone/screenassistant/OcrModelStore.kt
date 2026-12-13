@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
 import androidx.core.content.pm.PackageInfoCompat
+import com.example.globalminusone.data.storage.AppPrefs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
@@ -140,18 +141,17 @@ internal object OcrCatalogPolicy {
 }
 
 internal object OcrMirrorStore {
-    private const val PREFS_NAME = "ocr_extension_private"
     private const val KEY_MIRROR_PREFIX = "github_mirror_prefix"
 
     fun getMirrorPrefix(context: Context): String = runCatching {
         OcrCatalogPolicy.normalizeMirrorPrefix(
-            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getString(KEY_MIRROR_PREFIX, "").orEmpty()
+            AppPrefs.open(context, AppPrefs.OCR_EXTENSION).getString(KEY_MIRROR_PREFIX, "").orEmpty()
         )
     }.getOrDefault("")
 
     fun saveMirrorPrefix(context: Context, rawPrefix: String): String =
         OcrCatalogPolicy.normalizeMirrorPrefix(rawPrefix).also { norm ->
-            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            AppPrefs.open(context, AppPrefs.OCR_EXTENSION)
                 .edit().putString(KEY_MIRROR_PREFIX, norm).apply()
         }
 }

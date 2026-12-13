@@ -11,12 +11,17 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.GlobalMinusOneState
 import com.example.globalminusone.data.PageConfig
 import com.example.globalminusone.data.backup.*
+import com.example.globalminusone.data.policy.ScreenFormFactorPolicy
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 internal fun BackupExportOptionsDialog(
@@ -156,6 +161,36 @@ internal fun BackupRestoreOptionsDialog(
         )
     }
     var applySourceGeometry by remember(backup, defaultPageAppendOnly) { mutableStateOf(!defaultPageAppendOnly) }
+    val context = LocalContext.current
+    val config = LocalConfiguration.current
+    val hostProfile = remember(config.screenWidthDp, config.screenHeightDp, config.smallestScreenWidthDp) {
+        ScreenFormFactorPolicy.resolveFromDp(
+            config.screenWidthDp.toFloat(),
+            config.screenHeightDp.toFloat(),
+            config.smallestScreenWidthDp.toFloat()
+        )
+    }
+    val assessment = remember(incoming, backup.payload.exportSummary, hostProfile) {
+        CrossFormFactorBackupAdapter.assess(incoming, backup.payload.exportSummary, hostProfile)
+    }
+    val installedPackages by produceState<Set<String>>(emptySet(), backup) {
+        value = withContext(Dispatchers.IO) { resolveInstalledPackageNames(context) }
+    }
+    val missingApps = remember(incoming, installedPackages) {
+        if (installedPackages.isEmpty()) MissingAppsReport(emptySet(), 0)
+        else CrossFormFactorBackupAdapter.inspectMissingApps(incoming, installedPackages)
+    }
+    var crossMode by remember(backup, assessment.isCrossFormFactor) {
+        mutableStateOf(
+            if (assessment.isCrossFormFactor) BackupCrossFormFactorMode.SMART_ADAPT
+            else BackupCrossFormFactorMode.EXACT_CLONE
+        )
+    }
+    var skipMissingApps by remember(backup) { mutableStateOf(false) }
+    var skipMissingTouched by remember(backup) { mutableStateOf(false) }
+    LaunchedEffect(missingApps.missingComponentCount, assessment.isCrossFormFactor) {
+        if (!skipMissingTouched && missingApps.missingComponentCount > 0) skipMissingApps = true
+    }
 
     val compatibilityIssues = remember(incoming, currentState, selectedPages, fullReplace, isSettingsOnly) {
         val checkedPages = when {
@@ -196,7 +231,9 @@ internal fun BackupRestoreOptionsDialog(
                             applySourcePanelGeometry = applySourceGeometry,
                             restoreFullUserData = backup.payload.isFullBackupExport(),
                             importCompanionSettings = hasCompanionModule,
-                            importAiSessions = hasAiSessionsModule
+                            importAiSessions = hasAiSessionsModule,
+                            crossFormFactorMode = crossMode,
+                            skipMissingApps = skipMissingApps && missingApps.missingComponentCount > 0
                         )
                     } else {
                         BackupImportSelection(
@@ -211,7 +248,9 @@ internal fun BackupRestoreOptionsDialog(
                             applySourcePanelGeometry = applySourceGeometry,
                             restoreFullUserData = false,
                             importCompanionSettings = hasCompanionModule && importCompanion,
-                            importAiSessions = hasAiSessionsModule && importAiSessions
+                            importAiSessions = hasAiSessionsModule && importAiSessions,
+                            crossFormFactorMode = crossMode,
+                            skipMissingApps = skipMissingApps && missingApps.missingComponentCount > 0
                         )
                     }
                     onConfirm(sel)
@@ -252,7 +291,21 @@ internal fun BackupRestoreOptionsDialog(
                     style = MaterialTheme.typography.bodySmall
                 )
 
-                if (compatibilityIssues.isNotEmpty()) {
+                if (assessment.isCrossFormFactor || missingApps.missingComponentCount > 0) {
+                    BackupCrossFormFactorSection(
+                        assessment = assessment,
+                        missingApps = missingApps,
+                        selectedMode = crossMode,
+                        skipMissingApps = skipMissingApps,
+                        onSelectMode = { crossMode = it },
+                        onToggleSkipMissingApps = { checked ->
+                            skipMissingTouched = true
+                            skipMissingApps = checked
+                        }
+                    )
+                }
+
+                if (compatibilityIssues.isNotEmpty() && !assessment.isCrossFormFactor) {
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = Color(0xFFFFF4E5),

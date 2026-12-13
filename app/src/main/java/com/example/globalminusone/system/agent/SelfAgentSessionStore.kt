@@ -7,6 +7,7 @@ import com.example.globalminusone.data.agent.AgentSessionSummary
 import com.example.globalminusone.data.agent.AgentToolExecutionTrace
 import com.example.globalminusone.data.agent.PersistedAgentMessage
 import com.example.globalminusone.data.agent.PersistedAgentSession
+import com.example.globalminusone.data.storage.AppPrefs
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.util.UUID
@@ -16,7 +17,6 @@ import java.util.UUID
  * in isolated SharedPreferences, stripping transient confirmation cards and raw capture bytes.
  */
 internal object SelfAgentSessionStore {
-    private const val PREFS_NAME = "gmo_ai_agent_sessions_v1"
     private const val KEY_SESSIONS = "sessions_json"
     private const val KEY_ACTIVE_ID = "active_session_id"
     private const val KEY_PRIVACY_REVOCATION_AT_MS = "privacy_revocation_at_ms"
@@ -119,7 +119,7 @@ internal object SelfAgentSessionStore {
         }
 
     fun loadState(context: Context): Pair<String, List<PersistedAgentSession>> {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val prefs = AppPrefs.open(context, AppPrefs.AI_SESSIONS)
         val sessions = decodeSessions(prefs.getString(KEY_SESSIONS, null))
         val activeId = prefs.getString(KEY_ACTIVE_ID, "").orEmpty()
             .takeIf { id -> sessions.any { it.id == id } }
@@ -139,7 +139,7 @@ internal object SelfAgentSessionStore {
         lastOutboundProviderKey: String? = null,
         providerIsolationCutoffMessageId: Long? = null
     ): List<PersistedAgentSession> {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val prefs = AppPrefs.open(context, AppPrefs.AI_SESSIONS)
         val existing = decodeSessions(prefs.getString(KEY_SESSIONS, null)).toMutableList()
         val persistedMsgs = toPersistedMessages(messages)
         if (persistedMsgs.isEmpty()) {
@@ -175,7 +175,7 @@ internal object SelfAgentSessionStore {
     }
 
     fun readPrivacyRevocationAtMs(context: Context): Long {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val prefs = AppPrefs.open(context, AppPrefs.AI_SESSIONS)
         return prefs.getLong(KEY_PRIVACY_REVOCATION_AT_MS, 0L).coerceAtLeast(0L)
     }
 
@@ -186,7 +186,7 @@ internal object SelfAgentSessionStore {
         nowMs: Long = System.currentTimeMillis(),
         excludeSessionIds: Set<String> = emptySet()
     ): Long {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val prefs = AppPrefs.open(context, AppPrefs.AI_SESSIONS)
         val nextAtMs = maxOf(prefs.getLong(KEY_PRIVACY_REVOCATION_AT_MS, 0L), nowMs.coerceAtLeast(1L))
         val existing = decodeSessions(prefs.getString(KEY_SESSIONS, null))
         val filtered = if (excludeSessionIds.isEmpty()) existing else existing.filterNot { it.id in excludeSessionIds }
@@ -207,12 +207,12 @@ internal object SelfAgentSessionStore {
     }
 
     fun setActiveSessionId(context: Context, sessionId: String) {
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        AppPrefs.open(context, AppPrefs.AI_SESSIONS)
             .edit().putString(KEY_ACTIVE_ID, sessionId).apply()
     }
 
     fun deleteSession(context: Context, sessionId: String): List<PersistedAgentSession> {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val prefs = AppPrefs.open(context, AppPrefs.AI_SESSIONS)
         val next = decodeSessions(prefs.getString(KEY_SESSIONS, null)).filterNot { it.id == sessionId }
         prefs.edit().putString(KEY_SESSIONS, encodeSessions(next)).apply()
         return next

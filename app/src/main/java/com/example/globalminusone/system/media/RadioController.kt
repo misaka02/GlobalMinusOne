@@ -29,6 +29,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import com.example.globalminusone.data.storage.AppPrefs
 import com.example.globalminusone.system.privilege.PrivilegeAction
 import com.example.globalminusone.system.privilege.ShizukuRadioSession
 import com.example.globalminusone.system.privilege.UserRootSession
@@ -37,7 +38,7 @@ import com.example.globalminusone.system.panelVisibilityRequests
 class RadioController(context: Context) {
     enum class Backend { PUBLIC, SHIZUKU, ROOT }
     private val app = context.applicationContext
-    private val preferences = app.getSharedPreferences("radio_control", Context.MODE_PRIVATE)
+    private val preferences = AppPrefs.open(app, AppPrefs.RADIO_CONTROL)
     private val selectedBackend = MutableStateFlow(runCatching {
         Backend.valueOf(preferences.getString("backend", Backend.PUBLIC.name) ?: Backend.PUBLIC.name)
     }.getOrDefault(Backend.PUBLIC))

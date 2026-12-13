@@ -41,6 +41,7 @@ import com.example.globalminusone.data.TriggerConfig
 import com.example.globalminusone.data.TriggerPosition
 import com.example.globalminusone.data.TriggerWay
 import com.example.globalminusone.data.policy.ScreenFormFactorPolicy
+import com.example.globalminusone.data.policy.TriggerSpotConfig
 import kotlin.math.roundToInt
 import com.example.globalminusone.ui.panel.gesture.LocalPanelGestureOwnership
 import com.example.globalminusone.ui.panel.LocalPanelPalette
@@ -124,22 +125,32 @@ internal fun TriggerZoneDragOverlay(
     activeRightSide: Boolean,
     onUpdateTrigger: ((TriggerConfig) -> TriggerConfig) -> Unit,
     onUpdateSuspensionBall: ((SuspensionBallConfig) -> SuspensionBallConfig) -> Unit,
+    triggerSpots: List<TriggerSpotConfig> = emptyList(),
+    onUpdateTriggerSpot: ((String, (TriggerSpotConfig) -> TriggerSpotConfig) -> Unit)? = null,
     onDone: () -> Unit
 ) {
     val density = LocalDensity.current
     val palette = LocalPanelPalette.current
     val hostView = LocalView.current
-    val isBallMode = triggerConfig.triggerWay == TriggerWay.SUSPENSION_BALL
+    val spotProj = rememberMultiSpotDragProjection(
+        triggerConfig, suspensionBallConfig, triggerSpots,
+        onUpdateTrigger, onUpdateSuspensionBall, onUpdateTriggerSpot
+    )
+    val effTrigger = spotProj.effectiveTrigger
+    val effBall = spotProj.effectiveBall
+    val effUpdateTrigger = spotProj.onUpdateTrigger
+    val effUpdateBall = spotProj.onUpdateBall
+    val isBallMode = effTrigger.triggerWay == TriggerWay.SUSPENSION_BALL
 
-    val activePositions = remember(triggerConfig.triggerPosition) {
-        when (triggerConfig.triggerPosition) {
+    val activePositions = remember(effTrigger.triggerPosition) {
+        when (effTrigger.triggerPosition) {
             TriggerPosition.BOTH -> listOf(TriggerPosition.LEFT, TriggerPosition.RIGHT)
-            else -> listOf(triggerConfig.triggerPosition)
+            else -> listOf(effTrigger.triggerPosition)
         }
     }
-    val geometries = remember(activePositions, screenWidthPx, screenHeightPx, density.density, triggerConfig) {
+    val geometries = remember(activePositions, screenWidthPx, screenHeightPx, density.density, effTrigger) {
         activePositions.map { pos ->
-            computeTriggerZonePreviewGeometry(pos, screenWidthPx, screenHeightPx, density.density, triggerConfig)
+            computeTriggerZonePreviewGeometry(pos, screenWidthPx, screenHeightPx, density.density, effTrigger)
         }
     }
 
@@ -217,8 +228,8 @@ internal fun TriggerZoneDragOverlay(
 
             // Primary handle side: show handle on every active edge bar (for BOTH, show on preferred active side + subtle twin on other side)
             val primaryHandleSide = when {
-                triggerConfig.triggerPosition == TriggerPosition.BOTH -> if (activeRightSide) TriggerPosition.RIGHT else TriggerPosition.LEFT
-                else -> triggerConfig.triggerPosition
+                effTrigger.triggerPosition == TriggerPosition.BOTH -> if (activeRightSide) TriggerPosition.RIGHT else TriggerPosition.LEFT
+                else -> effTrigger.triggerPosition
             }
 
             geometries.forEach { g ->
@@ -236,10 +247,10 @@ internal fun TriggerZoneDragOverlay(
                         .offset { IntOffset(stripX.roundToInt(), stripY.roundToInt()) }
                         .size(with(density) { stripWidthPx.toDp() }, with(density) { stripHeightPx.toDp() })
                         .triggerAxisDragGesture(
-                            config = triggerConfig,
+                            config = effTrigger,
                             movableSpanPx = g.movableSpanPx,
                             horizontal = g.isHorizontalEdge,
-                            onUpdateTrigger = onUpdateTrigger
+                            onUpdateTrigger = effUpdateTrigger
                         )
                         .semantics { contentDescription = "触发条边缘拖动区" }
                 )
@@ -271,10 +282,10 @@ internal fun TriggerZoneDragOverlay(
                             .heightIn(min = 48.dp)
                             .onSizeChanged { pillSize = it }
                             .triggerAxisDragGesture(
-                                config = triggerConfig,
+                                config = effTrigger,
                                 movableSpanPx = g.movableSpanPx,
                                 horizontal = g.isHorizontalEdge,
-                                onUpdateTrigger = onUpdateTrigger
+                                onUpdateTrigger = effUpdateTrigger
                             )
                             .semantics { contentDescription = "上下拖动触发区域手柄" },
                         shape = RoundedCornerShape(24.dp),
@@ -297,7 +308,7 @@ internal fun TriggerZoneDragOverlay(
                                 color = Color.White.copy(alpha = 0.22f)
                             ) {
                                 Text(
-                                    text = "${triggerConfig.touchOffsetPercent}%",
+                                    text = "${effTrigger.touchOffsetPercent}%",
                                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                                     color = Color.White,
                                     fontSize = 12.sp,
@@ -310,21 +321,21 @@ internal fun TriggerZoneDragOverlay(
             }
         } else {
             // Suspension Ball 2D/vertical drag preview
-            val ballDiameterDp = (suspensionBallConfig.radiusDp.coerceIn(14, 48) * 2).dp
+            val ballDiameterDp = (effBall.radiusDp.coerceIn(14, 48) * 2).dp
             val ballPx = with(density) { ballDiameterDp.toPx() }.coerceAtLeast(48f)
             val spanX = (screenWidthPx - ballPx).coerceAtLeast(1f)
             val spanY = (screenHeightPx - ballPx).coerceAtLeast(1f)
-            val ballX = spanX * suspensionBallConfig.posXPercent.coerceIn(0f, 1f)
-            val ballY = spanY * suspensionBallConfig.posYPercent.coerceIn(0f, 1f)
+            val ballX = spanX * effBall.posXPercent.coerceIn(0f, 1f)
+            val ballY = spanY * effBall.posYPercent.coerceIn(0f, 1f)
             Box(
                 modifier = Modifier
                     .offset { IntOffset(ballX.roundToInt(), ballY.roundToInt()) }
                     .size(ballDiameterDp.coerceAtLeast(48.dp))
                     .suspensionBallDragGesture(
-                        ballConfig = suspensionBallConfig,
+                        ballConfig = effBall,
                         spanX = spanX,
                         spanY = spanY,
-                        onUpdateBall = onUpdateSuspensionBall
+                        onUpdateBall = effUpdateBall
                     )
                     .semantics { contentDescription = "拖动悬浮球位置" },
                 contentAlignment = Alignment.Center
@@ -338,7 +349,7 @@ internal fun TriggerZoneDragOverlay(
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Text(
-                            text = "${(suspensionBallConfig.posYPercent * 100).roundToInt()}%",
+                            text = "${(effBall.posYPercent * 100).roundToInt()}%",
                             color = Color.White,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
@@ -379,9 +390,9 @@ internal fun TriggerZoneDragOverlay(
                         )
                         Text(
                             text = if (isBallMode) "按住蓝色悬浮球任意拖动位置"
-                            else if (triggerConfig.touchHeightPercent >= 100) "当前长度为 100% 占满全屏，请先减小区域长度再上下拖动"
+                            else if (effTrigger.touchHeightPercent >= 100) "当前长度为 100% 占满全屏，请先减小区域长度再上下拖动"
                             else "按住侧边「↕ 上下拖动」胶囊或蓝色边缘条直接上下移动",
-                            color = if (!isBallMode && triggerConfig.touchHeightPercent >= 100) Color(0xFFF59E0B) else hudTextSecondary,
+                            color = if (!isBallMode && effTrigger.touchHeightPercent >= 100) Color(0xFFF59E0B) else hudTextSecondary,
                             fontSize = 11.sp
                         )
                     }
@@ -390,9 +401,9 @@ internal fun TriggerZoneDragOverlay(
                         color = palette.accent.copy(alpha = 0.15f)
                     ) {
                         val pctText = if (isBallMode) {
-                            "Y ${(suspensionBallConfig.posYPercent * 100).roundToInt()}%"
+                            "Y ${(effBall.posYPercent * 100).roundToInt()}%"
                         } else {
-                            "位置 ${triggerConfig.touchOffsetPercent}%"
+                            "位置 ${effTrigger.touchOffsetPercent}%"
                         }
                         Text(
                             text = pctText,
@@ -417,9 +428,9 @@ internal fun TriggerZoneDragOverlay(
                             TriggerPosition.RIGHT to "右侧",
                             TriggerPosition.BOTH to "双侧"
                         ).forEach { (pos, label) ->
-                            val selected = triggerConfig.triggerPosition == pos
+                            val selected = effTrigger.triggerPosition == pos
                             Surface(
-                                onClick = { onUpdateTrigger { it.withPosition(pos) } },
+                                onClick = { effUpdateTrigger { it.withPosition(pos) } },
                                 shape = RoundedCornerShape(8.dp),
                                 color = if (selected) palette.accent else palette.accent.copy(alpha = 0.08f)
                             ) {
@@ -434,9 +445,9 @@ internal fun TriggerZoneDragOverlay(
                         }
                         Spacer(Modifier.weight(1f))
                         listOf(25 to "偏上", 50 to "居中", 75 to "偏下").forEach { (preset, label) ->
-                            val activePreset = triggerConfig.touchOffsetPercent in (preset - 3)..(preset + 3)
+                            val activePreset = effTrigger.touchOffsetPercent in (preset - 3)..(preset + 3)
                             Surface(
-                                onClick = { onUpdateTrigger { it.withTouchGeometry(offsetPercent = preset) } },
+                                onClick = { effUpdateTrigger { it.withTouchGeometry(offsetPercent = preset) } },
                                 shape = RoundedCornerShape(8.dp),
                                 color = if (activePreset) palette.accent.copy(alpha = 0.18f) else palette.accent.copy(alpha = 0.06f)
                             ) {
@@ -457,17 +468,17 @@ internal fun TriggerZoneDragOverlay(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text("区域长度 ${triggerConfig.touchHeightPercent}%", color = hudTextSecondary, fontSize = 12.sp)
+                        Text("区域长度 ${effTrigger.touchHeightPercent}%", color = hudTextSecondary, fontSize = 12.sp)
                         OutlinedButton(
                             onClick = {
-                                onUpdateTrigger { it.withTouchGeometry(heightPercent = (it.touchHeightPercent - 5).coerceIn(5, 100)) }
+                                effUpdateTrigger { it.withTouchGeometry(heightPercent = (it.touchHeightPercent - 5).coerceIn(5, 100)) }
                             },
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                             modifier = Modifier.height(34.dp)
                         ) { Text("-5%", fontSize = 11.sp) }
                         OutlinedButton(
                             onClick = {
-                                onUpdateTrigger { it.withTouchGeometry(heightPercent = (it.touchHeightPercent + 5).coerceIn(5, 100)) }
+                                effUpdateTrigger { it.withTouchGeometry(heightPercent = (it.touchHeightPercent + 5).coerceIn(5, 100)) }
                             },
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                             modifier = Modifier.height(34.dp)
@@ -492,17 +503,16 @@ internal fun TriggerZoneDragOverlay(
                     ) {
                         FilledTonalButton(
                             onClick = onDone,
-                            colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = palette.accent,
-                                contentColor = Color.White
-                            )
-                        ) {
-                            Text("完成位置调整", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        }
+                            colors = ButtonDefaults.filledTonalButtonColors(containerColor = palette.accent, contentColor = Color.White)
+                        ) { Text("完成位置调整", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
                     }
                 }
             }
         }
+        TriggerZoneMultiSpotBar(
+            spotProj.enabledSpots, spotProj.selectedSpotId, palette, hudBg,
+            hudTextPrimary, spotProj.onSelectSpot, Modifier.align(Alignment.TopCenter)
+        )
     }
 }
 

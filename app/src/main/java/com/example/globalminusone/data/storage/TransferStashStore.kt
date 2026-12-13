@@ -15,7 +15,6 @@ import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
-private const val PREF_NAME = "gmo_transfer_stash_v1"
 private const val KEY_ITEMS = "items_json"
 private const val KEY_BURN = "burn_after_read"
 private const val KEY_EXPIRE_DAYS = "auto_expire_days"
@@ -60,7 +59,6 @@ internal fun flushTransferStashPersistenceForTest() {
 }
 
 internal object TransferStashStore {
-    private const val PREF_NAME = "gmo_transfer_stash_v1"
     private const val KEY_ITEMS = "items_json"
     private const val KEY_BURN = "burn_after_read"
     private const val KEY_EXPIRE_DAYS = "auto_expire_days"
@@ -99,7 +97,7 @@ internal object TransferStashStore {
             pruneExpiredIfNeeded(context, nowMs)
             return
         }
-        val prefs = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        val prefs = AppPrefs.open(context, AppPrefs.TRANSFER_STASH)
         val rawList = TransferStashOperations.decode(prefs.getString(KEY_ITEMS, null))
         val expireDays = prefs.getInt(KEY_EXPIRE_DAYS, DEFAULT_EXPIRE_DAYS)
         val hasPendingCleanup = StashArtifactCleanupCoordinator.loadPersisted(
@@ -145,7 +143,7 @@ internal object TransferStashStore {
         stashPersistExecutor.execute {
             if (seq != stashBurnSeq.get()) return@execute
             val ok = runCatching {
-                app.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit().putBoolean(KEY_BURN, enabled).commit()
+                AppPrefs.open(app, AppPrefs.TRANSFER_STASH).edit().putBoolean(KEY_BURN, enabled).commit()
             }.getOrDefault(false)
             if (!ok) stashPersistErrorFlow.value = "中转站设置保存失败，请检查存储空间"
         }
@@ -212,7 +210,7 @@ private fun enqueueItemsSaveUnderStateLock(
     val encoded = TransferStashOperations.encode(cleaned)
     stashPersistExecutor.execute {
         if (seq != stashPersistSeq.get()) return@execute
-        val prefs = app.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        val prefs = AppPrefs.open(app, AppPrefs.TRANSFER_STASH)
         val pendingSnapshot = StashArtifactCleanupCoordinator.snapshotPendingUpTo(seq)
         val ed = prefs.edit().putString(KEY_ITEMS, encoded)
         StashArtifactCleanupCoordinator.applyPendingToEditor(ed, pendingSnapshot)
@@ -279,7 +277,7 @@ private fun commitAutoExpireDaysOnExecutor(
     val pendingAfter = if (pruneActive) {
         StashArtifactCleanupCoordinator.previewMerged(dropped, expectedPersistSeq)
     } else emptyList()
-    val prefs = app.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+    val prefs = AppPrefs.open(app, AppPrefs.TRANSFER_STASH)
     val committed = runCatching {
         val ed = prefs.edit().putInt(KEY_EXPIRE_DAYS, sanitized)
         if (pruneActive) {
@@ -350,7 +348,7 @@ private fun commitTransferStashItemsSynchronously(
     val previousEncoded = TransferStashOperations.encode(prep.previous)
     // 0=QUEUED, 1=RUNNING, 2=ABORTED_BEFORE_START, 3=DONE_OK, 4=DONE_FAIL, 5=WAIT_EXPIRED
     val execState = AtomicInteger(0)
-    val prefs = app.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+    val prefs = AppPrefs.open(app, AppPrefs.TRANSFER_STASH)
     val future = stashPersistExecutor.submit(Callable {
         if (!execState.compareAndSet(0, 1)) return@Callable false
         val ok = runCatching {

@@ -2,6 +2,8 @@ package com.example.globalminusone.service.overlay
 
 import com.example.globalminusone.data.GestureAction
 import com.example.globalminusone.data.GlobalMinusOneState
+import com.example.globalminusone.data.LandscapeTriggerBehavior
+import com.example.globalminusone.data.PanelAnchor
 import com.example.globalminusone.data.ShowSideMode
 import com.example.globalminusone.data.TriggerPosition
 import com.example.globalminusone.data.TriggerSide
@@ -13,6 +15,20 @@ internal object OverlayVisibilityPolicy {
     fun isBlacklisted(state: GlobalMinusOneState, foregroundPackage: String): Boolean =
         foregroundPackage.isNotBlank() && foregroundPackage in state.advancedConfig.blacklistPackages
 
+    fun resolveEffectiveLandscapeBehavior(
+        state: GlobalMinusOneState,
+        spotOverride: LandscapeTriggerBehavior? = null
+    ): LandscapeTriggerBehavior = spotOverride ?: state.triggerConfig.resolvedLandscapeBehavior()
+
+    fun shouldForceSecondSlideInLandscape(
+        state: GlobalMinusOneState,
+        isLandscape: Boolean,
+        isLargeScreen: Boolean = false,
+        spotLandscapeBehavior: LandscapeTriggerBehavior? = null
+    ): Boolean = isLandscape &&
+        !isLargeScreen &&
+        resolveEffectiveLandscapeBehavior(state, spotLandscapeBehavior) == LandscapeTriggerBehavior.SECOND_SLIDE
+
     @Suppress("LongParameterList")
     fun shouldShowTrigger(
         state: GlobalMinusOneState,
@@ -22,7 +38,8 @@ internal object OverlayVisibilityPolicy {
         now: Long = System.currentTimeMillis(),
         signals: ScenarioRuntimeSignals? = null,
         isTempPaused: Boolean? = null,
-        isLargeScreen: Boolean = false
+        isLargeScreen: Boolean = false,
+        spotLandscapeBehavior: LandscapeTriggerBehavior? = null
     ): Boolean = state.triggerConfig.run {
         val effectiveSignals = signals ?: ScenarioRuntimeSignals(
             foregroundPackage = foregroundPackage,
@@ -30,7 +47,9 @@ internal object OverlayVisibilityPolicy {
         )
         val paused = isTempPaused ?: isTempDisabled(now)
         val scenarioHidden = resolveScenarioTriggerProtection(state, foregroundPackage, effectiveSignals).hideTrigger
-        val hiddenByLandscape = isLandscape && hideInLandscape && !isLargeScreen
+        val hiddenByLandscape = isLandscape &&
+            !isLargeScreen &&
+            resolveEffectiveLandscapeBehavior(state, spotLandscapeBehavior) == LandscapeTriggerBehavior.HIDE
         val blocked = isBlacklisted(state, foregroundPackage) || scenarioHidden || hiddenByLandscape
         serviceEnabled && !blocked && !panelVisible && !paused
     }
@@ -71,22 +90,37 @@ internal object OverlayVisibilityPolicy {
         }
     }
 
+    fun resolveTriggerOpenAnchor(
+        showSideMode: ShowSideMode,
+        position: TriggerPosition,
+        action: GestureAction? = null,
+        currentActiveAnchor: PanelAnchor = PanelAnchor.LEFT
+    ): PanelAnchor = when (showSideMode) {
+        ShowSideMode.LEFT -> PanelAnchor.LEFT
+        ShowSideMode.RIGHT -> PanelAnchor.RIGHT
+        ShowSideMode.BOTTOM -> PanelAnchor.BOTTOM
+        ShowSideMode.FOLLOW_TRIGGER -> when {
+            action == GestureAction.BOTTOM_OPEN_NOS -> PanelAnchor.BOTTOM
+            action == GestureAction.RIGHT_OPEN_NOS -> PanelAnchor.RIGHT
+            action == GestureAction.LEFT_OPEN_NOS -> PanelAnchor.LEFT
+            position == TriggerPosition.BOTTOM -> PanelAnchor.BOTTOM
+            position == TriggerPosition.RIGHT -> PanelAnchor.RIGHT
+            position == TriggerPosition.LEFT -> PanelAnchor.LEFT
+            else -> currentActiveAnchor
+        }
+    }
+
     fun resolveTriggerOpenSide(
         showSideMode: ShowSideMode,
         position: TriggerPosition,
         action: GestureAction? = null,
         currentActiveSide: TriggerSide = TriggerSide.LEFT
-    ): TriggerSide = when (showSideMode) {
-        ShowSideMode.LEFT -> TriggerSide.LEFT
-        ShowSideMode.RIGHT -> TriggerSide.RIGHT
-        ShowSideMode.FOLLOW_TRIGGER -> when {
-            action == GestureAction.RIGHT_OPEN_NOS -> TriggerSide.RIGHT
-            action == GestureAction.LEFT_OPEN_NOS -> TriggerSide.LEFT
-            position == TriggerPosition.RIGHT -> TriggerSide.RIGHT
-            position == TriggerPosition.LEFT -> TriggerSide.LEFT
-            else -> currentActiveSide
-        }
-    }
+    ): TriggerSide = resolveTriggerOpenAnchor(
+        showSideMode = showSideMode,
+        position = position,
+        action = action,
+        currentActiveAnchor = PanelAnchor.fromTriggerSide(currentActiveSide)
+    ).toLegacyTriggerSide(currentActiveSide)
 }
 
 /** Pure rules controlling SurfaceFlinger blur and focus during panel transitions. */
@@ -126,6 +160,7 @@ internal data class OverlayUpdates(val triggers: Boolean, val ball: Boolean, val
 /** Card text, selection and file preferences must not rebuild unrelated WindowManager views. */
 internal fun overlayUpdates(old: GlobalMinusOneState?, next: GlobalMinusOneState): OverlayUpdates {
     val trigger = old == null || old.triggerConfig != next.triggerConfig ||
+        old.triggerSpots != next.triggerSpots ||
         old.advancedConfig.highestOverlayLevel != next.advancedConfig.highestOverlayLevel ||
         old.advancedConfig.scenarioModes != next.advancedConfig.scenarioModes
     return OverlayUpdates(trigger,

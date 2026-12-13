@@ -2,6 +2,7 @@ package com.example.globalminusone.service.embedded
 
 import android.content.Context
 import android.content.Intent
+import com.example.globalminusone.data.storage.AppPrefs
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -86,10 +87,10 @@ internal class EmbeddedApplicationWindowHost(
     private val density = context.resources.displayMetrics.density
     private fun dp(value: Int) = (value * density).roundToInt()
     private val geometryStore = ApplicationWindowGeometryStore(
-        context.applicationContext.getSharedPreferences("embedded_app_window_prefs", Context.MODE_PRIVATE)
+        AppPrefs.open(context, AppPrefs.EMBEDDED_APP_WINDOW)
     )
     private val contentViewportStore = ApplicationContentViewportStore(
-        context.applicationContext.getSharedPreferences("embedded_app_window_prefs", Context.MODE_PRIVATE)
+        AppPrefs.open(context, AppPrefs.EMBEDDED_APP_WINDOW)
     )
     private val windows = EmbeddedWindowRegistry<android.content.ComponentName, ApplicationWindow>()
     private val pendingRemovals = PendingWindowRemovalQueue()

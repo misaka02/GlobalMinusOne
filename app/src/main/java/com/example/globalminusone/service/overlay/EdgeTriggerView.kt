@@ -14,10 +14,12 @@ import android.view.WindowManager
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.example.globalminusone.data.GestureAction
+import com.example.globalminusone.data.PanelAnchor
 import com.example.globalminusone.data.TriggerConfig
 import com.example.globalminusone.data.TriggerPosition
 import com.example.globalminusone.data.TriggerSide
 import com.example.globalminusone.data.TriggerWay
+import com.example.globalminusone.data.isOpenPanelAction
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -29,16 +31,28 @@ internal interface EdgeTriggerHost {
     val forceSecondSlide: Boolean get() = false
     val foregroundPackage: String get() = ""
     var activeSide: TriggerSide
+    var activeAnchor: PanelAnchor
+        get() = PanelAnchor.fromTriggerSide(activeSide)
+        set(value) { activeSide = value.toLegacyTriggerSide(activeSide) }
     fun setOpenProgress(progress: Float)
     fun getScreenSize(): Pair<Int, Int>
     fun resolveTriggerOpenSide(position: TriggerPosition, action: GestureAction? = null): TriggerSide
+    fun resolveTriggerOpenAnchor(position: TriggerPosition, action: GestureAction? = null): PanelAnchor =
+        PanelAnchor.fromTriggerSide(resolveTriggerOpenSide(position, action))
+    fun resolveFollowPanelDimensions(): Pair<Float, Float> {
+        val (screenW, screenH) = getScreenSize()
+        return (screenW.toFloat() * (panelWidthPercent / 100f).coerceIn(0.3f, 1f)) to (screenH.toFloat() * 0.7f)
+    }
     fun preparePanelForDragging(): Boolean
     fun animateOpenPanel(side: TriggerSide, initialVelocity: Float = 0f)
+    fun animateOpenPanelAnchor(anchor: PanelAnchor, initialVelocity: Float = 0f) =
+        animateOpenPanel(anchor.toLegacyTriggerSide(activeSide), initialVelocity)
     fun animateClosePanel(initialVelocity: Float = 0f)
     fun performTickHaptic(useSystemVibrate: Boolean = false)
     fun executeGestureAction(
         action: GestureAction,
         defaultPanelSide: TriggerSide = TriggerSide.RIGHT,
+        onOpenPanelAnchor: ((PanelAnchor) -> Unit)? = null,
         onOpenPanelSide: (TriggerSide) -> Unit
     ): Boolean
     fun getTriggerLayoutParams(
@@ -59,11 +73,7 @@ internal fun resolveEdgeTriggerAlpha(
 ): Float {
     if (!touchVisible) return 0f
     val visibleAlpha = touchAlpha.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
-    return when {
-        isSecondSlideHighlighted -> 1.0f
-        isTouched -> visibleAlpha
-        else -> visibleAlpha
-    }
+    return if (isSecondSlideHighlighted) 1.0f else if (isTouched) visibleAlpha else visibleAlpha
 }
 
 /**
@@ -96,7 +106,12 @@ internal class EdgeTriggerView(
 
     private fun executeEdgeGesture(action: GestureAction) {
         val defaultSide = host.resolveTriggerOpenSide(position, action)
-        host.executeGestureAction(action, defaultSide) { side -> host.animateOpenPanel(side) }
+        host.executeGestureAction(
+            action = action,
+            defaultPanelSide = defaultSide,
+            onOpenPanelAnchor = { anchor -> host.animateOpenPanelAnchor(anchor) },
+            onOpenPanelSide = { side -> host.animateOpenPanel(side) }
+        )
     }
 
     private val gestureDetector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
@@ -153,23 +168,30 @@ internal class EdgeTriggerView(
     private fun recycleVelocityTracker() { velocityTracker?.recycle(); velocityTracker = null }
     private fun physicalTriggerSide(): TriggerSide =
         if (position == TriggerPosition.RIGHT) TriggerSide.RIGHT else TriggerSide.LEFT
+
     private fun updateSidePullProgress(dx: Float, dy: Float) {
-        val (screenW, screenH) = host.getScreenSize()
-        val panelW = screenW.toFloat() * (host.panelWidthPercent / 100f).coerceIn(0.3f, 1f)
+        val (panelW, screenH) = TriggerGesturePolicy.resolveFollowDimensions(host)
         val inward = SidePullTriggerPolicy.inwardDeltaPx(physicalTriggerSide(), dx, dragStartDx)
         host.setOpenProgress(
-            SidePullTriggerPolicy.followProgressWithInward(dy, dragStartProjectedPx, inward, screenH, panelW)
+            SidePullTriggerPolicy.followProgressWithInward(dy, dragStartProjectedPx, inward, screenH.toInt(), panelW)
         )
     }
+
     private fun settleSidePullFollow(dx: Float, dy: Float, vx: Float, vy: Float, density: Float) {
         val config = host.triggerConfig
-        val (screenW, screenH) = host.getScreenSize()
-        val panelW = screenW.toFloat() * (host.panelWidthPercent / 100f).coerceIn(0.3f, 1f)
+        val (panelW, screenH) = TriggerGesturePolicy.resolveFollowDimensions(host)
         val triggerEdge = physicalTriggerSide()
         val inward = SidePullTriggerPolicy.inwardDeltaPx(triggerEdge, dx, dragStartDx)
-        val prog = SidePullTriggerPolicy.followProgressWithInward(dy, dragStartProjectedPx, inward, screenH, panelW)
-        val vProg = SidePullTriggerPolicy.releaseVelocityProgressPerSec(triggerEdge, vx, vy, screenH, panelW)
-        if (SidePullTriggerPolicy.shouldSettleOpen(prog, vProg, dy, dragStartProjectedPx, inward, config.minimumSwipeDistanceDp, density)) {
+        val prog = SidePullTriggerPolicy.followProgressWithInward(
+            dy, dragStartProjectedPx, inward, screenH.toInt(), panelW
+        )
+        val vProg = SidePullTriggerPolicy.releaseVelocityProgressPerSec(
+            triggerEdge, vx, vy, screenH.toInt(), panelW
+        )
+        val shouldOpen = SidePullTriggerPolicy.shouldSettleOpen(
+            prog, vProg, dy, dragStartProjectedPx, inward, config.minimumSwipeDistanceDp, density
+        )
+        if (shouldOpen) {
             if (config.vibrate && !hasVibrated) host.performTickHaptic(config.useSystemVibrate)
             host.animateOpenPanel(host.activeSide, vProg)
         } else {
@@ -333,9 +355,9 @@ internal class EdgeTriggerView(
                         TriggerSwipeDirection.RIGHT -> config.swipeRightAction
                     }
 
-                    if (action == GestureAction.LEFT_OPEN_NOS || action == GestureAction.RIGHT_OPEN_NOS) {
-                        val side = host.resolveTriggerOpenSide(position, action)
-                        host.activeSide = side
+                    if (action.isOpenPanelAction()) {
+                        val anchor = host.resolveTriggerOpenAnchor(position, action)
+                        host.activeAnchor = anchor
                         followDirection = dir
                         dragStartProjectedPx = TriggerGesturePolicy.projectedDistance(dir, dx, dy).coerceAtLeast(0f)
                         if (!host.preparePanelForDragging()) {
@@ -360,12 +382,9 @@ internal class EdgeTriggerView(
 
                 when (gestureMode) {
                     GestureMode.FOLLOW_PANEL_DRAG -> {
-                        val (screenWidth, screenHeight) = host.getScreenSize()
-                        val panelFraction = (host.panelWidthPercent / 100f).coerceIn(0.3f, 1f)
-                        val panelWidth = screenWidth.toFloat() * panelFraction
-
+                        val (panelWidth, panelHeight) = TriggerGesturePolicy.resolveFollowDimensions(host)
                         val progress = TriggerGesturePolicy.followProgressFromOffset(
-                            followDirection, dx, dy, dragStartProjectedPx, panelWidth, screenHeight.toFloat()
+                            followDirection, dx, dy, dragStartProjectedPx, panelWidth, panelHeight, panelHeight
                         )
                         host.setOpenProgress(progress)
                     }
@@ -433,23 +452,10 @@ internal class EdgeTriggerView(
                 when (gestureMode) {
                     GestureMode.FOLLOW_PANEL_DRAG -> {
                         cancelGestureDetector()
-                        val dx = event.rawX - downRawX
-                        val dy = event.rawY - downRawY
-                        val (screenWidth, screenHeight) = host.getScreenSize()
-                        val panelFraction = (host.panelWidthPercent / 100f).coerceIn(0.3f, 1f)
-                        val panelWidth = screenWidth.toFloat() * panelFraction
-                        val inwardDistance = TriggerGesturePolicy.projectedDistance(followDirection, dx, dy)
-                        val progress = TriggerGesturePolicy.followProgressFromOffset(
-                            followDirection, dx, dy, dragStartProjectedPx, panelWidth, screenHeight.toFloat()
+                        TriggerGesturePolicy.settleFollowDrag(
+                            host, followDirection, dragStartProjectedPx,
+                            event.rawX - downRawX, event.rawY - downRawY, vx, vy, density
                         )
-                        val vProg = TriggerGesturePolicy.velocityToProgressPerSec(
-                            followDirection, vx, vy, panelWidth, screenHeight.toFloat()
-                        )
-                        if (TriggerGesturePolicy.shouldSettleOpen(progress, vProg, inwardDistance, config.minimumSwipeDistanceDp, density)) {
-                            host.animateOpenPanel(host.activeSide, vProg)
-                        } else {
-                            host.animateClosePanel(vProg)
-                        }
                     }
                     GestureMode.CLICK_WAITING -> {
                         val dx = event.rawX - downRawX

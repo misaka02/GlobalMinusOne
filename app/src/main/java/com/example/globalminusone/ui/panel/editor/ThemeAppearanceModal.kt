@@ -33,7 +33,10 @@ import com.example.globalminusone.data.PageConfig
 import com.example.globalminusone.data.PageLayoutType
 import com.example.globalminusone.data.PageTransition
 import com.example.globalminusone.data.ThemeConfig
+import com.example.globalminusone.data.operations.RepositoryStateOperations
+import com.example.globalminusone.data.operations.resolveSubPanelTheme
 import com.example.globalminusone.data.policy.derivePageGridMetrics
+import com.example.globalminusone.data.updateSubPanelTheme
 import com.example.globalminusone.ui.panel.LocalPanelPalette
 import com.example.globalminusone.ui.panel.PanelPalette
 import com.example.globalminusone.ui.panel.panelOverlayTokens
@@ -46,6 +49,7 @@ fun ThemeAppearanceModal(
     state: GlobalMinusOneState,
     repository: MinusOneRepository,
     initialSection: String = "",
+    activeSubPanelId: String? = null,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -68,7 +72,21 @@ fun ThemeAppearanceModal(
         onDismiss()
     }
 
-    val theme = state.themeConfig
+    val targetSubPanel = activeSubPanelId?.let { id -> state.subPanels.firstOrNull { it.id == id } }
+    val theme = targetSubPanel?.let { resolveSubPanelTheme(state.themeConfig, it) } ?: state.themeConfig
+    val updateTheme: ((ThemeConfig) -> ThemeConfig) -> Unit = { fn ->
+        if (targetSubPanel != null) repository.updateSubPanelTheme(targetSubPanel.id, fn)
+        else repository.updateThemeConfig(fn)
+    }
+    val applyPreset: (Boolean, Int, Int) -> Unit = { dark, cAlpha, pAlpha ->
+        if (targetSubPanel != null) {
+            repository.updateSubPanelTheme(targetSubPanel.id) {
+                RepositoryStateOperations.lightDarkPresetTheme(it, dark, cAlpha, pAlpha)
+            }
+        } else {
+            repository.applyLightDarkPreset(dark, cAlpha, pAlpha)
+        }
+    }
     val currentPage = state.pages.getOrNull(resolvedPageIndex)
     val tokens = panelOverlayTokens(palette)
     val modalTextPrimary = tokens.textPrimary
@@ -77,8 +95,8 @@ fun ThemeAppearanceModal(
 
     InspectorSheetContainer(
         config = InspectorSheetConfig(
-            title = "全局外观与面板",
-            subtitle = "拖动滑条自动透视画布",
+            title = if (targetSubPanel != null) "独立面板外观 · ${targetSubPanel.name}" else "全局外观与面板",
+            subtitle = if (targetSubPanel != null) "正在编辑独立面板外观，互不干扰" else "拖动滑条自动透视画布",
             peekLabel = "正在预览面板外观 · 点击恢复编辑"
         ),
         accent = palette.accent,
@@ -140,6 +158,7 @@ fun ThemeAppearanceModal(
                                 modalTrack = modalTrack,
                                 modalTextPrimary = modalTextPrimary,
                                 modalTextSecondary = modalTextSecondary,
+                                onUpdateTheme = updateTheme,
                                 onReportLayoutResult = ::reportLayoutResult
                             )
                             Surface(
@@ -156,16 +175,16 @@ fun ThemeAppearanceModal(
                             }
                         }
                         "背景" -> {
-                            ThemeBackgroundSection(theme, repository, palette, modalTrack, modalTextPrimary)
+                            ThemeBackgroundSection(theme, updateTheme, applyPreset, palette, modalTrack, modalTextPrimary)
                             HorizontalDivider(color = tokens.divider, thickness = 0.6.dp)
-                            ThemeDockAppearanceSection(theme, repository, palette, modalTrack, modalTextPrimary)
+                            ThemeDockAppearanceSection(theme, updateTheme, palette, modalTrack, modalTextPrimary)
                         }
                         "卡片" -> {
-                            ThemeCardAppearanceSection(theme, repository, palette, modalTrack, modalTextPrimary)
+                            ThemeCardAppearanceSection(theme, updateTheme, palette, modalTrack, modalTextPrimary)
                             HorizontalDivider(color = tokens.divider, thickness = 0.6.dp)
-                            ThemeTypographySection(theme, repository, palette, modalTrack, modalTextPrimary)
+                            ThemeTypographySection(theme, updateTheme, palette, modalTrack, modalTextPrimary)
                         }
-                        "动效" -> ThemeTransitionSection(theme, repository, palette, modalTrack, modalTextPrimary)
+                        "动效" -> ThemeTransitionSection(theme, repository, updateTheme, palette, modalTrack, modalTextPrimary)
                     }
                 }
 
@@ -206,6 +225,7 @@ private fun ThemePanelLayoutSection(
     modalTrack: Color,
     modalTextPrimary: Color,
     modalTextSecondary: Color,
+    onUpdateTheme: ((ThemeConfig) -> ThemeConfig) -> Unit,
     onReportLayoutResult: (LayoutMutationResult) -> Unit
 ) {
     Text(text = "当前页面排版方式", color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -271,7 +291,7 @@ private fun ThemePanelLayoutSection(
                 "线性卡片间距 (dp)",
                 theme.cardSpacingDp,
                 { v ->
-                    repository.updateThemeConfig {
+                    onUpdateTheme {
                         it.copy(
                             cardSpacingDp = v.coerceIn(
                                 com.example.globalminusone.data.MIN_CARD_SPACING_DP,
@@ -288,7 +308,7 @@ private fun ThemePanelLayoutSection(
                     com.example.globalminusone.data.MIN_CARD_SPACING_DP,
                     com.example.globalminusone.data.MAX_CARD_SPACING_DP
                 ).toFloat(),
-                onValueChange = { v -> repository.updateThemeConfig { it.copy(cardSpacingDp = v.toInt()) } },
+                onValueChange = { v -> onUpdateTheme { it.copy(cardSpacingDp = v.toInt()) } },
                 valueRange = com.example.globalminusone.data.MIN_CARD_SPACING_DP.toFloat()..com.example.globalminusone.data.MAX_CARD_SPACING_DP.toFloat(),
                 colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent)
             )
@@ -296,10 +316,16 @@ private fun ThemePanelLayoutSection(
     }
 
     Column {
-        NumberStepper("负一屏宽度 (%)", theme.panelWidthPercent, { v -> repository.updateThemeConfig { it.copy(panelWidthPercent = v) } }, minimum = 30, maximum = 100)
+        NumberStepper(
+            "负一屏宽度 (%)",
+            theme.panelWidthPercent,
+            { v -> onUpdateTheme { it.copy(panelWidthPercent = v) } },
+            minimum = 30,
+            maximum = 100
+        )
         Slider(
             value = theme.panelWidthPercent.toFloat(),
-            onValueChange = { v -> repository.updateThemeConfig { it.copy(panelWidthPercent = v.toInt()) } },
+            onValueChange = { v -> onUpdateTheme { it.copy(panelWidthPercent = v.toInt()) } },
             valueRange = 30f..100f,
             colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent)
         )
@@ -312,7 +338,7 @@ private fun ThemePanelLayoutSection(
     ).forEachIndexed { index, (label, value) ->
         Column {
             NumberStepper("$label (%)", value, { v ->
-                repository.updateThemeConfig { cfg ->
+                onUpdateTheme { cfg ->
                     when (index) {
                         0 -> cfg.copy(panelHeightPercent = v)
                         1 -> cfg.copy(panelHorizontalOffsetPercent = v)
@@ -324,7 +350,7 @@ private fun ThemePanelLayoutSection(
                 value = value.toFloat(),
                 valueRange = if (index == 0) 30f..100f else 0f..100f,
                 onValueChange = { v ->
-                    repository.updateThemeConfig { cfg ->
+                    onUpdateTheme { cfg ->
                         when (index) {
                             0 -> cfg.copy(panelHeightPercent = v.toInt())
                             1 -> cfg.copy(panelHorizontalOffsetPercent = v.toInt())
@@ -338,20 +364,21 @@ private fun ThemePanelLayoutSection(
     }
 
     PropertySwitch("覆盖状态栏区域", theme.coverStatusBar) { value ->
-        repository.updateThemeConfig { it.copy(coverStatusBar = value) }
+        onUpdateTheme { it.copy(coverStatusBar = value) }
     }
 }
 
 @Composable
 private fun ThemeBackgroundSection(
     theme: ThemeConfig,
-    repository: MinusOneRepository,
+    onUpdateTheme: ((ThemeConfig) -> ThemeConfig) -> Unit,
+    onApplyPreset: (Boolean, Int, Int) -> Unit,
     palette: PanelPalette,
     modalTrack: Color,
     modalTextPrimary: Color
 ) {
     PropertySwitch("面板跟随系统深色模式", theme.followSystemDark) { value ->
-        repository.updateThemeConfig { it.copy(followSystemDark = value) }
+        onUpdateTheme { it.copy(followSystemDark = value) }
     }
     Text(text = "亮色 / 暗色 / 透明一键预设", color = palette.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
     Row(
@@ -361,7 +388,7 @@ private fun ThemeBackgroundSection(
         val isPureLight = !theme.isDarkMode && theme.cardBgAlphaPercent >= 95
         val isPureDark = theme.isDarkMode && theme.cardBgAlphaPercent >= 95
         FilledTonalButton(
-            onClick = { repository.applyLightDarkPreset(darkMode = false, cardAlpha = 100, panelAlpha = 0) },
+            onClick = { onApplyPreset(false, 100, 0) },
             colors = ButtonDefaults.filledTonalButtonColors(
                 containerColor = if (isPureLight) palette.accent else modalTrack,
                 contentColor = if (isPureLight) Color.White else modalTextPrimary
@@ -373,7 +400,7 @@ private fun ThemeBackgroundSection(
             Text(text = "亮色卡片", fontSize = 11.sp, maxLines = 1)
         }
         FilledTonalButton(
-            onClick = { repository.applyLightDarkPreset(darkMode = true, cardAlpha = 100, panelAlpha = 0) },
+            onClick = { onApplyPreset(true, 100, 0) },
             colors = ButtonDefaults.filledTonalButtonColors(
                 containerColor = if (isPureDark) palette.accent else modalTrack,
                 contentColor = if (isPureDark) Color.White else modalTextPrimary
@@ -393,7 +420,7 @@ private fun ThemeBackgroundSection(
         val isGlassDark = theme.isDarkMode && theme.cardBgAlphaPercent in 10..94
         val isZeroBg = theme.cardBgAlphaPercent < 10
         FilledTonalButton(
-            onClick = { repository.applyLightDarkPreset(darkMode = false, cardAlpha = 75, panelAlpha = 0) },
+            onClick = { onApplyPreset(false, 75, 0) },
             colors = ButtonDefaults.filledTonalButtonColors(
                 containerColor = if (isGlassLight) palette.accent else modalTrack,
                 contentColor = if (isGlassLight) Color.White else modalTextPrimary
@@ -405,7 +432,7 @@ private fun ThemeBackgroundSection(
             Text(text = "半透亮色", fontSize = 11.sp, maxLines = 1)
         }
         FilledTonalButton(
-            onClick = { repository.applyLightDarkPreset(darkMode = true, cardAlpha = 72, panelAlpha = 0) },
+            onClick = { onApplyPreset(true, 72, 0) },
             colors = ButtonDefaults.filledTonalButtonColors(
                 containerColor = if (isGlassDark) palette.accent else modalTrack,
                 contentColor = if (isGlassDark) Color.White else modalTextPrimary
@@ -417,7 +444,7 @@ private fun ThemeBackgroundSection(
             Text(text = "半透暗色", fontSize = 11.sp, maxLines = 1)
         }
         FilledTonalButton(
-            onClick = { repository.applyLightDarkPreset(darkMode = true, cardAlpha = 0, panelAlpha = 0) },
+            onClick = { onApplyPreset(true, 0, 0) },
             colors = ButtonDefaults.filledTonalButtonColors(
                 containerColor = if (isZeroBg) palette.accent else modalTrack,
                 contentColor = if (isZeroBg) Color.White else modalTextPrimary
@@ -437,7 +464,7 @@ private fun ThemeBackgroundSection(
     ) {
         val isDarkMask = (theme.maskColorHex and 0x00FFFFFFL) < 0x808080L
         FilledTonalButton(
-            onClick = { repository.updateThemeConfig { it.copy(maskColorHex = 0xFF000000L) } },
+            onClick = { onUpdateTheme { it.copy(maskColorHex = 0xFF000000L) } },
             colors = ButtonDefaults.filledTonalButtonColors(
                 containerColor = if (isDarkMask) palette.accent else modalTrack,
                 contentColor = if (isDarkMask) Color.White else modalTextPrimary
@@ -449,7 +476,7 @@ private fun ThemeBackgroundSection(
             Text(text = "暗色背景遮罩", fontSize = 11.sp, maxLines = 1)
         }
         FilledTonalButton(
-            onClick = { repository.updateThemeConfig { it.copy(maskColorHex = 0xFFF2F4F8L) } },
+            onClick = { onUpdateTheme { it.copy(maskColorHex = 0xFFF2F4F8L) } },
             colors = ButtonDefaults.filledTonalButtonColors(
                 containerColor = if (!isDarkMask) palette.accent else modalTrack,
                 contentColor = if (!isDarkMask) Color.White else modalTextPrimary
@@ -466,7 +493,7 @@ private fun ThemeBackgroundSection(
         Text(text = "背景遮罩不透明度: ${theme.maskAlphaPercent}%", color = modalTextPrimary, fontSize = 12.sp)
         Slider(
             value = theme.maskAlphaPercent.toFloat(),
-            onValueChange = { v -> repository.updateThemeConfig { it.copy(maskAlphaPercent = v.toInt()) } },
+            onValueChange = { v -> onUpdateTheme { it.copy(maskAlphaPercent = v.toInt()) } },
             valueRange = 0f..95f,
             colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent)
         )
@@ -476,7 +503,7 @@ private fun ThemeBackgroundSection(
         Text(text = "背景高斯模糊半径: ${theme.backgroundBlurRadius}dp", color = modalTextPrimary, fontSize = 12.sp)
         Slider(
             value = theme.backgroundBlurRadius.coerceIn(0, 50).toFloat(),
-            onValueChange = { v -> repository.updateThemeConfig { it.copy(backgroundBlurRadius = v.toInt()) } },
+            onValueChange = { v -> onUpdateTheme { it.copy(backgroundBlurRadius = v.toInt()) } },
             valueRange = 0f..50f,
             colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent)
         )
@@ -491,7 +518,7 @@ private fun ThemeBackgroundSection(
         val isPanelLight = !isPanelTrans && panelRgb > 0x808080L
         val isPanelDark = !isPanelTrans && panelRgb <= 0x808080L
         FilledTonalButton(
-            onClick = { repository.updateThemeConfig { it.copy(panelBgAlphaPercent = 0) } },
+            onClick = { onUpdateTheme { it.copy(panelBgAlphaPercent = 0) } },
             colors = ButtonDefaults.filledTonalButtonColors(
                 containerColor = if (isPanelTrans) palette.accent else modalTrack,
                 contentColor = if (isPanelTrans) Color.White else modalTextPrimary
@@ -504,7 +531,7 @@ private fun ThemeBackgroundSection(
         }
         FilledTonalButton(
             onClick = {
-                repository.updateThemeConfig {
+                onUpdateTheme {
                     it.copy(
                         panelBgColorHex = 0xFFF2F3F5L,
                         panelBgAlphaPercent = if (it.panelBgAlphaPercent == 0) 85 else it.panelBgAlphaPercent
@@ -523,7 +550,7 @@ private fun ThemeBackgroundSection(
         }
         FilledTonalButton(
             onClick = {
-                repository.updateThemeConfig {
+                onUpdateTheme {
                     it.copy(
                         panelBgColorHex = 0xFF14171DL,
                         panelBgAlphaPercent = if (it.panelBgAlphaPercent == 0) 85 else it.panelBgAlphaPercent
@@ -547,7 +574,7 @@ private fun ThemeBackgroundSection(
         Slider(
             value = theme.panelBgAlphaPercent.toFloat(),
             onValueChange = { v ->
-                repository.updateThemeConfig {
+                onUpdateTheme {
                     val defaultHex = if ((it.panelBgColorHex and 0x00FFFFFFL) == 0L) {
                         if (it.isDarkMode) 0xFF14171DL else 0xFFF2F3F5L
                     } else it.panelBgColorHex
@@ -563,19 +590,19 @@ private fun ThemeBackgroundSection(
 @Composable
 private fun ThemeDockAppearanceSection(
     theme: ThemeConfig,
-    repository: MinusOneRepository,
+    onUpdateTheme: ((ThemeConfig) -> ThemeConfig) -> Unit,
     palette: PanelPalette,
     modalTrack: Color,
     modalTextPrimary: Color
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(text = "底部工具栏底框", color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-        ThemeDockModeButtonsRow(theme, repository, palette, modalTrack, modalTextPrimary)
+        ThemeDockModeButtonsRow(theme, onUpdateTheme, palette, modalTrack, modalTextPrimary)
         Column {
             Text(text = "工具栏不透明度: ${theme.dockBgAlphaPercent}%", color = modalTextPrimary, fontSize = 12.sp)
             Slider(
                 value = theme.dockBgAlphaPercent.toFloat(),
-                onValueChange = { v -> repository.updateThemeConfig { it.copy(dockBgAlphaPercent = v.toInt()) } },
+                onValueChange = { v -> onUpdateTheme { it.copy(dockBgAlphaPercent = v.toInt()) } },
                 valueRange = 0f..100f,
                 colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent)
             )
@@ -584,7 +611,7 @@ private fun ThemeDockAppearanceSection(
             Text(text = "工具栏圆角: ${theme.dockCornerRadiusDp}dp", color = modalTextPrimary, fontSize = 12.sp)
             Slider(
                 value = theme.dockCornerRadiusDp.toFloat(),
-                onValueChange = { v -> repository.updateThemeConfig { it.copy(dockCornerRadiusDp = v.toInt()) } },
+                onValueChange = { v -> onUpdateTheme { it.copy(dockCornerRadiusDp = v.toInt()) } },
                 valueRange = 0f..28f,
                 colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent)
             )
@@ -595,7 +622,7 @@ private fun ThemeDockAppearanceSection(
 @Composable
 private fun ThemeDockModeButtonsRow(
     theme: ThemeConfig,
-    repository: MinusOneRepository,
+    onUpdateTheme: ((ThemeConfig) -> ThemeConfig) -> Unit,
     palette: PanelPalette,
     modalTrack: Color,
     modalTextPrimary: Color
@@ -610,7 +637,7 @@ private fun ThemeDockModeButtonsRow(
         listOf("跟随主题", "透明无底", "亮色", "暗色").forEachIndexed { idx, label ->
             val selected = dockIdx == idx
             FilledTonalButton(
-                onClick = { applyModalDockMode(repository, idx) },
+                onClick = { applyModalDockMode(onUpdateTheme, idx) },
                 colors = ButtonDefaults.filledTonalButtonColors(
                     containerColor = if (selected) palette.accent else modalTrack,
                     contentColor = if (selected) Color.White else modalTextPrimary
@@ -623,8 +650,8 @@ private fun ThemeDockModeButtonsRow(
     }
 }
 
-private fun applyModalDockMode(repository: MinusOneRepository, idx: Int) {
-    repository.updateThemeConfig { cur ->
+private fun applyModalDockMode(onUpdateTheme: ((ThemeConfig) -> ThemeConfig) -> Unit, idx: Int) {
+    onUpdateTheme { cur ->
         val alpha = if (cur.dockBgAlphaPercent == 0) 94 else cur.dockBgAlphaPercent
         when (idx) {
             0 -> cur.copy(dockBgColorHex = null, dockBgAlphaPercent = alpha)
@@ -638,7 +665,7 @@ private fun applyModalDockMode(repository: MinusOneRepository, idx: Int) {
 @Composable
 private fun ThemeCardAppearanceSection(
     theme: ThemeConfig,
-    repository: MinusOneRepository,
+    onUpdateTheme: ((ThemeConfig) -> ThemeConfig) -> Unit,
     palette: PanelPalette,
     modalTrack: Color,
     modalTextPrimary: Color
@@ -659,7 +686,7 @@ private fun ThemeCardAppearanceSection(
             FilledTonalButton(
                 onClick = {
                     val dark = (hex and 0x00FFFFFFL) < 0x808080L
-                    repository.updateThemeConfig {
+                    onUpdateTheme {
                         it.copy(
                             isDarkMode = dark,
                             followSystemDark = false,
@@ -686,7 +713,7 @@ private fun ThemeCardAppearanceSection(
         Text(text = "卡片背景不透明度: ${theme.cardBgAlphaPercent}%", color = modalTextPrimary, fontSize = 11.sp)
         Slider(
             value = theme.cardBgAlphaPercent.toFloat(),
-            onValueChange = { v -> repository.updateThemeConfig { it.copy(cardBgAlphaPercent = v.toInt()) } },
+            onValueChange = { v -> onUpdateTheme { it.copy(cardBgAlphaPercent = v.toInt()) } },
             valueRange = 0f..100f,
             colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent)
         )
@@ -696,7 +723,7 @@ private fun ThemeCardAppearanceSection(
         Text(text = "卡片圆角: ${theme.cardCornerRadiusDp}dp", color = modalTextPrimary, fontSize = 11.sp)
         Slider(
             value = theme.cardCornerRadiusDp.toFloat(),
-            onValueChange = { v -> repository.updateThemeConfig { it.copy(cardCornerRadiusDp = v.toInt()) } },
+            onValueChange = { v -> onUpdateTheme { it.copy(cardCornerRadiusDp = v.toInt()) } },
             valueRange = 0f..36f,
             colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent)
         )
@@ -709,7 +736,7 @@ private fun ThemeCardAppearanceSection(
                 com.example.globalminusone.data.MIN_CARD_SPACING_DP,
                 com.example.globalminusone.data.MAX_CARD_SPACING_DP
             ).toFloat(),
-            onValueChange = { v -> repository.updateThemeConfig { it.copy(cardSpacingDp = v.toInt()) } },
+            onValueChange = { v -> onUpdateTheme { it.copy(cardSpacingDp = v.toInt()) } },
             valueRange = com.example.globalminusone.data.MIN_CARD_SPACING_DP.toFloat()..com.example.globalminusone.data.MAX_CARD_SPACING_DP.toFloat(),
             colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent)
         )
@@ -719,7 +746,7 @@ private fun ThemeCardAppearanceSection(
 @Composable
 private fun ThemeTypographySection(
     theme: ThemeConfig,
-    repository: MinusOneRepository,
+    onUpdateTheme: ((ThemeConfig) -> ThemeConfig) -> Unit,
     palette: PanelPalette,
     modalTrack: Color,
     modalTextPrimary: Color
@@ -739,7 +766,7 @@ private fun ThemeTypographySection(
             val selected = (theme.defaultTextColorHex and 0x00FFFFFFL) == (hex and 0x00FFFFFFL)
             FilledTonalButton(
                 onClick = {
-                    repository.updateThemeConfig {
+                    onUpdateTheme {
                         it.copy(defaultTextColorHex = hex, titleColorHex = hex)
                     }
                 },
@@ -760,7 +787,7 @@ private fun ThemeTypographySection(
         Text(text = "文字内容不透明度: ${theme.textAlphaPercent}%", color = modalTextPrimary, fontSize = 12.sp)
         Slider(
             value = theme.textAlphaPercent.toFloat(),
-            onValueChange = { v -> repository.updateThemeConfig { it.copy(textAlphaPercent = v.toInt()) } },
+            onValueChange = { v -> onUpdateTheme { it.copy(textAlphaPercent = v.toInt()) } },
             valueRange = 10f..100f,
             colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent)
         )
@@ -770,7 +797,7 @@ private fun ThemeTypographySection(
         Text(text = "卡片标题不透明度: ${theme.titleAlphaPercent}%", color = modalTextPrimary, fontSize = 12.sp)
         Slider(
             value = theme.titleAlphaPercent.toFloat(),
-            onValueChange = { v -> repository.updateThemeConfig { it.copy(titleAlphaPercent = v.toInt()) } },
+            onValueChange = { v -> onUpdateTheme { it.copy(titleAlphaPercent = v.toInt()) } },
             valueRange = 10f..100f,
             colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent)
         )
@@ -781,11 +808,12 @@ private fun ThemeTypographySection(
 private fun ThemeTransitionSection(
     theme: ThemeConfig,
     repository: MinusOneRepository,
+    onUpdateTheme: ((ThemeConfig) -> ThemeConfig) -> Unit,
     palette: PanelPalette,
     modalTrack: Color,
     modalTextPrimary: Color
 ) {
-    PanelAnimationSettingsSection(theme, repository, palette, modalTrack, modalTextPrimary)
+    PanelAnimationSettingsSection(theme, repository, palette, modalTrack, modalTextPrimary, onUpdateTheme)
 }
 
 internal fun normalizeThemeAppearanceTab(initialSection: String): String = when (initialSection) {

@@ -19,6 +19,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.example.globalminusone.data.GestureAction
+import com.example.globalminusone.data.GlobalMinusOneState
+import com.example.globalminusone.data.LandscapeTriggerBehavior
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.ShowSideMode
 import com.example.globalminusone.data.TriggerConfig
@@ -34,7 +36,11 @@ internal fun WorkspaceGestureSection(
     jumpNonce: Long = 0L,
     onNavigateToBall: () -> Unit
 ) {
-    val (cfg, ball) = repository.collectStateSlice { it.triggerConfig to it.suspensionBallConfig }.value
+    val gestureState by repository.collectStateSlice { st ->
+        st.copy(pages = emptyList(), profiles = emptyList(), todos = emptyList(), clipboardHistory = emptyList(), cards = emptyList())
+    }
+    val cfg = gestureState.triggerConfig
+    val ball = gestureState.suspensionBallConfig
     var edgeTarget by remember { mutableStateOf<String?>(null) }
     var ballTarget by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
@@ -49,6 +55,7 @@ internal fun WorkspaceGestureSection(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         triggerSectionListItems(
+            state = gestureState,
             cfg = cfg,
             ball = ball,
             repository = repository,
@@ -70,24 +77,29 @@ internal fun WorkspaceGestureSection(
 }
 
 private val SLIDE_SCROLL_INDICES = mapOf(
-    "触发" to 2, "位置" to 2, "区域" to 3, "反馈与避让" to 4, "手势条动作" to 5, "悬浮球" to 6
+    "触发" to 2, "位置" to 2, "区域" to 3, "反馈与避让" to 4, "手势条动作" to 5, "悬浮球" to 6, "多呼出口" to 7
 )
 
 private val SIDE_PULLDOWN_SCROLL_INDICES = mapOf(
-    "触发" to 2, "位置" to 2, "区域" to 3, "反馈与避让" to 4, "悬浮球" to 5
+    "触发" to 2, "位置" to 2, "区域" to 3, "反馈与避让" to 4, "悬浮球" to 5, "多呼出口" to 6
 )
 
 internal fun resolveGestureScrollIndex(
     group: String,
     triggerWay: TriggerWay = TriggerWay.SLIDE
 ): Int? = when (triggerWay) {
-    TriggerWay.NONE -> if (group == "悬浮球") 2 else null
-    TriggerWay.SUSPENSION_BALL -> null
+    TriggerWay.NONE -> when (group) {
+        "悬浮球" -> 2
+        "多呼出口" -> 3
+        else -> null
+    }
+    TriggerWay.SUSPENSION_BALL -> if (group == "多呼出口") 2 else null
     TriggerWay.SIDE_PULLDOWN -> SIDE_PULLDOWN_SCROLL_INDICES[group]
     TriggerWay.SLIDE, TriggerWay.SECOND_SLIDE -> SLIDE_SCROLL_INDICES[group]
 }
 
 private fun androidx.compose.foundation.lazy.LazyListScope.triggerSectionListItems(
+    state: GlobalMinusOneState,
     cfg: TriggerConfig,
     ball: com.example.globalminusone.data.SuspensionBallConfig,
     repository: MinusOneRepository,
@@ -127,6 +139,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.triggerSectionListIte
             )
         }
     }
+    item { MultiTriggerSpotsCard(state = state, repository = repository) }
 }
 
 @Composable
@@ -213,6 +226,13 @@ private fun TriggerPlacementCard(cfg: TriggerConfig, sidePullOnly: Boolean, repo
         WorkspaceOptionStrip("面板默认呼出侧", sideModes.map { it.label }, sideModes.indexOf(cfg.defaultShowSide).coerceAtLeast(0), { idx ->
             updateEdgeMode(repository) { it.copy(defaultShowSide = sideModes[idx]) }
         })
+        if (effectivePosition == TriggerPosition.BOTTOM) {
+            Text(
+                "底部默认靠右避开系统 Home 手势区，居中时自动上移避让；可联动开启避让输入法",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
         if (cfg.triggerWay == TriggerWay.SECOND_SLIDE) {
             WorkspaceSliderRow(
                 "二次滑出时间窗", cfg.secondSlideTimeoutMs.toFloat(), 400f..3000f, "${cfg.secondSlideTimeoutMs} ms",
@@ -257,8 +277,24 @@ private fun SidePullEdgeOffsetRow(dpVal: Int, repository: MinusOneRepository) {
 
 @Composable
 private fun TriggerFeedbackCard(cfg: TriggerConfig, repository: MinusOneRepository) {
+    val landscapeOptions = listOf(
+        LandscapeTriggerBehavior.HIDE,
+        LandscapeTriggerBehavior.SECOND_SLIDE,
+        LandscapeTriggerBehavior.ALLOW_DIRECT
+    )
+    val curLandscape = cfg.resolvedLandscapeBehavior().let {
+        if (it == LandscapeTriggerBehavior.CUSTOM_PER_SPOT) LandscapeTriggerBehavior.ALLOW_DIRECT else it
+    }
     WorkspaceSectionCard(title = "本模式反馈与避让") {
-        WorkspaceSwitchRow("触发震动", cfg.vibrate, { v -> updateEdgeMode(repository) { it.copy(vibrate = v, vibrateOnTrigger = v) } })
+        WorkspaceOptionStrip(
+            title = "横屏触发策略（仅手机横屏生效，平板横屏保持可用）",
+            options = landscapeOptions.map { it.label },
+            selectedIndex = landscapeOptions.indexOf(curLandscape).coerceAtLeast(0),
+            onSelect = { idx ->
+                updateEdgeMode(repository) { it.copy(landscapeBehavior = landscapeOptions[idx]) }
+            }
+        )
+        WorkspaceSwitchRow("触发震动", cfg.vibrate, { v -> updateEdgeMode(repository) { it.copy(vibrate = v) } })
         WorkspaceSwitchRow("使用系统震动", cfg.useSystemVibrate, { v -> updateEdgeMode(repository) { it.copy(useSystemVibrate = v) } },
             subtitle = "部分机型系统震动兼容性较差，按需开启")
         WorkspaceSwitchRow(

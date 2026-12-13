@@ -171,27 +171,30 @@ class SystemController(private val context: Context) {
         }
     }
 
-    /**
-     * 统一手势动作执行器
-     */
+    /** 统一手势动作执行器 */
     fun executeGestureAction(
         action: GestureAction,
         defaultPanelSide: TriggerSide = TriggerSide.RIGHT,
+        onOpenPanelAnchor: ((com.example.globalminusone.data.PanelAnchor) -> Unit)? = null,
         onOpenPanelSide: (TriggerSide) -> Unit
     ): Boolean {
+        val anchorOpen = onOpenPanelAnchor
+        val openSide: (TriggerSide) -> Unit = { s ->
+            anchorOpen?.invoke(com.example.globalminusone.data.PanelAnchor.fromTriggerSide(s)) ?: onOpenPanelSide(s)
+        }
         return when (action) {
             GestureAction.NONE -> false
-            GestureAction.LEFT_OPEN_NOS -> { onOpenPanelSide(TriggerSide.LEFT); true }
-            GestureAction.RIGHT_OPEN_NOS -> { onOpenPanelSide(TriggerSide.RIGHT); true }
+            GestureAction.LEFT_OPEN_NOS -> { openSide(TriggerSide.LEFT); true }
+            GestureAction.RIGHT_OPEN_NOS -> { openSide(TriggerSide.RIGHT); true }
+            GestureAction.BOTTOM_OPEN_NOS -> {
+                anchorOpen?.invoke(com.example.globalminusone.data.PanelAnchor.BOTTOM)
+                    ?: onOpenPanelSide(defaultPanelSide)
+                true
+            }
             GestureAction.BACK -> performBack()
             GestureAction.HOME -> {
                 val service = context.currentSystemAccessibilityActions()
-                if (service != null && service.performHome()) {
-                    true
-                } else {
-                    goHome()
-                    true
-                }
+                if (service != null && service.performHome()) true else { goHome(); true }
             }
             GestureAction.RECENT -> openRecentApps()
             GestureAction.LAST_APP -> performLastApp()
@@ -203,25 +206,19 @@ class SystemController(private val context: Context) {
             GestureAction.REGION_SCREENSHOT -> takeRegionScreenshot()
             GestureAction.SCREEN_ASSISTANT -> launchScreenAssistant()
             GestureAction.BREENO_TOUCH -> launchBreenoTouch()
-            GestureAction.AI_AGENT -> openAiWindowFromGesture(defaultPanelSide, onOpenPanelSide)
+            GestureAction.AI_AGENT -> openAiWindowFromGesture(defaultPanelSide, openSide)
         }
     }
-
     private fun openAiWindowFromGesture(
         defaultPanelSide: TriggerSide,
         onOpenPanelSide: (TriggerSide) -> Unit
     ): Boolean {
         com.example.globalminusone.system.ai.ScreenCaptureAiBridge.openPanelAiWindow()
-        onOpenPanelSide(defaultPanelSide)
-        return true
+        onOpenPanelSide(defaultPanelSide); return true
     }
-
     /** 手电筒开关控制（Android 6.0+ setTorchMode 无需 CAMERA 运行时权限） */
     fun canControlTorch(): Boolean = targetTorchCameraId() != null
-
-    private fun closePanelForSystemUi() {
-        context.panelVisibilityRequests().close(context)
-    }
+    private fun closePanelForSystemUi() { context.panelVisibilityRequests().close(context) }
 
     fun toggleTorch(): Boolean {
         val targetCameraId = targetTorchCameraId()

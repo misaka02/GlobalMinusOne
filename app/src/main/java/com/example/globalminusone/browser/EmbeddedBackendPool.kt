@@ -7,6 +7,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import com.example.globalminusone.data.storage.AppPrefs
 import com.example.globalminusone.system.privilege.UserRootSession
 import com.topjohnwu.superuser.ipc.RootService
 import rikka.shizuku.Shizuku
@@ -24,12 +25,11 @@ internal object EmbeddedBackendPool {
     private val entries = mutableMapOf<ChromeSurfaceView.Backend, Entry>()
     private val retiring = mutableSetOf<IBinder>()
     fun rememberSelection(context: android.content.Context, mode: ChromeSurfaceView.Backend) {
-        if (mode != ChromeSurfaceView.Backend.PUBLIC) context.applicationContext
-            .getSharedPreferences("embedded_app_backend", android.content.Context.MODE_PRIVATE).edit().putString("backend", mode.name).apply()
+        if (mode != ChromeSurfaceView.Backend.PUBLIC) AppPrefs.open(context, AppPrefs.EMBEDDED_APP_BACKEND)
+            .edit().putString("backend", mode.name).apply()
     }
     fun authorizedSelection(context: android.content.Context): ChromeSurfaceView.Backend? {
-        val prefs = context.applicationContext
-            .getSharedPreferences("embedded_app_backend", android.content.Context.MODE_PRIVATE)
+        val prefs = AppPrefs.open(context, AppPrefs.EMBEDDED_APP_BACKEND)
         val name = prefs.getString("backend", null)
         val preferred = ChromeSurfaceView.Backend.entries.firstOrNull { it.name == name }
         if (preferred != null && isAuthorized(preferred)) return preferred

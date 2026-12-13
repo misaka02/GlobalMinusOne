@@ -3,17 +3,17 @@ package com.example.globalminusone.data
 import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
 import java.util.UUID
+import com.example.globalminusone.data.agent.SettingMeta
 import com.example.globalminusone.data.policy.DefaultPresets
 import com.example.globalminusone.data.operations.SubPanelConfig
 import com.example.globalminusone.data.operations.SubPanelTemplate
+import com.example.globalminusone.data.policy.TriggerSpotConfig
 import com.example.globalminusone.data.policy.containerIconSizeDp
 import com.example.globalminusone.data.policy.containerPopupHeightDp
 import com.example.globalminusone.data.policy.containerPopupWidthDp
 import com.example.globalminusone.data.policy.containerRowGapDp
 import com.example.globalminusone.data.policy.CustomSpotlightPrefix
-import com.example.globalminusone.data.policy.EdgeTriggerModeProfile
 import com.example.globalminusone.data.policy.PanelOpenPageMode
-import com.example.globalminusone.data.policy.SuspensionBallInteractionMode
 
 /** Sentinel meaning row gap inherits the horizontal item gap. */
 const val ROW_GAP_INHERIT = -999
@@ -32,188 +32,6 @@ data class NotificationPreferencesConfig(
     val vibrate: Boolean = false,
     val autoJumpEnabled: Boolean = false,
     val allowedPackages: Set<String> = emptySet()
-)
-
-/** 触发方式 */
-@Serializable
-enum class TriggerWay(val label: String) {
-    SLIDE("直接滑动"),
-    SECOND_SLIDE("二次滑动"),
-    SIDE_PULLDOWN("侧边下滑"),
-    SUSPENSION_BALL("悬浮球"),
-    NONE("无")
-}
-
-/** 触发位置 */
-@Serializable
-enum class TriggerPosition(val label: String) {
-    LEFT("左侧"),
-    RIGHT("右侧"),
-    BOTH("左和右"),
-    TOP("顶部"),
-    BOTTOM("底部")
-}
-
-/** 呼出方向 */
-@Serializable
-enum class ShowSideMode(val label: String) {
-    FOLLOW_TRIGGER("跟随触发位置"),
-    LEFT("总是从左边呼出"),
-    RIGHT("总是从右边呼出")
-}
-
-/** 手势与按键动作定义 */
-@Serializable
-enum class GestureAction(val label: String) {
-    NONE("无"),
-    LEFT_OPEN_NOS("从左边呼出负一屏"),
-    RIGHT_OPEN_NOS("从右边呼出负一屏"),
-    BACK("返回键"),
-    HOME("返回桌面"),
-    RECENT("最近任务"),
-    LAST_APP("切换到上一个应用"),
-    NOTIFICATION("下拉通知栏"),
-    QUICK_SETTINGS("快捷设置面板"),
-    LOCK("锁屏"),
-    POWER("电源菜单"),
-    SCREENSHOT("截屏"),
-    REGION_SCREENSHOT("区域截屏"),
-    SCREEN_ASSISTANT("全局识屏与翻译"),
-    BREENO_TOUCH("小布识屏(ColorOS)"),
-    AI_AGENT("唤起 AI 管家")
-}
-
-/** 兼容旧版的触发侧枚举 */
-@Serializable
-enum class TriggerSide(val label: String) {
-    LEFT("左侧"),
-    RIGHT("右侧"),
-    BOTH("左和右")
-}
-
-/** 兼容旧版的触发样式枚举 */
-@Serializable
-enum class TriggerStyle(val label: String) {
-    EDGE_BAR("手势触发条"),
-    FLOATING_BALL("悬浮球")
-}
-
-/** 触发设置配置模型 */
-@Immutable
-@Serializable
-data class TriggerConfig(
-    val serviceEnabled: Boolean = true,
-    val triggerWay: TriggerWay = TriggerWay.SLIDE,
-    val triggerPosition: TriggerPosition = TriggerPosition.LEFT,
-    val defaultShowSide: ShowSideMode = ShowSideMode.FOLLOW_TRIGGER,
-    val touchWidthPercent: Int = 3,
-    val touchHeightPercent: Int = 15,
-    val touchOffsetPercent: Int = 70,
-    val touchVisible: Boolean = true,
-    val touchAlpha: Float = 0.45f,
-    val touchColorHex: Long = 0xFFDFDFDD,
-    val vibrate: Boolean = true,
-    val useSystemVibrate: Boolean = false,
-    val avoidInputMethod: Boolean = true,
-    val minimumSwipeDistanceDp: Int = 48,
-    val secondSlideTimeoutMs: Int = 1200,
-    // 侧边下滑手势条距屏幕左/右边缘的自定义水平偏移（dp）；-1 表示自动避让系统返回区域
-    val sidePullHorizontalOffsetDp: Int = -1,
-
-    // 各方向与按压手势独立动作配置
-    val singleTapAction: GestureAction = GestureAction.NONE,
-    val doubleTapAction: GestureAction = GestureAction.NONE,
-    val longPressAction: GestureAction = GestureAction.NONE,
-    val swipeUpAction: GestureAction = GestureAction.NONE,
-    val swipeDownAction: GestureAction = GestureAction.NONE,
-    val swipeLeftAction: GestureAction = GestureAction.RIGHT_OPEN_NOS,
-    val swipeRightAction: GestureAction = GestureAction.LEFT_OPEN_NOS,
-
-    // 临时关闭截止时间戳（毫秒）
-    val tempDisabledUntilMs: Long = 0L,
-
-    // 兼容旧版调用字段
-    val enabled: Boolean = serviceEnabled,
-    val side: TriggerSide = when (triggerPosition) {
-        TriggerPosition.LEFT -> TriggerSide.LEFT
-        TriggerPosition.RIGHT -> TriggerSide.RIGHT
-        TriggerPosition.BOTH -> TriggerSide.BOTH
-        TriggerPosition.TOP -> TriggerSide.LEFT
-        TriggerPosition.BOTTOM -> TriggerSide.LEFT
-    },
-    val style: TriggerStyle = when (triggerWay) {
-        TriggerWay.SUSPENSION_BALL -> TriggerStyle.FLOATING_BALL
-        else -> TriggerStyle.EDGE_BAR
-    },
-    val verticalPositionPercent: Float = touchOffsetPercent / 100f,
-    val heightDp: Int = 140,
-    val widthDp: Int = 10,
-    val indicatorAlpha: Float = touchAlpha,
-    val indicatorColorHex: String = "#DFDFDD",
-    val vibrateOnTrigger: Boolean = vibrate,
-    val hideInLandscape: Boolean = true,
-    val autoStartOnBoot: Boolean = true,
-    val blacklistPackages: List<String> = emptyList(),
-    val modeProfiles: Map<String, EdgeTriggerModeProfile> = emptyMap()
-) {
-    fun isTempDisabled(now: Long = System.currentTimeMillis()): Boolean = tempDisabledUntilMs > now
-
-    fun withPosition(newPosition: TriggerPosition): TriggerConfig = copy(
-        triggerPosition = newPosition,
-        side = when (newPosition) {
-            TriggerPosition.LEFT -> TriggerSide.LEFT
-            TriggerPosition.RIGHT -> TriggerSide.RIGHT
-            TriggerPosition.BOTH -> TriggerSide.BOTH
-            TriggerPosition.TOP -> TriggerSide.LEFT
-            TriggerPosition.BOTTOM -> TriggerSide.LEFT
-        }
-    )
-
-    fun withTouchGeometry(
-        offsetPercent: Int = touchOffsetPercent,
-        heightPercent: Int = touchHeightPercent,
-        widthPercent: Int = touchWidthPercent
-    ): TriggerConfig {
-        val clampedOffset = offsetPercent.coerceIn(0, 100)
-        val clampedHeight = heightPercent.coerceIn(5, 100)
-        val clampedWidth = widthPercent.coerceIn(1, 20)
-        return copy(
-            touchOffsetPercent = clampedOffset,
-            verticalPositionPercent = clampedOffset / 100f,
-            touchHeightPercent = clampedHeight,
-            touchWidthPercent = clampedWidth
-        )
-    }
-}
-
-/** 悬浮球设置配置模型 */
-@Immutable
-@Serializable
-data class SuspensionBallConfig(
-    val radiusDp: Int = 22,
-    val alpha: Float = 0.75f,
-    val breatheMode: Boolean = false,
-    val autoFadeSeconds: Int = 3,
-    val mouseMode: Boolean = false,
-    val posXPercent: Float = 0.92f,
-    val posYPercent: Float = 0.65f,
-    val singleTapAction: GestureAction = GestureAction.LEFT_OPEN_NOS,
-    val doubleTapAction: GestureAction = GestureAction.NONE,
-    val longPressAction: GestureAction = GestureAction.NONE,
-    val swipeUpAction: GestureAction = GestureAction.NONE,
-    val swipeDownAction: GestureAction = GestureAction.NONE,
-    val swipeLeftAction: GestureAction = GestureAction.NONE,
-    val swipeRightAction: GestureAction = GestureAction.NONE,
-    val snapToEdge: Boolean = false,
-    val showIcon: Boolean = false,
-    val breatheFrequencySeconds: Int = 2,
-    val mouseSpeed: String = "一般",
-    val mouseRange: Int = 40,
-    val defaultShowSide: ShowSideMode = ShowSideMode.FOLLOW_TRIGGER,
-    val vibrate: Boolean = true,
-    val useSystemVibrate: Boolean = false,
-    val interactionMode: SuspensionBallInteractionMode = SuspensionBallInteractionMode.SIMPLE_TAP,
-    val positionLocked: Boolean = false
 )
 
 /**
@@ -235,41 +53,131 @@ enum class PageTransition(val label: String) {
     IN_CUBE("内魔方")
 }
 
-/** 主题外观配置模型 */
+/** 独立面板几何覆盖配置（用于横屏独立记忆及多呼出口独立尺寸/位置） */
 @Immutable
 @Serializable
-data class ThemeConfig(
-    val isDarkMode: Boolean = false,
-    val followSystemDark: Boolean = false,
+data class PanelGeometryOverride(
     val panelWidthPercent: Int = 70,
     val panelHeightPercent: Int = 100,
     val panelHorizontalOffsetPercent: Int = 0,
     val panelVerticalPositionPercent: Int = 50,
+    val edgeMarginPercent: Int = 2
+) {
+    fun normalized(): PanelGeometryOverride = copy(
+        panelWidthPercent = panelWidthPercent.coerceIn(30, 100),
+        panelHeightPercent = panelHeightPercent.coerceIn(30, 100),
+        panelHorizontalOffsetPercent = panelHorizontalOffsetPercent.coerceIn(0, 100),
+        panelVerticalPositionPercent = panelVerticalPositionPercent.coerceIn(0, 100),
+        edgeMarginPercent = edgeMarginPercent.coerceIn(0, 20)
+    )
+
+    fun applyTo(theme: ThemeConfig): ThemeConfig = normalized().let { n ->
+        theme.copy(
+            panelWidthPercent = n.panelWidthPercent,
+            panelHeightPercent = n.panelHeightPercent,
+            panelHorizontalOffsetPercent = n.panelHorizontalOffsetPercent,
+            panelVerticalPositionPercent = n.panelVerticalPositionPercent,
+            edgeMarginPercent = n.edgeMarginPercent
+        )
+    }
+}
+
+/** 主题外观配置模型 */
+@Immutable
+@Serializable
+data class ThemeConfig(
+    @SettingMeta("theme", "面板暗色模式", "控制负一屏明暗风格（followSystemDark=false时）", 'B')
+    val isDarkMode: Boolean = false,
+    @SettingMeta("theme", "面板跟随系统深色", "随系统夜间模式切换面板底色", 'B')
+    val followSystemDark: Boolean = false,
+    @SettingMeta("theme", "面板宽度百分比", "负一屏相对屏幕宽度的占比", 'I', 30f, 100f)
+    val panelWidthPercent: Int = 70,
+    @SettingMeta("theme", "面板高度百分比", "负一屏相对屏幕高度的占比", 'I', 30f, 100f)
+    val panelHeightPercent: Int = 100,
+    @SettingMeta("theme", "水平边缘偏移", "面板距离滑出侧边缘的间距", 'I', 0f, 50f)
+    val panelHorizontalOffsetPercent: Int = 0,
+    @SettingMeta("theme", "垂直对齐位置", "非满高面板的纵向百分比锚点", 'I', 0f, 100f)
+    val panelVerticalPositionPercent: Int = 50,
+    @SettingMeta("theme", "边距间隔百分比", "面板边缘到内容的内缩比例", 'I', 0f, 15f)
     val edgeMarginPercent: Int = 2,
+    @SettingMeta("theme", "背景遮罩颜色", "开启面板时底层背景遮罩色调", 'C')
     val maskColorHex: Long = 0xFF000000,
+    @SettingMeta("theme", "背景遮罩透明度", "开启时底层遮罩暗角浓度", 'I', 0f, 100f)
     val maskAlphaPercent: Int = 20,
+    @SettingMeta("theme", "翻页动效", "左右滑动切页时的 3D/平移动画", 'E', enumCode = "PT")
     val pageTransition: PageTransition = PageTransition.TRANSLATION,
+    @SettingMeta("theme", "面板开关动画时长", "滑入/滑出动画耗时(毫秒)", 'I', 80f, 600f)
     val animationDurationMs: Int = 260,
+    @SettingMeta(
+        "theme", "细分模块动画时长", "呼出/子面板/卡片/文件夹/弹窗各自动画耗时",
+        'R', typeOverride = "Object", rangeOverride = "只读预览"
+    )
     val moduleAnimations: ModuleAnimationConfig = ModuleAnimationConfig(),
+    @SettingMeta("theme", "覆盖状态栏", "面板顶部延伸到状态栏区域", 'B')
     val coverStatusBar: Boolean = true,
+    @SettingMeta("theme", "背景模糊半径", "Android 12+ 实时高斯模糊强度", 'I', 0f, 60f)
     val backgroundBlurRadius: Int = 25,
+    @SettingMeta("theme", "显示卡片底板", "卡片圆角底板开关", 'B')
     val cardBackground: Boolean = true,
+    @SettingMeta("theme", "默认卡片圆角", "全局普通卡片圆角 dp", 'I', 0f, 32f)
     val cardCornerRadiusDp: Int = 8,
+    @SettingMeta("theme", "线性卡片间距", "线性布局卡片垂直间距 dp", 'I', -24f, 32f)
     val cardSpacingDp: Int = 8,
+    @SettingMeta("theme", "面板底框背景色", "面板主底框填充颜色", 'C')
     val panelBgColorHex: Long = 0x00000000,
+    @SettingMeta("theme", "面板底框透明度", "0=透明穿透，100=完全实心", 'I', 0f, 100f)
     val panelBgAlphaPercent: Int = 0,
+    @SettingMeta("theme", "底部工具栏底色", "底部 Dock/指示条底色（空串跟随系统）", 'O')
     val dockBgColorHex: Long? = null,
+    @SettingMeta("theme", "底部指示条透明度", "底部页面点与Dock栏透明度", 'I', 0f, 100f)
     val dockBgAlphaPercent: Int = 94,
+    @SettingMeta("theme", "底部工具栏圆角", "底部 Dock 圆角 dp", 'I', 0f, 36f)
     val dockCornerRadiusDp: Int = 18,
+    @SettingMeta("theme", "默认卡片背景色", "全局卡片默认背景色", 'C')
     val defaultCardBgColorHex: Long = 0xFFFFFFFF,
+    @SettingMeta("theme", "卡片底板不透明度", "0=完全透明，100=完全实心", 'I', 0f, 100f)
     val cardBgAlphaPercent: Int = 100,
+    @SettingMeta("theme", "默认正文文字色", "全局卡片正文颜色", 'C')
     val defaultTextColorHex: Long = 0xFF1F2329,
+    @SettingMeta("theme", "正文文字不透明度", "正文颜色不透明度", 'I', 0f, 100f)
     val textAlphaPercent: Int = 100,
+    @SettingMeta("theme", "卡片标题颜色", "卡片标题文字颜色（空串跟随正文）", 'O')
     val titleColorHex: Long? = null,
+    @SettingMeta("theme", "标题文字不透明度", "卡片标题不透明度", 'I', 0f, 100f)
     val titleAlphaPercent: Int = 100,
+    @SettingMeta("theme", "全局强调色", "按钮、选中高亮与主视觉强调色", 'C')
     val accentColorHex: Long = 0xFF2196F3,
+    @SettingMeta("theme", "面板自定义背景图 URI", "由图片选择器授权的壁纸引用（只读）", 'R')
     val bgImageUri: String = "",
-    val bgImageAlpha: Float = 0.85f
+    @SettingMeta("theme", "背景图不透明度", "自定义壁纸不透明度", 'F', 0f, 1f)
+    val bgImageAlpha: Float = 0.85f,
+    @SettingMeta(
+        "theme",
+        "横屏自适应面板尺寸",
+        "手机横屏时自动限宽并释放高度，底部抽屉居中限宽",
+        'B',
+        searchId = "theme_adapt_landscape_geometry",
+        searchTarget = "THEME",
+        searchGroup = "面板尺寸与位置",
+        searchCategory = "外观布局",
+        searchSubtitle = "手机横屏自动优化侧边与底部抽屉比例",
+        searchKeywords = "横屏;自适应;面板;宽度;高度;底部"
+    )
+    val adaptLandscapeGeometry: Boolean = true,
+    @SettingMeta(
+        "theme",
+        "大屏允许超宽面板",
+        "关闭时平板/折叠屏自动限制侧边与底部面板最大物理宽度，开启后按设定百分比原样展开",
+        'B',
+        searchId = "theme_ignore_large_screen_width_cap",
+        searchTarget = "THEME",
+        searchGroup = "面板尺寸与位置",
+        searchCategory = "外观布局",
+        searchSubtitle = "允许平板或折叠屏突破大屏舒适宽度上限",
+        searchKeywords = "大屏;平板;折叠屏;超宽;宽度上限;限制"
+    )
+    val ignoreLargeScreenWidthCap: Boolean = false,
+    val landscapeGeometryOverride: PanelGeometryOverride? = null
 )
 
 /** 兼容旧版预设主题 */
@@ -285,19 +193,33 @@ enum class ThemePreset(val label: String, val description: String) {
 @Immutable
 @Serializable
 data class AppearanceConfig(
+    @SettingMeta("appearance", "兼容外观预设", "预设外观风格", 'E', enumCode = "TP")
     val themePreset: ThemePreset = ThemePreset.DARK_GLASS,
+    @SettingMeta("appearance", "兼容面板宽比例", "旧版比例宽度", 'F', 0.3f, 1.0f)
     val panelWidthFraction: Float = 0.78f,
+    @SettingMeta("appearance", "外观预设圆角", "预设卡片圆角 dp", 'I', 0f, 32f)
     val cardCornerRadiusDp: Int = 12,
+    @SettingMeta("appearance", "外观卡片不透明度", "预设卡片透明度", 'F', 0f, 1f)
     val cardAlpha: Float = 0.85f,
+    @SettingMeta("appearance", "外观预设间距", "预设卡片间距 dp", 'I', -24f, 32f)
     val cardSpacingDp: Int = 8,
+    @SettingMeta("appearance", "外观模糊半径", "预设背景模糊半径", 'I', 0f, 60f)
     val backgroundBlurRadius: Int = 25,
+    @SettingMeta("appearance", "外观背景压暗比", "背景压暗透明度", 'F', 0f, 1f)
     val backgroundDimAlpha: Float = 0.45f,
+    @SettingMeta("appearance", "设置页主题色", "设置主界面强调色十六进制", 'H')
     val accentColorHex: String = "#2196F3",
+    @SettingMeta("appearance", "应用图标列数", "兼容网格列数", 'I', 2f, 8f)
     val appGridColumns: Int = 4,
+    @SettingMeta("appearance", "显示应用名称标签", "应用图标下方是否显示标题", 'B')
     val showAppLabels: Boolean = true,
+    @SettingMeta("appearance", "个性化签名语", "首页/工具标语文本", 'S')
     val customMotto: String = "全局负一屏",
+    @SettingMeta("appearance", "默认搜索引擎名", "兼容搜索名称", 'S')
     val searchEngineName: String = "Baidu",
+    @SettingMeta("appearance", "自定义搜索 URL 模板", "兼容搜索地址模板（含 %s）", 'S')
     val searchEngineUrl: String = "https://www.baidu.com/s?wd=%s",
+    @SettingMeta("appearance", "Material You 壁纸取色", "Android 12+ 设置界面随系统壁纸动态取色", 'B')
     val useDynamicColor: Boolean = false
 )
 
@@ -325,81 +247,6 @@ data class ScenarioModeItem(
         com.example.globalminusone.data.policy.ScenarioSystemCondition.ANY
 )
 
-/**
- * 全局识屏 OCR 识别引擎选项（Shizuku + Root 原生引擎 / 无障碍节点树 / 视觉大模型 / 自定义 HTTP）
- */
-@Serializable
-enum class ScreenOcrEngine(val label: String, val description: String) {
-    AUTO("智能优先 (推荐)", "优先结合无障碍界面树与 Shizuku / Root 本地原生 OCR，按需补充视觉大模型"),
-    // Keep legacy enum names so existing state_json_v5 backups decode cleanly.
-    MLKIT_UNBUNDLED("已并入本地原生 OCR", "已统一切换至 Shizuku / Root 本地原生 PP-OCR 推理链路"),
-    PPOCR_ONNX("百度系 PP-OCR（本地原生加速）", "使用本地下载的 PP-OCRv6 / v5 模型，通过 Root 或 Shizuku 原生引擎高速识别"),
-    ACCESSIBILITY_TREE("无障碍界面树 (纯离线零模型)", "无需下载任何模型，直接提取当前界面原生控件文字与精确位置（不适用于图片内文字）"),
-    VISION_LLM("视觉大模型 OCR (需配置 API)", "上传屏幕或框选区域给多模态大模型识别文字与边界坐标，适合复杂图片与手写体"),
-    CUSTOM_HTTP_OCR("自定义 HTTP OCR 接口", "接入局域网自建的 RapidOCR / Umi-OCR 或云端 HTTP JSON 识别服务"),
-    PPOCR_WASM("本地离线原生 OCR（PP-OCR）", "通过 Root 或 Shizuku 原生常驻引擎运行本地 PP-OCRv6 / v5 及自定义 ONNX 模型");
-
-    fun isInstallFreeEngine(): Boolean =
-        this == PPOCR_WASM || this == PPOCR_ONNX || this == MLKIT_UNBUNDLED
-
-    companion object {
-        val selectableEntries: List<ScreenOcrEngine>
-            get() = listOf(AUTO, PPOCR_WASM, ACCESSIBILITY_TREE, VISION_LLM, CUSTOM_HTTP_OCR)
-    }
-}
-
-/**
- * 识屏翻译引擎选项
- */
-@Serializable
-enum class ScreenTranslateEngine(val label: String, val description: String) {
-    TRADITIONAL_FREE("传统免费翻译引擎", "内置 Bing 网页 / Google 网页 / MyMemory / 自定义 LibreTranslate 等引擎"),
-    BILIBILI_INDEX("B站免费 Index-Translate", "哔哩哔哩开放免费神经翻译接口 (Index-Translate-35B-A3B)，无需 API Key"),
-    LLM_API("大语言模型 API 翻译", "调用 OpenAI 兼容接口（支持 DeepSeek 等）批量理解上下文并原位替换"),
-    OFFLINE_LEXICON("本地离线词库", "使用软件内按需下载或导入的离线词典包进行纯离线快速翻译")
-}
-
-/**
- * 传统免费翻译源选项
- */
-@Serializable
-enum class TraditionalTranslateProvider(val label: String) {
-    AUTO("自动切换 (Bing 优先，失败自动回退)"),
-    BING_WEB("微软 Bing 翻译"),
-    GOOGLE_WEB("Google 网页翻译"),
-    MY_MEMORY("MyMemory 公开词句翻译"),
-    CUSTOM_LIBRE("自定义 LibreTranslate / HTTP 接口")
-}
-
-/**
- * 全局识屏与翻译配置（API 密钥单独保存在本地隐私偏好，不写入可分享配置码）
- */
-@Immutable
-@Serializable
-data class ScreenAssistantConfig(
-    val ocrEngine: ScreenOcrEngine = ScreenOcrEngine.AUTO,
-    val ppOcrLangPack: String = "ch_v5",
-    val translateEngine: ScreenTranslateEngine = ScreenTranslateEngine.TRADITIONAL_FREE,
-    val traditionalProvider: TraditionalTranslateProvider = TraditionalTranslateProvider.AUTO,
-    val targetLanguage: String = "zh-CN",
-    val traditionalCustomUrl: String = "",
-    val llmBaseUrl: String = "https://api.openai.com/v1",
-    val llmModel: String = "gpt-4o-mini",
-    val visionLlmBaseUrl: String = "https://api.openai.com/v1",
-    val visionLlmModel: String = "gpt-4o-mini",
-    val customOcrUrl: String = "",
-    val breenoAutoFallbackToBuiltin: Boolean = false,
-    val breenoUsePrivilegedShell: Boolean = false,
-    val usePrivilegedCapture: Boolean = false,
-    val extractSubImagesEnabled: Boolean = true,
-    val lsposedViewCaptureEnabled: Boolean = false,
-    val activeLexiconId: String = "",
-    val activeLexiconName: String = "",
-    val wasmOcrPackId: String = "ch_v5",
-    val fabXFraction: Float = 0.88f,
-    val fabYFraction: Float = 0.62f
-)
-
 /** 电池电流单位模式（自动识别 OEM μA/mA 或手动指定） */
 @Serializable
 enum class BatteryCurrentUnitMode(val label: String) { AUTO("自动"), MICRO_AMP("μA"), MILLI_AMP("mA") }
@@ -409,28 +256,48 @@ enum class BatteryCurrentUnitMode(val label: String) { AUTO("自动"), MICRO_AMP
 @Serializable
 data class AdvancedConfig(
     val notificationPreferences: NotificationPreferencesConfig = NotificationPreferencesConfig(),
+    @SettingMeta("advanced", "桌面图标行为", "进设置或直接呼出负一屏", 'E', enumCode = "ICB")
     val iconClickBehavior: IconClickBehavior = IconClickBehavior.OPEN_SETTINGS,
+    @SettingMeta("advanced", "横屏自动关闭面板", "切入横屏时收起面板", 'B')
     val autoCloseInLandscape: Boolean = true,
+    @SettingMeta("advanced", "启动应用后关闭", "打开应用后自动收起面板", 'B')
     val autoCloseOnWidgetClick: Boolean = true,
+    @SettingMeta("advanced", "开机自启服务", "系统重启后恢复常驻面板服务", 'B')
     val autoStartOnBoot: Boolean = true,
+    @SettingMeta("advanced", "自由画布逻辑列数", "自由布局画布等分总列数", 'I', 8f, 64f)
     val gridColumns: Int = 32,
+    @SettingMeta("advanced", "自由画布单位行高", "0=自动自适应，1..48 dp", 'I', 0f, 48f)
     val heightUnitDp: Int = 0,
+    @SettingMeta("advanced", "布局锁定保护", "禁止编辑/拖动/增删卡片", 'B')
     val layoutLocked: Boolean = false,
+    @SettingMeta("advanced", "设置界面深色模式", "控制设置界面的明暗外观", 'B')
     val settingsDarkMode: Boolean = false,
+    @SettingMeta("advanced", "设置界面跟随系统", "设置界面随系统夜间变化", 'B')
     val settingsFollowSystemTheme: Boolean = false,
+    @SettingMeta("advanced", "实验性 Root 开关", "允许已授权 Root 会话辅助", 'B', permission = "Root")
     val rootModeEnabled: Boolean = false,
+    @SettingMeta("advanced", "打开设置检测无障碍", "进设置检测无障碍并提示自修", 'B')
     val autoJumpAccessibility: Boolean = true,
+    @SettingMeta("advanced", "无障碍最高层级", "改用 ACCESSIBILITY_OVERLAY", 'B', permission = "无障碍")
     val highestOverlayLevel: Boolean = false,
+    @SettingMeta("advanced", "全局应用黑名单", "在这些应用前台时禁用负一屏呼出", 'L')
     val blacklistPackages: Set<String> = emptySet(),
+    @SettingMeta("advanced", "全局护眼暖色滤镜", "降低屏幕蓝光刺激", 'B')
     val eyeProtectionEnabled: Boolean = false,
+    @SettingMeta("advanced", "全局护眼滤镜颜色", "护眼蒙层色值", 'C')
     val eyeProtectionColorHex: Long = 0x26FFB100,
+    @SettingMeta("advanced", "自动复制验证码", "提取通知 4-8 位验证码", 'B', permission = "无障碍")
     val autoCopyVerificationCode: Boolean = false,
     val scenarioModes: List<ScenarioModeItem> = emptyList(),
     val screenAssistantConfig: ScreenAssistantConfig = ScreenAssistantConfig(),
+    @SettingMeta("advanced", "唤出默认页模式", "记住上次页或锁定启动页", 'E', enumCode = "POP")
     val panelOpenPageMode: PanelOpenPageMode = PanelOpenPageMode.LAST_VISITED,
+    @SettingMeta("advanced", "锁定启动页 ID", "LOCKED_PAGE 时的默认页", 'S', rangeOverride = "PageConfig.id")
     val lockedOpenPageId: String = "",
+    @SettingMeta("advanced", "小部件安全模式", "停用所有 AppWidget 加载", 'B')
     val widgetSafeMode: Boolean = false,
     val customSpotlightPrefixes: List<CustomSpotlightPrefix> = emptyList(),
+    @SettingMeta("advanced", "电量电流单位", "适配 μA/mA 电流读数", 'E', enumCode = "BCU")
     val batteryCurrentUnitMode: BatteryCurrentUnitMode = BatteryCurrentUnitMode.AUTO
 )
 
@@ -646,7 +513,8 @@ data class ComponentItem(
     val containerComponents: List<ComponentItem> = emptyList(),
     val containerColumns: Int = 4,
     val containerCompact: Boolean = false,
-    val containerLayout: ContainerLayoutType = if (type == ComponentType.FOLDER) ContainerLayoutType.GRID else ContainerLayoutType.FREE,
+    val containerLayout: ContainerLayoutType =
+        if (type == ComponentType.FOLDER) ContainerLayoutType.GRID else ContainerLayoutType.FREE,
     // Zero preserves automatic sizing for configurations saved before these options existed.
     val containerPopupWidthDp: Int = 0,
     val containerPopupHeightDp: Int = 0,
@@ -794,6 +662,7 @@ data class AppAppearanceOverride(val displayName: String = "", val iconUri: Stri
 data class GlobalMinusOneState(
     val schemaVersion: Int = CURRENT_STATE_SCHEMA_VERSION,
     val triggerConfig: TriggerConfig = TriggerConfig(),
+    val triggerSpots: List<TriggerSpotConfig> = emptyList(),
     val suspensionBallConfig: SuspensionBallConfig = SuspensionBallConfig(),
     val themeConfig: ThemeConfig = ThemeConfig(),
     val advancedConfig: AdvancedConfig = AdvancedConfig(),

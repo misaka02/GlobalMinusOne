@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.agent.AiWindowGeometryPolicy
 import com.example.globalminusone.data.agent.AiWindowGeometryState
+import com.example.globalminusone.data.storage.AppPrefs
 import com.example.globalminusone.system.AppAndIntentLauncher
 import com.example.globalminusone.system.ai.AiCaptureReturnTarget
 import com.example.globalminusone.ui.AppIcons as Icons
@@ -41,7 +42,6 @@ import com.example.globalminusone.ui.panel.LocalPanelPalette
 import com.example.globalminusone.ui.panel.PanelModalBackHandler
 import com.example.globalminusone.ui.panel.cards.LocalPanelOpen
 
-private const val PREFS_AI_WINDOW = "gmo_ai_window_prefs"
 private const val KEY_W = "wFrac"
 private const val KEY_H = "hFrac"
 private const val KEY_X = "xFrac"
@@ -200,7 +200,7 @@ private fun RowScope.AiFloatingHeaderBar(
 }
 
 private fun loadAiWindowGeometry(context: Context): AiWindowGeometryState {
-    val sp = context.getSharedPreferences(PREFS_AI_WINDOW, Context.MODE_PRIVATE)
+    val sp = AppPrefs.open(context, AppPrefs.AI_WINDOW)
     val def = AiWindowGeometryPolicy.DEFAULT
     val raw = AiWindowGeometryState(
         widthFraction = sp.getFloat(KEY_W, def.widthFraction),
@@ -214,7 +214,7 @@ private fun loadAiWindowGeometry(context: Context): AiWindowGeometryState {
 
 private fun saveAiWindowGeometry(context: Context, state: AiWindowGeometryState) {
     val clamped = AiWindowGeometryPolicy.clamp(state)
-    context.getSharedPreferences(PREFS_AI_WINDOW, Context.MODE_PRIVATE).edit()
+    AppPrefs.open(context, AppPrefs.AI_WINDOW).edit()
         .putFloat(KEY_W, clamped.widthFraction)
         .putFloat(KEY_H, clamped.heightFraction)
         .putFloat(KEY_X, clamped.xFraction)
@@ -227,7 +227,7 @@ private fun toggleExpandWindowGeometry(
     context: Context,
     current: AiWindowGeometryState
 ): AiWindowGeometryState {
-    val sp = context.getSharedPreferences(PREFS_AI_WINDOW, Context.MODE_PRIVATE)
+    val sp = AppPrefs.open(context, AppPrefs.AI_WINDOW)
     return if (!current.isExpanded) {
         sp.edit()
             .putFloat(KEY_RESTORE_W, current.widthFraction)

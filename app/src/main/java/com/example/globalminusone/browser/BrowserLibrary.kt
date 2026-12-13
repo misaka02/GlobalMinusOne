@@ -2,13 +2,14 @@ package com.example.globalminusone.browser
 
 import android.content.Context
 import androidx.compose.runtime.mutableStateListOf
+import com.example.globalminusone.data.storage.AppPrefs
 import org.json.JSONArray
 import org.json.JSONObject
 
 /** This app's bookmarks/history only; never reads Chrome data or requests storage access. */
 internal class BrowserLibrary(context: Context) {
     private val appContext = context.applicationContext
-    private val preferences = appContext.getSharedPreferences("independent_browser", Context.MODE_PRIVATE)
+    private val preferences = AppPrefs.open(appContext, AppPrefs.BROWSER_LIBRARY)
     val bookmarks = mutableStateListOf<BrowserLink>()
     val history = mutableStateListOf<BrowserLink>()
     init { reload() }

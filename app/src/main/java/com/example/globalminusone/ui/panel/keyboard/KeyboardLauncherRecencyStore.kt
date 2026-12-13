@@ -6,6 +6,7 @@ import com.example.globalminusone.data.AppAppearanceOverride
 import com.example.globalminusone.data.policy.AppQuickSearchMatcher
 import com.example.globalminusone.data.policy.IndexedSearchApp
 import com.example.globalminusone.data.policy.computeFrecencyRankOrder
+import com.example.globalminusone.data.storage.AppPrefs
 import com.example.globalminusone.system.AppAndIntentLauncher
 import com.example.globalminusone.ui.PlatformPinyinProvider
 import kotlinx.coroutines.CoroutineDispatcher
@@ -19,7 +20,6 @@ import kotlinx.coroutines.withContext
  * frequently opened apps remain pinned in the closest thumb slots across service restarts.
  */
 internal object KeyboardLauncherRecencyStore {
-    private const val PREFS_NAME = "gmo_kbd_launcher_recency"
     private const val KEY_RECENTS = "recents_csv"
     private const val KEY_COUNTS = "counts_csv"
     private const val MAX_ITEMS = 36
@@ -34,7 +34,7 @@ internal object KeyboardLauncherRecencyStore {
 
     fun ensureLoaded(context: Context) {
         if (loaded) return
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val prefs = AppPrefs.open(context, AppPrefs.KBD_LAUNCHER_RECENCY)
         val rawRecents = prefs.getString(KEY_RECENTS, "").orEmpty()
         val rawCounts = prefs.getString(KEY_COUNTS, "").orEmpty()
         synchronized(lock) {
@@ -81,8 +81,7 @@ internal object KeyboardLauncherRecencyStore {
             serializedRecents = recents.joinToString("\n")
             serializedCounts = counts.entries.joinToString("\n") { (k, v) -> "$k=$v" }
         }
-        context.applicationContext
-            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        AppPrefs.open(context, AppPrefs.KBD_LAUNCHER_RECENCY)
             .edit()
             .putString(KEY_RECENTS, serializedRecents)
             .putString(KEY_COUNTS, serializedCounts)

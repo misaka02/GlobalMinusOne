@@ -10,6 +10,7 @@ import com.example.globalminusone.data.ai.AiTokenUsage
 import com.example.globalminusone.data.ai.AiUsageBucket
 import com.example.globalminusone.data.ai.AiUsageLedgerSnapshot
 import com.example.globalminusone.data.ai.AiUsageSlot
+import com.example.globalminusone.data.storage.AppPrefs
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -24,7 +25,6 @@ import java.util.Locale
  * Tracks Today, Current Month, All-Time, per-slot, and top per-model totals in local SharedPreferences.
  */
 internal object AiUsageStatsStore {
-    private const val PREFS_NAME = "gmo_ai_usage_stats_v1"
     private const val KEY_LEDGER = "ledger_json"
     private const val MAX_MODEL_ENTRIES = 40
 
@@ -45,7 +45,7 @@ internal object AiUsageStatsStore {
         val (dayKey, monthKey) = formatDayAndMonthKeys(nowMs)
         synchronized(lock) {
             if (!loaded) {
-                val raw = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val raw = AppPrefs.open(context, AppPrefs.AI_USAGE_STATS)
                     .getString(KEY_LEDGER, null)
                 val decoded = raw?.takeIf { it.isNotBlank() }?.let {
                     runCatching { json.decodeFromString<AiUsageLedgerSnapshot>(it) }.getOrNull()
@@ -85,7 +85,7 @@ internal object AiUsageStatsStore {
             _snapshot.value = next
             loaded = true
             runCatching {
-                context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                AppPrefs.open(context, AppPrefs.AI_USAGE_STATS)
                     .edit().putString(KEY_LEDGER, json.encodeToString(next)).apply()
             }
         }
@@ -98,7 +98,7 @@ internal object AiUsageStatsStore {
             _snapshot.value = AiUsageLedgerSnapshot(todayKey = dayKey, monthKey = monthKey)
             loaded = true
             runCatching {
-                context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                AppPrefs.open(context, AppPrefs.AI_USAGE_STATS)
                     .edit().remove(KEY_LEDGER).apply()
             }
         }

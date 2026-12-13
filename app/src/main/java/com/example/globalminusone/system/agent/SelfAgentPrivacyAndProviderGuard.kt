@@ -177,7 +177,7 @@ internal fun resolveAgentTurnCredential(
 }
 
 internal fun loadAgentPrivacyPrefs(context: Context, prefsName: String): AgentPrivacySettings {
-    val p = context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+    val p = com.example.globalminusone.data.storage.AppPrefs.openByRegisteredName(context, prefsName)
     return AgentPrivacySettings(
         p.getBoolean("allow_notes", false), p.getBoolean("allow_clipboard", false),
         p.getBoolean("allow_todos", false), p.getBoolean("allow_stash", false)
@@ -185,7 +185,7 @@ internal fun loadAgentPrivacyPrefs(context: Context, prefsName: String): AgentPr
 }
 
 internal fun saveAgentPrivacyPrefs(context: Context, prefsName: String, next: AgentPrivacySettings) {
-    context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE).edit()
+    com.example.globalminusone.data.storage.AppPrefs.openByRegisteredName(context, prefsName).edit()
         .putBoolean("allow_notes", next.allowReadNotes).putBoolean("allow_clipboard", next.allowReadClipboard)
         .putBoolean("allow_todos", next.allowReadTodos).putBoolean("allow_stash", next.allowReadStash).apply()
 }

@@ -42,6 +42,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import com.example.globalminusone.data.storage.AppPrefs
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -66,7 +67,7 @@ internal fun PanelEditStudioDock(
     val palette = LocalPanelPalette.current
     val tokens = panelOverlayTokens(palette)
     val context = LocalContext.current
-    val prefs = remember(context) { context.applicationContext.getSharedPreferences("edit_tools", Context.MODE_PRIVATE) }
+    val prefs = remember(context) { AppPrefs.open(context, AppPrefs.EDIT_TOOLS) }
     var collapsed by remember(prefs) { mutableStateOf(runCatching { prefs.getBoolean(PREF_COLLAPSED, false) }.getOrDefault(false)) }
     var dockTop by remember(prefs) { mutableStateOf(runCatching { prefs.getBoolean(PREF_DOCK_TOP, false) }.getOrDefault(false)) }
     val surfaceColor = tokens.elevatedSurface.copy(alpha = 0.96f)

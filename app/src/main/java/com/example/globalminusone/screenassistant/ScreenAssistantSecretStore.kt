@@ -6,6 +6,7 @@ import android.os.Looper
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Log
+import com.example.globalminusone.data.storage.AppPrefs
 import java.io.IOException
 import java.security.GeneralSecurityException
 import java.security.KeyStore
@@ -25,15 +26,13 @@ internal typealias SecretCipherEnvelope = com.example.globalminusone.data.securi
  */
 internal object ScreenAssistantSecretStore {
     private const val TAG = "ScreenAssistantSecret"
-    private const val PREFS_NAME = "screen_assistant_secrets"
     private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
     private const val KEY_ALIAS = "gmo_screen_assistant_secret_v1"
     private const val KEY_LLM_API = "llm_api_key"
     private const val KEY_VISION_API = "vision_llm_api_key"
     private const val KEY_CUSTOM_OCR_KEY = "custom_ocr_api_key"
 
-    private fun prefs(context: Context) =
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private fun prefs(context: Context) = AppPrefs.open(context, AppPrefs.SCREEN_ASSISTANT_SECRETS)
 
     @Synchronized
     private fun getOrCreateKey(): SecretKey {

@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.AwaitPointerEventScope
+import com.example.globalminusone.data.storage.AppPrefs
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
@@ -151,7 +152,7 @@ internal fun InspectorSheetContainer(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val context = LocalContext.current
-    val prefs = remember(context) { context.applicationContext.getSharedPreferences("edit_tools", Context.MODE_PRIVATE) }
+    val prefs = remember(context) { AppPrefs.open(context, AppPrefs.EDIT_TOOLS) }
     var dockTop by remember(prefs) {
         mutableStateOf(runCatching { prefs.getBoolean("inspector_dock_top", config.initialDockTop) }.getOrDefault(config.initialDockTop))
     }

@@ -48,11 +48,12 @@ internal fun PanelAnimationSettingsSection(
     repository: MinusOneRepository,
     palette: PanelPalette,
     modalTrack: Color,
-    modalTextPrimary: Color
+    modalTextPrimary: Color,
+    onUpdateTheme: ((ThemeConfig) -> ThemeConfig) -> Unit = { repository.updateThemeConfig(it) }
 ) {
     val modules = theme.moduleAnimations
     val updateModules: ((ModuleAnimationConfig) -> ModuleAnimationConfig) -> Unit = { transform ->
-        repository.updateThemeConfig { cfg -> cfg.copy(moduleAnimations = transform(cfg.moduleAnimations)) }
+        onUpdateTheme { cfg -> cfg.copy(moduleAnimations = transform(cfg.moduleAnimations)) }
     }
 
     Text(text = "翻页转场效果", color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -64,7 +65,7 @@ internal fun PanelAnimationSettingsSection(
         trackColor = modalTrack,
         textColor = modalTextPrimary,
         labelOf = { it.label },
-        onSelect = { t -> repository.updateThemeConfig { cfg -> cfg.copy(pageTransition = t) } }
+        onSelect = { t -> onUpdateTheme { cfg -> cfg.copy(pageTransition = t) } }
     )
 
     Text(text = "全局默认动画时长（0 为关闭）", color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -72,7 +73,7 @@ internal fun PanelAnimationSettingsSection(
         listOf("关闭 0" to 0, "极速 50" to 50, "轻快 120" to 120, "流畅 260" to 260).forEach { (label, ms) ->
             val selected = theme.animationDurationMs == ms
             Surface(
-                onClick = { repository.updateThemeConfig { it.copy(animationDurationMs = ms) } },
+                onClick = { onUpdateTheme { it.copy(animationDurationMs = ms) } },
                 modifier = Modifier.weight(1f),
                 shape = RoundedCornerShape(8.dp),
                 color = if (selected) palette.accent else modalTrack
@@ -93,7 +94,7 @@ internal fun PanelAnimationSettingsSection(
     NumberStepper(
         "默认时长 (ms)",
         draftGlobalMs ?: theme.animationDurationMs,
-        { v -> repository.updateThemeConfig { it.copy(animationDurationMs = v) } },
+        { v -> onUpdateTheme { it.copy(animationDurationMs = v) } },
         minimum = 0,
         maximum = 800
     )
@@ -101,7 +102,7 @@ internal fun PanelAnimationSettingsSection(
         valueMs = theme.animationDurationMs,
         accentColor = palette.accent,
         onDraftChange = { draftGlobalMs = it },
-        onCommit = { ms -> repository.updateThemeConfig { it.copy(animationDurationMs = ms) } }
+        onCommit = { ms -> onUpdateTheme { it.copy(animationDurationMs = ms) } }
     )
 
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -123,8 +124,8 @@ internal fun PanelAnimationSettingsSection(
     PanelModuleDurationCard("页面切换翻页", modules.pageSwitchDurationMs, theme.animationDurationMs, palette, modalTrack, modalTextPrimary, onChange = { ms ->
         updateModules { it.copy(pageSwitchDurationMs = ms) }
     })
-    SubPanelAnimationSyncBlock(theme, repository, palette, modalTrack, modalTextPrimary)
-    CardReorderAnimationSyncBlock(theme, repository, palette, modalTrack, modalTextPrimary)
+    SubPanelAnimationSyncBlock(theme, repository, palette, modalTrack, modalTextPrimary, onUpdateTheme)
+    CardReorderAnimationSyncBlock(theme, repository, palette, modalTrack, modalTextPrimary, onUpdateTheme)
     PanelModuleDurationCard("文件夹、容器与浮窗", modules.containerPopupDurationMs, theme.animationDurationMs, palette, modalTrack, modalTextPrimary, onChange = { ms ->
         updateModules { it.copy(containerPopupDurationMs = ms) }
     })
@@ -139,11 +140,12 @@ internal fun SubPanelAnimationSyncBlock(
     repository: MinusOneRepository,
     palette: PanelPalette,
     trackColor: Color = if (palette.isDark) Color(0xFF2B313D) else Color(0xFFF1F4F8),
-    textColor: Color = palette.textPrimary
+    textColor: Color = palette.textPrimary,
+    onUpdateTheme: ((ThemeConfig) -> ThemeConfig) -> Unit = { repository.updateThemeConfig(it) }
 ) {
     val modules = theme.moduleAnimations
     PanelModuleDurationCard("子面板切换动画", modules.subPanelDurationMs, theme.animationDurationMs, palette, trackColor, textColor,
-        onChange = { ms -> repository.updateThemeConfig { it.copy(moduleAnimations = it.moduleAnimations.copy(subPanelDurationMs = ms)) } }
+        onChange = { ms -> onUpdateTheme { it.copy(moduleAnimations = it.moduleAnimations.copy(subPanelDurationMs = ms)) } }
     ) {
         PanelChipGrid(
             options = SubPanelTransitionStyle.values().toList(),
@@ -154,7 +156,7 @@ internal fun SubPanelAnimationSyncBlock(
             textColor = textColor,
             labelOf = { it.label },
             onSelect = { style ->
-                repository.updateThemeConfig { it.copy(moduleAnimations = it.moduleAnimations.copy(subPanelTransitionStyle = style)) }
+                onUpdateTheme { it.copy(moduleAnimations = it.moduleAnimations.copy(subPanelTransitionStyle = style)) }
             }
         )
     }
@@ -166,11 +168,12 @@ internal fun CardReorderAnimationSyncBlock(
     repository: MinusOneRepository,
     palette: PanelPalette,
     trackColor: Color = if (palette.isDark) Color(0xFF2B313D) else Color(0xFFF1F4F8),
-    textColor: Color = palette.textPrimary
+    textColor: Color = palette.textPrimary,
+    onUpdateTheme: ((ThemeConfig) -> ThemeConfig) -> Unit = { repository.updateThemeConfig(it) }
 ) {
     val modules = theme.moduleAnimations
     PanelModuleDurationCard("卡片移动与换位手感", modules.cardReorderDurationMs, theme.animationDurationMs, palette, trackColor, textColor,
-        onChange = { ms -> repository.updateThemeConfig { it.copy(moduleAnimations = it.moduleAnimations.copy(cardReorderDurationMs = ms)) } }
+        onChange = { ms -> onUpdateTheme { it.copy(moduleAnimations = it.moduleAnimations.copy(cardReorderDurationMs = ms)) } }
     ) {
         PanelChipGrid(
             options = CardReorderMotionStyle.values().toList(),
@@ -181,7 +184,7 @@ internal fun CardReorderAnimationSyncBlock(
             textColor = textColor,
             labelOf = { it.label },
             onSelect = { style ->
-                repository.updateThemeConfig { it.copy(moduleAnimations = it.moduleAnimations.copy(cardReorderStyle = style)) }
+                onUpdateTheme { it.copy(moduleAnimations = it.moduleAnimations.copy(cardReorderStyle = style)) }
             }
         )
     }

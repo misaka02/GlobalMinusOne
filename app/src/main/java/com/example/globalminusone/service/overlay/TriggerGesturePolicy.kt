@@ -1,8 +1,12 @@
 package com.example.globalminusone.service.overlay
 
 import com.example.globalminusone.data.GestureAction
+import com.example.globalminusone.data.PanelAnchor
 import com.example.globalminusone.data.TriggerPosition
 import com.example.globalminusone.data.TriggerWay
+import com.example.globalminusone.data.policy.PanelGeometryInput
+import com.example.globalminusone.data.policy.ScreenFormFactorPolicy
+import com.example.globalminusone.data.policy.resolvePanelAnchorBounds
 import kotlin.math.abs
 
 internal enum class GestureMode {
@@ -147,6 +151,37 @@ internal object TriggerGesturePolicy {
     const val FLING_VELOCITY_PROGRESS_PER_SEC = 1.15f
 
     /** The configured opening gesture determines the input axis, independently of panel placement. */
+    fun inwardDirection(position: TriggerPosition): TriggerSwipeDirection = when (position) {
+        TriggerPosition.RIGHT -> TriggerSwipeDirection.LEFT
+        TriggerPosition.TOP -> TriggerSwipeDirection.DOWN
+        TriggerPosition.BOTTOM -> TriggerSwipeDirection.UP
+        TriggerPosition.LEFT, TriggerPosition.BOTH -> TriggerSwipeDirection.RIGHT
+    }
+
+    fun computeDragFollowProgress(
+        position: TriggerPosition,
+        dx: Float,
+        dy: Float,
+        followExtentPx: Float
+    ): Float {
+        if (!followExtentPx.isFinite() || followExtentPx <= 0f) return 0f
+        return (projectedDistance(inwardDirection(position), dx, dy) / followExtentPx).coerceIn(0f, 1f)
+    }
+
+    fun shouldCommitDragOpen(
+        position: TriggerPosition,
+        progress: Float,
+        vx: Float,
+        vy: Float,
+        velocityThresholdPxPerSec: Float
+    ): Boolean {
+        if (!progress.isFinite()) return false
+        val inwardVel = projectedDistance(inwardDirection(position), vx, vy)
+        if (inwardVel >= velocityThresholdPxPerSec) return true
+        if (inwardVel <= -velocityThresholdPxPerSec) return false
+        return progress >= 0.42f
+    }
+
     fun projectedDistance(direction: TriggerSwipeDirection, dx: Float, dy: Float): Float {
         if (!dx.isFinite() || !dy.isFinite()) return 0f
         return when (direction) {
@@ -160,10 +195,11 @@ internal object TriggerGesturePolicy {
     fun followExtent(
         direction: TriggerSwipeDirection,
         panelWidth: Float,
-        screenHeight: Float
+        screenHeight: Float,
+        panelHeight: Float = screenHeight * .7f
     ): Float = when (direction) {
         TriggerSwipeDirection.LEFT, TriggerSwipeDirection.RIGHT -> panelWidth
-        else -> screenHeight * .7f
+        TriggerSwipeDirection.UP, TriggerSwipeDirection.DOWN -> panelHeight
     }.takeIf { it.isFinite() && it > 0f } ?: 1f
 
     fun followProgress(
@@ -171,8 +207,9 @@ internal object TriggerGesturePolicy {
         dx: Float,
         dy: Float,
         panelWidth: Float,
-        screenHeight: Float
-    ): Float = (projectedDistance(direction, dx, dy) / followExtent(direction, panelWidth, screenHeight)).coerceIn(0f, 1f)
+        screenHeight: Float,
+        panelHeight: Float = screenHeight * .7f
+    ): Float = (projectedDistance(direction, dx, dy) / followExtent(direction, panelWidth, screenHeight, panelHeight)).coerceIn(0f, 1f)
 
     fun followProgressFromOffset(
         direction: TriggerSwipeDirection,
@@ -180,11 +217,12 @@ internal object TriggerGesturePolicy {
         dy: Float,
         startProjectedPx: Float,
         panelWidth: Float,
-        screenHeight: Float
+        screenHeight: Float,
+        panelHeight: Float = screenHeight * .7f
     ): Float {
         if (!startProjectedPx.isFinite()) return 0f
         val delta = (projectedDistance(direction, dx, dy) - startProjectedPx.coerceAtLeast(0f)).coerceAtLeast(0f)
-        return (delta / followExtent(direction, panelWidth, screenHeight)).coerceIn(0f, 1f)
+        return (delta / followExtent(direction, panelWidth, screenHeight, panelHeight)).coerceIn(0f, 1f)
     }
 
     fun velocityToProgressPerSec(
@@ -192,10 +230,11 @@ internal object TriggerGesturePolicy {
         vxPxPerSec: Float,
         vyPxPerSec: Float,
         panelWidth: Float,
-        screenHeight: Float
+        screenHeight: Float,
+        panelHeight: Float = screenHeight * .7f
     ): Float {
         if (!vxPxPerSec.isFinite() || !vyPxPerSec.isFinite()) return 0f
-        return (projectedDistance(direction, vxPxPerSec, vyPxPerSec) / followExtent(direction, panelWidth, screenHeight))
+        return (projectedDistance(direction, vxPxPerSec, vyPxPerSec) / followExtent(direction, panelWidth, screenHeight, panelHeight))
             .coerceIn(-24f, 24f)
     }
 
@@ -238,4 +277,57 @@ internal object TriggerGesturePolicy {
         gestureMode: GestureMode,
         handledDirectSingleTap: Boolean
     ): Boolean = handledDirectSingleTap || gestureMode != GestureMode.CLICK_WAITING
+
+    fun resolveFollowDimensions(host: EdgeTriggerHost): Pair<Float, Float> =
+        host.resolveFollowPanelDimensions()
+
+    fun settleFollowDrag(
+        host: EdgeTriggerHost,
+        followDirection: TriggerSwipeDirection,
+        dragStartProjectedPx: Float,
+        dx: Float,
+        dy: Float,
+        vx: Float,
+        vy: Float,
+        density: Float
+    ) {
+        val (panelWidth, panelHeight) = resolveFollowDimensions(host)
+        val screenHeight = host.getScreenSize().second.toFloat()
+        val inwardDistance = projectedDistance(followDirection, dx, dy)
+        val progress = followProgressFromOffset(
+            followDirection, dx, dy, dragStartProjectedPx, panelWidth, screenHeight, panelHeight
+        )
+        val vProg = velocityToProgressPerSec(followDirection, vx, vy, panelWidth, screenHeight, panelHeight)
+        val minDp = host.triggerConfig.minimumSwipeDistanceDp
+        if (shouldSettleOpen(progress, vProg, inwardDistance, minDp, density)) {
+            host.animateOpenPanelAnchor(host.activeAnchor, vProg)
+        } else {
+            host.animateClosePanel(vProg)
+        }
+    }
+}
+
+@Suppress("LongParameterList")
+internal fun resolveAnchorDimensionsPx(
+    screenWidth: Int,
+    screenHeight: Int,
+    theme: com.example.globalminusone.data.ThemeConfig,
+    anchor: PanelAnchor,
+    density: Float,
+    smallestWidthDp: Float,
+    isLargeScreen: Boolean
+): Pair<Float, Float> {
+    val bounds = resolvePanelAnchorBounds(
+        PanelGeometryInput(
+            screenWidth = screenWidth.toFloat(),
+            screenHeight = screenHeight.toFloat(),
+            theme = theme,
+            anchor = anchor,
+            density = density,
+            smallestWidthDp = smallestWidthDp,
+            isLandscape = screenWidth > screenHeight && screenWidth > 0,
+            isLargeScreen = isLargeScreen
+        )
+    )
+    return bounds.width to bounds.height
 }

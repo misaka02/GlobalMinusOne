@@ -291,6 +291,20 @@ private fun AppearanceCanvasSection(theme: ThemeConfig, repository: MinusOneRepo
         WorkspaceSwitchRow("覆盖状态栏 / 异形屏", theme.coverStatusBar, { checked ->
             repository.updateThemeConfig { it.copy(coverStatusBar = checked) }
         }, subtitle = "非异形屏开启可能导致顶部内容遮挡")
+        WorkspaceSwitchRow("横屏自适应面板尺寸", theme.adaptLandscapeGeometry, { checked ->
+            repository.updateThemeConfig { it.copy(adaptLandscapeGeometry = checked) }
+        }, subtitle = "手机横屏时自动限宽并释放高度，底部抽屉居中限宽")
+        WorkspaceSwitchRow("大屏允许超宽面板", theme.ignoreLargeScreenWidthCap, { checked ->
+            repository.updateThemeConfig { it.copy(ignoreLargeScreenWidthCap = checked) }
+        }, subtitle = "关闭时平板/折叠屏自动限制面板最大物理宽度，防止超宽失真")
+        if (theme.landscapeGeometryOverride != null) {
+            WorkspaceActionRow(
+                title = "重置横屏独立尺寸",
+                subtitle = "当前已保存手机横屏独立位置与大小；点击恢复自动自适应",
+                onClick = { repository.updateThemeConfig { it.copy(landscapeGeometryOverride = null) } },
+                trailing = "重置"
+            )
+        }
     }
 }
 

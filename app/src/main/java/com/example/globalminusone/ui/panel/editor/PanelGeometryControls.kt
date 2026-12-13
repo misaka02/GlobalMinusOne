@@ -14,6 +14,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -29,6 +30,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.ThemeConfig
+import com.example.globalminusone.data.policy.ScreenFormFactorPolicy
+import com.example.globalminusone.data.policy.WindowWidthSizeClass
 import com.example.globalminusone.data.policy.normalizedPanelGeometry
 import com.example.globalminusone.data.policy.resolveDefaultLargeScreenPanelWidthCapDp
 import com.example.globalminusone.ui.panel.LocalPanelPalette
@@ -87,18 +90,35 @@ private fun GeometrySliderList(
         screenWidthDp = config.screenWidthDp.toFloat(),
         screenHeightDp = config.screenHeightDp.toFloat(),
         smallestWidthDp = config.smallestScreenWidthDp.toFloat(),
-        panelWidthPercent = current.panelWidthPercent
+        panelWidthPercent = current.panelWidthPercent,
+        ignoreLargeScreenWidthCap = current.ignoreLargeScreenWidthCap
     )
+    val isWideWindow = ScreenFormFactorPolicy.resolveWidthSizeClass(config.screenWidthDp.toFloat()) !=
+        WindowWidthSizeClass.COMPACT
     Column(modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         GeometrySliderRow("宽度", current.panelWidthPercent, 30..100, accent, tokens,
             onSlide = { onCommit(current.copy(panelWidthPercent = it).normalizedPanelGeometry()) },
             onTapExact = { onEditField("宽度") })
         if (capDp != null) {
             Text(
-                "大屏默认宽度已保护至 ${capDp.toInt()}dp（调整或输入精确 % 将按设定生效）",
+                "大屏默认宽度已保护至 ${capDp.toInt()}dp（拖动超限或开启下方超宽开关可解除）",
                 color = tokens.textPrimary.copy(alpha = 0.72f),
                 fontSize = 11.sp
             )
+        }
+        if (isWideWindow) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "大屏允许超宽面板",
+                    color = tokens.textPrimary,
+                    fontSize = 12.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                Switch(
+                    checked = current.ignoreLargeScreenWidthCap,
+                    onCheckedChange = { onCommit(current.copy(ignoreLargeScreenWidthCap = it)) }
+                )
+            }
         }
         GeometrySliderRow("高度", current.panelHeightPercent, 30..100, accent, tokens,
             onSlide = { onCommit(current.copy(panelHeightPercent = it).normalizedPanelGeometry()) },

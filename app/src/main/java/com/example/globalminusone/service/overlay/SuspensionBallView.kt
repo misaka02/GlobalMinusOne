@@ -10,10 +10,12 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import com.example.globalminusone.data.GestureAction
+import com.example.globalminusone.data.PanelAnchor
 import com.example.globalminusone.data.ShowSideMode
 import com.example.globalminusone.data.SuspensionBallConfig
 import com.example.globalminusone.data.TriggerConfig
 import com.example.globalminusone.data.TriggerSide
+import com.example.globalminusone.data.isOpenPanelAction
 import com.example.globalminusone.data.policy.SuspensionBallInteractionMode
 import com.example.globalminusone.data.policy.TriggerModeProfilePolicy
 import com.example.globalminusone.ui.motion.SpringPhysics1D
@@ -40,9 +42,11 @@ internal interface SuspensionBallHost {
     fun executeGestureAction(
         action: GestureAction,
         defaultPanelSide: TriggerSide = TriggerSide.RIGHT,
+        onOpenPanelAnchor: ((PanelAnchor) -> Unit)? = null,
         onOpenPanelSide: (TriggerSide) -> Unit
     ): Boolean
     fun animateOpenPanel(side: TriggerSide)
+    fun animateOpenPanelAnchor(anchor: PanelAnchor) = animateOpenPanel(anchor.toLegacyTriggerSide())
     fun updateBallLayout(view: View, params: WindowManager.LayoutParams)
 }
 
@@ -102,14 +106,20 @@ internal class SuspensionBallView(context: Context, private val host: Suspension
     private fun executeBallGesture(action: GestureAction) {
         feedback.triggerPulse()
         val sb = host.suspensionBallConfig
-        val resolvedSide = TriggerModeProfilePolicy.resolveBallOpenSide(sb)
-        if ((action == GestureAction.LEFT_OPEN_NOS || action == GestureAction.RIGHT_OPEN_NOS) &&
+        val resolvedAnchor = TriggerModeProfilePolicy.resolveBallOpenAnchor(sb)
+        val resolvedSide = resolvedAnchor.toLegacyTriggerSide(TriggerSide.LEFT)
+        if (action.isOpenPanelAction() &&
             (sb.interactionMode == SuspensionBallInteractionMode.SIMPLE_TAP || sb.defaultShowSide != ShowSideMode.FOLLOW_TRIGGER)
         ) {
-            host.animateOpenPanel(resolvedSide)
+            host.animateOpenPanelAnchor(resolvedAnchor)
             return
         }
-        host.executeGestureAction(action, resolvedSide) { side -> host.animateOpenPanel(side) }
+        host.executeGestureAction(
+            action = action,
+            defaultPanelSide = resolvedSide,
+            onOpenPanelAnchor = { anchor -> host.animateOpenPanelAnchor(anchor) },
+            onOpenPanelSide = { side -> host.animateOpenPanel(side) }
+        )
     }
 
     private fun shouldIgnoreTapGesture(): Boolean =

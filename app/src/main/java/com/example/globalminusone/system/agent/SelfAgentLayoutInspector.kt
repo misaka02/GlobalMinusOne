@@ -16,6 +16,7 @@ import com.example.globalminusone.data.policy.PageGridLayoutResult
 import com.example.globalminusone.data.policy.PageGridPlacement
 import com.example.globalminusone.data.policy.arrangePageGridComponents
 import com.example.globalminusone.data.policy.parseCardPresentationMode
+import com.example.globalminusone.data.policy.resolveEffectiveTriggerSpots
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
@@ -70,6 +71,7 @@ internal object SelfAgentLayoutInspector {
             put("fontScale", fontScale)
             put("pages", buildPagesArray(context, pageCtx, filterPageIdx, filterSubPanelId))
             put("subPanels", buildSubPanelsArray(state))
+            put("triggerSpots", buildInspectorTriggerSpotsArray(state))
             put("scenarioRulesCount", state.advancedConfig.scenarioModes.size)
             put("installedCustomCards", buildInstalledCardsArray(cards))
         }.toString()
@@ -386,6 +388,11 @@ internal object SelfAgentLayoutInspector {
                 put("panelBgColorHex", hexLong(sp.panelBgColorHex))
                 put("panelBgAlphaPercent", sp.panelBgAlphaPercent)
                 put("cardCornerRadiusDp", sp.cardCornerRadiusDp)
+                put("hasThemeOverride", sp.themeOverride != null)
+                put("hasLandscapeGeometryOverride", sp.landscapeGeometryOverride != null)
+                put("openPageMode", sp.openPageMode.name)
+                put("lockedOpenPageId", sp.lockedOpenPageId)
+                if (sp.lastPageId.isNotBlank()) put("lastPageId", sp.lastPageId)
                 put("pageCount", state.pages.count { it.subPanelId == sp.id })
             })
         }
@@ -413,4 +420,23 @@ internal object SelfAgentLayoutInspector {
                 })
             }
         }
+}
+
+private fun buildInspectorTriggerSpotsArray(state: GlobalMinusOneState): JsonArray = buildJsonArray {
+    val synthesized = state.triggerSpots.isEmpty()
+    resolveEffectiveTriggerSpots(state).forEach { sp ->
+        add(buildJsonObject {
+            put("id", sp.id)
+            put("name", sp.name)
+            put("enabled", sp.enabled)
+            put("spotType", sp.spotType.name)
+            put("edge", sp.edge.name)
+            put("triggerWay", sp.triggerWay.name)
+            put("openAnchorMode", sp.openAnchorMode.name)
+            sp.landscapeBehavior?.let { put("landscapeBehavior", it.name) }
+            put("bindingMode", sp.bindingMode.name)
+            if (sp.boundSubPanelId.isNotBlank()) put("boundSubPanelId", sp.boundSubPanelId)
+            put("synthesized", synthesized)
+        })
+    }
 }

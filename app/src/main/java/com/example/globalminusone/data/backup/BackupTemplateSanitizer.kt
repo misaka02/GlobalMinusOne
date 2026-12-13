@@ -4,6 +4,8 @@ import com.example.globalminusone.data.AdvancedConfig
 import com.example.globalminusone.data.AppAppearanceOverride
 import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.PageConfig
+import com.example.globalminusone.data.policy.TriggerSpotBindingMode
+import com.example.globalminusone.data.policy.TriggerSpotConfig
 
 internal object BackupTemplateSanitizer {
     /** Keeps only non-privileged layout and theme-related fields for template/page exports. */
@@ -45,5 +47,24 @@ internal object BackupTemplateSanitizer {
         }
         pages.forEach { collect(it.components) }
         return overrides.filterKeys { it in referenced }
+    }
+
+    fun referencedSubPanelIdsFromSpots(spots: List<TriggerSpotConfig>): List<String> =
+        spots.mapNotNull { it.boundSubPanelId.takeIf(String::isNotBlank) }.distinct()
+
+    fun mergeTriggerSpotsForBackup(
+        currentSpots: List<TriggerSpotConfig>,
+        incomingSpots: List<TriggerSpotConfig>,
+        importTriggersAndBall: Boolean,
+        validSubPanelIds: Set<String>,
+        subPanelIdMap: Map<String, String> = emptyMap()
+    ): List<TriggerSpotConfig> {
+        val raw = if (importTriggersAndBall) incomingSpots else currentSpots
+        return raw.map { spot ->
+            if (spot.bindingMode != TriggerSpotBindingMode.INDEPENDENT_PANEL) return@map spot
+            val mapped = if (importTriggersAndBall) subPanelIdMap[spot.boundSubPanelId] ?: spot.boundSubPanelId else spot.boundSubPanelId
+            if (mapped.isNotBlank() && mapped in validSubPanelIds) spot.copy(boundSubPanelId = mapped)
+            else spot.copy(bindingMode = TriggerSpotBindingMode.SHARED_MAIN, boundSubPanelId = "", initialPageId = "")
+        }
     }
 }

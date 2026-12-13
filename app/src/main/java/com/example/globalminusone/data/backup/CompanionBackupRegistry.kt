@@ -3,6 +3,8 @@ package com.example.globalminusone.data.backup
 import android.content.Context
 import android.content.SharedPreferences
 import com.example.globalminusone.data.operations.checkConfigurationJsonEnvelope
+import com.example.globalminusone.data.storage.AppPrefs
+import com.example.globalminusone.data.storage.AppPrefsSpec
 import com.example.globalminusone.data.storage.TransferStashKind
 import com.example.globalminusone.data.storage.TransferStashOperations
 import kotlinx.serialization.json.Json
@@ -10,15 +12,9 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.jsonArray
 import java.util.concurrent.CopyOnWriteArrayList
 
-internal class CompanionPrefSpec(
-    val allowedKeys: Set<String>?,
-    val maxEntryBytes: Int = 512_000
-)
-
 /**
- * Authoritative registry of ALL `SharedPreferences` across the codebase.
- * Separates primary/browser stores, non-secret companion stores backed up in [NativeBackupPayload],
- * and explicitly excluded runtime/secret stores so drift-guard tests catch any unregistered prefs.
+ * Coordinates backup/restore of companion and AI session stores defined in [AppPrefs].
+ * Non-secret companion stores are derived automatically from [AppPrefs.backupCompanionSpecs].
  */
 internal object CompanionBackupRegistry {
     const val AI_SESSIONS_PREFS_NAME = "gmo_ai_agent_sessions_v1"
@@ -30,37 +26,23 @@ internal object CompanionBackupRegistry {
     private val sessionsJson = Json { ignoreUnknownKeys = true; isLenient = true }
     private val postRestoreListeners = CopyOnWriteArrayList<(Context) -> Unit>()
 
-    /** Non-secret companion stores included in full backups (keys stripped of any secrets). */
-    val COMPANION_PREFS_SPECS: Map<String, CompanionPrefSpec> = mapOf(
-        "gmo_ai_model_pool_v1" to CompanionPrefSpec(allowedKeys = setOf("pool_config_json")),
-        "gmo_ai_agent_prefs_v1" to CompanionPrefSpec(
-            allowedKeys = setOf("allow_notes", "allow_clipboard", "allow_todos", "allow_stash")
-        ),
-        "gmo_ai_window_prefs" to CompanionPrefSpec(
-            allowedKeys = setOf("wFrac", "hFrac", "xFrac", "yFrac", "isExpanded", "restoreW", "restoreH", "restoreX", "restoreY")
-        ),
-        "embedded_app_window_prefs" to CompanionPrefSpec(allowedKeys = null),
-        "gmo_a11y_keepalive_prefs" to CompanionPrefSpec(allowedKeys = setOf("keep_alive_enabled")),
-        "ocr_extension_private" to CompanionPrefSpec(allowedKeys = setOf("github_mirror_prefix")),
-        "gmo_transfer_stash_v1" to CompanionPrefSpec(
-            allowedKeys = setOf("items_json", "burn_after_read", "auto_expire_days")
-        )
-    )
+    /** Non-secret companion stores derived from [AppPrefs.backupCompanionSpecs]. */
+    val COMPANION_PREFS_SPECS: Map<String, AppPrefsSpec>
+        get() = AppPrefs.backupCompanionSpecs
 
     fun registerPostRestoreListener(listener: (Context) -> Unit) {
         postRestoreListeners.addIfAbsent(listener)
     }
 
     fun notifyPostRestore(context: Context) {
-        val app = context.applicationContext
+        val app = context.applicationContext ?: context
         postRestoreListeners.forEach { listener -> runCatching { listener(app) } }
     }
 
     fun captureCompanionPrefs(context: Context): Map<String, Map<String, BackupPreference>> {
-        val app = context.applicationContext
         val out = linkedMapOf<String, Map<String, BackupPreference>>()
         COMPANION_PREFS_SPECS.forEach { (prefsName, spec) ->
-            val sp = app.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+            val sp = AppPrefs.open(context, spec)
             val captured = linkedMapOf<String, BackupPreference>()
             sp.all.forEach { (key, rawVal) ->
                 if (secretKeyRegex.containsMatchIn(key)) return@forEach
@@ -88,7 +70,7 @@ internal object CompanionBackupRegistry {
     }
 
     fun captureAiSessionsJson(context: Context): String {
-        val sp = context.applicationContext.getSharedPreferences(AI_SESSIONS_PREFS_NAME, Context.MODE_PRIVATE)
+        val sp = AppPrefs.open(context, AppPrefs.AI_SESSIONS)
         val raw = sp.getString(KEY_AI_SESSIONS_JSON, "").orEmpty().trim()
         if (raw.isEmpty() || raw.toByteArray(Charsets.UTF_8).size > MAX_AI_SESSIONS_BACKUP_BYTES) return ""
         return runCatching {
@@ -134,11 +116,10 @@ internal object CompanionBackupRegistry {
         context: Context,
         storeNames: Set<String>
     ): Map<String, Map<String, BackupPreference>> {
-        val app = context.applicationContext
         val out = linkedMapOf<String, Map<String, BackupPreference>>()
         storeNames.forEach { name ->
-            if (name !in COMPANION_PREFS_SPECS) return@forEach
-            val sp = app.getSharedPreferences(name, Context.MODE_PRIVATE)
+            val spec = COMPANION_PREFS_SPECS[name] ?: return@forEach
+            val sp = AppPrefs.open(context, spec)
             val map = linkedMapOf<String, BackupPreference>()
             sp.all.forEach { (k, v) -> toBackupPreference(v)?.let { map[k] = it } }
             out[name] = map
@@ -151,10 +132,9 @@ internal object CompanionBackupRegistry {
         values: Map<String, Map<String, BackupPreference>>,
         preserveSecretAndUnlistedKeys: Boolean = true
     ): Boolean {
-        val app = context.applicationContext
         return values.all { (prefsName, entries) ->
             val spec = COMPANION_PREFS_SPECS[prefsName] ?: return@all false
-            val sp = app.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+            val sp = AppPrefs.open(context, spec)
             val ed = sp.edit()
             if (preserveSecretAndUnlistedKeys) {
                 sp.all.keys.forEach { existingKey ->
@@ -171,7 +151,7 @@ internal object CompanionBackupRegistry {
     }
 
     fun snapshotAiSessionsPrefs(context: Context): Map<String, BackupPreference> {
-        val sp = context.applicationContext.getSharedPreferences(AI_SESSIONS_PREFS_NAME, Context.MODE_PRIVATE)
+        val sp = AppPrefs.open(context, AppPrefs.AI_SESSIONS)
         val out = linkedMapOf<String, BackupPreference>()
         sp.all.forEach { (k, v) -> toBackupPreference(v)?.let { out[k] = it } }
         return out
@@ -184,7 +164,7 @@ internal object CompanionBackupRegistry {
             (el as? kotlinx.serialization.json.JsonObject)?.get("id")
                 ?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
         }.orEmpty()
-        val sp = context.applicationContext.getSharedPreferences(AI_SESSIONS_PREFS_NAME, Context.MODE_PRIVATE)
+        val sp = AppPrefs.open(context, AppPrefs.AI_SESSIONS)
         return sp.edit()
             .putString(KEY_AI_SESSIONS_JSON, raw)
             .apply { if (firstId.isNotBlank()) putString(KEY_AI_ACTIVE_SESSION_ID, firstId) }
@@ -192,7 +172,7 @@ internal object CompanionBackupRegistry {
     }
 
     fun restoreAiSessionsRawPrefs(context: Context, values: Map<String, BackupPreference>): Boolean {
-        val ed = context.applicationContext.getSharedPreferences(AI_SESSIONS_PREFS_NAME, Context.MODE_PRIVATE).edit().clear()
+        val ed = AppPrefs.open(context, AppPrefs.AI_SESSIONS).edit().clear()
         values.forEach { (k, v) -> writeBackupPreference(ed, k, v) }
         return ed.commit()
     }

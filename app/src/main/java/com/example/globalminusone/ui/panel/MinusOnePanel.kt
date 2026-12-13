@@ -72,11 +72,11 @@ import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.ComponentType
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.PageLayoutType
+import com.example.globalminusone.data.PanelAnchor
 import com.example.globalminusone.data.ThemeConfig
 import com.example.globalminusone.data.TriggerSide
 import com.example.globalminusone.data.backup.PanelBackupPageImportResult
 import com.example.globalminusone.data.customcard.CustomCardPanelImportBridge
-import com.example.globalminusone.data.policy.panelBounds
 import com.example.globalminusone.data.resolvedContainerPopupMs
 import com.example.globalminusone.data.resolvedModalMenuMs
 import com.example.globalminusone.data.resolvedPageSwitchMs
@@ -100,13 +100,21 @@ import com.example.globalminusone.ui.panel.editor.ComponentEditModal
 import com.example.globalminusone.ui.panel.editor.LocalCardDragTrashState
 import com.example.globalminusone.ui.panel.container.ContainerPresentation
 import com.example.globalminusone.ui.panel.file.FloatingFileBrowser
+import com.example.globalminusone.ui.panel.shell.BottomDrawerDragHandle
 import com.example.globalminusone.ui.panel.shell.EditStudioActions
 import com.example.globalminusone.ui.panel.shell.EditStudioState
 import com.example.globalminusone.ui.panel.shell.PanelCommandSheet
 import com.example.globalminusone.ui.panel.shell.PanelCommandSheetActions
 import com.example.globalminusone.ui.panel.shell.PanelEditGridStyleCard
+import com.example.globalminusone.data.policy.ActivePanelSession
+import com.example.globalminusone.data.updateTriggerSpot
+import com.example.globalminusone.ui.panel.shell.resolveEditScopeTitle
 import com.example.globalminusone.ui.panel.shell.PanelEditStudioDock
 import com.example.globalminusone.ui.panel.shell.PanelThumbDock
+import com.example.globalminusone.ui.panel.shell.commitPanelGeometryUpdate
+import com.example.globalminusone.ui.panel.shell.resolvePanelCornerShape
+import com.example.globalminusone.ui.panel.shell.resolvePanelLayout
+import com.example.globalminusone.ui.panel.shell.resolvePanelSlideTranslation
 import com.example.globalminusone.ui.panel.container.FolderReturnState
 import com.example.globalminusone.ui.panel.layout.FreeLayoutPage
 import com.example.globalminusone.ui.panel.layout.GridLayoutPage
@@ -185,7 +193,11 @@ internal fun MinusOneOverlayContainer(
     onOpenEmbeddedApplication: (EmbeddedApplicationTarget) -> Unit,
     onBrowserHostInputAllowed: (Boolean) -> Unit = {},
     onFloatingWorkspaceInputMode: (Boolean) -> Unit = {},
-    openSessionToken: Int = 0
+    openSessionToken: Int = 0,
+    activeAnchor: PanelAnchor = PanelAnchor.fromTriggerSide(activeSide),
+    activeSession: ActivePanelSession = ActivePanelSession(anchor = activeAnchor),
+    onDragCloseProgress: (Float) -> Unit = {},
+    onSettleDragClose: (shouldClose: Boolean, velocityProgressPerSec: Float) -> Unit = { close, _ -> if (close) onRequestClose() }
 ) {
     val context = LocalContext.current
     val state by repository.collectStateSlice { it.toPanelRenderSnapshot() }
@@ -261,11 +273,11 @@ internal fun MinusOneOverlayContainer(
                 else "原配置损坏且原文备份未完成；原文仍保留，导出和恢复将停止以防覆盖", Toast.LENGTH_LONG).show()
         }
     }
-    LaunchedEffect(isPanelOpen, openSessionToken) {
+    LaunchedEffect(isPanelOpen, openSessionToken, activeSession) {
         val preserveOnReturn = isPanelOpen &&
             com.example.globalminusone.system.ai.ScreenCaptureAiBridge.consumePreservePanelContext()
         if ((isPanelOpen || openSessionToken > 0) && !preserveOnReturn) {
-            subPanelNav.applyOpenPagePolicyIfLocked()
+            subPanelNav.applySession(activeSession)
         }
         if (isPanelOpen) {
             systemController.refreshBrightness()
@@ -406,24 +418,8 @@ internal fun MinusOneOverlayContainer(
         return false
     }
 
-    fun commitPanelGeometry(edited: ThemeConfig) {
-        val latest = repository.state.value
-        if (latest.editMode && !latest.advancedConfig.layoutLocked) {
-            val currentSub = activeSubPanel
-            if (currentSub != null) {
-                repository.updateSubPanel(currentSub.id) { current ->
-                    com.example.globalminusone.data.operations.applyGeometryToSubPanel(
-                        current.copy(inheritGeometry = false),
-                        edited
-                    )
-                }
-            } else {
-                repository.updateThemeConfig { current -> current.copy(
-                    panelWidthPercent = edited.panelWidthPercent, panelHeightPercent = edited.panelHeightPercent,
-                    panelHorizontalOffsetPercent = edited.panelHorizontalOffsetPercent,
-                    panelVerticalPositionPercent = edited.panelVerticalPositionPercent) }
-            }
-        }
+    fun commitPanelGeometry(edited: ThemeConfig, isPhoneLandscape: Boolean = false) {
+        commitPanelGeometryUpdate(repository, activeSubPanel?.id, edited, isPhoneLandscape, activeSession)
         previewPanelTheme = null
     }
 
@@ -716,22 +712,21 @@ internal fun MinusOneOverlayContainer(
                     }
             )
 
-            // 2. 负一屏面板主体（按 activeSide 靠左或靠右，支持亮度拖动临时半透明）
-            val isRightSide = activeSide == TriggerSide.RIGHT
-            val geometryTheme = previewPanelTheme ?: themeConfig
-            val swDp = androidx.compose.ui.platform.LocalConfiguration.current.smallestScreenWidthDp.toFloat()
-            val geometry = panelBounds(
-                constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat(), geometryTheme, isRightSide, panelDensity.density, swDp
-            )
+            // 2. 负一屏面板主体（统一按 activeAnchor 靠左/靠右/底部上滑，支持亮度拖动临时半透明与横屏独立尺寸）
+            val isRightSide = activeAnchor == PanelAnchor.RIGHT
             val screenWidthPx = constraints.maxWidth.toFloat()
             val screenHeightPx = constraints.maxHeight.toFloat()
+            val swDp = androidx.compose.ui.platform.LocalConfiguration.current.smallestScreenWidthDp.toFloat()
+            val layoutRes = resolvePanelLayout(
+                screenWidthPx, screenHeightPx, themeConfig, previewPanelTheme,
+                activeSubPanel != null, activeAnchor, panelDensity.density, swDp, activeSession, activeSubPanel
+            )
+            val geometry = layoutRes.bounds; val geometryTheme = layoutRes.geometryTheme
+            val isLandscape = layoutRes.isLandscape; val isLargeScreen = layoutRes.isLargeScreen
+            val isPhoneLandscape = layoutRes.isPhoneLandscape
             val containerPresentation = LocalContainerPresentation.current
             val cornerRadius = themeConfig.cardCornerRadiusDp.dp
-            val panelShape = if (isRightSide) {
-                RoundedCornerShape(topStart = cornerRadius, bottomStart = cornerRadius)
-            } else {
-                RoundedCornerShape(topEnd = cornerRadius, bottomEnd = cornerRadius)
-            }
+            val panelShape = resolvePanelCornerShape(activeAnchor, cornerRadius)
 
             val panelWindowRect = Rect(geometry.x, geometry.y, geometry.x + geometry.width, geometry.y + geometry.height)
             Box(
@@ -740,8 +735,9 @@ internal fun MinusOneOverlayContainer(
                         .size(with(panelDensity) { geometry.width.toDp() }, with(panelDensity) { geometry.height.toDp() })
                         .graphicsLayer {
                             val p = latestOpenProgress().coerceIn(0f, 1f)
-                            val distance = if (isRightSide) screenWidthPx - geometry.x else geometry.x + geometry.width
-                            val slideX = if (isRightSide) (1f - p) * distance else -(1f - p) * distance
+                            val (slideX, slideY) = resolvePanelSlideTranslation(
+                                activeAnchor, p, geometry, screenWidthPx, screenHeightPx
+                            )
                             val resolvedAlpha = when {
                                 isAdjustingBrightness -> 0.25f
                                 triggerZoneExpanded -> 0.42f
@@ -749,6 +745,7 @@ internal fun MinusOneOverlayContainer(
                             }
                             applyPanelWithSubPanelPortal(
                                 baseTranslationX = slideX,
+                                baseTranslationY = slideY,
                                 baseAlpha = resolvedAlpha,
                                 portalProgress = subPanelPortalProgress(),
                                 direction = subPanelNav.transitionDirection,
@@ -768,17 +765,24 @@ internal fun MinusOneOverlayContainer(
                         .subPanelPortalRim(subPanelPortalProgress, subPanelNav.transitionDirection, palette.accent, cornerRadius, themeConfig.moduleAnimations.subPanelTransitionStyle)
                 ) {
                     val animMs = themeConfig.resolvedModalMenuMs()
+                    val applyTopStatusPad = !themeConfig.coverStatusBar && (activeAnchor != PanelAnchor.BOTTOM || geometry.y <= 1f)
                     Column(
                         modifier = Modifier.fillMaxSize()
-                            .then(if (themeConfig.coverStatusBar) Modifier else Modifier.statusBarsPadding())
+                            .then(if (applyTopStatusPad) Modifier.statusBarsPadding() else Modifier)
                             .navigationBarsPadding()
                     ) {
+                            if (activeAnchor == PanelAnchor.BOTTOM) {
+                                BottomDrawerDragHandle(
+                                    palette, !isEditMode && !floatingWindowOpen, geometry.height,
+                                    onDragCloseProgress, onSettleDragClose
+                                )
+                            }
                             val chromeAlpha by animateFloatAsState(
                                 targetValue = if (isEditMode) 0f else 1f,
                                 animationSpec = MotionTokens.chromeFadeSpec(animMs),
                                 label = "panel-chrome-alpha"
                             )
-                            val headerSubPanel = activeSubPanel
+                            val headerSubPanel = activeSubPanel.takeUnless { subPanelNav.isAtSessionRoot() }
                             if (headerSubPanel != null && !isEditMode) {
                                 val headerTokens = panelOverlayTokens(palette)
                                 Row(
@@ -1014,24 +1018,26 @@ internal fun MinusOneOverlayContainer(
 
                 // Editing tools and panel handles share root coordinates, never the content Column.
                 if (isEditMode && isPanelOpen) {
-                    if (panelGeometryExpanded) PanelGeometryOverlay(geometryTheme, geometry, screenWidthPx, screenHeightPx, isRightSide,
+                    if (panelGeometryExpanded) PanelGeometryOverlay(
+                        geometryTheme, geometry, screenWidthPx, screenHeightPx, isRightSide,
                         onPreview = { edited ->
                             val latest = repository.state.value
                             if (latest.editMode && !latest.advancedConfig.layoutLocked) previewPanelTheme = edited
-                        }, onCommit = { commitPanelGeometry(it) }, onCancel = { previewPanelTheme = null },
-                        onDragActiveChange = { isDraggingPanelGeometry = it })
+                        },
+                        onCommit = { commitPanelGeometry(it, isPhoneLandscape) },
+                        onCancel = { previewPanelTheme = null }, onDragActiveChange = { isDraggingPanelGeometry = it },
+                        anchor = activeAnchor, isLandscape = isLandscape, isLargeScreen = isLargeScreen
+                    )
                     if (triggerZoneExpanded) TriggerZoneDragOverlay(
                         triggerConfig = state.triggerConfig,
                         suspensionBallConfig = state.suspensionBallConfig,
                         screenWidthPx = screenWidthPx,
                         screenHeightPx = screenHeightPx,
                         activeRightSide = isRightSide,
-                        onUpdateTrigger = { transform ->
-                            if (allowLayoutEdit()) repository.updateTriggerConfig(transform)
-                        },
-                        onUpdateSuspensionBall = { transform ->
-                            if (allowLayoutEdit()) repository.updateSuspensionBallConfig(transform)
-                        },
+                        onUpdateTrigger = { transform -> if (allowLayoutEdit()) repository.updateTriggerConfig(transform) },
+                        onUpdateSuspensionBall = { transform -> if (allowLayoutEdit()) repository.updateSuspensionBallConfig(transform) },
+                        triggerSpots = state.triggerSpots,
+                        onUpdateTriggerSpot = { id, fn -> if (allowLayoutEdit()) repository.updateTriggerSpot(id) { fn(it) } },
                         onDone = { triggerZoneExpanded = false }
                     )
                 if (isEditMode && !cardDragTrashState.isDragging) {
@@ -1043,7 +1049,8 @@ internal fun MinusOneOverlayContainer(
                             currentPage = editLocalPage, totalPages = visiblePages.size.coerceAtLeast(1),
                             pageName = curPage?.name.orEmpty(), layoutType = curPage?.layoutType ?: PageLayoutType.FREE,
                             selectedCardTitle = selectedCard?.title?.takeIf { it.isNotBlank() } ?: selectedCard?.type?.label,
-                            subPanelTitle = activeSubPanel?.name, panelGeometryActive = panelGeometryExpanded,
+                            subPanelTitle = resolveEditScopeTitle(activeSession, activeSubPanel, isPhoneLandscape),
+                            panelGeometryActive = panelGeometryExpanded,
                             triggerZoneActive = triggerZoneExpanded, isDraggingGeometry = isDraggingPanelGeometry
                         ),
                         actions = EditStudioActions(
@@ -1069,7 +1076,7 @@ internal fun MinusOneOverlayContainer(
                             onGlobalProperties = { themeInitialSection = ""; showThemeAppearance = true },
                             onCardProperties = selectedCard?.let { selected -> ({ editingComponent = selected }) },
                             onClearSelection = { repository.selectComponent(null) },
-                            onExitSubPanel = activeSubPanel?.let { ({ subPanelNav.pop(activeScopeId) }) },
+                            onExitSubPanel = if (subPanelNav.canPop()) ({ subPanelNav.pop(activeScopeId) }) else null,
                             onSubPanelSettings = activeSubPanel?.let { sp -> ({ subPanelNav.editingSubPanelId = sp.id }) }
                         ),
                         gridBar = if (curPage?.layoutType == PageLayoutType.GRID) ({ sColor, tks ->
@@ -1080,7 +1087,8 @@ internal fun MinusOneOverlayContainer(
                 }
 
                     if (panelNumbersOpen) PanelGeometryControls(geometryTheme,
-                        onCommit = { commitPanelGeometry(it) }, onDismiss = { panelNumbersOpen = false })
+                        onCommit = { commitPanelGeometry(it, isPhoneLandscape) },
+                        onDismiss = { panelNumbersOpen = false })
                 }
                     // Explicit panel tools and dialogs remain above an open workspace.
                         // 底部 9 键操作栏浮层
@@ -1287,6 +1295,7 @@ internal fun MinusOneOverlayContainer(
                                 state = state,
                                 repository = repository,
                                 initialSection = themeInitialSection,
+                                activeSubPanelId = activeSubPanel?.id,
                                 onDismiss = { showThemeAppearance = false; themeInitialSection = "" }
                             )
                         }

@@ -1,5 +1,6 @@
 package com.example.globalminusone.screenassistant
 
+import com.example.globalminusone.data.storage.AppPrefs
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -407,7 +408,6 @@ internal object OcrExtensionGeometry {
  * default keyless traditional AUTO fallback (Bing/Edge -> Google -> MyMemory) from configured LLM APIs.
  */
 internal object ScreenTranslateNetworkDisclosure {
-    private const val PREFS_NAME = "gmo_translate_disclosure_v1"
     private const val KEY_ACKED = "online_translate_notice_acked"
 
     fun describeActiveDestination(config: com.example.globalminusone.data.ScreenAssistantConfig): String =
@@ -441,11 +441,11 @@ internal object ScreenTranslateNetworkDisclosure {
     }
 
     fun hasAcknowledgedOnlineNotice(context: android.content.Context): Boolean =
-        context.applicationContext.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
+        AppPrefs.open(context, AppPrefs.TRANSLATE_DISCLOSURE)
             .getBoolean(KEY_ACKED, false)
 
     fun markOnlineNoticeAcknowledged(context: android.content.Context) {
-        context.applicationContext.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
+        AppPrefs.open(context, AppPrefs.TRANSLATE_DISCLOSURE)
             .edit().putBoolean(KEY_ACKED, true).apply()
     }
 }

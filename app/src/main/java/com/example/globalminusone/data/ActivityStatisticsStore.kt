@@ -2,6 +2,7 @@ package com.example.globalminusone.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.example.globalminusone.data.storage.AppPrefs
 import java.time.LocalDate
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -14,7 +15,7 @@ class ActivityStatisticsStore internal constructor(
     data class DailyCounts(val date: String, val notifications: Int, val unlocks: Int)
 
     private constructor(context: Context) : this(
-        context.applicationContext.getSharedPreferences("activity_statistics", Context.MODE_PRIVATE),
+        AppPrefs.open(context, AppPrefs.ACTIVITY_STATISTICS),
         LocalDate::now
     )
     private val mutable = MutableStateFlow(readToday())

@@ -30,6 +30,8 @@ import com.example.globalminusone.data.backup.INDEPENDENT_BROWSER_PREFS_NAME
 import com.example.globalminusone.data.backup.NativeBackupCodec
 import com.example.globalminusone.data.backup.NativeBackupPayload
 import com.example.globalminusone.data.operations.SubPanelConfig
+import com.example.globalminusone.data.storage.AppPrefs
+import com.example.globalminusone.data.storage.AppPrefsPolicy
 import com.example.globalminusone.data.operations.SubPanelKind
 import com.example.globalminusone.data.policy.PinyinIndexProvider
 import com.example.globalminusone.data.policy.QuickSearchResultKind
@@ -142,30 +144,52 @@ class V2360SyncDriftGuardsAndAiUiTest {
     }
 
     @Test
-    fun `drift guard 2 every SharedPreferences store in codebase is registered in CompanionBackupRegistry`() {
+    fun `drift guard 2 every SharedPreferences store in codebase is registered in AppPrefs`() {
         val srcRoot = resolveMainJavaRoot()
-        val foundPrefs = linkedSetOf<String>()
+        val rawCallRegex = Regex("""\bgetSharedPreferences\s*\(""")
+        val rawViolations = mutableListOf<String>()
+        val namedStores = linkedSetOf<String>()
         val directCallRegex = Regex("""getSharedPreferences\(\s*"([^"]+)"\s*,""")
         val constRegex = Regex("""\b(?:private\s+)?const\s+val\s+[A-Za-z0-9_]*(?:PREFS?(?:_NAME)?)\s*=\s*"([^"]+)"""")
 
         srcRoot.walkTopDown()
             .filter { it.isFile && (it.extension == "kt" || it.extension == "java") }
             .forEach { file ->
+                val rel = file.relativeTo(srcRoot).invariantSeparatorsPath
                 val text = file.readText()
-                directCallRegex.findAll(text).forEach { foundPrefs += it.groupValues[1] }
-                constRegex.findAll(text).forEach { foundPrefs += it.groupValues[1] }
+                if (rel != "data/storage/AppPrefs.kt" && rawCallRegex.containsMatchIn(text)) {
+                    rawViolations += rel
+                }
+                directCallRegex.findAll(text).forEach { namedStores += it.groupValues[1] }
+                constRegex.findAll(text).forEach { namedStores += it.groupValues[1] }
             }
 
-        assertTrue("Expected non-empty SharedPreferences scan", foundPrefs.size >= 15)
-        val registered = TEST_CORE_AND_BROWSER_PREFS.keys +
-            CompanionBackupRegistry.COMPANION_PREFS_SPECS.keys +
-            TEST_EXPLICITLY_EXCLUDED_PREFS.keys
-        val unregistered = foundPrefs.filter { it !in registered }
-        assertTrue("Unregistered SharedPreferences found: $unregistered", unregistered.isEmpty())
+        assertTrue("Direct getSharedPreferences calls found outside AppPrefs.kt: $rawViolations", rawViolations.isEmpty())
+        assertEquals("Duplicate names in AppPrefs.allSpecs", AppPrefs.allSpecs.size, AppPrefs.byName.size)
+        assertTrue("Expected >= 20 registered AppPrefs specs", AppPrefs.allSpecs.size >= 20)
 
-        TEST_EXPLICITLY_EXCLUDED_PREFS.forEach { (name, reason) ->
-            assertTrue("Excluded store $name must state non-blank reason", reason.isNotBlank())
-        }
+        AppPrefs.allSpecs
+            .filter { it.policy == AppPrefsPolicy.EXCLUDE_RUNTIME || it.policy == AppPrefsPolicy.SECRET_NEVER_BACKUP }
+            .forEach { spec ->
+                assertTrue("Excluded/secret store ${spec.name} must state non-blank reason", spec.reason.isNotBlank())
+            }
+
+        assertEquals(AppPrefs.backupCompanionSpecs.keys, CompanionBackupRegistry.COMPANION_PREFS_SPECS.keys)
+        AppPrefs.allSpecs
+            .filter { it.policy == AppPrefsPolicy.SECRET_NEVER_BACKUP || it.policy == AppPrefsPolicy.EXCLUDE_RUNTIME }
+            .forEach { spec ->
+                assertFalse("Protected/runtime store ${spec.name} leaked into backup specs", spec.name in CompanionBackupRegistry.COMPANION_PREFS_SPECS)
+            }
+
+        val registered = AppPrefs.byName.keys
+        val unregistered = namedStores.filter { it !in registered }
+        assertTrue("Unregistered SharedPreferences found: $unregistered", unregistered.isEmpty())
+        assertEquals(
+            TEST_CORE_AND_BROWSER_PREFS.keys +
+                CompanionBackupRegistry.COMPANION_PREFS_SPECS.keys +
+                TEST_EXPLICITLY_EXCLUDED_PREFS.keys,
+            registered
+        )
 
         // Security guard: API keys & secrets must always be rejected
         assertThrows(IllegalArgumentException::class.java) {
@@ -363,7 +387,9 @@ class V2360SyncDriftGuardsAndAiUiTest {
 
     private companion object {
         val TEST_EXCLUDED_MODEL_FIELDS: Map<String, Map<String, String>> = mapOf(
-            "ThemeConfig" to emptyMap(),
+            "ThemeConfig" to mapOf(
+                "landscapeGeometryOverride" to "横屏独立几何覆盖对象（由横屏面板边框拖拽与几何编辑管理）"
+            ),
             "AppearanceConfig" to emptyMap(),
             "TriggerConfig" to mapOf(
                 "tempDisabledUntilMs" to "运行时临时暂停触发截止时间戳",

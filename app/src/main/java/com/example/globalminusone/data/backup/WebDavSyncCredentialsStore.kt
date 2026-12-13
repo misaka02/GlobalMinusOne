@@ -5,6 +5,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Log
 import com.example.globalminusone.data.security.SecretCipherEnvelope
+import com.example.globalminusone.data.storage.AppPrefs
 import java.io.IOException
 import java.security.GeneralSecurityException
 import java.security.KeyStore
@@ -49,8 +50,7 @@ internal data class VersionedWebDavConfig(
  * Isolated credential storage for optional WebDAV sync. Never written to `GlobalMinusOneState`
  * or backup snapshots; password & passphrase are encrypted via AndroidKeyStore AES-256-GCM.
  */
-private fun webDavPrefs(context: Context) =
-    context.applicationContext.getSharedPreferences("gmo_webdav_sync_v1", Context.MODE_PRIVATE)
+private fun webDavPrefs(context: Context) = AppPrefs.open(context, AppPrefs.WEBDAV_SYNC)
 
 private val webDavFlagPersistExecutor = Executors.newSingleThreadExecutor { task ->
     Thread(task, "GmoWebDavFlagPersist").apply { isDaemon = true }

@@ -6,8 +6,12 @@ import kotlinx.serialization.Serializable
 import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.ComponentType
 import com.example.globalminusone.data.GlobalMinusOneState
+import com.example.globalminusone.data.PageConfig
 import com.example.globalminusone.data.PageLayoutType
+import com.example.globalminusone.data.PanelGeometryOverride
 import com.example.globalminusone.data.ThemeConfig
+import com.example.globalminusone.data.policy.PanelOpenPageMode
+import com.example.globalminusone.data.policy.TriggerSpotBindingMode
 
 @Serializable
 enum class SubPanelKind(val label: String) {
@@ -39,7 +43,12 @@ data class SubPanelConfig(
     val isDarkMode: Boolean = false,
     val panelBgColorHex: Long = 0x00000000,
     val panelBgAlphaPercent: Int = 0,
-    val cardCornerRadiusDp: Int = 8
+    val cardCornerRadiusDp: Int = 8,
+    val themeOverride: ThemeConfig? = null,
+    val landscapeGeometryOverride: PanelGeometryOverride? = null,
+    val openPageMode: PanelOpenPageMode = PanelOpenPageMode.LAST_VISITED,
+    val lockedOpenPageId: String = "",
+    val lastPageId: String = ""
 )
 
 /** Loop-safe navigation stack across nested sub-panels (`emptyList()` = main panel). */
@@ -75,16 +84,47 @@ data class SubPanelNavStack(val stack: List<String> = emptyList()) {
 }
 
 /** Projects [subPanel]'s geometry and appearance overrides onto [mainTheme] when inside it. */
-fun resolveSubPanelTheme(mainTheme: ThemeConfig, subPanel: SubPanelConfig): ThemeConfig {
-    val geom = if (subPanel.inheritGeometry) mainTheme else mainTheme.copy(
-        panelWidthPercent = subPanel.panelWidthPercent.coerceIn(10, 100),
-        panelHeightPercent = subPanel.panelHeightPercent.coerceIn(15, 100),
-        panelHorizontalOffsetPercent = subPanel.panelHorizontalOffsetPercent.coerceIn(0, 80),
-        panelVerticalPositionPercent = subPanel.panelVerticalPositionPercent.coerceIn(0, 100),
-        edgeMarginPercent = subPanel.edgeMarginPercent.coerceIn(0, 20)
-    )
-    if (subPanel.inheritAppearance) return geom
-    return resolveSubPanelAppearanceTheme(geom, mainTheme, subPanel)
+fun resolveSubPanelTheme(
+    mainTheme: ThemeConfig,
+    subPanel: SubPanelConfig,
+    isLandscape: Boolean = false,
+    isLargeScreen: Boolean = false
+): ThemeConfig {
+    val baseAppearance = when {
+        subPanel.inheritAppearance -> mainTheme
+        subPanel.themeOverride != null -> if (subPanel.inheritGeometry) {
+            subPanel.themeOverride.copy(
+                panelWidthPercent = mainTheme.panelWidthPercent,
+                panelHeightPercent = mainTheme.panelHeightPercent,
+                panelHorizontalOffsetPercent = mainTheme.panelHorizontalOffsetPercent,
+                panelVerticalPositionPercent = mainTheme.panelVerticalPositionPercent,
+                edgeMarginPercent = mainTheme.edgeMarginPercent,
+                ignoreLargeScreenWidthCap = mainTheme.ignoreLargeScreenWidthCap,
+                landscapeGeometryOverride = mainTheme.landscapeGeometryOverride
+            )
+        } else {
+            subPanel.themeOverride
+        }
+        else -> resolveSubPanelAppearanceTheme(mainTheme, mainTheme, subPanel)
+    }
+    val landscapeOverride = subPanel.landscapeGeometryOverride?.normalized()
+    val withLandscape = if (landscapeOverride != null) {
+        baseAppearance.copy(landscapeGeometryOverride = landscapeOverride)
+    } else {
+        baseAppearance
+    }
+    return when {
+        isLandscape && !isLargeScreen && landscapeOverride != null ->
+            landscapeOverride.applyTo(withLandscape)
+        !subPanel.inheritGeometry -> withLandscape.copy(
+            panelWidthPercent = subPanel.panelWidthPercent.coerceIn(10, 100),
+            panelHeightPercent = subPanel.panelHeightPercent.coerceIn(15, 100),
+            panelHorizontalOffsetPercent = subPanel.panelHorizontalOffsetPercent.coerceIn(0, 80),
+            panelVerticalPositionPercent = subPanel.panelVerticalPositionPercent.coerceIn(0, 100),
+            edgeMarginPercent = subPanel.edgeMarginPercent.coerceIn(0, 20)
+        )
+        else -> withLandscape
+    }
 }
 
 private fun resolveSubPanelAppearanceTheme(
@@ -113,15 +153,54 @@ private fun resolveSubPanelAppearanceTheme(
 }
 
 /** Captures geometry edits into [subPanel] and detaches inheritance so main panel is untouched. */
-fun applyGeometryToSubPanel(subPanel: SubPanelConfig, editedTheme: ThemeConfig): SubPanelConfig =
-    subPanel.copy(
+fun applyGeometryToSubPanel(
+    subPanel: SubPanelConfig,
+    editedTheme: ThemeConfig,
+    isPhoneLandscape: Boolean = false
+): SubPanelConfig {
+    if (isPhoneLandscape) {
+        val override = PanelGeometryOverride(
+            panelWidthPercent = editedTheme.panelWidthPercent,
+            panelHeightPercent = editedTheme.panelHeightPercent,
+            panelHorizontalOffsetPercent = editedTheme.panelHorizontalOffsetPercent,
+            panelVerticalPositionPercent = editedTheme.panelVerticalPositionPercent,
+            edgeMarginPercent = editedTheme.edgeMarginPercent
+        ).normalized()
+        return subPanel.copy(
+            landscapeGeometryOverride = override,
+            themeOverride = subPanel.themeOverride?.copy(landscapeGeometryOverride = override)
+        )
+    }
+    val w = editedTheme.panelWidthPercent.coerceIn(10, 100)
+    val h = editedTheme.panelHeightPercent.coerceIn(15, 100)
+    val hOff = editedTheme.panelHorizontalOffsetPercent.coerceIn(0, 80)
+    val vPos = editedTheme.panelVerticalPositionPercent.coerceIn(0, 100)
+    val margin = editedTheme.edgeMarginPercent.coerceIn(0, 20)
+    return subPanel.copy(
         inheritGeometry = false,
-        panelWidthPercent = editedTheme.panelWidthPercent.coerceIn(10, 100),
-        panelHeightPercent = editedTheme.panelHeightPercent.coerceIn(15, 100),
-        panelHorizontalOffsetPercent = editedTheme.panelHorizontalOffsetPercent.coerceIn(0, 80),
-        panelVerticalPositionPercent = editedTheme.panelVerticalPositionPercent.coerceIn(0, 100),
-        edgeMarginPercent = editedTheme.edgeMarginPercent.coerceIn(0, 20)
+        panelWidthPercent = w,
+        panelHeightPercent = h,
+        panelHorizontalOffsetPercent = hOff,
+        panelVerticalPositionPercent = vPos,
+        edgeMarginPercent = margin,
+        themeOverride = subPanel.themeOverride?.copy(
+            panelWidthPercent = w,
+            panelHeightPercent = h,
+            panelHorizontalOffsetPercent = hOff,
+            panelVerticalPositionPercent = vPos,
+            edgeMarginPercent = margin
+        )
     )
+}
+
+private fun cloneComponentsForSubPanel(items: List<ComponentItem>, newId: () -> String): List<ComponentItem> =
+    items.map { item ->
+        item.copy(
+            id = newId(),
+            containerActions = item.containerActions.map { it.copy(id = newId()) },
+            containerComponents = cloneComponentsForSubPanel(item.containerComponents, newId)
+        )
+    }
 
 /** Pure state operations for sub-panel CRUD, keeping lock and transaction boundaries in [MinusOneRepository]. */
 internal object SubPanelOperations {
@@ -154,6 +233,53 @@ internal object SubPanelOperations {
         return updated to sp
     }
 
+    fun createIndependentPanel(
+        current: GlobalMinusOneState,
+        name: String,
+        cloneMainPages: Boolean,
+        cloneMainTheme: Boolean,
+        defaultLayout: PageLayoutType,
+        newId: () -> String
+    ): Pair<GlobalMinusOneState, SubPanelConfig>? {
+        if (current.advancedConfig.layoutLocked || current.subPanels.size >= 64) return null
+        val subPanelId = newId()
+        val cleanName = name.trim().ifBlank { "独立面板 ${current.subPanels.size + 1}" }
+        val theme = current.themeConfig
+        val sp = SubPanelConfig(
+            id = subPanelId,
+            name = cleanName,
+            inheritGeometry = false,
+            panelWidthPercent = theme.panelWidthPercent,
+            panelHeightPercent = theme.panelHeightPercent,
+            panelHorizontalOffsetPercent = theme.panelHorizontalOffsetPercent,
+            panelVerticalPositionPercent = theme.panelVerticalPositionPercent,
+            edgeMarginPercent = theme.edgeMarginPercent,
+            inheritAppearance = !cloneMainTheme,
+            isDarkMode = theme.isDarkMode,
+            panelBgColorHex = theme.panelBgColorHex,
+            panelBgAlphaPercent = theme.panelBgAlphaPercent,
+            cardCornerRadiusDp = theme.cardCornerRadiusDp,
+            themeOverride = if (cloneMainTheme) theme else null,
+            landscapeGeometryOverride = theme.landscapeGeometryOverride
+        )
+        val clonedPages: List<PageConfig> = if (cloneMainPages) {
+            current.pages.filter { it.subPanelId.isEmpty() }.map { page ->
+                page.copy(
+                    id = newId(),
+                    subPanelId = subPanelId,
+                    components = cloneComponentsForSubPanel(page.components, newId)
+                )
+            }
+        } else {
+            emptyList()
+        }
+        val ownedPages = clonedPages.ifEmpty {
+            listOf(PageOperations.createPage(defaultLayout, cleanName, 1, subPanelId, newId))
+        }
+        val updated = current.copy(subPanels = current.subPanels + sp, pages = current.pages + ownedPages)
+        return updated to sp
+    }
+
     fun update(
         current: GlobalMinusOneState,
         subPanelId: String,
@@ -176,9 +302,21 @@ internal object SubPanelOperations {
             .filterNot { it.type == ComponentType.SUB_PANEL_ENTRY && it.subPanelId == subPanelId }
             .map { it.copy(containerComponents = pruneEntries(it.containerComponents)) }
         val cleanedPages = remainingPages.map { it.copy(components = pruneEntries(it.components)) }
+        val cleanedSpots = current.triggerSpots.map { spot ->
+            if (spot.boundSubPanelId == subPanelId) {
+                spot.copy(
+                    bindingMode = TriggerSpotBindingMode.SHARED_MAIN,
+                    boundSubPanelId = "",
+                    initialPageId = ""
+                )
+            } else {
+                spot
+            }
+        }
         return current.copy(
             subPanels = current.subPanels.filterNot { it.id == subPanelId },
             pages = cleanedPages,
+            triggerSpots = cleanedSpots,
             currentPageIndex = current.currentPageIndex.coerceIn(0, (cleanedPages.size - 1).coerceAtLeast(0)),
             selectedComponentId = null
         )

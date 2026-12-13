@@ -2,6 +2,7 @@ package com.example.globalminusone.service.overlay
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.example.globalminusone.data.storage.AppPrefs
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -9,7 +10,6 @@ import java.util.concurrent.ConcurrentHashMap
  * reconciliation never deletes a widget before its picker transaction commits or cancels.
  */
 internal object WidgetAuthorizationGuard {
-    private const val PREFS_NAME = "gmo_widget_auth_guard"
     private const val KEY_PREFIX = "auth_"
     internal const val DEFAULT_TTL_MS = 10 * 60 * 1000L
 
@@ -25,7 +25,7 @@ internal object WidgetAuthorizationGuard {
     fun restoreFromStore(context: Context) {
         synchronized(storeLock) {
             if (backingPrefs == null) {
-                backingPrefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                backingPrefs = AppPrefs.open(context, AppPrefs.WIDGET_AUTH_GUARD)
             }
             reloadFromPrefsLocked()
         }

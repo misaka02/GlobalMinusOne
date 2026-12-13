@@ -11,6 +11,7 @@ import com.example.globalminusone.data.ai.AiProviderProfile
 import com.example.globalminusone.data.ai.AiUsageSlot
 import com.example.globalminusone.data.ai.ResolvedAiTarget
 import com.example.globalminusone.data.security.SecretCipherEnvelope
+import com.example.globalminusone.data.storage.AppPrefs
 import com.example.globalminusone.screenassistant.ScreenAssistantSecretStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -29,7 +30,6 @@ import javax.crypto.SecretKey
  */
 internal object AiModelPoolStore {
     private const val TAG = "AiModelPoolStore"
-    private const val PREFS_NAME = "gmo_ai_model_pool_v1"
     private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
     private const val KEY_ALIAS = "gmo_ai_model_pool_secret_v1"
     private const val KEY_CONFIG_JSON = "pool_config_json"
@@ -55,8 +55,7 @@ internal object AiModelPoolStore {
         if (fallbackSaConfig != null) lastFallbackSaConfig = fallbackSaConfig
     }
 
-    private fun prefs(context: Context) =
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private fun prefs(context: Context) = AppPrefs.open(context, AppPrefs.AI_MODEL_POOL)
 
     @Synchronized
     private fun getOrCreateKey(): SecretKey {

@@ -2,12 +2,12 @@ package com.example.globalminusone.data.policy
 
 import androidx.compose.runtime.Immutable
 import com.example.globalminusone.data.GestureAction
+import com.example.globalminusone.data.PanelAnchor
 import com.example.globalminusone.data.ShowSideMode
 import com.example.globalminusone.data.SuspensionBallConfig
 import com.example.globalminusone.data.TriggerConfig
 import com.example.globalminusone.data.TriggerPosition
 import com.example.globalminusone.data.TriggerSide
-import com.example.globalminusone.data.TriggerStyle
 import com.example.globalminusone.data.TriggerWay
 import kotlinx.serialization.Serializable
 
@@ -88,9 +88,12 @@ internal object TriggerModeProfilePolicy {
     }
 
     fun syncActiveProfile(config: TriggerConfig): TriggerConfig {
-        if (!isEdgeMode(config.triggerWay)) return config
-        val sanitized = sanitizeForWay(config, config.triggerWay)
-        return sanitized.copy(modeProfiles = sanitized.modeProfiles + (config.triggerWay.name to captureProfile(sanitized)))
+        val synced = config.syncLegacyMirrors()
+        if (!isEdgeMode(synced.triggerWay)) return synced
+        val sanitized = sanitizeForWay(synced, synced.triggerWay)
+        return sanitized.copy(
+            modeProfiles = sanitized.modeProfiles + (synced.triggerWay.name to captureProfile(sanitized))
+        )
     }
 
     fun switchTriggerWay(current: TriggerConfig, targetWay: TriggerWay): TriggerConfig {
@@ -102,13 +105,12 @@ internal object TriggerModeProfilePolicy {
         }
         val base = current.copy(
             triggerWay = targetWay,
-            style = if (targetWay == TriggerWay.SUSPENSION_BALL) TriggerStyle.FLOATING_BALL else TriggerStyle.EDGE_BAR,
             modeProfiles = updatedMap
-        )
+        ).syncLegacyMirrors()
         if (!isEdgeMode(targetWay)) return base
         val restored = updatedMap[targetWay.name] ?: defaultProfileFor(targetWay)
         val merged = applyProfile(base, restored)
-        return sanitizeForWay(merged, targetWay)
+        return sanitizeForWay(merged, targetWay).syncLegacyMirrors()
     }
 
     private fun applyProfile(config: TriggerConfig, p: EdgeTriggerModeProfile): TriggerConfig =
@@ -119,7 +121,6 @@ internal object TriggerModeProfilePolicy {
                 touchVisible = p.touchVisible,
                 touchAlpha = p.touchAlpha,
                 vibrate = p.vibrate,
-                vibrateOnTrigger = p.vibrate,
                 useSystemVibrate = p.useSystemVibrate,
                 avoidInputMethod = p.avoidInputMethod,
                 minimumSwipeDistanceDp = p.minimumSwipeDistanceDp,
@@ -132,7 +133,7 @@ internal object TriggerModeProfilePolicy {
                 swipeDownAction = p.swipeDownAction,
                 swipeLeftAction = p.swipeLeftAction,
                 swipeRightAction = p.swipeRightAction
-            )
+            ).syncLegacyMirrors()
 
     private fun sanitizeForWay(config: TriggerConfig, way: TriggerWay): TriggerConfig =
         if (way == TriggerWay.SIDE_PULLDOWN &&
@@ -158,13 +159,17 @@ internal object TriggerModeProfilePolicy {
         }
         return sanitizeForWay(config.copy(modeProfiles = normalizedProfiles), config.triggerWay).copy(
             sidePullHorizontalOffsetDp = config.sidePullHorizontalOffsetDp.coerceIn(-1, 160)
-        )
+        ).syncLegacyMirrors()
     }
 
-    fun resolveBallOpenSide(ball: SuspensionBallConfig): TriggerSide = when (ball.defaultShowSide) {
-        ShowSideMode.LEFT -> TriggerSide.LEFT
-        ShowSideMode.RIGHT -> TriggerSide.RIGHT
-        ShowSideMode.FOLLOW_TRIGGER -> if (ball.posXPercent >= 0.5f) TriggerSide.RIGHT else TriggerSide.LEFT
+    fun resolveBallOpenSide(ball: SuspensionBallConfig): TriggerSide =
+        resolveBallOpenAnchor(ball).toLegacyTriggerSide(TriggerSide.LEFT)
+
+    fun resolveBallOpenAnchor(ball: SuspensionBallConfig): PanelAnchor = when (ball.defaultShowSide) {
+        ShowSideMode.LEFT -> PanelAnchor.LEFT
+        ShowSideMode.RIGHT -> PanelAnchor.RIGHT
+        ShowSideMode.BOTTOM -> PanelAnchor.BOTTOM
+        ShowSideMode.FOLLOW_TRIGGER -> if (ball.posXPercent >= 0.5f) PanelAnchor.RIGHT else PanelAnchor.LEFT
     }
 
     fun resolveBallLongPressOutcome(ball: SuspensionBallConfig, dragged: Boolean): GestureAction? {

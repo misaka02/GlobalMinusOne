@@ -88,12 +88,22 @@ class V2350Wave12BTabletOverlayTest {
         )
         assertEquals(1120f, expandedBounds.width, 0.1f)
 
-        // Explicit user percents (not 70%) must always be respected uncapped
-        assertNull(resolveDefaultLargeScreenPanelWidthCapDp(1280f, 800f, 800f, 85))
-        val explicit85 = panelBounds(
+        // Large-screen physical width cap protects any percentage (e.g. 85%) unless ignoreLargeScreenWidthCap=true
+        assertEquals(EXPANDED_DEFAULT_MAX_PANEL_WIDTH_DP, resolveDefaultLargeScreenPanelWidthCapDp(1280f, 800f, 800f, 85))
+        val protected85 = panelBounds(
             screenWidth = 2560f,
             screenHeight = 1600f,
             theme = ThemeConfig(panelWidthPercent = 85),
+            right = false,
+            density = 2f,
+            smallestWidthDp = 800f
+        )
+        assertEquals(1120f, protected85.width, 0.1f)
+        assertNull(resolveDefaultLargeScreenPanelWidthCapDp(1280f, 800f, 800f, 85, ignoreLargeScreenWidthCap = true))
+        val explicit85 = panelBounds(
+            screenWidth = 2560f,
+            screenHeight = 1600f,
+            theme = ThemeConfig(panelWidthPercent = 85, ignoreLargeScreenWidthCap = true),
             right = false,
             density = 2f,
             smallestWidthDp = 800f

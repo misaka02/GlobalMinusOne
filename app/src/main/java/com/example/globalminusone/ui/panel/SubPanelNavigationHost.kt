@@ -29,10 +29,13 @@ import com.example.globalminusone.data.GlobalMinusOneState
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.operations.SubPanelConfig
 import com.example.globalminusone.data.operations.SubPanelNavStack
+import com.example.globalminusone.data.policy.ActivePanelSession
+import com.example.globalminusone.data.policy.PanelOpenPageMode
 import com.example.globalminusone.data.policy.resolveInitialSubPanelStack
 import com.example.globalminusone.data.policy.resolvePanelOpenTarget
 import com.example.globalminusone.data.policy.resolveSubPanelEntryPageMemory
 import com.example.globalminusone.data.policy.resolveSubPanelStackForId
+import com.example.globalminusone.data.recordSubPanelLastPage
 import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.data.SubPanelTransitionStyle
 import com.example.globalminusone.ui.motion.AnimatedOverlayTarget
@@ -54,6 +57,8 @@ internal class SubPanelNavigationController(
 ) {
     var stack by mutableStateOf(resolveInitialSubPanelStack(repository.state.value))
         private set
+    var sessionRootSubPanelId by mutableStateOf<String?>(null)
+        private set
     var editingSubPanelId by mutableStateOf<String?>(null)
     var transitionSequence by mutableIntStateOf(0)
         private set
@@ -70,10 +75,18 @@ internal class SubPanelNavigationController(
     fun shouldSnapPageTransition(): Boolean =
         android.os.SystemClock.uptimeMillis() <= suppressPageAnimUntilMs
 
+    fun canPop(): Boolean = if (sessionRootSubPanelId != null) stack.depth > 1 else stack.depth > 0
+
+    fun isAtSessionRoot(): Boolean =
+        sessionRootSubPanelId != null && stack.depth == 1 && stack.currentId == sessionRootSubPanelId
+
     fun activeSubPanel(state: GlobalMinusOneState): SubPanelConfig? =
         stack.currentId?.let { targetId -> state.subPanels.firstOrNull { it.id == targetId } }
 
     fun pruneMissing(validIds: Set<String>) {
+        if (sessionRootSubPanelId != null && sessionRootSubPanelId !in validIds) {
+            sessionRootSubPanelId = null
+        }
         val nextStack = stack.pruneMissing(validIds)
         if (nextStack != stack) {
             stack = nextStack
@@ -126,8 +139,36 @@ internal class SubPanelNavigationController(
         }
     }
 
+    fun applySession(session: ActivePanelSession) {
+        val latest = repository.state.value
+        val rootId = session.boundSubPanelId?.takeIf { id ->
+            session.rootMode && id.isNotBlank() && latest.subPanels.any { it.id == id }
+        }
+        if (rootId == null) {
+            sessionRootSubPanelId = null
+            reconcileActiveScope(applyLocked = true)
+            return
+        }
+        sessionRootSubPanelId = rootId
+        val rootStack = SubPanelNavStack(listOf(rootId))
+        if (stack != rootStack) {
+            stack = rootStack
+            transitionDirection = SubPanelTransitionDirection.NONE
+            transitionAnchorBounds = null
+        }
+        val sub = latest.subPanels.firstOrNull { it.id == rootId }
+        val ownedPages = latest.pages.withIndex().filter { it.value.subPanelId == rootId }
+        if (ownedPages.isEmpty()) return
+        val desiredId = resolveSubPanelLandingPageId(sub, ownedPages, session, pageMemory)
+        val targetIdx = ownedPages.firstOrNull { it.value.id == desiredId }?.index ?: ownedPages.first().index
+        if (targetIdx != latest.currentPageIndex) {
+            suppressPageAnimUntilMs = android.os.SystemClock.uptimeMillis() + 180L
+            repository.setCurrentPageIndex(targetIdx)
+        }
+    }
+
     fun pop(currentScopeId: String): Boolean {
-        if (stack.depth <= 0) return false
+        if (!canPop()) return false
         val parentStack = stack.pop()
         transitionDirection = SubPanelTransitionDirection.EXIT_TO_PARENT
         transitionAnchorBounds = null
@@ -141,12 +182,23 @@ internal class SubPanelNavigationController(
         transitionDirection = SubPanelTransitionDirection.NONE
         transitionAnchorBounds = null
         suppressPageAnimUntilMs = 0L
+        val rootId = sessionRootSubPanelId
+        if (rootId != null) {
+            val latest = repository.state.value
+            val curPage = latest.pages.getOrNull(latest.currentPageIndex)
+            if (curPage != null && curPage.subPanelId == rootId) {
+                pageMemory = pageMemory + (rootId to curPage.id)
+                repository.recordSubPanelLastPage(rootId, curPage.id)
+            }
+            return
+        }
         reconcileActiveScope(applyLocked = true)
     }
 
     fun applyOpenPagePolicyIfLocked() = reconcileActiveScope(applyLocked = true)
 
     fun reconcileActiveScope(applyLocked: Boolean = true) {
+        if (sessionRootSubPanelId != null) return
         val latest = repository.state.value
         val pkg = repository.currentForegroundPackage.value
         val target = if (applyLocked) resolvePanelOpenTarget(latest, pkg, signalReader(pkg)) else null
@@ -174,6 +226,24 @@ internal class SubPanelNavigationController(
             }
         }
     }
+}
+
+private fun resolveSubPanelLandingPageId(
+    sub: SubPanelConfig?,
+    ownedPages: List<IndexedValue<com.example.globalminusone.data.PageConfig>>,
+    session: ActivePanelSession,
+    memory: Map<String, String>
+): String {
+    val rootId = sub?.id.orEmpty()
+    val valid = ownedPages.mapTo(HashSet()) { it.value.id }
+    val remembered = memory[rootId]
+    val candidates = listOfNotNull(
+        session.initialPageId,
+        sub?.lockedOpenPageId?.takeIf { sub.openPageMode == PanelOpenPageMode.LOCKED_PAGE },
+        sub?.lastPageId,
+        remembered
+    )
+    return candidates.firstOrNull { it.isNotBlank() && it in valid } ?: ownedPages.first().value.id
 }
 
 @Composable
@@ -236,6 +306,7 @@ internal fun rememberSubPanelPortalProgress(
 
 internal fun GraphicsLayerScope.applyPanelWithSubPanelPortal(
     baseTranslationX: Float,
+    baseTranslationY: Float = 0f,
     baseAlpha: Float,
     portalProgress: Float,
     direction: SubPanelTransitionDirection,
@@ -254,7 +325,7 @@ internal fun GraphicsLayerScope.applyPanelWithSubPanelPortal(
     scaleX = portal.scale
     scaleY = portal.scale
     translationX = baseTranslationX + portal.translationX
-    translationY = portal.translationY
+    translationY = baseTranslationY + portal.translationY
     alpha = finalAlpha
     compositingStrategy = resolveTransitionCompositingStrategy(finalAlpha)
 }

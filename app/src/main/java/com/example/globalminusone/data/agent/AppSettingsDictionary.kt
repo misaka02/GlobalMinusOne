@@ -3,6 +3,7 @@ package com.example.globalminusone.data.agent
 import com.example.globalminusone.data.BatteryCurrentUnitMode
 import com.example.globalminusone.data.GestureAction
 import com.example.globalminusone.data.IconClickBehavior
+import com.example.globalminusone.data.LandscapeTriggerBehavior
 import com.example.globalminusone.data.PageTransition
 import com.example.globalminusone.data.ScreenOcrEngine
 import com.example.globalminusone.data.ScreenTranslateEngine
@@ -72,6 +73,7 @@ private val ENUM_TABLE_MAP: Map<String, List<Enum<*>>> = mapOf(
     "TP" to ThemePreset.entries,
     "TW" to TriggerWay.entries,
     "TPO" to TriggerPosition.entries,
+    "LTB" to LandscapeTriggerBehavior.entries,
     "SSM" to ShowSideMode.entries,
     "GA" to GestureAction.entries,
     "SBI" to SuspensionBallInteractionMode.entries,

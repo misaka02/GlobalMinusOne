@@ -1,6 +1,7 @@
 package com.example.globalminusone.system.accessibility
 
 import android.content.Context
+import com.example.globalminusone.data.storage.AppPrefs
 
 internal enum class FailureCounterUpdate {
     KEEP,
@@ -13,14 +14,12 @@ internal enum class FailureCounterUpdate {
  * kept out of `GlobalMinusOneState` to avoid bloating `Models.kt`.
  */
 internal object AccessibilityKeepAliveStore {
-    private const val PREFS_NAME = "gmo_a11y_keepalive_prefs"
     private const val KEY_ENABLED = "keep_alive_enabled"
     private const val KEY_LAST_ATTEMPT_MS = "last_auto_attempt_ms"
     private const val KEY_CONSECUTIVE_FAILURES = "consecutive_pulse_failures"
     private const val KEY_LAST_STATUS = "last_heal_status"
 
-    private fun prefs(context: Context) =
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private fun prefs(context: Context) = AppPrefs.open(context, AppPrefs.A11Y_KEEPALIVE)
 
     fun isEnabled(context: Context): Boolean = prefs(context).getBoolean(KEY_ENABLED, false)
 

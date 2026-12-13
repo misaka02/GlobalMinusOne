@@ -15,6 +15,7 @@ import com.example.globalminusone.data.operations.ComponentRemovalOperations
 import com.example.globalminusone.data.operations.ComponentTransferOperations
 import com.example.globalminusone.data.operations.ComponentUpdateOperations
 import com.example.globalminusone.data.operations.ConfigProfileOperations
+import com.example.globalminusone.data.storage.AppPrefs
 import com.example.globalminusone.data.storage.ConfigurationCodec
 import com.example.globalminusone.data.storage.ConfigurationStore
 import com.example.globalminusone.data.operations.PageOperations
@@ -49,7 +50,7 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
     @Volatile private var onPanelEditFinishedHook: (() -> Unit)? = null
 
     private constructor(context: Context) : this(
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
+        AppPrefs.open(context, AppPrefs.MAIN_STATE),
         File(context.applicationContext.filesDir, STATE_FILE_NAME)
     ) {
         val metrics = context.resources.displayMetrics
@@ -336,7 +337,8 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
         }
         return if (accepted) out else null
     }
-
+    internal fun mutateStateBool(transform: (GlobalMinusOneState) -> GlobalMinusOneState?): Boolean = mutateBool { transform(it) }
+    internal fun <T> mutateStateWith(transform: (GlobalMinusOneState) -> Pair<GlobalMinusOneState, T>?): T? = mutateWith { transform(it) }
     fun deletePage(pageIndex: Int): Boolean = mutateBool { current ->
         if (current.advancedConfig.layoutLocked) null
         else PageOperations.delete(current.pages, current.currentPageIndex, pageIndex)?.let {
@@ -1437,7 +1439,6 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
     fun resetToDefaults() { updateState { if (it.advancedConfig.layoutLocked) it else GlobalMinusOneState() } }
 
     companion object {
-        private const val PREFS_NAME = "global_minus_one_prefs"
         private const val STATE_FILE_NAME = "state_v5.json"
 
         @Volatile

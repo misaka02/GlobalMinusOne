@@ -48,7 +48,11 @@ private val LAYOUT_HANDLERS: Map<String, (MinusOneRepository, Int, JsonObject, C
     "reorder_page" to { repo, _, args, _ -> SelfAgentLayoutExtraExecutors.execReorderPage(repo, args) },
     "add_page" to { repo, _, args, _ -> execAddPage(repo, args) },
     "add_sub_panel" to { repo, _, args, _ -> execAddSubPanel(repo, args) },
-    "update_sub_panel" to { repo, _, args, _ -> execUpdateSubPanel(repo, args) },
+    "update_sub_panel" to { repo, _, args, _ -> SelfAgentTriggerSpotExecutors.execUpdateSubPanel(repo, args) },
+    "add_trigger_spot" to { repo, _, args, _ -> SelfAgentTriggerSpotExecutors.execAddTriggerSpot(repo, args) },
+    "update_trigger_spot" to { repo, _, args, _ -> SelfAgentTriggerSpotExecutors.execUpdateTriggerSpot(repo, args) },
+    "remove_trigger_spot" to { repo, _, args, _ -> SelfAgentTriggerSpotExecutors.execRemoveTriggerSpot(repo, args) },
+    "create_independent_panel" to { repo, _, args, _ -> SelfAgentTriggerSpotExecutors.execCreateIndependentPanel(repo, args) },
     "update_page" to { repo, pageIdx, args, _ -> execUpdatePage(repo, pageIdx, args) },
     "update_theme" to { repo, _, args, _ ->
         args["darkMode"]?.jsonPrimitive?.booleanOrNull?.let { repo.applyLightDarkPreset(it) }
@@ -314,35 +318,6 @@ private fun execAddSubPanel(repo: MinusOneRepository, args: JsonObject): String 
         error("设置子面板类型失败")
     }
     return "已新建子面板「${sp.name}」(ID=${sp.id}, kind=${kind.name})"
-}
-
-private fun execUpdateSubPanel(repo: MinusOneRepository, args: JsonObject): String {
-    val id = str(args, "subPanelId").ifBlank { str(args, "id") }.ifBlank { error("缺少 subPanelId") }
-    val bgHex = args["panelBgColorHex"]?.jsonPrimitive?.let { p ->
-        p.longOrNull ?: runCatching { parsePureColorLong(p.content) }.getOrNull() ?: parseRgbHexColor(p.content)
-    }
-    val kindName = str(args, "kind").uppercase(Locale.ROOT)
-    val nextKind = if (kindName.isEmpty()) null else SubPanelKind.entries.firstOrNull { it.name == kindName }
-        ?: error("无效子面板类型：$kindName")
-    val ok = repo.updateSubPanel(id) { sp ->
-        sp.copy(
-            name = str(args, "title").ifBlank { sp.name },
-            kind = nextKind ?: sp.kind,
-            inheritGeometry = args["inheritGeometry"]?.jsonPrimitive?.booleanOrNull ?: sp.inheritGeometry,
-            panelWidthPercent = args.clampInt("panelWidthPercent", 30, 100, sp.panelWidthPercent),
-            panelHeightPercent = args.clampInt("panelHeightPercent", 30, 100, sp.panelHeightPercent),
-            panelHorizontalOffsetPercent = args.clampInt("panelHorizontalOffsetPercent", 0, 50, sp.panelHorizontalOffsetPercent),
-            panelVerticalPositionPercent = args.clampInt("panelVerticalPositionPercent", 0, 100, sp.panelVerticalPositionPercent),
-            edgeMarginPercent = args.clampInt("edgeMarginPercent", 0, 15, sp.edgeMarginPercent),
-            inheritAppearance = args["inheritAppearance"]?.jsonPrimitive?.booleanOrNull ?: sp.inheritAppearance,
-            isDarkMode = args["isDarkMode"]?.jsonPrimitive?.booleanOrNull ?: sp.isDarkMode,
-            panelBgColorHex = bgHex ?: sp.panelBgColorHex,
-            panelBgAlphaPercent = args.clampInt("panelBgAlphaPercent", 0, 100, sp.panelBgAlphaPercent),
-            cardCornerRadiusDp = args.clampInt("cardCornerRadiusDp", 0, 32, sp.cardCornerRadiusDp)
-        )
-    }
-    check(ok) { "更新子面板失败：$id" }
-    return "已更新子面板「$id」"
 }
 
 private fun execUpdatePage(repo: MinusOneRepository, pageIdx: Int, args: JsonObject): String {

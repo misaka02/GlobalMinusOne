@@ -2,6 +2,7 @@
 
 package com.example.globalminusone.data.policy
 
+import com.example.globalminusone.data.PanelAnchor
 import com.example.globalminusone.data.ShowSideMode
 import com.example.globalminusone.data.ThemeConfig
 import com.example.globalminusone.data.TriggerPosition
@@ -112,8 +113,18 @@ fun resolveDockVisualStyle(
 fun resolvePreviewPanelOnRight(
     triggerPosition: TriggerPosition,
     defaultShowSide: ShowSideMode
-): Boolean = when (defaultShowSide) {
-    ShowSideMode.RIGHT -> true
-    ShowSideMode.LEFT -> false
-    ShowSideMode.FOLLOW_TRIGGER -> triggerPosition == TriggerPosition.RIGHT
+): Boolean = resolvePreviewPanelAnchor(triggerPosition, defaultShowSide) == PanelAnchor.RIGHT
+
+fun resolvePreviewPanelAnchor(
+    triggerPosition: TriggerPosition,
+    defaultShowSide: ShowSideMode
+): PanelAnchor = when (defaultShowSide) {
+    ShowSideMode.RIGHT -> PanelAnchor.RIGHT
+    ShowSideMode.LEFT -> PanelAnchor.LEFT
+    ShowSideMode.BOTTOM -> PanelAnchor.BOTTOM
+    ShowSideMode.FOLLOW_TRIGGER -> when (triggerPosition) {
+        TriggerPosition.RIGHT -> PanelAnchor.RIGHT
+        TriggerPosition.BOTTOM -> PanelAnchor.BOTTOM
+        else -> PanelAnchor.LEFT
+    }
 }

@@ -3,6 +3,7 @@ package com.example.globalminusone.system.agent
 import android.content.Context
 import com.example.globalminusone.data.AdvancedConfig
 import com.example.globalminusone.data.AppearanceConfig
+import com.example.globalminusone.data.LandscapeTriggerBehavior
 import com.example.globalminusone.data.ScreenAssistantConfig
 import com.example.globalminusone.data.SuspensionBallConfig
 import com.example.globalminusone.data.ThemeConfig
@@ -10,9 +11,9 @@ import com.example.globalminusone.data.TriggerConfig
 import com.example.globalminusone.data.TriggerWay
 import com.example.globalminusone.data.agent.AppSettingDocEntry
 import com.example.globalminusone.data.agent.AppSettingsDictionary
-import com.example.globalminusone.data.backup.INDEPENDENT_BROWSER_PREFS_NAME
 import com.example.globalminusone.data.backup.WebDavAutoSyncCoordinator
 import com.example.globalminusone.data.policy.TriggerModeProfilePolicy
+import com.example.globalminusone.data.storage.AppPrefs
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -48,10 +49,15 @@ internal fun applyTriggerPatch(base: TriggerConfig, patch: JsonObject): TriggerC
     val remaining = JsonObject(patch.filterKeys { it != "triggerWay" })
     if (remaining.isNotEmpty()) cur = applyRulePatch("trigger", cur, remaining, TriggerConfig.serializer())
     if ("triggerPosition" in patch) cur = cur.withPosition(cur.triggerPosition)
+    if ("hideInLandscape" in patch && "landscapeBehavior" !in patch) {
+        cur = cur.copy(
+            landscapeBehavior = if (cur.hideInLandscape) LandscapeTriggerBehavior.HIDE
+            else LandscapeTriggerBehavior.ALLOW_DIRECT
+        )
+    }
     if (listOf("touchWidthPercent", "touchHeightPercent", "touchOffsetPercent").any { it in patch }) {
         cur = cur.withTouchGeometry(cur.touchOffsetPercent, cur.touchHeightPercent, cur.touchWidthPercent)
     }
-    if ("vibrate" in patch) cur = cur.copy(vibrateOnTrigger = cur.vibrate)
     return TriggerModeProfilePolicy.syncActiveProfile(cur)
 }
 
@@ -88,7 +94,7 @@ internal fun validateBrowserPatch(patch: JsonObject) {
 internal fun applyBrowserPatch(context: Context?, patch: JsonObject): Boolean {
     val ctx = context ?: error("缺少 Context")
     validateBrowserPatch(patch)
-    val ed = ctx.getSharedPreferences(INDEPENDENT_BROWSER_PREFS_NAME, Context.MODE_PRIVATE).edit()
+    val ed = AppPrefs.open(ctx, AppPrefs.BROWSER_SETTINGS).edit()
     patch.forEach { (k, v) ->
         when (k) {
             "searchEngine" -> ed.putString("search_engine", v.jsonPrimitive.contentOrNull?.trim()?.uppercase(Locale.ROOT))

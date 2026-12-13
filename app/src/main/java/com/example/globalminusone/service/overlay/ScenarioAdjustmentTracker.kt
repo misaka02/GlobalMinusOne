@@ -1,6 +1,7 @@
 package com.example.globalminusone.service.overlay
 
 import android.content.Context
+import com.example.globalminusone.data.storage.AppPrefs
 
 internal data class ScenarioDimensionOwnership(
     val baseline: Int,
@@ -31,7 +32,7 @@ internal interface ScenarioRestorePersistence {
 internal class SharedPreferencesScenarioRestorePersistence(
     context: Context
 ) : ScenarioRestorePersistence {
-    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val prefs = AppPrefs.open(context, AppPrefs.SCENARIO_PENDING_RESTORE)
 
     override fun save(snapshot: ScenarioPendingRestore) {
         saveSync(snapshot)
@@ -77,7 +78,6 @@ internal class SharedPreferencesScenarioRestorePersistence(
     }
 
     private companion object {
-        const val PREFS_NAME = "scenario_pending_restore"
         const val KEY_VOL_BASE = "vol_base"
         const val KEY_VOL_APPLIED = "vol_applied"
         const val KEY_VOL_TRANS = "vol_trans"

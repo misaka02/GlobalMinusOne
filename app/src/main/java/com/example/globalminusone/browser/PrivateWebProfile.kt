@@ -6,6 +6,7 @@ import androidx.annotation.UiThread
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import com.example.globalminusone.data.storage.AppPrefs
 import java.util.UUID
 
 /** UI-thread only. A private WebView must be destroyed before its profile is deleted. */
@@ -23,7 +24,7 @@ internal class PrivateWebProfile(context: Context) {
         if (activeName != null || !cleanupStaleOnStartup(appContext)) return false
         if (!supported()) return false
         val name = PREFIX + UUID.randomUUID().toString()
-        val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val prefs = AppPrefs.open(appContext, AppPrefs.PRIVATE_WEB_PROFILES)
         // Register first so a crash between profile creation and attachment remains recoverable.
         if (!prefs.edit().putStringSet(KEY_PENDING, pendingNames(appContext) + name).commit()) return false
         return runCatching {
@@ -79,13 +80,12 @@ internal class PrivateWebProfile(context: Context) {
             else android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(view, false)
         }
 
-        private fun pendingNames(context: Context): Set<String> = context
-            .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        private fun pendingNames(context: Context): Set<String> = AppPrefs.open(context, AppPrefs.PRIVATE_WEB_PROFILES)
             .getStringSet(KEY_PENDING, emptySet()).orEmpty()
             .filterTo(mutableSetOf()) { it.startsWith(PREFIX) }
 
         private fun removePending(context: Context, name: String) {
-            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val prefs = AppPrefs.open(context, AppPrefs.PRIVATE_WEB_PROFILES)
             prefs.edit().putStringSet(KEY_PENDING, pendingNames(context) - name).commit()
         }
 

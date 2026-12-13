@@ -9,6 +9,7 @@ import android.net.Uri
 import com.example.globalminusone.data.GlobalMinusOneState
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.WidgetHostContract
+import com.example.globalminusone.data.storage.AppPrefs
 import kotlinx.serialization.encodeToString
 import java.io.File
 import java.io.InputStream
@@ -23,8 +24,8 @@ internal const val INDEPENDENT_BROWSER_PREFS_NAME = "independent_browser_prefs"
 /** Call from Dispatchers.IO. Reads only this app's configuration, browser preferences and images. */
 class NativeBackupStore(context: Context, private val repository: MinusOneRepository) {
     private val context = context.applicationContext
-    private val library = this.context.getSharedPreferences("independent_browser", Context.MODE_PRIVATE)
-    private val settings = this.context.getSharedPreferences(INDEPENDENT_BROWSER_PREFS_NAME, Context.MODE_PRIVATE)
+    private val library = AppPrefs.open(this.context, AppPrefs.BROWSER_LIBRARY)
+    private val settings = AppPrefs.open(this.context, AppPrefs.BROWSER_SETTINGS)
 
     companion object {
         private val restoreLock = Any()
@@ -86,10 +87,9 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
         require(totalBinaryBytes <= 40L * 1024 * 1024) { "图片与自定义卡片包总量超过 40 MiB 安全上限" }
         warnings += "SAF 目录授权、权限、登录信息和系统小部件绑定不能迁移；恢复后需重新授权或绑定。"
         val includeBrowser = mode == BackupExportMode.FULL
-        if (includeBrowser) {
-            warnings += "浏览器备份包含书签、历史和设置；不包含网页标签、Cookie、缓存或其它应用数据。"
-        }
-        val summary = buildBackupSourceSummary(repository.state.value, mode)
+        if (includeBrowser) warnings += "浏览器备份包含书签、历史和设置；不包含网页标签、Cookie、缓存或其它应用数据。"
+        val hostMetrics = resolveHostScreenMetrics(context)
+        val summary = buildBackupSourceSummary(state, mode, hostMetrics?.first, hostMetrics?.second ?: 0f)
         val companionPrefs = if (includeBrowser) CompanionBackupRegistry.captureCompanionPrefs(context) else emptyMap()
         val aiSessions = if (includeBrowser) CompanionBackupRegistry.captureAiSessionsJson(context) else ""
         return DecodedNativeBackup(
@@ -324,8 +324,24 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
         var oldLibrary: Map<String, BackupPreference> = emptyMap()
         var oldSettings: Map<String, BackupPreference> = emptyMap()
         var browserSnapshotted = false
+        val hostMetrics = resolveHostScreenMetrics(context)
+        val adaptedPrefs = if (hostMetrics == null) {
+            backup.payload.companionPreferences
+        } else {
+            CrossFormFactorBackupAdapter.adaptCompanionPreferences(
+                backup.payload.companionPreferences,
+                hostMetrics.first,
+                backup.payload.exportSummary,
+                selection.crossFormFactorMode
+            )
+        }
+        val adaptedPayload = if (adaptedPrefs === backup.payload.companionPreferences) {
+            backup.payload
+        } else {
+            backup.payload.copy(companionPreferences = adaptedPrefs)
+        }
         val (commitCompanionExtras, rollbackCompanionExtras) =
-            CompanionBackupRegistry.applyTransaction(context, backup.payload, selection)
+            CompanionBackupRegistry.applyTransaction(context, adaptedPayload, selection)
         repository.restoreNativeBackup(
             NativeBackupCodec.json.encodeToString(state),
             commitCompanion = {
@@ -378,11 +394,32 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
         }
         val safeIncoming = sanitizeExternalBackupShellCards(mappedIncoming)
         val effectiveSelection = selection.sanitizeForPayload(backup.payload)
-        return mergeSelectedBackupState(currentState, safeIncoming, effectiveSelection)
+        val hostMetrics = resolveHostScreenMetrics(context)
+        val adaptedIncoming = if (hostMetrics == null) {
+            safeIncoming
+        } else {
+            val installedPkgs = if (effectiveSelection.skipMissingApps) resolveInstalledPackageNames(context) else emptySet()
+            CrossFormFactorBackupAdapter.adaptBackupForHostDevice(
+                incoming = safeIncoming,
+                current = currentState,
+                sourceSummary = backup.payload.exportSummary,
+                hostProfile = hostMetrics.first,
+                installedPackages = installedPkgs,
+                mode = effectiveSelection.crossFormFactorMode,
+                skipMissingApps = effectiveSelection.skipMissingApps
+            ).state
+        }
+        val mergeSelection = when (effectiveSelection.crossFormFactorMode) {
+            BackupCrossFormFactorMode.SMART_ADAPT -> effectiveSelection.copy(applySourcePanelGeometry = true)
+            BackupCrossFormFactorMode.CONTENT_ONLY_KEEP_HOST_LAYOUT ->
+                effectiveSelection.copy(applySourcePanelGeometry = false, importTriggersAndBall = false)
+            BackupCrossFormFactorMode.EXACT_CLONE -> effectiveSelection
+        }
+        return mergeSelectedBackupState(currentState, adaptedIncoming, mergeSelection)
     }
 
     private fun installationId(): String {
-        val prefs = context.getSharedPreferences("native_backup_identity", Context.MODE_PRIVATE)
+        val prefs = AppPrefs.open(context, AppPrefs.NATIVE_BACKUP_IDENTITY)
         return prefs.getString("installation_id", null) ?: UUID.randomUUID().toString().also {
             check(prefs.edit().putString("installation_id", it).commit()) { "不能保存备份安装标识" }
         }
