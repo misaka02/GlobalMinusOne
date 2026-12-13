@@ -1,28 +1,22 @@
 package com.example.globalminusone.data.backup
 
 import androidx.compose.runtime.Immutable
-import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.GlobalMinusOneState
 import com.example.globalminusone.data.LandscapeTriggerBehavior
-import com.example.globalminusone.data.PageConfig
-import com.example.globalminusone.data.PageLayoutType
+import com.example.globalminusone.data.MAX_CARD_SPACING_DP
+import com.example.globalminusone.data.MIN_CARD_SPACING_DP
 import com.example.globalminusone.data.PanelGeometryOverride
-import com.example.globalminusone.data.ShowSideMode
 import com.example.globalminusone.data.ThemeConfig
-import com.example.globalminusone.data.TriggerPosition
-import com.example.globalminusone.data.operations.SubPanelConfig
 import com.example.globalminusone.data.policy.ScreenFormFactor
 import com.example.globalminusone.data.policy.ScreenLayoutProfile
 import com.example.globalminusone.data.policy.TABLET_SMALLEST_WIDTH_DP
-import com.example.globalminusone.data.policy.TriggerSpotBindingMode
-import com.example.globalminusone.data.policy.TriggerSpotConfig
 import com.example.globalminusone.data.policy.normalizedPanelGeometry
 import kotlin.math.roundToInt
 
 enum class BackupCrossFormFactorMode(val label: String, val description: String) {
     SMART_ADAPT(
-        label = "智能适配本机（推荐）",
-        description = "按物理尺寸等效映射面板宽度、重算网格列数，并隔离手机横屏与热区设置"
+        label = "智能保布局适配（推荐）",
+        description = "严格保留原网格列数与每行排版，生成竖/横屏双态舒适宽度并等比缩放图标与间距"
     ),
     CONTENT_ONLY_KEEP_HOST_LAYOUT(
         label = "仅迁移内容与外观",
@@ -46,14 +40,21 @@ data class CrossFormFactorAssessment(
     val sourcePanelWidthDp: Int,
     val adaptedPanelWidthPercent: Int,
     val adaptedPanelWidthDp: Int,
-    val summaryLine: String
+    val summaryLine: String,
+    val adaptedPortraitWidthPercent: Int = adaptedPanelWidthPercent,
+    val adaptedLandscapeWidthPercent: Int = adaptedPanelWidthPercent,
+    val hasExplicitSourceMetrics: Boolean = !detectedByHeuristic
 )
 
 @Immutable
 data class MissingAppsReport(
     val missingPackages: Set<String>,
-    val missingComponentCount: Int
-)
+    val missingComponentCount: Int,
+    val invalidWidgetCount: Int = 0
+) {
+    val hasAnyFindings: Boolean
+        get() = missingComponentCount > 0 || invalidWidgetCount > 0
+}
 
 @Immutable
 data class CrossFormFactorAdaptationResult(
@@ -62,8 +63,16 @@ data class CrossFormFactorAdaptationResult(
     val missingApps: MissingAppsReport
 )
 
+internal data class DualOrientationWidths(
+    val portraitPercent: Int,
+    val landscapePercent: Int,
+    val targetDp: Float
+)
+
 /**
- * Deterministic cross-form-factor layout adapter for phone <-> tablet/foldable backup migration.
+ * Layout-preserving cross-form-factor adapter for phone <-> tablet/foldable backup migration.
+ * Locks original grid column counts and row topology while scaling panel widths (portrait +
+ * landscape dual-state) and cell/icon/spacing metrics proportionally.
  */
 object CrossFormFactorBackupAdapter {
 
@@ -75,47 +84,57 @@ object CrossFormFactorBackupAdapter {
         val rawPct = incoming.themeConfig.panelWidthPercent.coerceIn(30, 100)
         val hasProfile = sourceSummary != null && sourceSummary.sourceWidthDp > 0 && sourceSummary.sourceHeightDp > 0
         val specs = resolveSourceSpecs(incoming, sourceSummary, hostProfile, hasProfile)
-        val srcFactor = specs.factor
-        val heuristic = specs.heuristic
-        val srcW = specs.widthDp
-        val srcH = specs.heightDp
-        val isCross = srcFactor != hostProfile.formFactor
-        val srcPanelDp = (srcW * rawPct / 100f).roundToInt().coerceAtLeast(180)
+        val isCross = specs.factor != hostProfile.formFactor
+        val srcRefW = resolveSourceReferenceWidthDp(specs, incoming.themeConfig)
+        val srcPanelDp = (srcRefW * rawPct / 100f).roundToInt().coerceAtLeast(180)
         val hostW = hostProfile.widthDp.takeIf { it.isFinite() && it >= 240f } ?: 412f
         val hostH = hostProfile.heightDp.takeIf { it.isFinite() && it >= 240f } ?: 915f
-        val adaptedPct = if (isCross) {
-            CrossFormFactorGeometryHelper.mapSidePanelWidthPercent(srcW.toFloat(), rawPct, hostW, srcFactor, hostProfile.formFactor)
+        val dual = if (isCross) {
+            CrossFormFactorGeometryHelper.mapSidePanelDualPercents(
+                srcRefW, rawPct, hostW, hostH, specs.factor, hostProfile.formFactor
+            )
         } else {
-            rawPct
+            DualOrientationWidths(rawPct, rawPct, srcPanelDp.toFloat())
         }
-        val adaptedDp = (hostW * adaptedPct / 100f).roundToInt().coerceAtLeast(180)
+        val activePct = if (hostProfile.isLandscape) dual.landscapePercent else dual.portraitPercent
+        val activeDp = dual.targetDp.roundToInt().coerceAtLeast(180)
         val summary = formatAssessmentLine(
-            isCross, heuristic, srcFactor, hostProfile.formFactor,
-            srcW, srcH, rawPct, srcPanelDp,
-            hostW.roundToInt(), hostH.roundToInt(), adaptedPct, adaptedDp
+            isCross, specs.heuristic, specs.factor, hostProfile.formFactor,
+            specs.widthDp, specs.heightDp, rawPct, srcPanelDp,
+            dual.portraitPercent, dual.landscapePercent, activeDp
         )
         return CrossFormFactorAssessment(
-            isCrossFormFactor = isCross,
-            detectedByHeuristic = heuristic,
-            sourceFormFactor = srcFactor,
-            hostFormFactor = hostProfile.formFactor,
-            sourceWidthDp = srcW,
-            sourceHeightDp = srcH,
-            sourcePanelWidthPercent = rawPct,
-            sourcePanelWidthDp = srcPanelDp,
-            adaptedPanelWidthPercent = adaptedPct,
-            adaptedPanelWidthDp = adaptedDp,
-            summaryLine = summary
+            isCrossFormFactor = isCross, detectedByHeuristic = specs.heuristic,
+            sourceFormFactor = specs.factor, hostFormFactor = hostProfile.formFactor,
+            sourceWidthDp = specs.widthDp, sourceHeightDp = specs.heightDp,
+            sourcePanelWidthPercent = rawPct, sourcePanelWidthDp = srcPanelDp,
+            adaptedPanelWidthPercent = activePct, adaptedPanelWidthDp = activeDp,
+            summaryLine = summary, adaptedPortraitWidthPercent = dual.portraitPercent,
+            adaptedLandscapeWidthPercent = dual.landscapePercent, hasExplicitSourceMetrics = hasProfile
         )
     }
 
-    fun inspectMissingApps(state: GlobalMinusOneState, installedPackages: Set<String>): MissingAppsReport {
+    fun inspectMissingApps(
+        state: GlobalMinusOneState,
+        installedPackages: Set<String>,
+        crossDevice: Boolean = true
+    ): MissingAppsReport {
         val pkgs = linkedSetOf<String>()
-        var count = 0
+        var appCount = 0
+        var widgetCount = 0
         state.pages.forEach { page ->
-            count += CrossFormFactorAppPruner.collectMissing(page.components, installedPackages, pkgs)
+            if (installedPackages.isNotEmpty()) {
+                appCount += CrossFormFactorAppPruner.collectMissing(page.components, installedPackages, pkgs)
+            }
+            if (crossDevice) {
+                widgetCount += CrossFormFactorAppPruner.countWidgets(page.components)
+            }
         }
-        return MissingAppsReport(missingPackages = pkgs, missingComponentCount = count)
+        return MissingAppsReport(
+            missingPackages = pkgs,
+            missingComponentCount = appCount,
+            invalidWidgetCount = widgetCount
+        )
     }
 
     @Suppress("LongParameterList")
@@ -126,29 +145,27 @@ object CrossFormFactorBackupAdapter {
         hostProfile: ScreenLayoutProfile,
         installedPackages: Set<String> = emptySet(),
         mode: BackupCrossFormFactorMode = BackupCrossFormFactorMode.SMART_ADAPT,
-        skipMissingApps: Boolean = false
+        skipMissingApps: Boolean = false,
+        skipInvalidWidgets: Boolean = false,
+        useCurrentHostPanelWidth: Boolean = false,
+        adaptNestedProfiles: Boolean = true
     ): CrossFormFactorAdaptationResult {
         val assessment = assess(incoming, sourceSummary, hostProfile)
-        val missingReport = if (installedPackages.isEmpty()) {
-            MissingAppsReport(emptySet(), 0)
-        } else {
-            inspectMissingApps(incoming, installedPackages)
-        }
+        val missingReport = inspectMissingApps(incoming, installedPackages, crossDevice = true)
+        val shouldSmartAdapt = assessment.isCrossFormFactor || (hostProfile.isLargeScreen && !assessment.hasExplicitSourceMetrics)
         val laidOut = when (mode) {
             BackupCrossFormFactorMode.EXACT_CLONE -> incoming
             BackupCrossFormFactorMode.CONTENT_ONLY_KEEP_HOST_LAYOUT -> keepHostLayout(incoming, current)
-            BackupCrossFormFactorMode.SMART_ADAPT ->
-                if (assessment.isCrossFormFactor) {
-                    CrossFormFactorGeometryHelper.adaptLayout(incoming, current, assessment, hostProfile)
-                } else {
-                    incoming
-                }
+            BackupCrossFormFactorMode.SMART_ADAPT -> if (shouldSmartAdapt) {
+                CrossFormFactorGeometryHelper.adaptLayout(
+                    incoming, current, assessment, sourceSummary, hostProfile, useCurrentHostPanelWidth, adaptNestedProfiles
+                )
+            } else incoming
         }
-        val pruned = if (skipMissingApps && installedPackages.isNotEmpty()) {
-            laidOut.copy(pages = CrossFormFactorAppPruner.prunePages(laidOut.pages, installedPackages))
-        } else {
-            laidOut
-        }
+        val shouldPruneApps = skipMissingApps && installedPackages.isNotEmpty()
+        val pruned = if (shouldPruneApps || skipInvalidWidgets) {
+            laidOut.copy(pages = CrossFormFactorAppPruner.prunePages(laidOut.pages, installedPackages, shouldPruneApps, skipInvalidWidgets))
+        } else laidOut
         return CrossFormFactorAdaptationResult(pruned, assessment, missingReport)
     }
 
@@ -200,6 +217,12 @@ object CrossFormFactorBackupAdapter {
         val heightDp: Int
     )
 
+    private fun resolveSourceReferenceWidthDp(specs: ResolvedSourceSpecs, theme: ThemeConfig): Float = when {
+        specs.factor == ScreenFormFactor.PHONE -> minOf(specs.widthDp, specs.heightDp).toFloat().coerceAtLeast(320f)
+        theme.landscapeGeometryOverride != null -> minOf(specs.widthDp, specs.heightDp).toFloat().coerceAtLeast(480f)
+        else -> specs.widthDp.toFloat().coerceAtLeast(480f)
+    }
+
     private fun resolveSourceSpecs(
         incoming: GlobalMinusOneState,
         sourceSummary: BackupSourceSummary?,
@@ -214,7 +237,8 @@ object CrossFormFactorBackupAdapter {
             return ResolvedSourceSpecs(factor, false, sourceSummary.sourceWidthDp, sourceSummary.sourceHeightDp)
         }
         val phoneLikeOnTablet = hostProfile.isLargeScreen && (
-            incoming.themeConfig.panelWidthPercent >= 65 ||
+            sourceSummary == null ||
+                incoming.themeConfig.panelWidthPercent >= 52 ||
                 incoming.advancedConfig.autoCloseInLandscape ||
                 incoming.triggerConfig.hideInLandscape ||
                 incoming.triggerConfig.landscapeBehavior == LandscapeTriggerBehavior.HIDE
@@ -238,242 +262,226 @@ object CrossFormFactorBackupAdapter {
         srcH: Int,
         rawPct: Int,
         srcPanelDp: Int,
-        hostW: Int,
-        hostH: Int,
-        adaptedPct: Int,
+        portraitPct: Int,
+        landscapePct: Int,
         adaptedDp: Int
     ): String {
         val srcName = if (srcFactor == ScreenFormFactor.TABLET_OR_UNFOLDED) "平板" else "手机"
         val hostName = if (hostFactor == ScreenFormFactor.TABLET_OR_UNFOLDED) "平板" else "手机"
         if (!isCross) return "同形态设备（$srcName）：面板宽度 ${rawPct}%(≈${srcPanelDp}dp)"
         val suffix = if (heuristic) "（旧备份自动识别）" else ""
-        return "$srcName ${srcW}×${srcH}dp (${rawPct}%宽≈${srcPanelDp}dp) → " +
-            "$hostName ${hostW}×${hostH}dp，已等效适配为 ${adaptedPct}%(≈${adaptedDp}dp)$suffix"
+        return if (hostFactor == ScreenFormFactor.TABLET_OR_UNFOLDED) {
+            "$srcName ${srcW}×${srcH}dp (${rawPct}%≈${srcPanelDp}dp) → " +
+                "$hostName 竖屏${portraitPct}% / 横屏${landscapePct}%(≈${adaptedDp}dp)，保留原网格列数并等比缩放元素$suffix"
+        } else {
+            "$srcName ${srcW}×${srcH}dp (${rawPct}%≈${srcPanelDp}dp) → " +
+                "$hostName ${portraitPct}%(≈${adaptedDp}dp)，保留原网格列数并等比缩放元素$suffix"
+        }
     }
 }
 
-private object CrossFormFactorGeometryHelper {
+internal object CrossFormFactorGeometryHelper {
 
-    fun mapSidePanelWidthPercent(
-        srcScreenW: Float,
+    @Suppress("LongParameterList")
+    fun mapSidePanelDualPercents(
+        srcRefW: Float,
         srcPercent: Int,
-        hostScreenW: Float,
+        hostW: Float,
+        hostH: Float,
         srcFactor: ScreenFormFactor,
         hostFactor: ScreenFormFactor
-    ): Int {
-        val safeSrcW = srcScreenW.coerceAtLeast(320f)
-        val safeHostW = hostScreenW.coerceAtLeast(320f)
+    ): DualOrientationWidths {
+        val safeSrcW = srcRefW.coerceAtLeast(320f)
+        val portraitW = minOf(hostW, hostH).coerceAtLeast(320f)
+        val landscapeW = maxOf(hostW, hostH).coerceAtLeast(320f)
         val srcDp = safeSrcW * srcPercent.coerceIn(30, 100) / 100f
         return when {
             srcFactor == ScreenFormFactor.PHONE && hostFactor == ScreenFormFactor.TABLET_OR_UNFOLDED -> {
-                val targetDp = (srcDp * 1.2f).coerceIn(360f, 480f)
-                ((targetDp / safeHostW) * 100f).roundToInt().coerceIn(30, 55)
+                val targetDp = (srcDp * 1.25f).coerceIn(360f, 480f)
+                val pPct = ((targetDp / portraitW) * 100f).roundToInt().coerceIn(35, 68)
+                val lPct = ((targetDp / landscapeW) * 100f).roundToInt().coerceIn(30, 50)
+                val effectiveDp = ((portraitW * pPct / 100f) + (landscapeW * lPct / 100f)) / 2f
+                DualOrientationWidths(pPct, lPct, effectiveDp)
             }
             srcFactor == ScreenFormFactor.TABLET_OR_UNFOLDED && hostFactor == ScreenFormFactor.PHONE -> {
-                val targetDp = srcDp.coerceIn(safeHostW * 0.68f, safeHostW * 0.88f)
-                ((targetDp / safeHostW) * 100f).roundToInt().coerceIn(68, 88)
+                val targetDp = srcDp.coerceIn(portraitW * 0.70f, portraitW * 0.88f)
+                val pPct = ((targetDp / portraitW) * 100f).roundToInt().coerceIn(70, 88)
+                DualOrientationWidths(pPct, pPct, portraitW * pPct / 100f)
             }
-            else -> srcPercent.coerceIn(30, 100)
+            else -> {
+                val clamped = srcPercent.coerceIn(30, 100)
+                DualOrientationWidths(clamped, clamped, hostW * clamped / 100f)
+            }
         }
     }
 
-    private fun mapBottomPanelWidthPercent(
-        srcScreenW: Float,
+    fun mapBottomPanelDualPercents(
+        srcRefW: Float,
         srcPercent: Int,
-        hostScreenW: Float,
+        hostW: Float,
+        hostH: Float,
         hostFactor: ScreenFormFactor
-    ): Int {
-        val safeSrcW = srcScreenW.coerceAtLeast(320f)
-        val safeHostW = hostScreenW.coerceAtLeast(320f)
+    ): DualOrientationWidths {
+        val safeSrcW = srcRefW.coerceAtLeast(320f)
+        val portraitW = minOf(hostW, hostH).coerceAtLeast(320f)
+        val landscapeW = maxOf(hostW, hostH).coerceAtLeast(320f)
         val srcDp = safeSrcW * srcPercent.coerceIn(30, 100) / 100f
         return if (hostFactor == ScreenFormFactor.TABLET_OR_UNFOLDED) {
-            val targetDp = srcDp.coerceIn(560f, 720f)
-            ((targetDp / safeHostW) * 100f).roundToInt().coerceIn(45, 78)
+            val targetDp = srcDp.coerceIn(560f, 680f)
+            val pPct = ((targetDp / portraitW) * 100f).roundToInt().coerceIn(65, 92)
+            val lPct = ((targetDp / landscapeW) * 100f).roundToInt().coerceIn(48, 72)
+            DualOrientationWidths(pPct, lPct, targetDp)
         } else {
-            ((srcDp.coerceIn(safeHostW * 0.86f, safeHostW * 0.98f) / safeHostW) * 100f).roundToInt().coerceIn(86, 98)
+            val targetDp = srcDp.coerceIn(portraitW * 0.86f, portraitW * 0.98f)
+            val pPct = ((targetDp / portraitW) * 100f).roundToInt().coerceIn(86, 98)
+            DualOrientationWidths(pPct, pPct, targetDp)
         }
     }
 
-    private fun adaptHeightPercent(rawHeightPct: Int, hostFactor: ScreenFormFactor): Int =
-        if (hostFactor == ScreenFormFactor.TABLET_OR_UNFOLDED) rawHeightPct.coerceIn(70, 96)
-        else rawHeightPct.coerceIn(50, 100)
+    fun adaptPortraitHeight(rawH: Int, hostFactor: ScreenFormFactor): Int =
+        if (hostFactor == ScreenFormFactor.TABLET_OR_UNFOLDED) rawH.coerceIn(68, 92) else rawH.coerceIn(50, 100)
 
+    fun adaptLandscapeHeight(rawH: Int): Int = rawH.coerceIn(82, 98)
+
+    @Suppress("LongParameterList")
     fun adaptLayout(
         incoming: GlobalMinusOneState,
         current: GlobalMinusOneState,
         assessment: CrossFormFactorAssessment,
-        hostProfile: ScreenLayoutProfile
+        sourceSummary: BackupSourceSummary?,
+        hostProfile: ScreenLayoutProfile,
+        useCurrentHostPanelWidth: Boolean,
+        adaptNestedProfiles: Boolean
     ): GlobalMinusOneState {
         val hostW = hostProfile.widthDp.takeIf { it.isFinite() && it >= 240f } ?: 412f
-        val srcW = assessment.sourceWidthDp.toFloat().coerceAtLeast(320f)
-        val mainTheme = adaptMainTheme(incoming.themeConfig, assessment, hostProfile.formFactor)
-        val subPanels = incoming.subPanels.map { sp ->
-            adaptSubPanel(sp, srcW, hostW, assessment.sourceFormFactor, hostProfile.formFactor)
+        val hostH = hostProfile.heightDp.takeIf { it.isFinite() && it >= 240f } ?: 915f
+        val portraitW = minOf(hostW, hostH)
+        val srcFactor = if (assessment.isCrossFormFactor) assessment.sourceFormFactor else ScreenFormFactor.PHONE
+        val srcRefW = resolveLayoutSourceRefWidth(assessment, srcFactor)
+        val mainDual = mapSidePanelDualPercents(
+            srcRefW, incoming.themeConfig.panelWidthPercent, hostW, hostH, srcFactor, hostProfile.formFactor
+        )
+        val targetMainDp = if (useCurrentHostPanelWidth) {
+            CrossFormFactorPageScaler.resolveCurrentHostMainDp(current.themeConfig, hostProfile)
+        } else {
+            mainDual.targetDp
         }
+        val mainScale = computeMainScale(srcRefW, incoming.themeConfig.panelWidthPercent, targetMainDp)
+        val mainTheme = adaptMainTheme(incoming.themeConfig, mainDual, hostProfile.formFactor, mainScale)
+        val subPanels = incoming.subPanels.map { sp ->
+            CrossFormFactorPageScaler.adaptSubPanel(sp, srcRefW, hostW, hostH, srcFactor, hostProfile.formFactor)
+        }
+        val advCols = incoming.advancedConfig.gridColumns.coerceIn(8, 64)
+        val adaptedPages = adaptAllPages(
+            incoming, mainTheme, subPanels, srcRefW, portraitW, targetMainDp,
+            hostProfile.formFactor, useCurrentHostPanelWidth, advCols
+        )
+        val phoneToTablet = srcFactor == ScreenFormFactor.PHONE && hostProfile.isLargeScreen
+        val adaptedAdvanced = adaptAdvancedForHost(incoming.advancedConfig, advCols, mainScale, phoneToTablet)
+        val nextTrigger = adaptTriggerForHost(incoming.triggerConfig, current.triggerConfig, phoneToTablet)
+        val nextBall = if (phoneToTablet) current.suspensionBallConfig else incoming.suspensionBallConfig
+        val nextSpots = CrossFormFactorPageScaler.adaptTriggerSpots(
+            incoming.triggerSpots, current.triggerSpots, srcRefW, hostW, hostH, srcFactor, hostProfile.formFactor
+        )
+        val nextProfiles = if (adaptNestedProfiles && incoming.profiles.isNotEmpty()) {
+            CrossFormFactorProfileAdapter.adaptProfiles(incoming.profiles, current, sourceSummary, hostProfile)
+        } else {
+            incoming.profiles
+        }
+        return incoming.copy(
+            themeConfig = mainTheme, subPanels = subPanels, pages = adaptedPages,
+            advancedConfig = adaptedAdvanced, triggerConfig = nextTrigger,
+            suspensionBallConfig = nextBall, triggerSpots = nextSpots, profiles = nextProfiles
+        )
+    }
+
+    private fun resolveLayoutSourceRefWidth(
+        assessment: CrossFormFactorAssessment,
+        srcFactor: ScreenFormFactor
+    ): Float = if (srcFactor == ScreenFormFactor.PHONE) {
+        minOf(assessment.sourceWidthDp, assessment.sourceHeightDp).toFloat().coerceAtLeast(320f)
+    } else {
+        assessment.sourceWidthDp.toFloat().coerceAtLeast(480f)
+    }
+
+    private fun computeMainScale(srcRefW: Float, rawWidthPct: Int, targetMainDp: Float): Float {
+        val oldMainDp = (srcRefW * rawWidthPct.coerceIn(30, 100) / 100f).coerceAtLeast(180f)
+        return ((targetMainDp - 20f).coerceAtLeast(160f) / (oldMainDp - 20f).coerceAtLeast(160f)).coerceIn(0.75f, 1.45f)
+    }
+
+    @Suppress("LongParameterList")
+    private fun adaptAllPages(
+        incoming: GlobalMinusOneState,
+        mainTheme: ThemeConfig,
+        subPanels: List<com.example.globalminusone.data.operations.SubPanelConfig>,
+        srcRefW: Float,
+        portraitW: Float,
+        targetMainDp: Float,
+        hostFactor: ScreenFormFactor,
+        useCurrentHostPanelWidth: Boolean,
+        advCols: Int
+    ) = incoming.pages.let { pages ->
         val oldSubMap = incoming.subPanels.associateBy { it.id }
         val newSubMap = subPanels.associateBy { it.id }
-        val advCols = incoming.advancedConfig.gridColumns.coerceIn(8, 64)
-        val adaptedPages = incoming.pages.map { page ->
+        pages.map { page ->
             val oldSp = oldSubMap[page.subPanelId]
             val newSp = newSubMap[page.subPanelId]
-            val oldPanelDp = resolvePagePanelDp(incoming.themeConfig, oldSp, srcW)
-            val newPanelDp = resolvePagePanelDp(mainTheme, newSp, hostW)
-            adaptPage(page, oldPanelDp, newPanelDp, advCols)
+            val oldPanelDp = CrossFormFactorPageScaler.resolveSourcePagePanelDp(incoming.themeConfig, oldSp, srcRefW)
+            val newPanelDp = if (useCurrentHostPanelWidth && newSp == null) targetMainDp
+            else CrossFormFactorPageScaler.resolveTargetPagePanelDp(mainTheme, newSp, portraitW, hostFactor)
+            CrossFormFactorPageScaler.adaptPagePreservingLayout(page, oldPanelDp, newPanelDp, advCols)
         }
-        val phoneToTablet = assessment.sourceFormFactor == ScreenFormFactor.PHONE && hostProfile.isLargeScreen
-        val adaptedAdvanced = incoming.advancedConfig.copy(
+    }
+
+    private fun adaptAdvancedForHost(
+        adv: com.example.globalminusone.data.AdvancedConfig,
+        advCols: Int,
+        scale: Float,
+        phoneToTablet: Boolean
+    ): com.example.globalminusone.data.AdvancedConfig {
+        val oldUnit = adv.heightUnitDp.coerceIn(0, 48)
+        val scaledUnit = if (oldUnit > 0) (oldUnit * scale).roundToInt().coerceIn(4, 48) else 0
+        return adv.copy(
             gridColumns = advCols,
-            heightUnitDp = incoming.advancedConfig.heightUnitDp.coerceIn(0, 48),
-            autoCloseInLandscape = if (phoneToTablet) false else incoming.advancedConfig.autoCloseInLandscape
-        )
-        val nextTrigger = if (phoneToTablet) {
-            val safeBehavior = current.triggerConfig.landscapeBehavior
-                .takeIf { it != LandscapeTriggerBehavior.HIDE } ?: LandscapeTriggerBehavior.ALLOW_DIRECT
-            current.triggerConfig.copy(hideInLandscape = false, landscapeBehavior = safeBehavior).syncLegacyMirrors()
-        } else {
-            incoming.triggerConfig
-        }
-        val nextBall = if (phoneToTablet) current.suspensionBallConfig else incoming.suspensionBallConfig
-        val nextSpots = adaptTriggerSpots(incoming.triggerSpots, current.triggerSpots, srcW, hostW, assessment, hostProfile.formFactor)
-        return incoming.copy(
-            themeConfig = mainTheme,
-            subPanels = subPanels,
-            pages = adaptedPages,
-            advancedConfig = adaptedAdvanced,
-            triggerConfig = nextTrigger,
-            suspensionBallConfig = nextBall,
-            triggerSpots = nextSpots
+            heightUnitDp = scaledUnit,
+            autoCloseInLandscape = if (phoneToTablet) false else adv.autoCloseInLandscape
         )
     }
 
-    private fun adaptMainTheme(theme: ThemeConfig, assessment: CrossFormFactorAssessment, hostFactor: ScreenFormFactor): ThemeConfig =
-        theme.copy(
-            panelWidthPercent = assessment.adaptedPanelWidthPercent,
-            panelHeightPercent = adaptHeightPercent(theme.panelHeightPercent, hostFactor),
-            panelHorizontalOffsetPercent = 0,
-            ignoreLargeScreenWidthCap = false,
-            landscapeGeometryOverride = null
-        ).normalizedPanelGeometry()
-
-    private fun adaptSubPanel(
-        sp: SubPanelConfig,
-        srcW: Float,
-        hostW: Float,
-        srcFactor: ScreenFormFactor,
-        hostFactor: ScreenFormFactor
-    ): SubPanelConfig {
-        val nextW = if (sp.inheritGeometry) sp.panelWidthPercent
-        else mapSidePanelWidthPercent(srcW, sp.panelWidthPercent, hostW, srcFactor, hostFactor)
-        val nextH = if (sp.inheritGeometry) sp.panelHeightPercent
-        else adaptHeightPercent(sp.panelHeightPercent, hostFactor)
-        val nextTheme = sp.themeOverride?.let { ot ->
-            ot.copy(
-                panelWidthPercent = mapSidePanelWidthPercent(srcW, ot.panelWidthPercent, hostW, srcFactor, hostFactor),
-                panelHeightPercent = adaptHeightPercent(ot.panelHeightPercent, hostFactor),
-                panelHorizontalOffsetPercent = 0,
-                ignoreLargeScreenWidthCap = false,
-                landscapeGeometryOverride = null
-            ).normalizedPanelGeometry()
-        }
-        return sp.copy(
-            panelWidthPercent = nextW,
-            panelHeightPercent = nextH,
-            landscapeGeometryOverride = null,
-            themeOverride = nextTheme
-        )
+    private fun adaptTriggerForHost(
+        incoming: com.example.globalminusone.data.TriggerConfig,
+        current: com.example.globalminusone.data.TriggerConfig,
+        phoneToTablet: Boolean
+    ): com.example.globalminusone.data.TriggerConfig {
+        if (!phoneToTablet) return incoming
+        val safeBehavior = current.landscapeBehavior
+            .takeIf { it != LandscapeTriggerBehavior.HIDE } ?: LandscapeTriggerBehavior.ALLOW_DIRECT
+        return current.copy(hideInLandscape = false, landscapeBehavior = safeBehavior).syncLegacyMirrors()
     }
 
-    private fun resolvePagePanelDp(theme: ThemeConfig, sub: SubPanelConfig?, screenW: Float): Float {
-        val pct = when {
-            sub?.themeOverride != null -> sub.themeOverride.panelWidthPercent
-            sub != null && !sub.inheritGeometry -> sub.panelWidthPercent
-            else -> theme.panelWidthPercent
-        }.coerceIn(30, 100)
-        return (screenW * pct / 100f - 16f).coerceAtLeast(160f)
-    }
-
-    private fun adaptPage(page: PageConfig, oldPanelDp: Float, newPanelDp: Float, freeCols: Int): PageConfig =
-        when (page.layoutType) {
-            PageLayoutType.GRID -> adaptGridPage(page, oldPanelDp, newPanelDp)
-            PageLayoutType.FREE -> page.copy(components = page.components.map { clampFreeComponent(it, freeCols) })
-            PageLayoutType.LINEAR -> page
-        }
-
-    private fun adaptGridPage(page: PageConfig, oldPanelDp: Float, newPanelDp: Float): PageConfig {
-        if (page.gridColumnCount <= 0) return page
-        val srcCellW = (oldPanelDp / page.gridColumnCount).coerceIn(58f, 92f)
-        val newCols = (newPanelDp / srcCellW).roundToInt().coerceIn(3, 10)
-        val nextComponents = page.components.map { item ->
-            val nextSpan = when {
-                item.gridSpanX == 99 -> 99
-                item.gridSpanX in 1..98 -> item.gridSpanX.coerceIn(1, newCols)
-                else -> item.gridSpanX
-            }
-            val nextCol = if (item.gridCol >= 0) item.gridCol.coerceIn(0, newCols - 1) else item.gridCol
-            item.copy(gridSpanX = nextSpan, gridCol = nextCol)
-        }
-        return page.copy(gridColumnCount = newCols, components = nextComponents)
-    }
-
-    private fun clampFreeComponent(item: ComponentItem, cols: Int): ComponentItem {
-        val nextW = item.w.coerceIn(1, cols)
-        val nextX = item.x.coerceIn(0, (cols - nextW).coerceAtLeast(0))
-        val nextH = item.h.coerceAtLeast(1)
-        val nextY = item.y.coerceAtLeast(0)
-        return item.copy(x = nextX, y = nextY, w = nextW, h = nextH)
-    }
-
-    private fun adaptTriggerSpots(
-        incomingSpots: List<TriggerSpotConfig>,
-        currentSpots: List<TriggerSpotConfig>,
-        srcW: Float,
-        hostW: Float,
-        assessment: CrossFormFactorAssessment,
-        hostFactor: ScreenFormFactor
-    ): List<TriggerSpotConfig> {
-        val phoneToTablet = assessment.sourceFormFactor == ScreenFormFactor.PHONE && hostFactor == ScreenFormFactor.TABLET_OR_UNFOLDED
-        if (phoneToTablet) {
-            val independentIncoming = incomingSpots.filter { it.bindingMode == TriggerSpotBindingMode.INDEPENDENT_PANEL }
-            if (independentIncoming.isEmpty()) return currentSpots
-            return independentIncoming.map { spot -> adaptSingleSpot(spot, srcW, hostW, assessment.sourceFormFactor, hostFactor, true) }
-        }
-        return incomingSpots.map { spot -> adaptSingleSpot(spot, srcW, hostW, assessment.sourceFormFactor, hostFactor, false) }
-    }
-
-    private fun adaptSingleSpot(
-        spot: TriggerSpotConfig,
-        srcW: Float,
-        hostW: Float,
-        srcFactor: ScreenFormFactor,
+    fun adaptMainTheme(
+        theme: ThemeConfig,
+        dual: DualOrientationWidths,
         hostFactor: ScreenFormFactor,
-        forTablet: Boolean
-    ): TriggerSpotConfig {
-        val isBottom = spot.openAnchorMode == ShowSideMode.BOTTOM ||
-            (spot.openAnchorMode == ShowSideMode.FOLLOW_TRIGGER && spot.edge == TriggerPosition.BOTTOM)
-        val nextGeo = spot.geometryOverride?.let { geo ->
-            val wPct = if (isBottom) mapBottomPanelWidthPercent(srcW, geo.panelWidthPercent, hostW, hostFactor)
-            else mapSidePanelWidthPercent(srcW, geo.panelWidthPercent, hostW, srcFactor, hostFactor)
-            val hPct = if (isBottom && forTablet) geo.panelHeightPercent.coerceIn(45, 75)
-            else adaptHeightPercent(geo.panelHeightPercent, hostFactor)
+        scale: Float
+    ): ThemeConfig {
+        val pH = adaptPortraitHeight(theme.panelHeightPercent, hostFactor)
+        val landOverride = if (hostFactor == ScreenFormFactor.TABLET_OR_UNFOLDED) {
             PanelGeometryOverride(
-                panelWidthPercent = wPct,
-                panelHeightPercent = hPct,
+                panelWidthPercent = dual.landscapePercent,
+                panelHeightPercent = adaptLandscapeHeight(theme.panelHeightPercent),
                 panelHorizontalOffsetPercent = 0,
-                panelVerticalPositionPercent = geo.panelVerticalPositionPercent,
-                edgeMarginPercent = geo.edgeMarginPercent
+                panelVerticalPositionPercent = theme.panelVerticalPositionPercent,
+                edgeMarginPercent = theme.edgeMarginPercent
             ).normalized()
-        }
-        val nextBehavior = if (forTablet && spot.landscapeBehavior == LandscapeTriggerBehavior.HIDE) {
-            LandscapeTriggerBehavior.ALLOW_DIRECT
         } else {
-            spot.landscapeBehavior
+            null
         }
-        val nextTouchWidth = if (forTablet) spot.touchWidthPercent.coerceIn(1, 3) else spot.touchWidthPercent
-        return spot.copy(
-            geometryOverride = nextGeo,
-            landscapeGeometryOverride = null,
-            landscapeBehavior = nextBehavior,
-            touchWidthPercent = nextTouchWidth
-        )
+        val scaledSpacing = (theme.cardSpacingDp * scale).roundToInt().coerceIn(MIN_CARD_SPACING_DP, MAX_CARD_SPACING_DP)
+        return theme.copy(
+            panelWidthPercent = dual.portraitPercent, panelHeightPercent = pH,
+            panelHorizontalOffsetPercent = 0, cardSpacingDp = scaledSpacing,
+            ignoreLargeScreenWidthCap = false, landscapeGeometryOverride = landOverride
+        ).normalizedPanelGeometry()
     }
 }

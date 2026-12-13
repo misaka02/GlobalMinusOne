@@ -41,13 +41,14 @@ fun ThemeConfig.normalizedPanelGeometry() = copy(
     cardSpacingDp = cardSpacingDp.coerceIn(MIN_CARD_SPACING_DP, MAX_CARD_SPACING_DP)
 )
 
+@Suppress("UNUSED_PARAMETER")
 fun resolveEffectiveGeometryTheme(
     theme: ThemeConfig,
     isLandscape: Boolean,
     isLargeScreen: Boolean
 ): ThemeConfig {
     val override = theme.landscapeGeometryOverride
-    return if (isLandscape && !isLargeScreen && override != null) override.applyTo(theme) else theme
+    return if (isLandscape && override != null) override.applyTo(theme) else theme
 }
 
 /**
@@ -167,7 +168,7 @@ fun resolvePanelAnchorBounds(input: PanelGeometryInput): PanelBounds {
     val swDp = finitePositiveOrZero(input.smallestWidthDp).takeIf { it > 0f }
         ?: if (density > 0f) minOf(safeW, safeH) / density else 0f
     val largeScreen = input.isLargeScreen || (swDp > 0f && ScreenFormFactorPolicy.isLargeScreen(swDp))
-    val hasExplicitOverride = input.isLandscape && !largeScreen && input.theme.landscapeGeometryOverride != null
+    val hasExplicitOverride = input.isLandscape && input.theme.landscapeGeometryOverride != null
     val t = resolveEffectiveGeometryTheme(input.theme, input.isLandscape, largeScreen).normalizedPanelGeometry()
     val phoneLandscapeAdaptive = input.isLandscape && !largeScreen && !hasExplicitOverride && t.adaptLandscapeGeometry
     if (input.anchor == PanelAnchor.BOTTOM) {

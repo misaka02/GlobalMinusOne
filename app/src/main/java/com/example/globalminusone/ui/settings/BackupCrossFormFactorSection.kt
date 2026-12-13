@@ -23,21 +23,31 @@ import com.example.globalminusone.data.backup.BackupCrossFormFactorMode
 import com.example.globalminusone.data.backup.CrossFormFactorAssessment
 import com.example.globalminusone.data.backup.MissingAppsReport
 
+@Suppress("LongParameterList")
 @Composable
 internal fun BackupCrossFormFactorSection(
     assessment: CrossFormFactorAssessment,
+    showCrossFormFactorCard: Boolean,
     missingApps: MissingAppsReport,
     selectedMode: BackupCrossFormFactorMode,
     skipMissingApps: Boolean,
+    skipInvalidWidgets: Boolean,
     onSelectMode: (BackupCrossFormFactorMode) -> Unit,
-    onToggleSkipMissingApps: (Boolean) -> Unit
+    onToggleSkipMissingApps: (Boolean) -> Unit,
+    onToggleSkipInvalidWidgets: (Boolean) -> Unit
 ) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (assessment.isCrossFormFactor) {
+        if (showCrossFormFactorCard) {
             CrossFormFactorModeCard(assessment, selectedMode, onSelectMode)
         }
-        if (missingApps.missingComponentCount > 0) {
-            MissingAppsFilterCard(missingApps, skipMissingApps, onToggleSkipMissingApps)
+        if (missingApps.hasAnyFindings) {
+            MissingItemsCleanupCard(
+                missingApps = missingApps,
+                skipMissingApps = skipMissingApps,
+                skipInvalidWidgets = skipInvalidWidgets,
+                onToggleSkipMissingApps = onToggleSkipMissingApps,
+                onToggleSkipInvalidWidgets = onToggleSkipInvalidWidgets
+            )
         }
     }
 }
@@ -56,7 +66,7 @@ private fun CrossFormFactorModeCard(
     ) {
         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
-                "跨设备形态备份识别（源设备 → 当前设备）",
+                "跨设备形态适配（保整体布局）",
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary
@@ -79,10 +89,12 @@ private fun CrossFormFactorModeCard(
 }
 
 @Composable
-private fun MissingAppsFilterCard(
+private fun MissingItemsCleanupCard(
     missingApps: MissingAppsReport,
     skipMissingApps: Boolean,
-    onToggleSkipMissingApps: (Boolean) -> Unit
+    skipInvalidWidgets: Boolean,
+    onToggleSkipMissingApps: (Boolean) -> Unit,
+    onToggleSkipInvalidWidgets: (Boolean) -> Unit
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -91,21 +103,41 @@ private fun MissingAppsFilterCard(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                "发现 ${missingApps.missingPackages.size} 个本机未安装应用（共 ${missingApps.missingComponentCount} 个图标）",
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-            Row(
-                Modifier.fillMaxWidth().clickable { onToggleSkipMissingApps(!skipMissingApps) },
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Checkbox(checked = skipMissingApps, onCheckedChange = onToggleSkipMissingApps)
+            if (missingApps.missingComponentCount > 0) {
                 Text(
-                    "导入时自动过滤本机未安装的应用图标（推荐）",
-                    fontSize = 11.5.sp,
-                    modifier = Modifier.padding(start = 4.dp)
+                    "发现 ${missingApps.missingPackages.size} 个本机未安装应用（共 ${missingApps.missingComponentCount} 个图标）",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
                 )
+                Row(
+                    Modifier.fillMaxWidth().clickable { onToggleSkipMissingApps(!skipMissingApps) },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(checked = skipMissingApps, onCheckedChange = onToggleSkipMissingApps)
+                    Text(
+                        "过滤未安装应用图标并紧缩重排（默认保留以维持原排布占位）",
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(start = 4.dp)
+                    )
+                }
+            }
+            if (missingApps.invalidWidgetCount > 0) {
+                Text(
+                    "含 ${missingApps.invalidWidgetCount} 个系统桌面小部件（跨设备无法直通，导入后需重绑）",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Row(
+                    Modifier.fillMaxWidth().clickable { onToggleSkipInvalidWidgets(!skipInvalidWidgets) },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(checked = skipInvalidWidgets, onCheckedChange = onToggleSkipInvalidWidgets)
+                    Text(
+                        "移除失效系统小部件占位框（默认保留以便重新绑定）",
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(start = 4.dp)
+                    )
+                }
             }
         }
     }

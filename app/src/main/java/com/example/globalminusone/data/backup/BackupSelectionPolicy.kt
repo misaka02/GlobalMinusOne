@@ -64,7 +64,8 @@ data class BackupImportSelection(
     val importCompanionSettings: Boolean = true,
     val importAiSessions: Boolean = false,
     val crossFormFactorMode: BackupCrossFormFactorMode = BackupCrossFormFactorMode.EXACT_CLONE,
-    val skipMissingApps: Boolean = false
+    val skipMissingApps: Boolean = false,
+    val skipInvalidWidgets: Boolean = false
 )
 
 /**
@@ -363,7 +364,9 @@ fun mergeSelectedBackupState(
                 panelHorizontalOffsetPercent = current.themeConfig.panelHorizontalOffsetPercent,
                 panelVerticalPositionPercent = current.themeConfig.panelVerticalPositionPercent,
                 edgeMarginPercent = current.themeConfig.edgeMarginPercent,
-                coverStatusBar = current.themeConfig.coverStatusBar
+                coverStatusBar = current.themeConfig.coverStatusBar,
+                ignoreLargeScreenWidthCap = current.themeConfig.ignoreLargeScreenWidthCap,
+                landscapeGeometryOverride = current.themeConfig.landscapeGeometryOverride
             )
         }
     } else if (selection.applySourcePanelGeometry) {
@@ -373,7 +376,9 @@ fun mergeSelectedBackupState(
             panelHorizontalOffsetPercent = incoming.themeConfig.panelHorizontalOffsetPercent,
             panelVerticalPositionPercent = incoming.themeConfig.panelVerticalPositionPercent,
             edgeMarginPercent = incoming.themeConfig.edgeMarginPercent,
-            coverStatusBar = incoming.themeConfig.coverStatusBar
+            coverStatusBar = incoming.themeConfig.coverStatusBar,
+            ignoreLargeScreenWidthCap = incoming.themeConfig.ignoreLargeScreenWidthCap,
+            landscapeGeometryOverride = incoming.themeConfig.landscapeGeometryOverride
         )
     } else {
         current.themeConfig

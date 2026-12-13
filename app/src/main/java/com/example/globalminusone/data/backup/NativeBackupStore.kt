@@ -191,6 +191,10 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
     /** Recovery archive is complete and closed before any replacement. Keep it on any error. */
     fun restore(backup: DecodedNativeBackup): File {
         val settingsOnly = backup.payload.isSettingsOnlyExport()
+        val autoCrossMode = resolveHostScreenMetrics(context)?.let { (profile, _) ->
+            val assess = CrossFormFactorBackupAdapter.assess(backup.payload.state, backup.payload.exportSummary, profile)
+            if (assess.isCrossFormFactor) BackupCrossFormFactorMode.SMART_ADAPT else BackupCrossFormFactorMode.EXACT_CLONE
+        } ?: BackupCrossFormFactorMode.EXACT_CLONE
         return restoreSelective(
             backup,
             BackupImportSelection(
@@ -203,7 +207,8 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
                 applySourcePanelGeometry = true,
                 restoreFullUserData = backup.payload.isFullBackupExport(),
                 importCompanionSettings = backup.payload.companionPreferences.isNotEmpty(),
-                importAiSessions = backup.payload.aiSessionsJson.isNotBlank()
+                importAiSessions = backup.payload.aiSessionsJson.isNotBlank(),
+                crossFormFactorMode = autoCrossMode
             )
         )
     }
@@ -406,11 +411,15 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
                 hostProfile = hostMetrics.first,
                 installedPackages = installedPkgs,
                 mode = effectiveSelection.crossFormFactorMode,
-                skipMissingApps = effectiveSelection.skipMissingApps
+                skipMissingApps = effectiveSelection.skipMissingApps,
+                skipInvalidWidgets = effectiveSelection.skipInvalidWidgets,
+                useCurrentHostPanelWidth = !effectiveSelection.importThemeAndPanel
             ).state
         }
         val mergeSelection = when (effectiveSelection.crossFormFactorMode) {
-            BackupCrossFormFactorMode.SMART_ADAPT -> effectiveSelection.copy(applySourcePanelGeometry = true)
+            BackupCrossFormFactorMode.SMART_ADAPT ->
+                if (effectiveSelection.importThemeAndPanel) effectiveSelection.copy(applySourcePanelGeometry = true)
+                else effectiveSelection
             BackupCrossFormFactorMode.CONTENT_ONLY_KEEP_HOST_LAYOUT ->
                 effectiveSelection.copy(applySourcePanelGeometry = false, importTriggersAndBall = false)
             BackupCrossFormFactorMode.EXACT_CLONE -> effectiveSelection

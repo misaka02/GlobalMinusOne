@@ -84,6 +84,7 @@ data class SubPanelNavStack(val stack: List<String> = emptyList()) {
 }
 
 /** Projects [subPanel]'s geometry and appearance overrides onto [mainTheme] when inside it. */
+@Suppress("UNUSED_PARAMETER")
 fun resolveSubPanelTheme(
     mainTheme: ThemeConfig,
     subPanel: SubPanelConfig,
@@ -114,7 +115,7 @@ fun resolveSubPanelTheme(
         baseAppearance
     }
     return when {
-        isLandscape && !isLargeScreen && landscapeOverride != null ->
+        isLandscape && landscapeOverride != null ->
             landscapeOverride.applyTo(withLandscape)
         !subPanel.inheritGeometry -> withLandscape.copy(
             panelWidthPercent = subPanel.panelWidthPercent.coerceIn(10, 100),
@@ -123,6 +124,8 @@ fun resolveSubPanelTheme(
             panelVerticalPositionPercent = subPanel.panelVerticalPositionPercent.coerceIn(0, 100),
             edgeMarginPercent = subPanel.edgeMarginPercent.coerceIn(0, 20)
         )
+        isLandscape && withLandscape.landscapeGeometryOverride != null ->
+            withLandscape.landscapeGeometryOverride.applyTo(withLandscape)
         else -> withLandscape
     }
 }

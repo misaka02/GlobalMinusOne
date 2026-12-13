@@ -176,10 +176,11 @@ internal fun BackupRestoreOptionsDialog(
     val installedPackages by produceState<Set<String>>(emptySet(), backup) {
         value = withContext(Dispatchers.IO) { resolveInstalledPackageNames(context) }
     }
-    val missingApps = remember(incoming, installedPackages) {
-        if (installedPackages.isEmpty()) MissingAppsReport(emptySet(), 0)
-        else CrossFormFactorBackupAdapter.inspectMissingApps(incoming, installedPackages)
+    val missingApps = remember(incoming, installedPackages, assessment.isCrossFormFactor) {
+        CrossFormFactorBackupAdapter.inspectMissingApps(incoming, installedPackages, crossDevice = true)
     }
+    val showCrossFormFactorCard = assessment.isCrossFormFactor ||
+        (hostProfile.isLargeScreen && !assessment.hasExplicitSourceMetrics)
     var crossMode by remember(backup, assessment.isCrossFormFactor) {
         mutableStateOf(
             if (assessment.isCrossFormFactor) BackupCrossFormFactorMode.SMART_ADAPT
@@ -187,10 +188,7 @@ internal fun BackupRestoreOptionsDialog(
         )
     }
     var skipMissingApps by remember(backup) { mutableStateOf(false) }
-    var skipMissingTouched by remember(backup) { mutableStateOf(false) }
-    LaunchedEffect(missingApps.missingComponentCount, assessment.isCrossFormFactor) {
-        if (!skipMissingTouched && missingApps.missingComponentCount > 0) skipMissingApps = true
-    }
+    var skipInvalidWidgets by remember(backup) { mutableStateOf(false) }
 
     val compatibilityIssues = remember(incoming, currentState, selectedPages, fullReplace, isSettingsOnly) {
         val checkedPages = when {
@@ -233,7 +231,8 @@ internal fun BackupRestoreOptionsDialog(
                             importCompanionSettings = hasCompanionModule,
                             importAiSessions = hasAiSessionsModule,
                             crossFormFactorMode = crossMode,
-                            skipMissingApps = skipMissingApps && missingApps.missingComponentCount > 0
+                            skipMissingApps = skipMissingApps && missingApps.missingComponentCount > 0,
+                            skipInvalidWidgets = skipInvalidWidgets && missingApps.invalidWidgetCount > 0
                         )
                     } else {
                         BackupImportSelection(
@@ -250,7 +249,8 @@ internal fun BackupRestoreOptionsDialog(
                             importCompanionSettings = hasCompanionModule && importCompanion,
                             importAiSessions = hasAiSessionsModule && importAiSessions,
                             crossFormFactorMode = crossMode,
-                            skipMissingApps = skipMissingApps && missingApps.missingComponentCount > 0
+                            skipMissingApps = skipMissingApps && missingApps.missingComponentCount > 0,
+                            skipInvalidWidgets = skipInvalidWidgets && missingApps.invalidWidgetCount > 0
                         )
                     }
                     onConfirm(sel)
@@ -291,21 +291,21 @@ internal fun BackupRestoreOptionsDialog(
                     style = MaterialTheme.typography.bodySmall
                 )
 
-                if (assessment.isCrossFormFactor || missingApps.missingComponentCount > 0) {
+                if (showCrossFormFactorCard || missingApps.hasAnyFindings) {
                     BackupCrossFormFactorSection(
                         assessment = assessment,
+                        showCrossFormFactorCard = showCrossFormFactorCard,
                         missingApps = missingApps,
                         selectedMode = crossMode,
                         skipMissingApps = skipMissingApps,
+                        skipInvalidWidgets = skipInvalidWidgets,
                         onSelectMode = { crossMode = it },
-                        onToggleSkipMissingApps = { checked ->
-                            skipMissingTouched = true
-                            skipMissingApps = checked
-                        }
+                        onToggleSkipMissingApps = { skipMissingApps = it },
+                        onToggleSkipInvalidWidgets = { skipInvalidWidgets = it }
                     )
                 }
 
-                if (compatibilityIssues.isNotEmpty() && !assessment.isCrossFormFactor) {
+                if (compatibilityIssues.isNotEmpty() && !showCrossFormFactorCard) {
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = Color(0xFFFFF4E5),

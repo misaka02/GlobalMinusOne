@@ -37,13 +37,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.MinusOneRepository
+import com.example.globalminusone.data.backup.BackupCrossFormFactorMode
 import com.example.globalminusone.data.backup.BackupExportMode
 import com.example.globalminusone.data.backup.BackupImportSelection
+import com.example.globalminusone.data.backup.CrossFormFactorBackupAdapter
 import com.example.globalminusone.data.backup.CustomCardBackupCodec
 import com.example.globalminusone.data.backup.DecodedNativeBackup
 import com.example.globalminusone.data.backup.NativeBackupStore
@@ -51,6 +54,7 @@ import com.example.globalminusone.data.backup.PageImportMode
 import com.example.globalminusone.data.backup.PanelBackupPageImportResult
 import com.example.globalminusone.data.backup.isSettingsOnlyExport
 import com.example.globalminusone.data.backup.scopeStateForExport
+import com.example.globalminusone.data.policy.ScreenFormFactorPolicy
 import com.example.globalminusone.data.panels.PanelsIconStaging
 import com.example.globalminusone.data.panels.PanelsImportArchive
 import com.example.globalminusone.theme.SettingsTheme
@@ -120,6 +124,8 @@ private fun NativeBackupPageImportBody(
     val scope = rememberCoroutineScope()
     val incoming = backup.payload.state
     val isSettingsOnly = backup.payload.isSettingsOnlyExport()
+    val (assessment, showCrossToggle) = rememberPageImportCrossAssessment(backup)
+    var smartAdaptPages by remember(backup, assessment.isCrossFormFactor) { mutableStateOf(assessment.isCrossFormFactor) }
     var selectedPages by remember(backup) {
         mutableStateOf(if (isSettingsOnly) emptySet() else incoming.pages.map { it.id }.toSet())
     }
@@ -133,9 +139,10 @@ private fun NativeBackupPageImportBody(
             Text("该备份仅包含主题与设置，无页面可导入。", color = secondaryText, fontSize = 12.sp)
         } else {
             Text("已识别 ${incoming.pages.size} 个页面，默认追加到当前面板。", color = secondaryText, fontSize = 12.sp)
+            NativePageCrossAdaptToggle(showCrossToggle, smartAdaptPages, secondaryText) { smartAdaptPages = it }
             NativePageImportModeGroup(pageMode) { pageMode = it }
             PanelImportPageCheckboxList(pageRows, selectedPages) { id, checked ->
-                selectedPages = if (checked) selectedPages + id else selectedPages - id
+                selectedPages = toggleSelectedId(selectedPages, id, checked)
             }
         }
         PanelImportActionBar(
@@ -144,19 +151,7 @@ private fun NativeBackupPageImportBody(
             confirmLabel = if (busy) "正在导入…" else "导入选中页面",
             onCancel = onDismiss,
             onConfirm = {
-                val scoped = scopeStateForExport(incoming, BackupExportMode.SELECTED_PAGES, selectedPages)
-                val neededCards = CustomCardBackupCodec.collectReferencedCardIds(scoped)
-                val sel = BackupImportSelection(
-                    importThemeAndPanel = false,
-                    importTriggersAndBall = false,
-                    importBrowserData = false,
-                    importProfiles = false,
-                    importCustomCards = neededCards.isNotEmpty(),
-                    includeCustomCardStorage = false,
-                    selectedPageIds = selectedPages,
-                    pageImportMode = pageMode,
-                    customCardIdsFilter = neededCards
-                )
+                val sel = buildNativePageImportSelection(incoming, selectedPages, pageMode, smartAdaptPages)
                 busy = true
                 scope.launch {
                     runNativePageImport(context, repository, backup, sel, onDismiss)
@@ -165,6 +160,69 @@ private fun NativeBackupPageImportBody(
             }
         )
     }
+}
+
+private fun toggleSelectedId(current: Set<String>, id: String, checked: Boolean): Set<String> =
+    if (checked) current + id else current - id
+
+@Composable
+private fun rememberPageImportCrossAssessment(
+    backup: DecodedNativeBackup
+): Pair<com.example.globalminusone.data.backup.CrossFormFactorAssessment, Boolean> {
+    val config = LocalConfiguration.current
+    val hostProfile = remember(config.screenWidthDp, config.screenHeightDp, config.smallestScreenWidthDp) {
+        ScreenFormFactorPolicy.resolveFromDp(
+            config.screenWidthDp.toFloat(), config.screenHeightDp.toFloat(), config.smallestScreenWidthDp.toFloat()
+        )
+    }
+    val assessment = remember(backup.payload.state, backup.payload.exportSummary, hostProfile) {
+        CrossFormFactorBackupAdapter.assess(backup.payload.state, backup.payload.exportSummary, hostProfile)
+    }
+    val showToggle = assessment.isCrossFormFactor || (hostProfile.isLargeScreen && !assessment.hasExplicitSourceMetrics)
+    return assessment to showToggle
+}
+
+@Composable
+private fun NativePageCrossAdaptToggle(
+    visible: Boolean,
+    checked: Boolean,
+    secondaryText: Color,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    if (!visible) return
+    Row(
+        Modifier.fillMaxWidth().clickable { onCheckedChange(!checked) },
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Checkbox(checked = checked, onCheckedChange = onCheckedChange)
+        Text("跨设备保布局适配（锁原网格列数，按当前面板宽等比缩放）", fontSize = 11.5.sp, color = secondaryText)
+    }
+}
+
+private fun buildNativePageImportSelection(
+    incoming: com.example.globalminusone.data.GlobalMinusOneState,
+    selectedPages: Set<String>,
+    pageMode: PageImportMode,
+    smartAdaptPages: Boolean
+): BackupImportSelection {
+    val scoped = scopeStateForExport(incoming, BackupExportMode.SELECTED_PAGES, selectedPages)
+    val neededCards = CustomCardBackupCodec.collectReferencedCardIds(scoped)
+    return BackupImportSelection(
+        importThemeAndPanel = false,
+        importTriggersAndBall = false,
+        importBrowserData = false,
+        importProfiles = false,
+        importCustomCards = neededCards.isNotEmpty(),
+        includeCustomCardStorage = false,
+        selectedPageIds = selectedPages,
+        pageImportMode = pageMode,
+        customCardIdsFilter = neededCards,
+        crossFormFactorMode = if (smartAdaptPages) {
+            BackupCrossFormFactorMode.SMART_ADAPT
+        } else {
+            BackupCrossFormFactorMode.EXACT_CLONE
+        }
+    )
 }
 
 @Composable

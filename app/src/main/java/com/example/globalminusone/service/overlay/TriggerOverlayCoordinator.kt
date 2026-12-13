@@ -484,7 +484,7 @@ private fun resolveSpotDisplayThemeForDrag(
     val sub = session.boundSubPanelId?.let { id -> state.subPanels.firstOrNull { it.id == id } }
     if (sub != null) return resolveSubPanelTheme(state.themeConfig, sub, isLandscape, isLargeScreen)
     val base = when {
-        isLandscape && !isLargeScreen && session.landscapeGeometryOverride != null ->
+        isLandscape && session.landscapeGeometryOverride != null ->
             session.landscapeGeometryOverride.applyTo(state.themeConfig)
         session.geometryOverride != null -> session.geometryOverride.applyTo(state.themeConfig)
         else -> state.themeConfig

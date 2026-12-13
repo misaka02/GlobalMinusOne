@@ -723,7 +723,6 @@ internal fun MinusOneOverlayContainer(
             )
             val geometry = layoutRes.bounds; val geometryTheme = layoutRes.geometryTheme
             val isLandscape = layoutRes.isLandscape; val isLargeScreen = layoutRes.isLargeScreen
-            val isPhoneLandscape = layoutRes.isPhoneLandscape
             val containerPresentation = LocalContainerPresentation.current
             val cornerRadius = themeConfig.cardCornerRadiusDp.dp
             val panelShape = resolvePanelCornerShape(activeAnchor, cornerRadius)
@@ -1024,7 +1023,7 @@ internal fun MinusOneOverlayContainer(
                             val latest = repository.state.value
                             if (latest.editMode && !latest.advancedConfig.layoutLocked) previewPanelTheme = edited
                         },
-                        onCommit = { commitPanelGeometry(it, isPhoneLandscape) },
+                        onCommit = { commitPanelGeometry(it, isLandscape) },
                         onCancel = { previewPanelTheme = null }, onDragActiveChange = { isDraggingPanelGeometry = it },
                         anchor = activeAnchor, isLandscape = isLandscape, isLargeScreen = isLargeScreen
                     )
@@ -1049,7 +1048,7 @@ internal fun MinusOneOverlayContainer(
                             currentPage = editLocalPage, totalPages = visiblePages.size.coerceAtLeast(1),
                             pageName = curPage?.name.orEmpty(), layoutType = curPage?.layoutType ?: PageLayoutType.FREE,
                             selectedCardTitle = selectedCard?.title?.takeIf { it.isNotBlank() } ?: selectedCard?.type?.label,
-                            subPanelTitle = resolveEditScopeTitle(activeSession, activeSubPanel, isPhoneLandscape),
+                            subPanelTitle = resolveEditScopeTitle(activeSession, activeSubPanel, isLandscape),
                             panelGeometryActive = panelGeometryExpanded,
                             triggerZoneActive = triggerZoneExpanded, isDraggingGeometry = isDraggingPanelGeometry
                         ),
@@ -1087,7 +1086,7 @@ internal fun MinusOneOverlayContainer(
                 }
 
                     if (panelNumbersOpen) PanelGeometryControls(geometryTheme,
-                        onCommit = { commitPanelGeometry(it, isPhoneLandscape) },
+                        onCommit = { commitPanelGeometry(it, isLandscape) },
                         onDismiss = { panelNumbersOpen = false })
                 }
                     // Explicit panel tools and dialogs remain above an open workspace.

@@ -3,6 +3,7 @@ package com.example.globalminusone
 import com.example.globalminusone.data.AdvancedConfig
 import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.ComponentType
+import com.example.globalminusone.data.ConfigProfile
 import com.example.globalminusone.data.GlobalMinusOneState
 import com.example.globalminusone.data.LandscapeTriggerBehavior
 import com.example.globalminusone.data.PageConfig
@@ -121,14 +122,22 @@ class V2370Wave4CrossFormFactorBackupTest {
     @Test
     fun `smartAdapt maps phone backup onto tablet landscape and portrait with spot and subPanel adaptation`() {
         val subPanelId = "sub-1"
+        val profileSnapState = GlobalMinusOneState(
+            themeConfig = ThemeConfig(panelWidthPercent = 82, panelHeightPercent = 100),
+            advancedConfig = AdvancedConfig(autoCloseInLandscape = true),
+            pages = listOf(
+                PageConfig(id = "prof-grid", name = "方案网格", layoutType = PageLayoutType.GRID, gridColumnCount = 4, gridItemSizeDp = 58, gridIconSizeDp = 36)
+            )
+        )
         val incoming = GlobalMinusOneState(
             themeConfig = ThemeConfig(
                 panelWidthPercent = 80,
                 panelHeightPercent = 100,
                 panelHorizontalOffsetPercent = 8,
+                cardSpacingDp = 10,
                 landscapeGeometryOverride = PanelGeometryOverride(50, 95, 0, 50, 2)
             ),
-            advancedConfig = AdvancedConfig(autoCloseInLandscape = true, gridColumns = 32),
+            advancedConfig = AdvancedConfig(autoCloseInLandscape = true, gridColumns = 32, heightUnitDp = 12),
             triggerConfig = TriggerConfig(
                 touchWidthPercent = 5,
                 hideInLandscape = true,
@@ -165,12 +174,39 @@ class V2370Wave4CrossFormFactorBackupTest {
                     name = "应用网格",
                     layoutType = PageLayoutType.GRID,
                     gridColumnCount = 4,
+                    gridItemSizeDp = 58,
+                    gridIconSizeDp = 36,
+                    gridItemGapDp = 8,
+                    gridRowGapDp = 10,
                     components = listOf(
                         ComponentItem(id = "wide", type = ComponentType.HITOKOTO_CARD, gridSpanX = 99),
-                        ComponentItem(id = "c2", type = ComponentType.APP_ICON, packageName = "com.keep", gridCol = 3, gridSpanX = 4)
+                        ComponentItem(id = "c2", type = ComponentType.APP_ICON, packageName = "com.keep", gridCol = 3, gridRow = 1, gridSpanX = 2),
+                        ComponentItem(
+                            id = "box",
+                            type = ComponentType.CONTAINER_BOX,
+                            containerColumns = 4,
+                            containerItemSizeDp = 64,
+                            containerIconSizeDp = 36,
+                            containerItemGapDp = 8
+                        )
                     )
                 ),
+                PageConfig(
+                    id = "p-auto-grid",
+                    name = "旧自动列网格",
+                    layoutType = PageLayoutType.GRID,
+                    gridColumnCount = 0,
+                    gridItemSizeDp = 58,
+                    gridItemGapDp = 8
+                ),
                 PageConfig(id = "p-sub", name = "副页", subPanelId = subPanelId, layoutType = PageLayoutType.LINEAR)
+            ),
+            profiles = listOf(
+                ConfigProfile(
+                    id = "prof-1",
+                    name = "手机工作方案",
+                    stateJson = NativeBackupCodec.json.encodeToString(profileSnapState)
+                )
             )
         )
         val sourceSummary = buildBackupSourceSummary(incoming, BackupExportMode.FULL, phoneProfile, 2.625f)
@@ -189,37 +225,76 @@ class V2370Wave4CrossFormFactorBackupTest {
         )
         assertTrue(landscapeResult.assessment.isCrossFormFactor)
         assertFalse(landscapeResult.assessment.detectedByHeuristic)
-        assertEquals(180.coerceAtLeast(330), landscapeResult.assessment.sourcePanelWidthDp)
+        assertEquals(330, landscapeResult.assessment.sourcePanelWidthDp)
         val out = landscapeResult.state
-        // Comfortable 360..480dp on 1138dp screen -> 32%..42%
-        assertTrue(out.themeConfig.panelWidthPercent in 32..44)
-        assertTrue(out.themeConfig.panelHeightPercent in 70..96)
+        // Dual-orientation widths: portrait against 712dp (~54..62%), landscape override against 1138dp (~34..40%)
+        assertTrue("portrait pct=${out.themeConfig.panelWidthPercent}", out.themeConfig.panelWidthPercent in 52..64)
+        assertTrue(out.themeConfig.panelHeightPercent in 68..92)
+        val landOvr = out.themeConfig.landscapeGeometryOverride!!
+        assertTrue("landscape pct=${landOvr.panelWidthPercent}", landOvr.panelWidthPercent in 32..42)
+        assertTrue(landOvr.panelHeightPercent in 82..98)
         assertFalse(out.themeConfig.ignoreLargeScreenWidthCap)
-        assertEquals(null, out.themeConfig.landscapeGeometryOverride)
         assertFalse(out.advancedConfig.autoCloseInLandscape)
         assertFalse(out.triggerConfig.hideInLandscape)
         assertEquals(LandscapeTriggerBehavior.ALLOW_DIRECT, out.triggerConfig.landscapeBehavior)
+        // Rotating tablet between portrait (712x1138) and landscape (1138x712) keeps near-identical physical width!
+        val renderedPortrait = resolvePanelAnchorBounds(
+            PanelGeometryInput(1424f, 2276f, out.themeConfig, PanelAnchor.LEFT, density = 2f, smallestWidthDp = 712f, isLandscape = false, isLargeScreen = true)
+        )
+        val renderedLandscape = resolvePanelAnchorBounds(
+            PanelGeometryInput(2276f, 1424f, out.themeConfig, PanelAnchor.LEFT, density = 2f, smallestWidthDp = 712f, isLandscape = true, isLargeScreen = true)
+        )
+        assertTrue(
+            "Tablet portrait (${renderedPortrait.width / 2f}dp) & landscape (${renderedLandscape.width / 2f}dp) widths should stay close",
+            kotlin.math.abs(renderedPortrait.width - renderedLandscape.width) <= 32f
+        )
 
-        // SubPanel and INDEPENDENT_PANEL TriggerSpot both adapted cleanly
+        // SubPanel and INDEPENDENT_PANEL TriggerSpot both carry dual-orientation portrait + landscape overrides
         val adaptedSub = out.subPanels.single()
-        assertTrue(adaptedSub.panelWidthPercent in 32..44)
-        assertEquals(null, adaptedSub.landscapeGeometryOverride)
-        assertTrue(adaptedSub.themeOverride!!.panelWidthPercent in 32..46)
+        assertTrue(adaptedSub.panelWidthPercent in 52..64)
+        assertTrue(adaptedSub.landscapeGeometryOverride!!.panelWidthPercent in 32..42)
+        assertTrue(adaptedSub.themeOverride!!.panelWidthPercent in 52..66)
+        assertTrue(adaptedSub.themeOverride!!.landscapeGeometryOverride!!.panelWidthPercent in 32..44)
         val adaptedSpot = out.triggerSpots.single()
         assertEquals("spot-indep", adaptedSpot.id)
         assertEquals(LandscapeTriggerBehavior.ALLOW_DIRECT, adaptedSpot.landscapeBehavior)
         assertEquals(3, adaptedSpot.touchWidthPercent)
-        assertEquals(null, adaptedSpot.landscapeGeometryOverride)
-        assertTrue(adaptedSpot.geometryOverride!!.panelWidthPercent in 32..44)
+        assertTrue(adaptedSpot.geometryOverride!!.panelWidthPercent in 52..64)
+        assertTrue(adaptedSpot.landscapeGeometryOverride!!.panelWidthPercent in 32..42)
 
-        // GRID full-row span 99 preserved and col clamped within recomputed gridColumnCount
-        val gridPage = out.pages.first()
-        assertTrue(gridPage.gridColumnCount in 4..6)
+        // GRID page strictly preserves original 4 columns, component topology, and scales cell/icon/gap/container proportionally
+        val gridPage = out.pages.first { it.id == "p-grid" }
+        assertEquals(4, gridPage.gridColumnCount)
+        assertTrue("gridItemSizeDp should scale up from 58, got ${gridPage.gridItemSizeDp}", gridPage.gridItemSizeDp > 58)
+        assertTrue("gridIconSizeDp should scale up from 36, got ${gridPage.gridIconSizeDp}", gridPage.gridIconSizeDp > 36)
+        assertTrue("gridItemGapDp should scale up from 8, got ${gridPage.gridItemGapDp}", gridPage.gridItemGapDp >= 9)
         assertEquals(99, gridPage.components[0].gridSpanX)
-        assertTrue(gridPage.components[1].gridCol in 0 until gridPage.gridColumnCount)
+        assertEquals(3, gridPage.components[1].gridCol)
+        assertEquals(1, gridPage.components[1].gridRow)
+        assertEquals(2, gridPage.components[1].gridSpanX)
+        val adaptedBox = gridPage.components[2]
+        assertEquals(4, adaptedBox.containerColumns)
+        assertTrue(adaptedBox.containerItemSizeDp > 64)
+        assertTrue(adaptedBox.containerIconSizeDp > 36)
+
+        // Legacy auto-column GRID page (gridColumnCount == 0) locks its phone column count (4) so rows stay intact
+        val autoGridPage = out.pages.first { it.id == "p-auto-grid" }
+        assertEquals(4, autoGridPage.gridColumnCount)
+        assertTrue(autoGridPage.gridItemSizeDp > 58)
+
+        // FREE heightUnitDp and LINEAR cardSpacingDp scale proportionally
+        assertTrue("heightUnitDp should scale up from 12, got ${out.advancedConfig.heightUnitDp}", out.advancedConfig.heightUnitDp > 12)
+        assertTrue("cardSpacingDp should scale up from 10, got ${out.themeConfig.cardSpacingDp}", out.themeConfig.cardSpacingDp > 10)
+
+        // Profiles snapshot inside backup is also adapted so switching profile won't revert to phone width
+        val adaptedProfile = NativeBackupCodec.json.decodeFromString<GlobalMinusOneState>(out.profiles.single().stateJson)
+        assertTrue(adaptedProfile.themeConfig.panelWidthPercent in 52..66)
+        assertTrue(adaptedProfile.themeConfig.landscapeGeometryOverride!!.panelWidthPercent in 32..44)
+        assertEquals(4, adaptedProfile.pages.single().gridColumnCount)
+        assertFalse(adaptedProfile.advancedConfig.autoCloseInLandscape)
         NativeBackupCodec.validateState(out)
 
-        // Tablet Portrait (760x1024dp) maps 396dp target into ~52%
+        // Tablet Portrait (760x1024dp) maps 412dp target into ~54% portrait and ~40% landscape
         val portraitResult = CrossFormFactorBackupAdapter.adaptBackupForHostDevice(
             incoming = incoming,
             current = hostCurrent,
@@ -227,7 +302,8 @@ class V2370Wave4CrossFormFactorBackupTest {
             hostProfile = tabletPortrait,
             mode = BackupCrossFormFactorMode.SMART_ADAPT
         )
-        assertTrue(portraitResult.state.themeConfig.panelWidthPercent in 46..55)
+        assertTrue(portraitResult.state.themeConfig.panelWidthPercent in 50..60)
+        assertTrue(portraitResult.state.themeConfig.landscapeGeometryOverride!!.panelWidthPercent in 36..44)
         NativeBackupCodec.validateState(portraitResult.state)
     }
 
@@ -255,11 +331,11 @@ class V2370Wave4CrossFormFactorBackupTest {
         assertTrue(phoneAdapted.assessment.isCrossFormFactor)
         assertTrue(phoneAdapted.state.themeConfig.panelWidthPercent in 68..88)
 
-        // Legacy backup without exportSummary uses heuristic on tablet
+        // Legacy backup without exportSummary uses heuristic on tablet (even with width < 65% and no hide flags)
         val legacyPhoneIncoming = GlobalMinusOneState(
-            themeConfig = ThemeConfig(panelWidthPercent = 82, accentColorHex = 0xFF334455),
-            advancedConfig = AdvancedConfig(autoCloseInLandscape = true),
-            pages = listOf(PageConfig(id = "leg", name = "旧备份页"))
+            themeConfig = ThemeConfig(panelWidthPercent = 58, accentColorHex = 0xFF334455),
+            advancedConfig = AdvancedConfig(autoCloseInLandscape = false),
+            pages = listOf(PageConfig(id = "leg", name = "旧备份页", layoutType = PageLayoutType.GRID, gridColumnCount = 4))
         )
         val heuristicResult = CrossFormFactorBackupAdapter.adaptBackupForHostDevice(
             incoming = legacyPhoneIncoming,
@@ -270,7 +346,9 @@ class V2370Wave4CrossFormFactorBackupTest {
         )
         assertTrue(heuristicResult.assessment.isCrossFormFactor)
         assertTrue(heuristicResult.assessment.detectedByHeuristic)
-        assertTrue(heuristicResult.state.themeConfig.panelWidthPercent in 32..46)
+        assertTrue(heuristicResult.state.themeConfig.panelWidthPercent in 48..62)
+        assertTrue(heuristicResult.state.themeConfig.landscapeGeometryOverride!!.panelWidthPercent in 30..40)
+        assertEquals(4, heuristicResult.state.pages.single().gridColumnCount)
 
         // CONTENT_ONLY_KEEP_HOST_LAYOUT preserves host geometry & triggers while migrating pages & colors
         val contentOnly = CrossFormFactorBackupAdapter.adaptBackupForHostDevice(
@@ -300,8 +378,8 @@ class V2370Wave4CrossFormFactorBackupTest {
             hostProfile = tabletLandscape,
             mode = BackupCrossFormFactorMode.EXACT_CLONE
         ).state
-        assertEquals(82, exact.themeConfig.panelWidthPercent)
-        assertTrue(exact.advancedConfig.autoCloseInLandscape)
+        assertEquals(58, exact.themeConfig.panelWidthPercent)
+        assertFalse(exact.advancedConfig.autoCloseInLandscape)
     }
 
     @Test
@@ -358,6 +436,51 @@ class V2370Wave4CrossFormFactorBackupTest {
         val mixed = pruned.pages.single().components.last()
         assertEquals(listOf("Alive"), mixed.containerActions.map { it.title })
         assertEquals(listOf("nested-todo"), mixed.containerComponents.map { it.id })
+
+        // GRID page compaction clears stale pinned gridCol/gridRow after pruning, and counts/prunes APP_WIDGET optionally
+        val gridWithWidget = GlobalMinusOneState(
+            pages = listOf(
+                PageConfig(
+                    id = "g-prune",
+                    name = "网格页",
+                    layoutType = PageLayoutType.GRID,
+                    gridColumnCount = 4,
+                    components = listOf(
+                        ComponentItem(id = "miss-a", type = ComponentType.APP_ICON, packageName = "com.missing.one", gridCol = 0, gridRow = 0),
+                        ComponentItem(id = "keep-b", type = ComponentType.APP_ICON, packageName = "com.installed.app", gridCol = 1, gridRow = 0),
+                        ComponentItem(id = "w1", type = ComponentType.APP_WIDGET, gridCol = 2, gridRow = 0)
+                    )
+                )
+            )
+        )
+        val widgetReport = CrossFormFactorBackupAdapter.inspectMissingApps(gridWithWidget, installed, crossDevice = true)
+        assertEquals(1, widgetReport.missingComponentCount)
+        assertEquals(1, widgetReport.invalidWidgetCount)
+
+        val prunedKeepWidget = CrossFormFactorBackupAdapter.adaptBackupForHostDevice(
+            incoming = gridWithWidget,
+            current = gridWithWidget,
+            sourceSummary = null,
+            hostProfile = tabletLandscape,
+            installedPackages = installed,
+            mode = BackupCrossFormFactorMode.EXACT_CLONE,
+            skipMissingApps = true,
+            skipInvalidWidgets = false
+        ).state
+        assertEquals(listOf("keep-b", "w1"), prunedKeepWidget.pages.single().components.map { it.id })
+        assertEquals(-1, prunedKeepWidget.pages.single().components.first().gridCol)
+
+        val prunedDropWidget = CrossFormFactorBackupAdapter.adaptBackupForHostDevice(
+            incoming = gridWithWidget,
+            current = gridWithWidget,
+            sourceSummary = null,
+            hostProfile = tabletLandscape,
+            installedPackages = installed,
+            mode = BackupCrossFormFactorMode.EXACT_CLONE,
+            skipMissingApps = true,
+            skipInvalidWidgets = true
+        ).state
+        assertEquals(listOf("keep-b"), prunedDropWidget.pages.single().components.map { it.id })
     }
 
     @Test

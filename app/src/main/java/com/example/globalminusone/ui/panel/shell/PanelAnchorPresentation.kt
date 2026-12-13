@@ -80,7 +80,7 @@ internal fun resolvePanelLayout(
         previewTheme != null -> previewTheme
         activeSubPanel != null -> resolveSubPanelTheme(baseTheme, activeSubPanel, isLandscape, isLargeScreen)
         hasActiveSubPanel -> baseTheme
-        isLandscape && !isLargeScreen && activeSession.landscapeGeometryOverride != null ->
+        isLandscape && activeSession.landscapeGeometryOverride != null ->
             activeSession.landscapeGeometryOverride.applyTo(baseTheme)
         activeSession.geometryOverride != null ->
             resolveEffectiveGeometryTheme(activeSession.geometryOverride.applyTo(baseTheme), isLandscape, isLargeScreen)
@@ -150,14 +150,20 @@ internal fun commitPanelGeometryUpdate(
             else cur.copy(geometryOverride = override)
         }
     } else if (isPhoneLandscape) {
-        repository.updateThemeConfig { it.copy(landscapeGeometryOverride = override) }
+        repository.updateThemeConfig {
+            it.copy(
+                landscapeGeometryOverride = override,
+                ignoreLargeScreenWidthCap = edited.ignoreLargeScreenWidthCap
+            )
+        }
     } else {
         repository.updateThemeConfig { cur ->
             cur.copy(
                 panelWidthPercent = edited.panelWidthPercent,
                 panelHeightPercent = edited.panelHeightPercent,
                 panelHorizontalOffsetPercent = edited.panelHorizontalOffsetPercent,
-                panelVerticalPositionPercent = edited.panelVerticalPositionPercent
+                panelVerticalPositionPercent = edited.panelVerticalPositionPercent,
+                ignoreLargeScreenWidthCap = edited.ignoreLargeScreenWidthCap
             )
         }
     }
