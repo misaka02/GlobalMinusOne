@@ -5,9 +5,12 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.*
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import com.example.globalminusone.ui.panel.gesture.LocalPanelGestureOwnership
 import com.example.globalminusone.ui.panel.gesture.PanelGestureOwnership
@@ -128,13 +131,11 @@ internal suspend fun PointerInputScope.detectStationaryDragGestures(
     positionInStableSpace: ((Offset) -> Offset)? = null,
     positionInStableSpaceFactory: (() -> ((Offset) -> Offset))? = null,
     dragPass: PointerEventPass = PointerEventPass.Main,
-    requireUnconsumedDown: Boolean = false,
     onPointerDown: (() -> Unit)? = null,
     onDrag: (PointerInputChange, Offset) -> Unit
 ) {
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
-        if (requireUnconsumedDown && down.isConsumed) return@awaitEachGesture
         onPointerDown?.invoke()
         // The same detector owns tap/hold/drag. A sibling tap detector must not consume
         // the DOWN or release while a parent background observer is waiting for a hold.
@@ -218,6 +219,82 @@ internal suspend fun PointerInputScope.detectStationaryDragGestures(
         }
         }
     }
+}
+
+internal class CardSlotDragCallbacks(
+    val onHoldArmedChange: (Boolean) -> Unit,
+    val onPointerDown: () -> Unit,
+    val onTap: () -> Unit,
+    val onStationaryLongPress: (() -> Unit)? = null,
+    val onLongPressPreview: (() -> Unit)? = null,
+    val onLongPressCancel: (() -> Unit)? = null,
+    val onDragStart: (Offset) -> Unit,
+    val onDrag: (PointerInputChange, Offset) -> Unit,
+    val onDragEnd: () -> Unit,
+    val onDragCancel: () -> Unit
+)
+
+/**
+ * Shared hold-to-menu / hold-to-drag modifier for card slots across Free & Grid pages:
+ * single haptic on hold arm, smooth lift preview, and zero double-vibration when transitioning into drag.
+ */
+@Composable
+internal fun Modifier.cardSlotDragGesture(
+    itemId: String,
+    enabled: Boolean,
+    isEditMode: Boolean,
+    hasHoldMenu: Boolean,
+    coordinatesHolder: Array<LayoutCoordinates?>,
+    callbacks: CardSlotDragCallbacks
+): Modifier {
+    if (!enabled) return this
+    val ownership = LocalPanelGestureOwnership.current
+    val hostView = LocalView.current
+    val haptics = LocalHapticFeedback.current
+    val curEditMode by rememberUpdatedState(isEditMode)
+    val curCallbacks by rememberUpdatedState(callbacks)
+    val dragPass = if (isEditMode) PointerEventPass.Main else PointerEventPass.Initial
+    val tapHandler: () -> Unit = if (isEditMode) ({ curCallbacks.onTap() }) else ({})
+    val dragStartHaptic: () -> Unit = if (hasHoldMenu) ({}) else ({ haptics.performHapticFeedback(HapticFeedbackType.LongPress) })
+    val stationaryMenu: (() -> Unit)? = if (hasHoldMenu) ({
+        curCallbacks.onHoldArmedChange(false)
+        if (!curEditMode) curCallbacks.onStationaryLongPress?.invoke()
+    }) else null
+    val previewHold: (() -> Unit)? = if (hasHoldMenu) ({
+        if (!curEditMode) {
+            curCallbacks.onHoldArmedChange(true)
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            curCallbacks.onLongPressPreview?.invoke()
+        }
+    }) else null
+    return this
+        .onGloballyPositioned { coordinatesHolder[0] = it }
+        .pointerInput(itemId, hasHoldMenu, isEditMode, dragPass) {
+            detectStationaryDragGestures(
+                ownership = ownership,
+                dragPass = dragPass,
+                onPointerDown = { curCallbacks.onPointerDown() },
+                positionInStableSpaceFactory = stableScreenPositionFactory(hostView) { coordinatesHolder[0] },
+                onTap = tapHandler,
+                onStationaryLongPress = stationaryMenu,
+                onLongPressPreview = previewHold,
+                onLongPressCancel = {
+                    curCallbacks.onHoldArmedChange(false)
+                    curCallbacks.onLongPressCancel?.invoke()
+                },
+                onDragStart = { point ->
+                    curCallbacks.onHoldArmedChange(false)
+                    dragStartHaptic()
+                    curCallbacks.onDragStart(point)
+                },
+                onDragEnd = { curCallbacks.onDragEnd() },
+                onDragCancel = {
+                    curCallbacks.onHoldArmedChange(false)
+                    curCallbacks.onDragCancel()
+                },
+                onDrag = { change, amount -> curCallbacks.onDrag(change, amount) }
+            )
+        }
 }
 
 /** Reserves the gesture hold epoch on Main while a text editor is focused so outer direct-drag yields to text selection. */

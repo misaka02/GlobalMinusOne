@@ -74,6 +74,5 @@ internal val LocalFolderReturnState = staticCompositionLocalOf<FolderReturnState
 /** One controller per item, registered by that item's actual application menu. */
 internal class FolderItemInteraction {
     var finishHoldMenu: (() -> Unit)? = null
-    var tap: (() -> Unit)? = null
 }
 internal val LocalFolderItemInteraction = staticCompositionLocalOf<FolderItemInteraction?> { null }

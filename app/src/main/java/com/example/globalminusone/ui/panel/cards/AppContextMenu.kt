@@ -123,16 +123,12 @@ internal fun AppContextMenuTarget(
         if (!panelOpen) { expanded = false; subView = ""; dialog = "" }
         else if (!expanded) subView = ""
     }
-    val latestClick by rememberUpdatedState(onClick)
     DisposableEffect(folderInteraction, packageName, label) {
         val finish: () -> Unit = { expanded = true }
-        val tap: () -> Unit = { latestClick() }
         folderInteraction?.finishHoldMenu = finish
-        folderInteraction?.tap = tap
         onDispose {
             folderInteraction?.let {
                 if (it.finishHoldMenu === finish) it.finishHoldMenu = null
-                if (it.tap === tap) it.tap = null
             }
         }
     }

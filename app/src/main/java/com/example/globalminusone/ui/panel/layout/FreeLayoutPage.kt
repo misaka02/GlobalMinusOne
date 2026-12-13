@@ -46,13 +46,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
 import com.example.globalminusone.ui.panel.container.FolderItemInteraction
 import com.example.globalminusone.ui.panel.container.LocalFolderItemInteraction
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
@@ -88,13 +85,13 @@ import com.example.globalminusone.ui.panel.editor.cardEditDragTarget
 import com.example.globalminusone.ui.panel.editor.cardLongPressToEdit
 import com.example.globalminusone.ui.panel.gesture.commitCardGeometry
 import com.example.globalminusone.ui.panel.container.compactCurtainFractions
-import com.example.globalminusone.ui.panel.editor.detectStationaryDragGestures
+import com.example.globalminusone.ui.panel.editor.CardSlotDragCallbacks
+import com.example.globalminusone.ui.panel.editor.cardSlotDragGesture
 import com.example.globalminusone.ui.panel.editor.rememberEditDragViewport
 import com.example.globalminusone.ui.panel.editor.resolveCardResizeHandleSpec
 import com.example.globalminusone.ui.panel.gesture.rememberPanelFlingBehavior
 import com.example.globalminusone.ui.panel.gesture.rememberPanelScrollTarget
 import com.example.globalminusone.ui.panel.gesture.resolveFreeCanvasBaseHeightPx
-import com.example.globalminusone.ui.panel.editor.stableScreenPositionFactory
 
 private data class FreeGridCellBounds(val x: Int, val y: Int, val w: Int, val h: Int)
 
@@ -385,7 +382,6 @@ fun FreeLayoutComponentSlot(
     val dragEnabled = effectiveEditMode || (dragOutsideEdit && !layoutLocked)
     val selectionColor = LocalPanelPalette.current.accent
     val density = LocalDensity.current
-    val holdOwnership = LocalPanelGestureOwnership.current
 
     val currentItem by rememberUpdatedState(item)
     val currentStepX by rememberUpdatedState(stepX)
@@ -410,7 +406,6 @@ fun FreeLayoutComponentSlot(
     val dragViewport = LocalEditDragViewport.current
     val currentViewport by rememberUpdatedState(dragViewport)
     val dragTargetCoordinates = remember(item.id) { arrayOfNulls<LayoutCoordinates>(1) }
-    val dragHostView = androidx.compose.ui.platform.LocalView.current
     val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
     var dragScrollStart by remember(item.id) { mutableFloatStateOf(0f) }
     var dragOrigin by remember(item.id) { mutableStateOf(Offset.Zero) }
@@ -559,71 +554,58 @@ fun FreeLayoutComponentSlot(
         fillAlpha = 0.12f
     )
 
-    val dragPass = if (effectiveEditMode) PointerEventPass.Main else PointerEventPass.Initial
-    val hasHoldMenu = onStationaryLongPress != null
-    val dragGestureModifier = if (dragEnabled) Modifier
-        .onGloballyPositioned { dragTargetCoordinates[0] = it }
-        .pointerInput(item.id, hasHoldMenu, effectiveEditMode, dragPass) {
-            detectStationaryDragGestures(
-                ownership = holdOwnership, dragPass = dragPass,
-                requireUnconsumedDown = !effectiveEditMode,
-                onPointerDown = { motionController.snapToCurrent() },
-                positionInStableSpaceFactory = stableScreenPositionFactory(dragHostView) { dragTargetCoordinates[0] },
-                onTap = if (effectiveEditMode) ({ currentOnSelect() }) else ({}),
-                onStationaryLongPress = if (hasHoldMenu) ({
-                    isHoldArmed = false
-                    currentOnStationaryLongPress?.invoke()
-                }) else null,
-                onLongPressPreview = if (hasHoldMenu) ({
-                    isHoldArmed = true
-                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    currentOnLongPressPreview?.invoke()
-                }) else null,
-                onLongPressCancel = {
-                    isHoldArmed = false
-                    currentOnLongPressCancel?.invoke()
-                },
-                onDragStart = { point ->
-                    isHoldArmed = false
-                    if (currentEditMode) currentOnSelect()
-                    if (!hasHoldMenu) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    dragScrollStart = currentViewport?.consumedScroll ?: 0f
-                    dragOrigin = currentDisplayBounds?.let { Offset(it.left, it.top) }
-                        ?: Offset(currentItem.x * currentStepX, currentItem.y * currentStepY)
-                    dragTargetCoordinates[0]?.takeIf { it.isAttached }?.localToRoot(point)?.let { currentViewport?.begin(it) }
-                    if (currentOnRemoveByTrash != null) {
-                        val dragLabel = currentItem.title.ifBlank { currentItem.type.label }
-                        dragTrash?.beginCardDrag(dragLabel, dragTargetCoordinates[0], point)
-                    }
-                    isDragging = true; currentOnInteracting(true)
-                },
-                onDragEnd = {
-                    val removeCallback = currentOnRemoveByTrash
-                    if (removeCallback != null && dragTrash?.consumeDropOnTrash() == true) {
-                        currentViewport?.end(); isDragging = false; dragDx = 0f; dragDy = 0f
-                        currentOnInteracting(false); removeCallback(); return@detectStationaryDragGestures
-                    }
-                    // UP may carry the final movement before a composition/frame can publish its preview.
-                    currentOnDragPreview?.invoke(computeDraggedX(), computeDraggedY())
-                    draggedPixels().let { currentOnDragPreviewPx?.invoke(it.x, it.y) }
-                    val finalX = if (currentDragReorders) currentItem.x else computeDraggedX()
-                    val finalY = if (currentDragReorders) currentItem.y else computeDraggedY()
-                    motionController.seedDragOffset(draggedPixels())
-                    currentOnCommitLayout(finalX, finalY, currentItem.w, currentItem.h, false, false)
-                    currentViewport?.end(); isDragging = false; dragDx = 0f; dragDy = 0f; currentOnInteracting(false)
-                },
-                onDragCancel = {
-                    motionController.seedDragOffset(draggedPixels())
-                    currentViewport?.end(); dragTrash?.cancelDrag()
-                    isHoldArmed = false; isDragging = false; dragDx = 0f; dragDy = 0f; currentOnInteracting(false)
-                },
-                onDrag = { change, dragAmount ->
-                    change.consume(); dragDx += dragAmount.x; dragDy += dragAmount.y; currentViewport?.moveBy(dragAmount)
-                    dragTrash?.takeIf { currentOnRemoveByTrash != null }
-                        ?.trackCardMove(dragTargetCoordinates[0], change.position, dragAmount)
+    val dragGestureModifier = Modifier.cardSlotDragGesture(
+        itemId = item.id,
+        enabled = dragEnabled,
+        isEditMode = effectiveEditMode,
+        hasHoldMenu = onStationaryLongPress != null,
+        coordinatesHolder = dragTargetCoordinates,
+        callbacks = CardSlotDragCallbacks(
+            onHoldArmedChange = { isHoldArmed = it },
+            onPointerDown = { motionController.snapToCurrent() },
+            onTap = { currentOnSelect() },
+            onStationaryLongPress = { currentOnStationaryLongPress?.invoke() },
+            onLongPressPreview = { currentOnLongPressPreview?.invoke() },
+            onLongPressCancel = { currentOnLongPressCancel?.invoke() },
+            onDragStart = { point ->
+                if (currentEditMode) currentOnSelect()
+                dragScrollStart = currentViewport?.consumedScroll ?: 0f
+                dragOrigin = currentDisplayBounds?.let { Offset(it.left, it.top) }
+                    ?: Offset(currentItem.x * currentStepX, currentItem.y * currentStepY)
+                dragTargetCoordinates[0]?.takeIf { it.isAttached }?.localToRoot(point)?.let { currentViewport?.begin(it) }
+                if (currentOnRemoveByTrash != null) {
+                    val dragLabel = currentItem.title.ifBlank { currentItem.type.label }
+                    dragTrash?.beginCardDrag(dragLabel, dragTargetCoordinates[0], point)
                 }
-            )
-        } else Modifier
+                isDragging = true; currentOnInteracting(true)
+            },
+            onDrag = { change, dragAmount ->
+                change.consume(); dragDx += dragAmount.x; dragDy += dragAmount.y; currentViewport?.moveBy(dragAmount)
+                dragTrash?.takeIf { currentOnRemoveByTrash != null }
+                    ?.trackCardMove(dragTargetCoordinates[0], change.position, dragAmount)
+            },
+            onDragEnd = {
+                val removeCallback = currentOnRemoveByTrash
+                if (removeCallback != null && dragTrash?.consumeDropOnTrash() == true) {
+                    currentViewport?.end(); isDragging = false; dragDx = 0f; dragDy = 0f
+                    currentOnInteracting(false); removeCallback(); return@CardSlotDragCallbacks
+                }
+                // UP may carry the final movement before a composition/frame can publish its preview.
+                currentOnDragPreview?.invoke(computeDraggedX(), computeDraggedY())
+                draggedPixels().let { currentOnDragPreviewPx?.invoke(it.x, it.y) }
+                val finalX = if (currentDragReorders) currentItem.x else computeDraggedX()
+                val finalY = if (currentDragReorders) currentItem.y else computeDraggedY()
+                motionController.seedDragOffset(draggedPixels())
+                currentOnCommitLayout(finalX, finalY, currentItem.w, currentItem.h, false, false)
+                currentViewport?.end(); isDragging = false; dragDx = 0f; dragDy = 0f; currentOnInteracting(false)
+            },
+            onDragCancel = {
+                motionController.seedDragOffset(draggedPixels())
+                currentViewport?.end(); dragTrash?.cancelDrag()
+                isDragging = false; dragDx = 0f; dragDy = 0f; currentOnInteracting(false)
+            }
+        )
+    )
 
     Box(
         modifier = Modifier

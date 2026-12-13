@@ -39,6 +39,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import com.example.globalminusone.ui.panel.gesture.LocalPanelGestureOwnership
 import com.example.globalminusone.ui.panel.gesture.PanelGestureAxis
 import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
 import com.example.globalminusone.ui.panel.gesture.rememberPanelFlingBehavior
@@ -206,11 +207,14 @@ internal fun IndexedAppDrawer(isEditMode: Boolean, onRequestClose: () -> Unit) {
                     }
                 }
             }
+            val railOwnership = LocalPanelGestureOwnership.current
             BoxWithConstraints(
                 modifier = Modifier.width(30.dp).fillMaxHeight().background(colors.iconBackground, RoundedCornerShape(8.dp))
-                    .pointerInput(groups, isEditMode, railTickHeight) {
+                    .pointerInput(groups, isEditMode, railTickHeight, railOwnership) {
                         if (!isEditMode) awaitEachGesture {
+                            val railOwner = Any()
                             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            railOwnership.claimHold(down.uptimeMillis, railOwner)
                             down.consume()
                             // Prepare once per gesture; MOVE only interpolates these landmarks.
                             val ticks = appIndexRailTicks(groups.size, (size.height / railTickHeight).toInt())
@@ -230,7 +234,10 @@ internal fun IndexedAppDrawer(isEditMode: Boolean, onRequestClose: () -> Unit) {
                                     event.changes.forEach { it.consume() }
                                     event.changes.firstOrNull { it.id == down.id }?.let { select(it.position.y) }
                                 } while (event.changes.any { it.pressed })
-                            } finally { draggedLetter = null }
+                            } finally {
+                                railOwnership.releaseHold(railOwner)
+                                draggedLetter = null
+                            }
                         }
                     }
             ) {

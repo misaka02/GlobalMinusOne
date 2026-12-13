@@ -155,7 +155,6 @@ internal fun LegacyContainerGridContent(item: ComponentItem, pageIndex: Int, lay
                         .pointerInput(action.id, free, cols, widthDp, tileDp, gapDp, rowGapDp, density.density, editing, dragPass) {
                             detectStationaryDragGestures(owner,
                                 dragPass = dragPass,
-                                requireUnconsumedDown = !editing,
                                 positionInStableSpaceFactory = stableScreenPositionFactory(hostView) { inputCoordinates[0] },
                                 onTap = if (editing) ({ onEdit(action) }) else ({}),
                                 onLongPressPreview = if (!editing) ({

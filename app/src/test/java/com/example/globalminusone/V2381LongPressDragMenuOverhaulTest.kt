@@ -159,7 +159,7 @@ class V2381LongPressDragMenuOverhaulTest {
     }
 
     @Test
-    fun `requireUnconsumedDown ignores gestures already consumed on Initial pass such as A-Z rail`() = runTest {
+    fun `consumed DOWN from child clickable still triggers stationary long-press menu and direct drag`() = runTest {
         val events = FakePointerEvents(testScheduler, backgroundScope)
         val ownership = PanelGestureOwnership()
         var previews = 0
@@ -169,7 +169,6 @@ class V2381LongPressDragMenuOverhaulTest {
             (events as PointerInputScope).detectStationaryDragGestures(
                 ownership = ownership,
                 dragPass = PointerEventPass.Initial,
-                requireUnconsumedDown = true,
                 onLongPressPreview = { previews++ },
                 onStationaryLongPress = { menus++ },
                 onDragStart = { drags++ },
@@ -178,11 +177,59 @@ class V2381LongPressDragMenuOverhaulTest {
                 onDrag = { _, _ -> }
             )
         }
-        // Child consumed DOWN on Initial (e.g. IndexedAppDrawer A-Z index rail).
+        // Real Compose Modifier.clickable consumes DOWN on Main before outer slot sees it.
+        events.send(PointerEventPass.Main, Offset(80f, 80f), pressed = true, initiallyConsumed = true)
+        runCurrent()
+        advanceTimeBy(500)
+        runCurrent()
+        assertEquals(1, previews)
+        val release = events.send(PointerEventPass.Initial, Offset(80f, 80f), pressed = false)
+        runCurrent()
+        assertTrue(release.isConsumed)
+        assertEquals(1, menus)
+        assertEquals(0, drags)
+
+        // Second gesture with child-consumed DOWN + hold + move enters drag cleanly.
+        events.send(PointerEventPass.Main, Offset(80f, 80f), pressed = true, initiallyConsumed = true)
+        runCurrent()
+        advanceTimeBy(500)
+        runCurrent()
+        events.send(PointerEventPass.Initial, Offset(120f, 95f), pressed = true)
+        runCurrent()
+        assertEquals(1, drags)
+        events.send(PointerEventPass.Initial, Offset(120f, 95f), pressed = false)
+        runCurrent()
+        assertFalse(ownership.active)
+        job.cancelAndJoin()
+    }
+
+    @Test
+    fun `child claiming holdEpoch on Initial such as A-Z rail makes outer direct drag yield`() = runTest {
+        val events = FakePointerEvents(testScheduler, backgroundScope)
+        val ownership = PanelGestureOwnership()
+        val railOwner = Any()
+        var previews = 0
+        var menus = 0
+        var drags = 0
+        val job = backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            (events as PointerInputScope).detectStationaryDragGestures(
+                ownership = ownership,
+                dragPass = PointerEventPass.Initial,
+                onLongPressPreview = { previews++ },
+                onStationaryLongPress = { menus++ },
+                onDragStart = { drags++ },
+                onDragEnd = {},
+                onDragCancel = {},
+                onDrag = { _, _ -> }
+            )
+        }
+        // Child claims holdEpoch at Initial (e.g. IndexedAppDrawer A-Z index rail).
+        assertTrue(ownership.claimHold(testScheduler.currentTime, railOwner))
         events.send(PointerEventPass.Main, Offset(580f, 120f), pressed = true, initiallyConsumed = true)
         runCurrent()
         advanceTimeBy(600)
         runCurrent()
+        ownership.releaseHold(railOwner)
         assertEquals(0, previews)
         assertEquals(0, menus)
         assertEquals(0, drags)
@@ -253,18 +300,21 @@ class V2381LongPressDragMenuOverhaulTest {
 
         val free = readSource("ui/panel/layout/FreeLayoutPage.kt")
         assertFalse(free.contains("overlayDirectDrag"))
-        assertTrue(free.contains("requireUnconsumedDown = !effectiveEditMode"))
+        assertFalse(free.contains("requireUnconsumedDown"))
+        assertTrue(free.contains("cardSlotDragGesture("))
         assertTrue(free.contains("holdArmed = isHoldArmed"))
 
         val grid = readSource("ui/panel/layout/GridLayoutPage.kt")
         assertFalse(grid.contains("overlayDirectDrag"))
-        assertTrue(grid.contains("requireUnconsumedDown = !effectiveEditMode"))
+        assertFalse(grid.contains("requireUnconsumedDown"))
+        assertTrue(grid.contains("cardSlotDragGesture("))
         assertTrue(grid.contains("holdArmed = isHoldArmed"))
         assertTrue(grid.contains("currentMaxCanvasXPx"))
 
         val sheet = readSource("ui/panel/cards/AppContextActionSheet.kt")
         assertTrue(sheet.contains(".imePadding()"))
         assertTrue(sheet.contains("resolveActionSheetAlignment(activeSide, anchorFraction)"))
+        assertTrue(sheet.contains("hostView.height.toFloat()"))
 
         val slotShared = readSource("ui/panel/editor/CardEditSlotShared.kt")
         assertFalse(slotShared.contains("UnusedParameter"))
@@ -272,14 +322,23 @@ class V2381LongPressDragMenuOverhaulTest {
         val folderEditing = readSource("ui/panel/container/FolderEditing.kt")
         assertFalse(folderEditing.contains("openMenu"))
         assertFalse(folderEditing.contains("dismissHeldMenu"))
+        assertFalse(folderEditing.contains("var tap"))
 
         val appMenu = readSource("ui/panel/cards/AppContextMenu.kt")
         assertFalse(appMenu.contains("heldMenu"))
         assertTrue(appMenu.contains("buildCardSpanSegmentGroup("))
 
+        val drawer = readSource("ui/panel/cards/IndexedAppDrawer.kt")
+        assertTrue(drawer.contains("railOwnership.claimHold(down.uptimeMillis, railOwner)"))
+
+        val folderCard = readSource("ui/panel/container/FolderContainerCard.kt")
+        assertTrue(folderCard.contains(".clickable(enabled = !editing) { openFolder() }"))
+        assertFalse(folderCard.contains("LocalFolderItemInteraction"))
+
         val contentCards = readSource("ui/panel/cards/ContentCards.kt")
         assertTrue(contentCards.contains("reserveHoldWhileFocused(!isEditMode && isFocused)"))
         val editLongPress = readSource("ui/panel/editor/EditLongPress.kt")
+        assertFalse(editLongPress.contains("requireUnconsumedDown"))
         assertTrue(editLongPress.contains("ownership.claimHold(down.uptimeMillis, owner)"))
     }
 }

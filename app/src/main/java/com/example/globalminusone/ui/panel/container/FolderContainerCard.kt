@@ -1,10 +1,9 @@
 package com.example.globalminusone.ui.panel.container
 
 import android.graphics.Bitmap
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -64,7 +63,6 @@ import com.example.globalminusone.ui.panel.editor.rememberCardPropertyEditors
 import com.example.globalminusone.ui.panel.cards.rememberLegacyContainerActions
 import com.example.globalminusone.ui.panel.cards.rememberUserIconBitmap
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun FolderContainerCard(
     item: ComponentItem,
@@ -83,7 +81,6 @@ internal fun FolderContainerCard(
         editing, onClosePanel, onMain, nestedContent)
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun FolderContainerContent(
     item: ComponentItem, pageIndex: Int, state: CardLayoutSnapshot, layoutActions: CardLayoutActions?,
@@ -142,12 +139,6 @@ internal fun FolderContainerContent(
     }
 
     val folderReturn = LocalFolderReturnState.current
-    val folderInteraction = LocalFolderItemInteraction.current
-    SideEffect {
-        folderInteraction?.tap = {
-            if (!editing) openFolder()
-        }
-    }
     LaunchedEffect(folderReturn?.reopenFolderId, folderReturn?.triggerToken, item.id) {
         if (folderReturn?.consume(item.id) == true) {
             openFolder()
@@ -205,17 +196,9 @@ internal fun FolderContainerContent(
             iconHeightBudget.coerceAtLeast(1.dp))
         val cellSize = ((iconSize - 10.dp) / 2).coerceIn(1.dp, 22.dp)
         Column(
-            Modifier.fillMaxSize().then(
-                if (folderInteraction != null) Modifier else Modifier.combinedClickable(
-                    onClick = { openFolder() },
-                    onLongClick = {
-                        if (!state.layoutLocked) {
-                            if (parentFolderEdit != null) parentFolderEdit() else layoutActions?.setEditMode(true)
-                            layoutActions?.selectComponent(item.id)
-                        }
-                    }
-                )
-            ).then(if (gridSpacing != null) Modifier.padding(vertical = verticalPadding) else Modifier),
+            Modifier.fillMaxSize()
+                .clickable(enabled = !editing) { openFolder() }
+                .then(if (gridSpacing != null) Modifier.padding(vertical = verticalPadding) else Modifier),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = if (gridSpacing != null) Arrangement.Top else Arrangement.Center
         ) {

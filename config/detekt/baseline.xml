@@ -120,7 +120,7 @@
     <ID>CognitiveComplexMethod:FloatingPodOverlayHost.kt:@Composable internal fun KeyboardCandidateOverlayLayer</ID>
     <ID>CognitiveComplexMethod:FloatingPodStyleDialog.kt:@Composable internal fun FloatingPodStyleDialog</ID>
     <ID>CognitiveComplexMethod:FloatingPodStyleDialog.kt:@Composable private fun PodColorPresetAndHexBlock</ID>
-    <ID>CognitiveComplexMethod:FolderContainerCard.kt:@OptIn(ExperimentalFoundationApi::class) @Composable internal fun FolderContainerContent</ID>
+    <ID>CognitiveComplexMethod:FolderContainerCard.kt:@Composable internal fun FolderContainerContent</ID>
     <ID>CognitiveComplexMethod:FolderWindowToolbar.kt:@OptIn(ExperimentalFoundationApi::class) @Composable internal fun FolderWindowToolbar</ID>
     <ID>CognitiveComplexMethod:FreeLayoutPage.kt:@Composable fun FreeLayoutComponentSlot</ID>
     <ID>CognitiveComplexMethod:FreeLayoutPage.kt:@Composable fun FreeLayoutPage</ID>
@@ -495,7 +495,7 @@
     <ID>CyclomaticComplexMethod:FloatingPodOverlayHost.kt:@Composable internal fun KeyboardCandidateOverlayLayer</ID>
     <ID>CyclomaticComplexMethod:FloatingPodStyleDialog.kt:@Composable internal fun FloatingPodStyleDialog</ID>
     <ID>CyclomaticComplexMethod:FolderContainerCard.kt:@Composable private fun FolderChildPreviewGlyph</ID>
-    <ID>CyclomaticComplexMethod:FolderContainerCard.kt:@OptIn(ExperimentalFoundationApi::class) @Composable internal fun FolderContainerContent</ID>
+    <ID>CyclomaticComplexMethod:FolderContainerCard.kt:@Composable internal fun FolderContainerContent</ID>
     <ID>CyclomaticComplexMethod:FolderWindowToolbar.kt:@OptIn(ExperimentalFoundationApi::class) @Composable internal fun FolderWindowToolbar</ID>
     <ID>CyclomaticComplexMethod:FreeLayoutPage.kt:@Composable fun FreeLayoutComponentSlot</ID>
     <ID>CyclomaticComplexMethod:FreeLayoutPage.kt:@Composable fun FreeLayoutPage</ID>
@@ -794,7 +794,7 @@
     <ID>LongMethod:FloatingPodStyleDialog.kt:@Composable internal fun FloatingPodStyleDialog</ID>
     <ID>LongMethod:FloatingPodStyleSpec.kt:fun floatingPodSizeBoundsFor: FloatingPodSizeBounds</ID>
     <ID>LongMethod:FolderContainerCard.kt:@Composable private fun FolderChildPreviewGlyph</ID>
-    <ID>LongMethod:FolderContainerCard.kt:@OptIn(ExperimentalFoundationApi::class) @Composable internal fun FolderContainerContent</ID>
+    <ID>LongMethod:FolderContainerCard.kt:@Composable internal fun FolderContainerContent</ID>
     <ID>LongMethod:FolderWindowToolbar.kt:@OptIn(ExperimentalFoundationApi::class) @Composable internal fun FolderWindowToolbar</ID>
     <ID>LongMethod:FreeLayoutPage.kt:@Composable fun FreeLayoutComponentSlot</ID>
     <ID>LongMethod:FreeLayoutPage.kt:@Composable fun FreeLayoutPage</ID>

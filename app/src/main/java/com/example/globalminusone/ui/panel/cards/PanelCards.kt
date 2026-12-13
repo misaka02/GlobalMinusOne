@@ -340,8 +340,7 @@ internal fun ComponentWrapperContent(
     val insideContainerChild = LocalInContainerChild.current
     val slotInteraction = LocalFolderItemInteraction.current
     val delegatesToInnerInteraction = isAppContextMenuCardType(item.type) ||
-        com.example.globalminusone.data.policy.isSingleIconLauncherItem(item) ||
-        item.type == ComponentType.FOLDER
+        com.example.globalminusone.data.policy.isSingleIconLauncherItem(item)
     val ordinaryHoldEditsLayout = !isAppContextMenuCardType(item.type) &&
         !com.example.globalminusone.data.policy.isSingleIconLauncherItem(item)
     val canBindOrdinaryHold = !isEditMode && !layoutLocked && ordinaryHoldEditsLayout && !insideContainerChild

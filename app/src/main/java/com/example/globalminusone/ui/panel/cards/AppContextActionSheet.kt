@@ -45,6 +45,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -144,9 +145,12 @@ private fun AppContextActionSheetOverlay(
     model: AppContextSheetModel, accent: Color, tokens: PanelOverlayTokens,
     activeSide: TriggerSide, anchorBoundsInRoot: Rect?, onDismiss: () -> Unit
 ) {
+    val hostView = LocalView.current
     var hostBounds by remember { mutableStateOf(Rect.Zero) }
-    val anchorFraction = anchorBoundsInRoot?.takeIf { !it.isEmpty && hostBounds.height > 1f }?.let { rect ->
-        ((rect.center.y - hostBounds.top) / hostBounds.height).coerceIn(0f, 1f)
+    val effectiveTop = if (hostBounds.height > 1f) hostBounds.top else 0f
+    val effectiveHeight = if (hostBounds.height > 1f) hostBounds.height else hostView.height.toFloat()
+    val anchorFraction = anchorBoundsInRoot?.takeIf { !it.isEmpty && effectiveHeight > 1f }?.let { rect ->
+        ((rect.center.y - effectiveTop) / effectiveHeight).coerceIn(0f, 1f)
     }
     BoxWithConstraints(
         modifier = Modifier.fillMaxSize().onGloballyPositioned { hostBounds = it.boundsInRoot() }

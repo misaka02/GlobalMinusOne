@@ -27,7 +27,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
@@ -36,7 +35,6 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -88,7 +86,8 @@ import com.example.globalminusone.ui.panel.gesture.canCommitLayout
 import com.example.globalminusone.ui.panel.editor.cardEditDragTarget
 import com.example.globalminusone.ui.panel.editor.cardLongPressToEdit
 import com.example.globalminusone.ui.panel.container.compactCurtainFractions
-import com.example.globalminusone.ui.panel.editor.detectStationaryDragGestures
+import com.example.globalminusone.ui.panel.editor.CardSlotDragCallbacks
+import com.example.globalminusone.ui.panel.editor.cardSlotDragGesture
 import com.example.globalminusone.ui.panel.gesture.PanelGestureAxis
 import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
 import com.example.globalminusone.ui.panel.gesture.shouldEnableChildHorizontalScroll
@@ -97,7 +96,6 @@ import com.example.globalminusone.ui.panel.editor.resolveCardResizeHandleSpec
 import com.example.globalminusone.ui.panel.shell.LocalEditStudioInsets
 import com.example.globalminusone.ui.panel.gesture.rememberPanelFlingBehavior
 import com.example.globalminusone.ui.panel.gesture.rememberPanelScrollTarget
-import com.example.globalminusone.ui.panel.editor.stableScreenPositionFactory
 
 @Composable
 fun GridLayoutPage(
@@ -763,11 +761,8 @@ private fun PageGridComponentSlot(
     val layoutLocked = LocalLayoutLocked.current
     val effectiveEditMode = isEditMode && !layoutLocked
     val dragEnabled = effectiveEditMode || (dragOutsideEdit && !layoutLocked)
-    val holdOwnership = LocalPanelGestureOwnership.current
     val dragViewport = LocalEditDragViewport.current
     val dragTrash = LocalCardDragTrashState.current
-    val dragHostView = LocalView.current
-    val haptics = LocalHapticFeedback.current
 
     val currentPlacement by rememberUpdatedState(placement)
     val currentMetrics by rememberUpdatedState(metrics)
@@ -865,99 +860,84 @@ private fun PageGridComponentSlot(
         )
     }
 
-    val dragPass = if (effectiveEditMode) PointerEventPass.Main else PointerEventPass.Initial
-    val hasHoldMenu = !effectiveEditMode && onStationaryLongPress != null
-    val dragGestureModifier = if (dragEnabled) Modifier
-        .onGloballyPositioned { dragTargetCoords[0] = it }
-        .pointerInput(placement.id, hasHoldMenu, effectiveEditMode, dragPass) {
-            detectStationaryDragGestures(
-                ownership = holdOwnership,
-                dragPass = dragPass,
-                requireUnconsumedDown = !effectiveEditMode,
-                onPointerDown = { motionController.snapToCurrent() },
-                positionInStableSpaceFactory = stableScreenPositionFactory(dragHostView) { dragTargetCoords[0] },
-                onTap = if (effectiveEditMode) ({ currentOnSelect() }) else ({}),
-                onStationaryLongPress = if (hasHoldMenu) ({
-                    isHoldArmed = false
-                    if (!currentEditMode) currentOnStationaryLongPress?.invoke()
-                }) else null,
-                onLongPressPreview = if (hasHoldMenu) ({
-                    if (!currentEditMode) {
-                        isHoldArmed = true
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    }
-                }) else null,
-                onLongPressCancel = { isHoldArmed = false },
-                onDragStart = { point ->
-                    isHoldArmed = false
-                    if (!currentEditMode && !currentDragOutsideEdit) return@detectStationaryDragGestures
-                    if (currentEditMode) currentOnSelect()
-                    if (!hasHoldMenu) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    isDragging = true
-                    dragOriginPx = Offset(
-                        with(density) { currentPlacement.xDp.dp.toPx() },
-                        with(density) { currentPlacement.yDp.dp.toPx() }
-                    )
-                    dragDeltaPx = Offset.Zero
-                    dragScrollStart = currentViewport?.consumedScroll ?: 0f
-                    dragTargetCoords[0]?.takeIf { it.isAttached }?.localToRoot(point)?.let {
-                        currentViewport?.begin(it)
-                    }
-                    if (currentOnRemoveByTrash != null) {
-                        val label = currentPlacement.item.title.ifBlank { currentPlacement.item.type.label }
-                        dragTrash?.beginCardDrag(label, dragTargetCoords[0], point)
-                    }
-                    currentOnStartReorder()
-                },
-                onDragEnd = {
-                    val removeCb = currentOnRemoveByTrash
-                    if (removeCb != null && dragTrash?.consumeDropOnTrash() == true) {
-                        currentViewport?.end(); isDragging = false; dragDeltaPx = Offset.Zero
-                        removeCb(); return@detectStationaryDragGestures
-                    }
-                    val fingerOffset = Offset(
-                        (dragOriginPx.x + dragDeltaPx.x).coerceIn(0f, currentMaxCanvasXPx),
-                        (dragOriginPx.y + dragDeltaPx.y + ((currentViewport?.consumedScroll ?: 0f) - dragScrollStart)).coerceAtLeast(0f)
-                    )
-                    if (isDragging) {
-                        currentOnDragPreviewDp(
-                            with(density) { fingerOffset.x.toDp().value },
-                            with(density) { fingerOffset.y.toDp().value }
-                        )
-                    }
-                    motionController.seedDragOffset(fingerOffset)
-                    currentViewport?.end()
-                    isDragging = false
-                    dragDeltaPx = Offset.Zero
-                    currentOnFinishReorder(true)
-                },
-                onDragCancel = {
-                    val fingerOffset = Offset(
-                        (dragOriginPx.x + dragDeltaPx.x).coerceIn(0f, currentMaxCanvasXPx),
-                        (dragOriginPx.y + dragDeltaPx.y + ((currentViewport?.consumedScroll ?: 0f) - dragScrollStart)).coerceAtLeast(0f)
-                    )
-                    motionController.seedDragOffset(fingerOffset)
-                    currentViewport?.end(); dragTrash?.cancelDrag()
-                    isHoldArmed = false
-                    isDragging = false
-                    dragDeltaPx = Offset.Zero
-                    currentOnFinishReorder(false)
-                },
-                onDrag = { change, dragAmount ->
-                    if (!isDragging) return@detectStationaryDragGestures
-                    currentViewport?.moveBy(dragAmount)
-                    dragTrash?.takeIf { currentOnRemoveByTrash != null }
-                        ?.trackCardMove(dragTargetCoords[0], change.position, dragAmount)
-                    dragDeltaPx += dragAmount
-                    val curX = (dragOriginPx.x + dragDeltaPx.x).coerceIn(0f, currentMaxCanvasXPx)
-                    val scrollDelta = (currentViewport?.consumedScroll ?: 0f) - dragScrollStart
-                    val curY = (dragOriginPx.y + dragDeltaPx.y + scrollDelta).coerceAtLeast(0f)
-                    if (dragTrash?.isHoveringTrash != true) currentOnDragPreviewDp(
-                        with(density) { curX.toDp().value }, with(density) { curY.toDp().value }
+    val dragGestureModifier = Modifier.cardSlotDragGesture(
+        itemId = placement.id,
+        enabled = dragEnabled,
+        isEditMode = effectiveEditMode,
+        hasHoldMenu = !effectiveEditMode && onStationaryLongPress != null,
+        coordinatesHolder = dragTargetCoords,
+        callbacks = CardSlotDragCallbacks(
+            onHoldArmedChange = { isHoldArmed = it },
+            onPointerDown = { motionController.snapToCurrent() },
+            onTap = { currentOnSelect() },
+            onStationaryLongPress = { currentOnStationaryLongPress?.invoke() },
+            onDragStart = { point ->
+                if (!currentEditMode && !currentDragOutsideEdit) return@CardSlotDragCallbacks
+                if (currentEditMode) currentOnSelect()
+                isDragging = true
+                dragOriginPx = Offset(
+                    with(density) { currentPlacement.xDp.dp.toPx() },
+                    with(density) { currentPlacement.yDp.dp.toPx() }
+                )
+                dragDeltaPx = Offset.Zero
+                dragScrollStart = currentViewport?.consumedScroll ?: 0f
+                dragTargetCoords[0]?.takeIf { it.isAttached }?.localToRoot(point)?.let {
+                    currentViewport?.begin(it)
+                }
+                if (currentOnRemoveByTrash != null) {
+                    val label = currentPlacement.item.title.ifBlank { currentPlacement.item.type.label }
+                    dragTrash?.beginCardDrag(label, dragTargetCoords[0], point)
+                }
+                currentOnStartReorder()
+            },
+            onDrag = { change, dragAmount ->
+                if (!isDragging) return@CardSlotDragCallbacks
+                currentViewport?.moveBy(dragAmount)
+                dragTrash?.takeIf { currentOnRemoveByTrash != null }
+                    ?.trackCardMove(dragTargetCoords[0], change.position, dragAmount)
+                dragDeltaPx += dragAmount
+                val curX = (dragOriginPx.x + dragDeltaPx.x).coerceIn(0f, currentMaxCanvasXPx)
+                val scrollDelta = (currentViewport?.consumedScroll ?: 0f) - dragScrollStart
+                val curY = (dragOriginPx.y + dragDeltaPx.y + scrollDelta).coerceAtLeast(0f)
+                if (dragTrash?.isHoveringTrash != true) currentOnDragPreviewDp(
+                    with(density) { curX.toDp().value }, with(density) { curY.toDp().value }
+                )
+            },
+            onDragEnd = {
+                val removeCb = currentOnRemoveByTrash
+                if (removeCb != null && dragTrash?.consumeDropOnTrash() == true) {
+                    currentViewport?.end(); isDragging = false; dragDeltaPx = Offset.Zero
+                    removeCb(); return@CardSlotDragCallbacks
+                }
+                val fingerOffset = Offset(
+                    (dragOriginPx.x + dragDeltaPx.x).coerceIn(0f, currentMaxCanvasXPx),
+                    (dragOriginPx.y + dragDeltaPx.y + ((currentViewport?.consumedScroll ?: 0f) - dragScrollStart)).coerceAtLeast(0f)
+                )
+                if (isDragging) {
+                    currentOnDragPreviewDp(
+                        with(density) { fingerOffset.x.toDp().value },
+                        with(density) { fingerOffset.y.toDp().value }
                     )
                 }
-            )
-        } else Modifier
+                motionController.seedDragOffset(fingerOffset)
+                currentViewport?.end()
+                isDragging = false
+                dragDeltaPx = Offset.Zero
+                currentOnFinishReorder(true)
+            },
+            onDragCancel = {
+                val fingerOffset = Offset(
+                    (dragOriginPx.x + dragDeltaPx.x).coerceIn(0f, currentMaxCanvasXPx),
+                    (dragOriginPx.y + dragDeltaPx.y + ((currentViewport?.consumedScroll ?: 0f) - dragScrollStart)).coerceAtLeast(0f)
+                )
+                motionController.seedDragOffset(fingerOffset)
+                currentViewport?.end(); dragTrash?.cancelDrag()
+                isDragging = false
+                dragDeltaPx = Offset.Zero
+                currentOnFinishReorder(false)
+            }
+        )
+    )
 
     Box(
         modifier = Modifier
