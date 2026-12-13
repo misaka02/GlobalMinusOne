@@ -30,7 +30,7 @@
 </head>
 <body>
 <div class="row">
-  <select id="mode">
+  <select id="mode" aria-label="换算模式">
     <option value="len">km ↔ mi</option>
     <option value="temp">°C ↔ °F</option>
     <option value="data">MB ↔ GB</option>
@@ -38,7 +38,7 @@
   </select>
   <button onclick="GMO.expandPod()">展开输入</button>
 </div>
-<input id="inp" placeholder="输入数值或 #2196F3" value="10" />
+<input id="inp" aria-label="待换算数值或颜色代码" placeholder="输入数值或 #2196F3" value="10" />
 <div class="out" id="res">10 km = 6.214 mi</div>
 <div class="row">
   <button onclick="GMO.copy(res.textContent)">复制结果</button>

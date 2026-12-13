@@ -10,12 +10,15 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -69,7 +72,6 @@ internal fun LegacyContainerGridContent(item: ComponentItem, pageIndex: Int, lay
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val owner = LocalPanelGestureOwnership.current
-    val insideFolder = LocalFolderEditAction.current != null
     val scroll = rememberScrollState()
     val horizontalScroll = rememberScrollState()
     val scrollRoute = rememberContainerScrollRoute(scroll)
@@ -146,24 +148,23 @@ internal fun LegacyContainerGridContent(item: ComponentItem, pageIndex: Int, lay
                     )
                     val latestPosition by rememberUpdatedState(savedPosition)
                     val latestGeometry by rememberUpdatedState(geometry)
-                    Box(Modifier.offset { val p = if (dragging) goal else animated; IntOffset(p.x.roundToInt(), p.y.roundToInt()) }
-                        .size(width, tileHeight).zIndex(if (dragging) 2f else 0f)) {
-                        CompositionLocalProvider(LocalFolderItemInteraction provides if (insideFolder && !editing) interaction else null,
-                            LocalFolderGridSpacing provides if (free) null else containerIconVerticalSpacing(item),
-                            LocalFolderIconSizeDp provides if (free) null else containerIconSizeDp(item)) {
-                        ContainerChildTile(action, editing, eyeProtectionEnabled, Modifier.fillMaxSize(),
-                            onEdit = { onEdit(action) }, onClick = { legacyActions.execute(action, context, scope, onClose, onMain) })
-                        }
-                        if ((editing || insideFolder) && !layoutLocked) Box(Modifier.matchParentSize()
-                            .onGloballyPositioned { inputCoordinates[0] = it }
-                            .pointerInput(action.id, free, cols, widthDp, tileDp, gapDp, rowGapDp, density.density, editing, insideFolder) {
+                    val haptics = LocalHapticFeedback.current
+                    val dragPass = if (editing) PointerEventPass.Main else PointerEventPass.Initial
+                    val dragGestureModifier = if (!layoutLocked) Modifier
+                        .onGloballyPositioned { inputCoordinates[0] = it }
+                        .pointerInput(action.id, free, cols, widthDp, tileDp, gapDp, rowGapDp, density.density, editing, dragPass) {
                             detectStationaryDragGestures(owner,
+                                dragPass = dragPass,
+                                requireUnconsumedDown = !editing,
                                 positionInStableSpaceFactory = stableScreenPositionFactory(hostView) { inputCoordinates[0] },
-                                onTap = { if (insideFolder && !editing) interaction.tap?.invoke() else onEdit(action) },
-                                onLongPressPreview = null,
+                                onTap = if (editing) ({ onEdit(action) }) else ({}),
+                                onLongPressPreview = if (!editing) ({
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                }) else null,
                                 onLongPressCancel = null,
-                                onStationaryLongPress = if (insideFolder && !editing) ({ interaction.finishHoldMenu?.invoke() }) else null,
+                                onStationaryLongPress = if (!editing) ({ interaction.finishHoldMenu?.invoke() }) else null,
                                 onDragStart = { point ->
+                                    if (editing) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                     origin = latestPosition; delta = Offset.Zero
                                     scrollStart = viewport.consumedScroll; moving = action.id; preview = latestOrder
                                     val pitchX = with(density) { (latestGeometry.width + gapDp).dp.toPx() }.coerceAtLeast(8f)
@@ -211,7 +212,17 @@ internal fun LegacyContainerGridContent(item: ComponentItem, pageIndex: Int, lay
                                 onDragCancel = {
                                     moving = null; preview = null; dragOrder = null; previewDropCell = null; dropCellRef[0] = null; viewport.end()
                                 })
-                        })
+                        } else Modifier
+                    Box(Modifier.offset { val p = if (dragging) goal else animated; IntOffset(p.x.roundToInt(), p.y.roundToInt()) }
+                        .size(width, tileHeight).zIndex(if (dragging) 2f else 0f)
+                        .then(if (!editing && !layoutLocked) dragGestureModifier else Modifier)) {
+                        CompositionLocalProvider(LocalFolderItemInteraction provides if (!editing && !layoutLocked) interaction else null,
+                            LocalFolderGridSpacing provides if (free) null else containerIconVerticalSpacing(item),
+                            LocalFolderIconSizeDp provides if (free) null else containerIconSizeDp(item)) {
+                        ContainerChildTile(action, editing, eyeProtectionEnabled, Modifier.fillMaxSize(),
+                            onEdit = { onEdit(action) }, onClick = { legacyActions.execute(action, context, scope, onClose, onMain) })
+                        }
+                        if (editing && !layoutLocked) Box(Modifier.matchParentSize().then(dragGestureModifier))
                     }
                 } }
             }

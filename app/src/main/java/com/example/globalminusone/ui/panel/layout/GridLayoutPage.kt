@@ -89,7 +89,6 @@ import com.example.globalminusone.ui.panel.editor.cardEditDragTarget
 import com.example.globalminusone.ui.panel.editor.cardLongPressToEdit
 import com.example.globalminusone.ui.panel.container.compactCurtainFractions
 import com.example.globalminusone.ui.panel.editor.detectStationaryDragGestures
-import com.example.globalminusone.ui.panel.cards.isAppContextMenuCardType
 import com.example.globalminusone.ui.panel.gesture.PanelGestureAxis
 import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
 import com.example.globalminusone.ui.panel.gesture.shouldEnableChildHorizontalScroll
@@ -345,11 +344,8 @@ fun GridLayoutPage(
                         page.components.forEach { savedItem ->
                             val placement = placementsById[savedItem.id]
                             if (placement != null) key(savedItem.id) {
-                                val appTarget = isAppContextMenuCardType(savedItem.type) ||
-                                    isSingleIconLauncherItem(savedItem)
                                 val canDirectDrag = !isEditMode && !state.advancedConfig.layoutLocked &&
                                     savedItem.type != ComponentType.APP_WIDGET
-                                val useOverlayDrag = appTarget || savedItem.type == ComponentType.FOLDER
                                 val interaction = remember(savedItem.id) { FolderItemInteraction() }
                                 val isBareSingleCellIcon = placement.spanX == 1 && placement.spanY == 1 && (
                                     savedItem.type in setOf(
@@ -385,17 +381,6 @@ fun GridLayoutPage(
                                         },
                                         onOpenEditDialog = { onOpenEditDialog(savedItem) },
                                         dragOutsideEdit = canDirectDrag,
-                                        overlayDirectDrag = useOverlayDrag,
-                                        onContentTap = if (canDirectDrag && useOverlayDrag) ({
-                                            if (appTarget) interaction.tap?.invoke()
-                                            else if (savedItem.type == ComponentType.FOLDER) {
-                                                interaction.tap?.invoke() ?: folderReturn?.openNow(savedItem.id)
-                                            }
-                                        }) else null,
-                                        onLongPressPreview = if (canDirectDrag) ({
-                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        }) else null,
-                                        onLongPressCancel = null,
                                         onStationaryLongPress = if (canDirectDrag) ({
                                             interaction.finishHoldMenu?.invoke() ?: run {
                                                 repository.setEditMode(true)
@@ -763,10 +748,6 @@ private fun PageGridComponentSlot(
     onEnterEditMode: () -> Unit,
     onOpenEditDialog: () -> Unit,
     dragOutsideEdit: Boolean = false,
-    overlayDirectDrag: Boolean = true,
-    onContentTap: (() -> Unit)? = null,
-    onLongPressPreview: (() -> Unit)? = null,
-    onLongPressCancel: (() -> Unit)? = null,
     onStationaryLongPress: (() -> Unit)? = null,
     onStartReorder: () -> Unit,
     onDragPreviewDp: (Float, Float) -> Unit,
@@ -794,9 +775,6 @@ private fun PageGridComponentSlot(
     val currentDragOutsideEdit by rememberUpdatedState(dragOutsideEdit && !layoutLocked)
     val currentOnSelect by rememberUpdatedState(onSelect)
     val currentOnEnterEditMode by rememberUpdatedState(onEnterEditMode)
-    val currentOnContentTap by rememberUpdatedState(onContentTap)
-    val currentOnLongPressPreview by rememberUpdatedState(onLongPressPreview)
-    val currentOnLongPressCancel by rememberUpdatedState(onLongPressCancel)
     val currentOnStationaryLongPress by rememberUpdatedState(onStationaryLongPress)
     val currentOnStartReorder by rememberUpdatedState(onStartReorder)
     val currentOnDragPreviewDp by rememberUpdatedState(onDragPreviewDp)
@@ -808,6 +786,7 @@ private fun PageGridComponentSlot(
     val currentViewport by rememberUpdatedState(dragViewport)
 
     var isDragging by remember(placement.id) { mutableStateOf(false) }
+    var isHoldArmed by remember(placement.id) { mutableStateOf(false) }
     var dragOriginPx by remember(placement.id) { mutableStateOf(Offset.Zero) }
     var dragDeltaPx by remember(placement.id) { mutableStateOf(Offset.Zero) }
     var dragScrollStart by remember(placement.id) { mutableFloatStateOf(0f) }
@@ -816,11 +795,12 @@ private fun PageGridComponentSlot(
     var resizeStartSpan by remember(placement.id) { mutableStateOf(placement.spanX to placement.spanY) }
     var resizeAccumPx by remember(placement.id) { mutableStateOf(Offset.Zero) }
 
-    val pageActive = if (isDragging || isResizing) LocalPageViewportActive.current else true
+    val pageActive = if (isDragging || isResizing || isHoldArmed) LocalPageViewportActive.current else true
     LaunchedEffect(pageActive, isEditMode, dragOutsideEdit, layoutLocked) {
         if (!pageActive || layoutLocked || (!isEditMode && !dragOutsideEdit)) {
             if (isDragging) { currentOnFinishReorder(false); dragTrash?.cancelDrag() }
             currentViewport?.end()
+            isHoldArmed = false
             isDragging = false
             dragDeltaPx = Offset.Zero
         }
@@ -831,7 +811,12 @@ private fun PageGridComponentSlot(
             isResizing = false; resizeAccumPx = Offset.Zero
         }
     }
-    DisposableEffect(placement.id) { onDispose { if (isDragging) { currentViewport?.end(); dragTrash?.cancelDrag() } } }
+    DisposableEffect(placement.id) {
+        onDispose {
+            isHoldArmed = false
+            if (isDragging) { currentViewport?.end(); dragTrash?.cancelDrag() }
+        }
+    }
     val dragTargetCoords = remember(placement.id) { arrayOfNulls<LayoutCoordinates>(1) }
 
     val reorderAnimMs = palette.themeConfig.resolvedCardReorderMs()
@@ -848,7 +833,8 @@ private fun PageGridComponentSlot(
         isResizing = isResizing,
         animateMoves = animateSlot,
         animMs = reorderAnimMs,
-        style = reorderStyle
+        style = reorderStyle,
+        holdArmed = isHoldArmed
     )
     val animatedWidthState = if (animateSlot) animateFloatAsState(
         targetValue = targetWidthPx,
@@ -862,6 +848,7 @@ private fun PageGridComponentSlot(
     ) else null
 
     val maxCanvasXPx = with(density) { (canvasWidthDp - placement.widthDp).coerceAtLeast(0f).dp.toPx() }
+    val currentMaxCanvasXPx by rememberUpdatedState(maxCanvasXPx)
 
     if (isDragging) {
         val animatedTargetPx by animateOffsetAsState(
@@ -878,30 +865,34 @@ private fun PageGridComponentSlot(
         )
     }
 
-    val dragPass = if (effectiveEditMode || overlayDirectDrag) PointerEventPass.Main else PointerEventPass.Initial
+    val dragPass = if (effectiveEditMode) PointerEventPass.Main else PointerEventPass.Initial
+    val hasHoldMenu = !effectiveEditMode && onStationaryLongPress != null
     val dragGestureModifier = if (dragEnabled) Modifier
         .onGloballyPositioned { dragTargetCoords[0] = it }
-        .pointerInput(placement.id, onStationaryLongPress != null, onLongPressPreview != null, effectiveEditMode, dragPass) {
+        .pointerInput(placement.id, hasHoldMenu, effectiveEditMode, dragPass) {
             detectStationaryDragGestures(
                 ownership = holdOwnership,
                 dragPass = dragPass,
+                requireUnconsumedDown = !effectiveEditMode,
                 onPointerDown = { motionController.snapToCurrent() },
                 positionInStableSpaceFactory = stableScreenPositionFactory(dragHostView) { dragTargetCoords[0] },
-                onTap = if (effectiveEditMode || overlayDirectDrag) ({
-                    if (currentEditMode) currentOnSelect()
-                    else currentOnContentTap?.invoke()
-                }) else ({}),
-                onStationaryLongPress = if (!effectiveEditMode && onStationaryLongPress != null) ({
+                onTap = if (effectiveEditMode) ({ currentOnSelect() }) else ({}),
+                onStationaryLongPress = if (hasHoldMenu) ({
+                    isHoldArmed = false
                     if (!currentEditMode) currentOnStationaryLongPress?.invoke()
                 }) else null,
-                onLongPressPreview = if (!effectiveEditMode && onLongPressPreview != null) ({
-                    if (!currentEditMode) currentOnLongPressPreview?.invoke()
+                onLongPressPreview = if (hasHoldMenu) ({
+                    if (!currentEditMode) {
+                        isHoldArmed = true
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    }
                 }) else null,
-                onLongPressCancel = { currentOnLongPressCancel?.invoke() },
+                onLongPressCancel = { isHoldArmed = false },
                 onDragStart = { point ->
+                    isHoldArmed = false
                     if (!currentEditMode && !currentDragOutsideEdit) return@detectStationaryDragGestures
                     if (currentEditMode) currentOnSelect()
-                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    if (!hasHoldMenu) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                     isDragging = true
                     dragOriginPx = Offset(
                         with(density) { currentPlacement.xDp.dp.toPx() },
@@ -925,7 +916,7 @@ private fun PageGridComponentSlot(
                         removeCb(); return@detectStationaryDragGestures
                     }
                     val fingerOffset = Offset(
-                        (dragOriginPx.x + dragDeltaPx.x).coerceIn(0f, maxCanvasXPx),
+                        (dragOriginPx.x + dragDeltaPx.x).coerceIn(0f, currentMaxCanvasXPx),
                         (dragOriginPx.y + dragDeltaPx.y + ((currentViewport?.consumedScroll ?: 0f) - dragScrollStart)).coerceAtLeast(0f)
                     )
                     if (isDragging) {
@@ -942,11 +933,12 @@ private fun PageGridComponentSlot(
                 },
                 onDragCancel = {
                     val fingerOffset = Offset(
-                        (dragOriginPx.x + dragDeltaPx.x).coerceIn(0f, maxCanvasXPx),
+                        (dragOriginPx.x + dragDeltaPx.x).coerceIn(0f, currentMaxCanvasXPx),
                         (dragOriginPx.y + dragDeltaPx.y + ((currentViewport?.consumedScroll ?: 0f) - dragScrollStart)).coerceAtLeast(0f)
                     )
                     motionController.seedDragOffset(fingerOffset)
                     currentViewport?.end(); dragTrash?.cancelDrag()
+                    isHoldArmed = false
                     isDragging = false
                     dragDeltaPx = Offset.Zero
                     currentOnFinishReorder(false)
@@ -957,7 +949,7 @@ private fun PageGridComponentSlot(
                     dragTrash?.takeIf { currentOnRemoveByTrash != null }
                         ?.trackCardMove(dragTargetCoords[0], change.position, dragAmount)
                     dragDeltaPx += dragAmount
-                    val curX = (dragOriginPx.x + dragDeltaPx.x).coerceIn(0f, maxCanvasXPx)
+                    val curX = (dragOriginPx.x + dragDeltaPx.x).coerceIn(0f, currentMaxCanvasXPx)
                     val scrollDelta = (currentViewport?.consumedScroll ?: 0f) - dragScrollStart
                     val curY = (dragOriginPx.y + dragDeltaPx.y + scrollDelta).coerceAtLeast(0f)
                     if (dragTrash?.isHoveringTrash != true) currentOnDragPreviewDp(
@@ -987,37 +979,31 @@ private fun PageGridComponentSlot(
                 val placeable = measurable.measure(Constraints.fixed(w, h))
                 layout(w, h) { placeable.placeRelative(0, 0) }
             }
-            .zIndex(if (isDragging || isResizing) 3f else if (isSelected) 1.5f else 0f)
+            .zIndex(if (isDragging || isResizing || isHoldArmed) 3f else if (isSelected) 1.5f else 0f)
             .cardPickupVisuals(
                 motionController, placement.item.rotationDeg.toFloat(),
-                isDragging = isDragging, alwaysAttachLayer = dragEnabled
+                isDragging = isDragging || isHoldArmed, alwaysAttachLayer = dragEnabled
             )
-            .then(if (dragEnabled && !effectiveEditMode && !overlayDirectDrag) dragGestureModifier else Modifier)
+            .then(if (dragEnabled && !effectiveEditMode) dragGestureModifier else Modifier)
     ) {
         CardSlotBodyLayer(
             item = placement.item,
             widthDp = placement.widthDp,
             heightDp = placement.heightDp,
             isEditMode = isEditMode,
-            dragEnabled = dragEnabled,
-            layoutLocked = layoutLocked,
-            allowCardLongPress = true,
-            onEnterEditMode = { currentOnEnterEditMode() },
             content = content
         )
 
-        if (dragEnabled) {
-            if (effectiveEditMode || overlayDirectDrag) {
-                Box(
-                    modifier = Modifier
-                        .then(if (effectiveEditMode) cardEditDragTarget(placement.item) else Modifier.fillMaxSize())
-                        .then(dragGestureModifier)
-                ) {
-                    if (effectiveEditMode) ContainerDragHint(placement.item)
-                }
+        if (effectiveEditMode) {
+            Box(
+                modifier = Modifier
+                    .then(cardEditDragTarget(placement.item))
+                    .then(dragGestureModifier)
+            ) {
+                ContainerDragHint(placement.item)
             }
 
-            if (effectiveEditMode && isSelected) {
+            if (isSelected) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()

@@ -31,10 +31,10 @@ internal fun BoxScope.cardEditDragTarget(item: ComponentItem): Modifier = when {
     item.type == ComponentType.FOLDER -> Modifier.matchParentSize()
     !item.type.isContainerType() -> Modifier.matchParentSize()
     item.type == ComponentType.CONTAINER_BOX && item.containerCompact -> Modifier.align(Alignment.TopStart)
-        .fillMaxWidth().padding(end = 124.dp).height(44.dp)
+        .fillMaxWidth().padding(end = 96.dp).height(44.dp)
     item.showTitle && item.title.isNotBlank() -> Modifier.align(Alignment.TopStart)
-        .fillMaxWidth().padding(end = 112.dp).height(36.dp)
-    else -> Modifier.align(Alignment.TopStart).fillMaxWidth().padding(end = 112.dp).height(32.dp)
+        .fillMaxWidth().padding(end = 92.dp).height(40.dp)
+    else -> Modifier.align(Alignment.TopStart).fillMaxWidth().padding(end = 70.dp).height(40.dp)
 }.semantics { contentDescription = "长按拖动${item.title.ifBlank { "卡片" }}" }
 
 @Composable

@@ -128,11 +128,13 @@ internal suspend fun PointerInputScope.detectStationaryDragGestures(
     positionInStableSpace: ((Offset) -> Offset)? = null,
     positionInStableSpaceFactory: (() -> ((Offset) -> Offset))? = null,
     dragPass: PointerEventPass = PointerEventPass.Main,
+    requireUnconsumedDown: Boolean = false,
     onPointerDown: (() -> Unit)? = null,
     onDrag: (PointerInputChange, Offset) -> Unit
 ) {
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
+        if (requireUnconsumedDown && down.isConsumed) return@awaitEachGesture
         onPointerDown?.invoke()
         // The same detector owns tap/hold/drag. A sibling tap detector must not consume
         // the DOWN or release while a parent background observer is waiting for a hold.
@@ -214,6 +216,23 @@ internal suspend fun PointerInputScope.detectStationaryDragGestures(
             if (!completed && previewShown) onLongPressCancel?.invoke()
             if (!completed && started) onDragCancel()
         }
+        }
+    }
+}
+
+/** Reserves the gesture hold epoch on Main while a text editor is focused so outer direct-drag yields to text selection. */
+@Composable
+internal fun Modifier.reserveHoldWhileFocused(enabled: Boolean): Modifier {
+    val ownership = LocalPanelGestureOwnership.current
+    if (!enabled) return this
+    return pointerInput(ownership, enabled) {
+        val owner = Any()
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
+            if (!ownership.claimHold(down.uptimeMillis, owner)) return@awaitEachGesture
+            try {
+                do { val event = awaitPointerEvent(PointerEventPass.Final) } while (event.changes.any { it.pressed })
+            } finally { ownership.releaseHold(owner) }
         }
     }
 }

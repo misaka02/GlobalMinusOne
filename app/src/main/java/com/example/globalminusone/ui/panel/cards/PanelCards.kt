@@ -60,6 +60,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
@@ -293,7 +294,10 @@ internal fun ComponentWrapperContent(
 
     val shape = RoundedCornerShape(cornerRadius)
     var showMenu by remember { mutableStateOf(false) }
+    var cardAnchorBounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+    var transferMoving by remember(item.id) { mutableStateOf<Boolean?>(null) }
     var destructiveRequest by remember(item.id) { mutableStateOf<CardDestructiveRequest?>(null) }
+    val wrapperContext = LocalContext.current
     fun requestDestructive(action: CardDestructiveAction) {
         val pageId = layoutActions?.current?.pages?.getOrNull(pageIndex)?.id ?: return
         destructiveRequest = CardDestructiveRequest(pageId, item.id, item.title.ifBlank { "卡片" }, action)
@@ -301,6 +305,26 @@ internal fun ComponentWrapperContent(
     destructiveRequest?.let { request -> layoutActions?.let { repo ->
         CardDestructiveConfirmationContent(request, repo) { destructiveRequest = null }
     } }
+    transferMoving?.let { moving ->
+        val sourcePageId = layoutActions?.current?.pages?.getOrNull(pageIndex)?.id
+        if (sourcePageId != null && destinationPicker != null) {
+            destinationPicker.Show(
+                excludedSubtreeId = item.id,
+                title = if (moving) "移动到" else "复制到",
+                onDismiss = { transferMoving = null }
+            ) { targetPageId, targetContainerId ->
+                val saved = layoutActions.transferComponent(sourcePageId, item.id, targetPageId, targetContainerId, copy = !moving)
+                Toast.makeText(
+                    wrapperContext,
+                    if (saved) "已保存到所选位置" else "布局已锁定或目标已失效",
+                    Toast.LENGTH_SHORT
+                ).show()
+                transferMoving = null
+            }
+        } else {
+            transferMoving = null
+        }
+    }
     val addToContainer = LocalPanelActions.current.addToContainer
     val addAboveComponent = LocalAddAboveComponent.current
     val contentDrawsSurface = bareGridIcon || item.type == ComponentType.FOLDER ||
@@ -315,6 +339,9 @@ internal fun ComponentWrapperContent(
     val folderEdit = LocalFolderEditAction.current
     val insideContainerChild = LocalInContainerChild.current
     val slotInteraction = LocalFolderItemInteraction.current
+    val delegatesToInnerInteraction = isAppContextMenuCardType(item.type) ||
+        com.example.globalminusone.data.policy.isSingleIconLauncherItem(item) ||
+        item.type == ComponentType.FOLDER
     val ordinaryHoldEditsLayout = !isAppContextMenuCardType(item.type) &&
         !com.example.globalminusone.data.policy.isSingleIconLauncherItem(item)
     val canBindOrdinaryHold = !isEditMode && !layoutLocked && ordinaryHoldEditsLayout && !insideContainerChild
@@ -341,6 +368,7 @@ internal fun ComponentWrapperContent(
     }
 
     CompositionLocalProvider(
+        LocalFolderItemInteraction provides if (delegatesToInnerInteraction) slotInteraction else null,
         LocalAppMenuEnvironment provides menuActions?.let { menu -> destinationPicker?.let { picker ->
             AppMenuEnvironment(menu, picker, layoutActions?.current?.pages?.getOrNull(pageIndex)?.id.orEmpty(), item)
         } },
@@ -389,6 +417,7 @@ internal fun ComponentWrapperContent(
                     }
                 )
                 .panelCardBounds(item.id)
+                .onGloballyPositioned { cardAnchorBounds = it.boundsInRoot() }
                 .cardLongPressToEdit(
                     item.id,
                     slotInteraction == null && layoutActions != null && canBindOrdinaryHold,
@@ -522,9 +551,16 @@ internal fun ComponentWrapperContent(
                     onEnterEdit = {
                         if (folderEdit != null) folderEdit() else layoutActions.setEditMode(true)
                         layoutActions.selectComponent(item.id)
-                    }
+                    },
+                    onTransfer = if (destinationPicker != null && !insideContainerChild) ({ moving ->
+                        transferMoving = moving
+                    }) else null,
+                    onMoveLinearOrder = if (!insideContainerChild) ({ up ->
+                        layoutActions.moveComponentOrderInLinearPage(pageIndex, item.id, up)
+                    }) else null
                 ),
-                onDismiss = { showMenu = false }
+                onDismiss = { showMenu = false },
+                anchorBoundsInRoot = cardAnchorBounds
             )
         }
     }

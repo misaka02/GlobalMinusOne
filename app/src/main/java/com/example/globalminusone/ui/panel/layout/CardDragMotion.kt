@@ -48,9 +48,9 @@ internal class CardSlotMotionController(
         }
     }
 
-    fun setDraggingLift(dragging: Boolean, animMs: Int, style: CardReorderMotionStyle) {
+    fun setDraggingLift(targetLift: Float, animMs: Int, style: CardReorderMotionStyle) {
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            val target = if (dragging) 1f else 0f
+            val target = targetLift.coerceIn(0f, 1f)
             if (animMs <= 0 || style == CardReorderMotionStyle.NONE) {
                 liftAnim.snapTo(target)
             } else {
@@ -96,13 +96,19 @@ internal fun rememberCardSlotMotionController(
     isResizing: Boolean,
     animateMoves: Boolean,
     animMs: Int,
-    style: CardReorderMotionStyle
+    style: CardReorderMotionStyle,
+    holdArmed: Boolean = false
 ): CardSlotMotionController {
     val scope = rememberCoroutineScope()
     val controller = remember(key) { CardSlotMotionController(initialOffsetPx, scope) }
 
-    LaunchedEffect(isDragging, animMs, style) {
-        controller.setDraggingLift(isDragging, animMs, style)
+    val liftTarget = when {
+        isDragging -> 1f
+        holdArmed -> 0.55f
+        else -> 0f
+    }
+    LaunchedEffect(liftTarget, animMs, style) {
+        controller.setDraggingLift(liftTarget, animMs, style)
     }
 
     LaunchedEffect(targetOffsetPx, isDragging, isResizing, animateMoves, animMs, style) {

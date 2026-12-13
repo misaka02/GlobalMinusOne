@@ -14,6 +14,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
@@ -112,33 +115,23 @@ internal fun AppContextMenuTarget(
     }
     val editable = actions != null && !locked
     var expanded by remember(packageName, label) { mutableStateOf(false) }
-    var heldMenu by remember(packageName, label) { mutableStateOf(false) }
     var subView by remember(packageName, label) { mutableStateOf("") }
     var dialog by remember { mutableStateOf("") }
+    var anchorBounds by remember { mutableStateOf<Rect?>(null) }
     val panelOpen = LocalPanelOpen.current
     LaunchedEffect(panelOpen, expanded) {
-        if (!panelOpen) { expanded = false; heldMenu = false; subView = ""; dialog = "" }
+        if (!panelOpen) { expanded = false; subView = ""; dialog = "" }
         else if (!expanded) subView = ""
     }
-    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
     val latestClick by rememberUpdatedState(onClick)
     DisposableEffect(folderInteraction, packageName, label) {
-        val menu: () -> Unit = {
-            heldMenu = true; expanded = true
-            haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-        }
-        val finish: () -> Unit = { heldMenu = false; expanded = true }
-        val dismiss: () -> Unit = { heldMenu = false; expanded = false }
+        val finish: () -> Unit = { expanded = true }
         val tap: () -> Unit = { latestClick() }
-        folderInteraction?.openMenu = menu
         folderInteraction?.finishHoldMenu = finish
-        folderInteraction?.dismissHeldMenu = dismiss
         folderInteraction?.tap = tap
         onDispose {
             folderInteraction?.let {
-                if (it.openMenu === menu) it.openMenu = null
                 if (it.finishHoldMenu === finish) it.finishHoldMenu = null
-                if (it.dismissHeldMenu === dismiss) it.dismissHeldMenu = null
                 if (it.tap === tap) it.tap = null
             }
         }
@@ -199,7 +192,7 @@ internal fun AppContextMenuTarget(
             else -> actions?.updateAppAppearance(packageName, iconUri = "") == true
         }
     }
-    Box(modifier.semantics(mergeDescendants = true) {
+    Box(modifier.onGloballyPositioned { anchorBounds = it.boundsInRoot() }.semantics(mergeDescendants = true) {
         contentDescription = label
         if (effectiveEnabled) onLongClick(label = "打开应用或快捷方式菜单") { expanded = true; true }
     }.cardLongPressToEdit(packageName to label, effectiveEnabled && (folderInteraction == null || locked)) { expanded = true }
@@ -243,21 +236,31 @@ internal fun AppContextMenuTarget(
                 } else failed()
             } }
         )
-        val launchModeGroup = if (card?.type == ComponentType.APP_ICON && actions != null) {
-            listOf(
-                AppContextSheetSegmentGroup(
-                    title = "默认打开方式",
-                    options = listOf(
-                        AppContextSheetSegment("普通打开", card.appLaunchMode == AppLaunchMode.NORMAL) {
-                            if (mutateCard { it.copy(appLaunchMode = AppLaunchMode.NORMAL) }) expanded = false else failed()
-                        },
-                        AppContextSheetSegment("小窗打开", card.appLaunchMode == AppLaunchMode.FLOATING) {
-                            if (mutateCard { it.copy(appLaunchMode = AppLaunchMode.FLOATING) }) expanded = false else failed()
-                        }
+        val currentPageLayout = actions?.currentLayout?.pages?.firstOrNull { it.id == env?.pageId }?.layoutType
+        val isTopLevelGridCard = card != null && folderEdit == null && currentPageLayout == PageLayoutType.GRID &&
+            actions?.currentLayout?.pages?.firstOrNull { it.id == env?.pageId }?.components?.any { it.id == card.id } == true
+        val segmentedGroups = buildList {
+            if (card?.type == ComponentType.APP_ICON && actions != null) {
+                add(
+                    AppContextSheetSegmentGroup(
+                        title = "默认打开方式",
+                        options = listOf(
+                            AppContextSheetSegment("普通打开", card.appLaunchMode == AppLaunchMode.NORMAL) {
+                                if (mutateCard { it.copy(appLaunchMode = AppLaunchMode.NORMAL) }) expanded = false else failed()
+                            },
+                            AppContextSheetSegment("小窗打开", card.appLaunchMode == AppLaunchMode.FLOATING) {
+                                if (mutateCard { it.copy(appLaunchMode = AppLaunchMode.FLOATING) }) expanded = false else failed()
+                            }
+                        )
                     )
                 )
-            )
-        } else emptyList()
+            }
+            if (card != null && editable) {
+                buildCardSpanSegmentGroup(card, isTopLevelGridCard) { sx, sy ->
+                    if (mutateCard { cur -> applyGridSpanUpdate(cur, sx, sy) }) expanded = false else failed()
+                }?.let(::add)
+            }
+        }
         val secondaryActions = buildList {
             if (openEmbedded != null && packageName.isNotBlank() &&
                 (card?.appLaunchMode == AppLaunchMode.FLOATING || embeddedComponent == null)
@@ -386,12 +389,13 @@ internal fun AppContextMenuTarget(
         )) ?: AppContextSheetModel(
             title = label, subtitle = subtitleLabel, primaryTiles = primaryTiles,
             secondaryActions = secondaryActions, destructiveActions = destructiveActions,
-            segmentedGroups = launchModeGroup, statusNote = unavailableNote
+            segmentedGroups = segmentedGroups, statusNote = unavailableNote
         )
         AppContextActionSheetHost(
             visible = expanded && effectiveEnabled && panelOpen,
             model = sheetModel,
-            onDismiss = { expanded = false; heldMenu = false; subView = "" }
+            onDismiss = { expanded = false; subView = "" },
+            anchorBoundsInRoot = anchorBounds
         )
     }
     if (dialog == "pod-style" && card != null) {

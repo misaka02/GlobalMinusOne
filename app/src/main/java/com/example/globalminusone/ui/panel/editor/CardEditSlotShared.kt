@@ -61,17 +61,12 @@ internal fun resolveCardResizeHandleSpec(cardWidthDp: Float, cardHeightDp: Float
     )
 }
 
-@Suppress("UnusedParameter")
 @Composable
 internal fun CardSlotBodyLayer(
     item: ComponentItem,
     widthDp: Float,
     heightDp: Float,
     isEditMode: Boolean,
-    dragEnabled: Boolean,
-    layoutLocked: Boolean,
-    allowCardLongPress: Boolean,
-    onEnterEditMode: () -> Unit,
     content: @Composable () -> Unit
 ) {
     Box(

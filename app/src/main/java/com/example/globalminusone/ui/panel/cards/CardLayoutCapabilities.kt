@@ -38,6 +38,7 @@ internal interface CardLayoutActions {
         widthDp: Float, stepYDp: Float, iconColumns: Int, fontScale: Float): Boolean
     fun placeActionInContainerGrid(pageIndex: Int, containerId: String, movedId: String, targetCol: Int, targetRow: Int, iconColumns: Int): Boolean
     fun compactContainerGridPlacements(pageIndex: Int, containerId: String, widthDp: Float, stepYDp: Float, iconColumns: Int): Boolean
+    fun moveComponentOrderInLinearPage(pageIndex: Int, componentId: String, moveUp: Boolean) {}
     fun updateThemeConfig(transform: (ThemeConfig) -> ThemeConfig): Boolean = false
 }
 
@@ -62,5 +63,7 @@ internal fun cardLayoutActions(repository: MinusOneRepository): CardLayoutAction
         override fun placeChildInContainerGrid(pageIndex: Int, containerId: String, movedId: String, targetCol: Int, targetRow: Int, widthDp: Float, stepYDp: Float, iconColumns: Int, fontScale: Float) = repository.placeChildInContainerGrid(pageIndex, containerId, movedId, targetCol, targetRow, widthDp, stepYDp, iconColumns, fontScale)
         override fun placeActionInContainerGrid(pageIndex: Int, containerId: String, movedId: String, targetCol: Int, targetRow: Int, iconColumns: Int) = repository.placeActionInContainerGrid(pageIndex, containerId, movedId, targetCol, targetRow, iconColumns)
         override fun compactContainerGridPlacements(pageIndex: Int, containerId: String, widthDp: Float, stepYDp: Float, iconColumns: Int) = repository.compactContainerGridPlacements(pageIndex, containerId, widthDp, stepYDp, iconColumns)
+        override fun moveComponentOrderInLinearPage(pageIndex: Int, componentId: String, moveUp: Boolean) =
+            repository.moveComponentOrderInLinearPage(pageIndex, componentId, moveUp)
         override fun updateThemeConfig(transform: (ThemeConfig) -> ThemeConfig) = repository.updateThemeConfig(transform)
     }

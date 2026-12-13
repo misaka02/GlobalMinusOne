@@ -253,9 +253,15 @@ class V2488PopOutTapGridInsertBilibiliExtractAndFastOcrTest {
 
         val gridSrc = resolveSourceFile("src/main/java/com/example/globalminusone/ui/panel/layout/GridLayoutPage.kt").readText()
         assertTrue(
-            "GridLayoutPage appTarget must include single-icon pop-out launchers",
-            gridSrc.contains("isAppContextMenuCardType(savedItem.type) ||") &&
+            "GridLayoutPage must keep single-icon pop-out launchers directly clickable and draggable without overlay occlusion",
+            gridSrc.contains("savedItem.type != ComponentType.APP_WIDGET") &&
                 gridSrc.contains("isSingleIconLauncherItem(savedItem)")
+        )
+        val panelCardsSrc = resolveSourceFile("src/main/java/com/example/globalminusone/ui/panel/cards/PanelCards.kt").readText()
+        assertTrue(
+            "PanelCards must delegate folder interaction to single-icon pop-out launchers",
+            panelCardsSrc.contains("isAppContextMenuCardType(item.type) ||") &&
+                panelCardsSrc.contains("isSingleIconLauncherItem(item)")
         )
 
         val nestedSrc = resolveSourceFile("src/main/java/com/example/globalminusone/ui/panel/container/NestedContainerComponents.kt").readText()

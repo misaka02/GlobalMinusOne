@@ -1,6 +1,7 @@
 package com.example.globalminusone.ui.panel.cards
 
 import androidx.compose.foundation.clickable
+import com.example.globalminusone.ui.panel.editor.reserveHoldWhileFocused
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -199,8 +200,7 @@ internal fun NoteCardContent(item: ComponentItem, onTextChanged: (String) -> Uni
     Column(modifier = Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         NoteCardTextArea(
             noteField = noteField, isEditMode = isEditMode, cardColors = cardColors,
-            onFocusAndFieldChange = { noteField = it },
-            onBlurFlush = { flushNote(noteField.text) },
+            onFocusAndFieldChange = { noteField = it }, onBlurFlush = { flushNote(noteField.text) },
             modifier = Modifier.weight(1f).fillMaxWidth()
         )
         if (boundMdLabel.isNotEmpty()) {
@@ -226,12 +226,14 @@ private fun NoteCardTextArea(
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
     val tapInteraction = remember { MutableInteractionSource() }
+    var isFocused by remember { mutableStateOf(false) }
     BoxWithConstraints(modifier = modifier) {
         val minAreaHeight = maxHeight
         Box(
             modifier = Modifier.fillMaxSize()
                 .ownPanelScrollGestures(enabled = canScrollNote, axis = PanelGestureAxis.Vertical,
                     canScrollVertically = { dy -> if (dy < 0f) noteScroll.canScrollForward else noteScroll.canScrollBackward })
+                .reserveHoldWhileFocused(!isEditMode && isFocused)
                 .verticalScroll(noteScroll, enabled = canScrollNote, flingBehavior = rememberPanelFlingBehavior())
                 .clickable(enabled = !isEditMode, interactionSource = tapInteraction, indication = null) {
                     onFocusAndFieldChange(noteField.copy(selection = TextRange(noteField.text.length)))
@@ -241,7 +243,7 @@ private fun NoteCardTextArea(
             BasicTextField(
                 value = noteField, onValueChange = onFocusAndFieldChange, enabled = !isEditMode,
                 modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = minAreaHeight)
-                    .focusRequester(focusRequester).onFocusChanged { if (!it.isFocused) onBlurFlush() },
+                    .focusRequester(focusRequester).onFocusChanged { isFocused = it.isFocused; if (!it.isFocused) onBlurFlush() },
                 textStyle = TextStyle(color = cardColors.textPrimary, fontSize = 12.sp, lineHeight = 16.sp),
                 cursorBrush = SolidColor(cardColors.accent),
                 decorationBox = { inner ->
@@ -255,12 +257,8 @@ private fun NoteCardTextArea(
 
 @Composable
 private fun NoteCardMarkdownAppendBar(
-    boundLabel: String,
-    appending: Boolean,
-    enabled: Boolean,
-    accent: androidx.compose.ui.graphics.Color,
-    textSecondary: androidx.compose.ui.graphics.Color,
-    onAppend: () -> Unit
+    boundLabel: String, appending: Boolean, enabled: Boolean,
+    accent: androidx.compose.ui.graphics.Color, textSecondary: androidx.compose.ui.graphics.Color, onAppend: () -> Unit
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),

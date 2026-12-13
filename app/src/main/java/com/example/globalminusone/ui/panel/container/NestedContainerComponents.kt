@@ -123,6 +123,7 @@ internal fun NestedContainerContent(
     var previewDropCell by remember(container.id) { mutableStateOf<Pair<Int, Int>?>(null) }
     val dropCellRef = remember(container.id) { arrayOfNulls<Pair<Int, Int>>(1) }
     var quickMenuChildId by remember(container.id) { mutableStateOf<String?>(null) }
+    val childAnchorBounds = remember(container.id) { mutableMapOf<String, Rect>() }
     var transferChildRequest by remember(container.id) { mutableStateOf<Pair<String, Boolean>?>(null) }
     var destructiveRequest by remember(container.id) { mutableStateOf<CardDestructiveRequest?>(null) }
     val currentPageId = state.pages.getOrNull(pageIndex)?.id.orEmpty()
@@ -387,9 +388,10 @@ internal fun NestedContainerContent(
                 CompositionLocalProvider(LocalEditDragViewport provides dragViewport,
                     LocalPanelScrollTarget provides scrollRoute.target) {
                 container.containerComponents.forEachIndexed { index, child -> key(child.id) {
-                    val insideFolder = folderEditAction != null
                     val appTarget = isAppContextMenuCardType(child.type) ||
                         com.example.globalminusone.data.policy.isSingleIconLauncherItem(child)
+                    val canDirectDragChild = !editing && !state.layoutLocked &&
+                        (appTarget || child.type == ComponentType.FOLDER)
                     val interaction = remember(child.id) { FolderItemInteraction() }
                     val shownRows = childRows[child.id] ?: child.h
                     val positioned = positionedChildren[child.id] ?: child
@@ -427,7 +429,9 @@ internal fun NestedContainerContent(
                         onCommitLayout = { x, y, w, h, resizeWidth, resizeHeight ->
                             val latest = layoutActions.current
                             val targetPage = latest.pages.indexOfFirst { it.id == state.pages.getOrNull(pageIndex)?.id }
-                            if (targetPage >= 0 && canCommitLayout(latest.editMode || insideFolder, latest.layoutLocked)) {
+                            val allowDirectChild = !latest.editMode && !resizeWidth && !resizeHeight &&
+                                (appTarget || child.type == ComponentType.FOLDER)
+                            if (targetPage >= 0 && canCommitLayout(latest.editMode || allowDirectChild, latest.layoutLocked)) {
                                 if (grid && !resizeWidth && !resizeHeight) {
                                     val cellToCommit = dropCellRef[0] ?: previewDropCell
                                     dropCellRef[0] = null
@@ -455,21 +459,13 @@ internal fun NestedContainerContent(
                         },
                         onOpenEditDialog = { openProperties(child) },
                         onEnterEditMode = { if (folderEditAction != null) folderEditAction() else layoutActions.setEditMode(true); layoutActions.selectComponent(child.id) },
-                        dragOutsideEdit = insideFolder && !state.layoutLocked && (appTarget || child.type == ComponentType.FOLDER),
-                        onContentTap = if (insideFolder && !editing) ({
-                            if (appTarget) interaction.tap?.invoke()
-                            else if (child.type == ComponentType.FOLDER) {
-                                interaction.tap?.invoke() ?: folderReturn?.openNow(child.id)
-                            }
-                        }) else null,
-                        onLongPressPreview = null,
-                        onLongPressCancel = null,
+                        dragOutsideEdit = canDirectDragChild,
                         onStationaryLongPress = when {
                             editing -> ({
                                 layoutActions.selectComponent(child.id)
                                 quickMenuChildId = child.id
                             })
-                            insideFolder -> ({
+                            canDirectDragChild -> ({
                                 if (appTarget) interaction.finishHoldMenu?.invoke()
                                 else {
                                     layoutActions.selectComponent(child.id)
@@ -494,7 +490,9 @@ internal fun NestedContainerContent(
                         })
                     ) {
                         Box(
-                            Modifier.fillMaxSize().cardLongPressToEdit(
+                            Modifier.fillMaxSize()
+                                .onGloballyPositioned { childAnchorBounds[child.id] = it.boundsInRoot() }
+                                .cardLongPressToEdit(
                                 key = Triple(container.id, child.id, editing),
                                 enabled = !state.layoutLocked && !editing && !appTarget && !child.type.isContainerType(),
                                 ignoreOwnedGesture = false,
@@ -506,7 +504,7 @@ internal fun NestedContainerContent(
                         ) {
                             CompositionLocalProvider(
                                 LocalInContainerChild provides true,
-                                LocalFolderItemInteraction provides if (insideFolder && !editing && (appTarget || child.type == ComponentType.FOLDER)) interaction else null,
+                                LocalFolderItemInteraction provides if (canDirectDragChild) interaction else null,
                                 LocalFolderGridSpacing provides if (grid && isContainerGridIconItem(child)) containerIconVerticalSpacing(container) else null,
                                 LocalFolderIconSizeDp provides if (grid) gridBounds[child.id]?.iconRenderSizeDp
                                     ?: containerIconSizeDp(container) else null
@@ -566,7 +564,8 @@ internal fun NestedContainerContent(
                     }
                 }
             ),
-            onDismiss = { quickMenuChildId = null }
+            onDismiss = { quickMenuChildId = null },
+            anchorBoundsInRoot = menuChild?.let { childAnchorBounds[it.id] }
         )
     }
 }
