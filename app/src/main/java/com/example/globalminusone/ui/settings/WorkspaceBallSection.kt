@@ -14,6 +14,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -91,6 +92,7 @@ internal fun LazyListScope.suspensionBallSettingsItems(
     item { BallMouseCard(ball, repository) }
 }
 
+@NonRestartableComposable
 @Composable
 private fun BallActivationStatusCard(currentWayLabel: String, onEnableBall: () -> Unit) {
     WorkspaceSectionCard(title = "悬浮球当前未启用") {
@@ -105,6 +107,7 @@ private fun BallActivationStatusCard(currentWayLabel: String, onEnableBall: () -
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun BallCoreBehaviorCard(ball: SuspensionBallConfig, repository: MinusOneRepository) {
     val sideModes = ShowSideMode.entries
@@ -127,6 +130,7 @@ private fun BallCoreBehaviorCard(ball: SuspensionBallConfig, repository: MinusOn
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun BallInteractionCard(
     ball: SuspensionBallConfig,
@@ -193,6 +197,7 @@ private fun BallAppearanceAndFadeCard(ball: SuspensionBallConfig, repository: Mi
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun BallEffectsSubSection(ball: SuspensionBallConfig, repository: MinusOneRepository) {
     WorkspaceSwitchRow("呼吸模式", ball.breatheMode, { v -> repository.updateSuspensionBallConfig { it.copy(breatheMode = v) } })

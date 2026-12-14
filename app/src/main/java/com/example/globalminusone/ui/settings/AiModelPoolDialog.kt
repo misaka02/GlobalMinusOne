@@ -28,6 +28,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -120,6 +121,7 @@ internal fun AiModelQuickSwitcherBar(
     }
 }
 
+@NonRestartableComposable
 @Composable
 internal fun AiModelPoolDialog(
     fallbackSaConfig: ScreenAssistantConfig?,
@@ -181,6 +183,7 @@ internal fun AiModelPoolEditorBody(
 }
 
 @Suppress("LongParameterList")
+@NonRestartableComposable
 @Composable
 private fun AiModelPoolEditorList(
     context: android.content.Context,
@@ -252,6 +255,7 @@ private fun AiModelPoolEditorList(
 }
 
 @Suppress("LongParameterList")
+@NonRestartableComposable
 @Composable
 private fun SavedProfilesList(
     profiles: List<AiProviderProfile>,
@@ -270,6 +274,7 @@ private fun SavedProfilesList(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun AiProfileEditorActions(
     busy: Boolean,
@@ -340,6 +345,7 @@ private fun AiProfileDraftFields(draft: AiProfileDraft, onDraftChange: (AiProfil
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun AiProfilePresetBar(draft: AiProfileDraft, onDraftChange: (AiProfileDraft) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -379,6 +385,7 @@ private fun AiProfilePresetBar(draft: AiProfileDraft, onDraftChange: (AiProfileD
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun AiProfileModelChipsRow(
     models: List<String>,
@@ -397,6 +404,7 @@ private fun AiProfileModelChipsRow(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun AiProfileCapabilityToggles(draft: AiProfileDraft, onDraftChange: (AiProfileDraft) -> Unit) {
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -412,6 +420,7 @@ private fun AiProfileCapabilityToggles(draft: AiProfileDraft, onDraftChange: (Ai
 }
 
 @Suppress("LongParameterList")
+@NonRestartableComposable
 @Composable
 private fun SavedProfileCard(
     profile: AiProviderProfile,

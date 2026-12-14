@@ -228,6 +228,7 @@ internal fun WorkspaceAdaptiveScaffoldHost(
 }
 
 @Suppress("LongParameterList")
+@NonRestartableComposable
 @Composable
 private fun WorkspaceRailScaffold(
     activeTab: MainWorkspaceTab,

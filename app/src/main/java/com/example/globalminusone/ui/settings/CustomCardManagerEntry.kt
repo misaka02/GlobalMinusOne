@@ -31,6 +31,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -144,6 +145,7 @@ internal fun CustomCardSettingsEntry(
 }
 
 @OptIn(ExperimentalLayoutApi::class)
+@NonRestartableComposable
 @Composable
 private fun CustomCardEntryButtons(
     busy: Boolean,
@@ -253,6 +255,7 @@ private fun CustomCardSecondaryDialogs(
     CustomCardCardItemSubDialogs(store = store, cards = cards, uiState = uiState, runGuarded = ::runGuarded)
 }
 
+@NonRestartableComposable
 @Composable
 private fun CustomCardCardItemSubDialogs(
     store: CustomCardPackageStore,
@@ -292,6 +295,7 @@ private fun CustomCardCardItemSubDialogs(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun CustomCardDeleteConfirmDialog(
     cardId: String,
@@ -351,6 +355,7 @@ private fun CustomCardManagerDialog(
 }
 
 @OptIn(ExperimentalLayoutApi::class)
+@NonRestartableComposable
 @Composable
 private fun InstalledCardManageRow(
     rec: CustomCardInstallRecord,

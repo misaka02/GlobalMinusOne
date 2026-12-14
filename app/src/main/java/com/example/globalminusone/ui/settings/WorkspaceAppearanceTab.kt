@@ -9,6 +9,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -104,6 +105,7 @@ internal fun WorkspaceAppearanceTab(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun AppearanceThemePresetSection(theme: ThemeConfig, repository: MinusOneRepository) {
     val themeIdx = when {
@@ -134,6 +136,7 @@ private fun AppearanceThemePresetSection(theme: ThemeConfig, repository: MinusOn
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun AppearanceBackdropSection(theme: ThemeConfig, repository: MinusOneRepository) {
     val isDarkMask = (theme.maskColorHex and 0x00FFFFFFL) < 0x808080L
@@ -151,6 +154,7 @@ private fun AppearanceBackdropSection(theme: ThemeConfig, repository: MinusOneRe
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun AppearanceDrawerBgControls(theme: ThemeConfig, repository: MinusOneRepository) {
     val drawerIdx = when {
@@ -184,6 +188,7 @@ private fun applyDrawerPreset(repository: MinusOneRepository, idx: Int) {
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun AppearanceDockSection(theme: ThemeConfig, repository: MinusOneRepository) {
     val dockColors = listOf(
@@ -231,6 +236,7 @@ private fun applyDockPreset(repository: MinusOneRepository, idx: Int) {
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun AppearanceCardTypographySection(theme: ThemeConfig, repository: MinusOneRepository) {
     val cardColors = listOf("纯白" to 0xFFFFFFFFL, "暖白" to 0xFFF2F4F7L, "深灰" to 0xFF1E222BL, "纯黑" to 0xFF000000L)
@@ -268,6 +274,7 @@ private fun AppearanceCardTypographySection(theme: ThemeConfig, repository: Minu
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun AppearanceCanvasSection(theme: ThemeConfig, repository: MinusOneRepository) {
     WorkspaceSectionCard(title = "面板尺寸与位置") {
@@ -308,6 +315,7 @@ private fun AppearanceCanvasSection(theme: ThemeConfig, repository: MinusOneRepo
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun AppearanceAppThemeSection(
     followSystem: Boolean,

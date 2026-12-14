@@ -23,7 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.example.globalminusone.data.MinusOneRepository
-import com.example.globalminusone.data.backup.CloudDownloadPreview
+import com.example.globalminusone.data.backup.CloudRemoteFileEntry
 import com.example.globalminusone.data.backup.GoogleDriveAuthStore
 import com.example.globalminusone.data.backup.GoogleDriveSyncClient
 import com.example.globalminusone.data.backup.GoogleDriveSyncConfig
@@ -32,69 +32,54 @@ import com.example.globalminusone.data.state.RestoreGuardSlice
 import com.example.globalminusone.ui.collectStateSlice
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private class GoogleDriveUiController(
-    val context: Context,
-    private val repository: MinusOneRepository,
-    private val scope: CoroutineScope
-) {
+    context: Context,
+    repository: MinusOneRepository,
+    scope: CoroutineScope
+) : BaseCloudSyncUiController(context, repository, scope) {
+    override val providerLabel: String = "Google Drive"
     var config by mutableStateOf(GoogleDriveSyncConfig())
-    var loaded by mutableStateOf(false)
-    var busy by mutableStateOf(false)
-    var showConfigDialog by mutableStateOf(false)
-    var pendingPreview by mutableStateOf<CloudDownloadPreview?>(null)
-    var message by mutableStateOf<String?>(null)
 
     suspend fun reload() {
         config = withContext(Dispatchers.IO) { GoogleDriveAuthStore.load(context) }
         loaded = true
     }
 
-    fun launchBusy(block: suspend () -> Unit) {
-        if (!busy && loaded) {
-            busy = true; scope.launch { try { block() } finally { busy = false } }
-        }
-    }
+    override suspend fun fetchRemoteFiles(): Result<List<CloudRemoteFileEntry>> =
+        GoogleDriveSyncClient.listSnapshotFiles(context, config)
+
+    override suspend fun deleteRemoteEntry(entry: CloudRemoteFileEntry): Result<Unit> =
+        GoogleDriveSyncClient.deleteSnapshotFile(context, config, entry.remoteId)
 
     fun oneTapLogin() = launchGoogleOAuthInBrowser(context, config.effectiveClientId()) { message = it }
 
-    fun upload() = launchBusy {
-        GoogleDriveSyncClient.uploadEncryptedSnapshot(context, repository, config)
-            .onSuccess { summary -> reload(); message = "已加密上传至 Google Drive：$summary" }
+    override fun onConfirmUpload(req: CloudUploadRequest) = launchBusy {
+        GoogleDriveSyncClient.uploadEncryptedSnapshot(
+            context, repository, config, req.fileName, req.overwrite, req.targetEntry?.remoteId.orEmpty()
+        )
+            .onSuccess { summary -> uploadFiles = null; reload(); message = "已加密上传至 Google Drive：$summary" }
             .onFailure { message = it.message ?: "Google Drive 上传失败" }
     }
 
-    fun download() = launchBusy {
-        GoogleDriveSyncClient.downloadAndPreviewSnapshot(context, config)
-            .onSuccess { pendingPreview = it }
+    override fun onSelectDownload(entry: CloudRemoteFileEntry) = launchBusy {
+        GoogleDriveSyncClient.downloadAndPreviewSnapshot(context, config, entry)
+            .onSuccess { browseFiles = null; pendingPreview = it }
             .onFailure { message = it.message ?: "Google Drive 拉取失败" }
     }
 
-    private fun launchIo(onDone: (Boolean) -> Unit, work: () -> Boolean) = launchBusy {
-        val ok = withContext(Dispatchers.IO) { work() }
+    fun saveOrStartOAuth(cid: String, sec: String, phrase: String, launchOAuth: Boolean) = launchBusy {
+        val ok = withContext(Dispatchers.IO) { GoogleDriveAuthStore.saveSettings(context, cid, sec, phrase) }
         reload()
-        onDone(ok)
-    }
-
-    fun saveConfig(cid: String, sec: String, phrase: String) = launchIo(onDone = { ok ->
-        if (ok) {
-            showConfigDialog = false
-            message = "Google Drive 配置与端到端加密口令已加密保存至本机密钥库"
-        } else {
-            message = "Google Drive 配置写入失败，请检查系统密钥库状态"
-        }
-    }) { GoogleDriveAuthStore.saveSettings(context, cid, sec, phrase) }
-
-    fun startOAuth(cid: String, sec: String, phrase: String) = launchIo(onDone = { ok ->
         if (!ok) {
-            message = "配置保存失败，无法发起授权"
+            message = if (launchOAuth) "配置保存失败，无法发起授权" else "Google Drive 配置写入失败，请检查系统密钥库状态"
         } else {
             showConfigDialog = false
-            launchGoogleOAuthInBrowser(context, config.effectiveClientId()) { message = it }
+            if (launchOAuth) launchGoogleOAuthInBrowser(context, config.effectiveClientId()) { message = it }
+            else message = "Google Drive 配置与端到端加密口令已加密保存至本机密钥库"
         }
-    }) { GoogleDriveAuthStore.saveSettings(context, cid, sec, phrase) }
+    }
 
     fun testConnection() = launchBusy {
         GoogleDriveSyncClient.testConnection(context, config)
@@ -132,20 +117,7 @@ internal fun GoogleDriveSyncEntry(repository: MinusOneRepository) {
 
     GoogleDriveOverviewBlock(ctrl, restoreGuard.restoreAllowed)
     if (ctrl.showConfigDialog) GoogleDriveConfigDialog(ctrl)
-    CloudSyncRestoreAndMessageDialogs(
-        dialogTitle = "Google Drive 同步", repository = repository, pendingPreview = ctrl.pendingPreview,
-        message = ctrl.message, busy = ctrl.busy, restoreAllowed = restoreGuard.restoreAllowed,
-        onDismissPreview = { if (!ctrl.busy) ctrl.pendingPreview = null },
-        onConfirmRestore = { sel ->
-            val preview = ctrl.pendingPreview ?: return@CloudSyncRestoreAndMessageDialogs
-            ctrl.launchBusy {
-                ctrl.message = executeCloudSnapshotRestore(context, repository, preview, sel, "Google Drive") {
-                    ctrl.pendingPreview = null
-                }
-            }
-        },
-        onDismissMessage = { ctrl.message = null }
-    )
+    CloudSyncDialogsHost("Google Drive 同步", repository, ctrl, restoreGuard.restoreAllowed)
 }
 
 @NonRestartableComposable
@@ -168,7 +140,7 @@ private fun GoogleDriveOverviewBlock(ctrl: GoogleDriveUiController, restoreAllow
     }
     CloudSyncOverviewBlock(
         title = "Google Drive 端到端加密同步（可选）",
-        description = "本地 AES-256-GCM 加密快照，仅读写 Google Drive 私有隔离区（appDataFolder），不触碰其他网盘文件。",
+        description = "本地 AES-256-GCM 加密快照，支持多份配置共存（新建不覆盖或覆盖指定文件），仅读写私有隔离区。",
         statusLine = statusLine
     ) {
         if (!config.isAuthorized && hasBuiltIn) {
@@ -176,8 +148,10 @@ private fun GoogleDriveOverviewBlock(ctrl: GoogleDriveUiController, restoreAllow
         }
         SyncActionButton("配置 / 授权", { ctrl.showConfigDialog = true }, enabled = !busy)
         if (config.isAuthorized) {
-            SyncActionButton("加密上传", ctrl::upload, enabled = !busy && config.isReadyForSync)
-            SyncActionButton("拉取恢复…", ctrl::download, enabled = !busy && config.isReadyForSync && restoreAllowed)
+            SyncActionButton("加密上传…", ctrl::openUploadDialog, enabled = !busy && config.isReadyForSync)
+            SyncActionButton(
+                "拉取恢复…", ctrl::openBrowseDialog, enabled = !busy && config.isReadyForSync && restoreAllowed
+            )
         }
     }
 }
@@ -197,9 +171,14 @@ private fun GoogleDriveConfigDialog(ctrl: GoogleDriveUiController) {
     WorkspaceDialogFrame(
         title = "Google Drive 同步配置", subtitle = "回调 URI：${GoogleDriveAuthStore.REDIRECT_URI}",
         onDismiss = { ctrl.showConfigDialog = false },
-        dismissButton = { SyncActionButton("取消", { ctrl.showConfigDialog = false }, enabled = !ctrl.busy, style = SYNC_BTN_TEXT) },
+        dismissButton = {
+            SyncActionButton("取消", { ctrl.showConfigDialog = false }, enabled = !ctrl.busy, style = SYNC_BTN_TEXT)
+        },
         confirmButton = {
-            SyncActionButton("保存配置", { ctrl.saveConfig(clientId, clientSecret, passphrase) }, enabled = !ctrl.busy, style = SYNC_BTN_FILLED)
+            SyncActionButton(
+                "保存配置", { ctrl.saveOrStartOAuth(clientId, clientSecret, passphrase, launchOAuth = false) },
+                enabled = !ctrl.busy, style = SYNC_BTN_FILLED
+            )
         }
     ) {
         Column(
@@ -216,7 +195,7 @@ private fun GoogleDriveConfigDialog(ctrl: GoogleDriveUiController) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val authLabel = if (initial.isAuthorized) "重新授权" else "一键浏览器授权"
                 SyncActionButton(
-                    authLabel, { ctrl.startOAuth(clientId, clientSecret, passphrase) },
+                    authLabel, { ctrl.saveOrStartOAuth(clientId, clientSecret, passphrase, launchOAuth = true) },
                     enabled = !ctrl.busy && effectiveId.isNotBlank(), style = SYNC_BTN_FILLED
                 )
                 if (initial.isAuthorized) {

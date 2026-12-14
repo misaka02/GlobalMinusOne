@@ -6,7 +6,7 @@ import android.os.Bundle
 import com.example.globalminusone.data.backup.GoogleDriveAuthStore
 
 /**
- * Receives the system browser OAuth 2.0 PKCE redirect (`com.example.globalminusone://oauth2redirect`),
+ * Receives the system browser OAuth 2.0 PKCE redirect (`com.example.globalminusone:/oauth2redirect`),
  * validates CSRF `state` inside [GoogleDriveAuthStore.deliverCallbackUri], and returns focus to [MainActivity].
  */
 class OAuthRedirectActivity : Activity() {

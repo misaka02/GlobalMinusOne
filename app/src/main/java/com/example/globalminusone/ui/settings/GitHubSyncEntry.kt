@@ -30,6 +30,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.backup.CloudDownloadPreview
+import com.example.globalminusone.data.backup.CloudRemoteFileEntry
 import com.example.globalminusone.data.backup.GitHubAuthStore
 import com.example.globalminusone.data.backup.GitHubCommitEntry
 import com.example.globalminusone.data.backup.GitHubDeviceCodeResponse
@@ -49,21 +50,24 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private class GitHubSyncUiController(
-    val context: Context,
-    private val repository: MinusOneRepository,
-    private val scope: CoroutineScope
-) {
+    context: Context,
+    repository: MinusOneRepository,
+    scope: CoroutineScope
+) : BaseCloudSyncUiController(context, repository, scope) {
+    override val providerLabel: String = "GitHub"
+    override val supportsFileHistory: Boolean = true
+
     var config by mutableStateOf(GitHubSyncConfig())
-    var loaded by mutableStateOf(false)
-    var busy by mutableStateOf(false)
-    var showConfigDialog by mutableStateOf(false)
     var activeDeviceCode by mutableStateOf<GitHubDeviceCodeResponse?>(null)
     var conflictMessage by mutableStateOf<String?>(null)
+    var conflictRequest by mutableStateOf<CloudUploadRequest?>(null)
+    var conflictPath by mutableStateOf<String?>(null)
     var historyList by mutableStateOf<List<GitHubCommitEntry>?>(null)
-    var pendingPreview by mutableStateOf<CloudDownloadPreview?>(null)
-    var message by mutableStateOf<String?>(null)
+    var historyTargetPath by mutableStateOf<String?>(null)
     private var pollJob: Job? = null
     private var deviceFlowSeq = 0L
+
+    private val client get() = GitHubSyncClient(config.accessToken, config.accountLogin, config.repoName, config.snapshotPath)
 
     suspend fun reload() {
         config = withContext(Dispatchers.IO) { GitHubAuthStore.load(context) }
@@ -74,41 +78,63 @@ private class GitHubSyncUiController(
         deviceFlowSeq++; pollJob?.cancel(); pollJob = null; activeDeviceCode = null
     }
 
-    fun launchBusy(block: suspend () -> Unit) {
-        if (!busy && loaded) {
-            busy = true; scope.launch { try { block() } finally { busy = false } }
-        }
-    }
+    override suspend fun fetchRemoteFiles(): Result<List<CloudRemoteFileEntry>> = client.listFiles()
+
+    override suspend fun deleteRemoteEntry(entry: CloudRemoteFileEntry): Result<Unit> =
+        client.deleteFile(entry.remoteId, entry.validator)
+
+    override fun onConfirmUpload(req: CloudUploadRequest) = confirmUpload(req, forceOverwrite = false)
+
+    override fun onSelectDownload(entry: CloudRemoteFileEntry) = download(null, entry.remoteId)
+
+    override fun onOpenHistory(entry: CloudRemoteFileEntry) = loadHistory(entry.remoteId)
 
     private fun launchIo(onDone: (Any?) -> Unit = {}, work: () -> Any?) = launchBusy {
         val result = withContext(Dispatchers.IO) { work() }
         onDone(result)
     }
 
-    fun upload(forceOverwrite: Boolean) = launchIo(onDone = { res ->
-        @Suppress("UNCHECKED_CAST")
-        (res as Result<GitHubUploadOutcome>).onSuccess { outcome ->
-            when (outcome) {
-                is GitHubUploadOutcome.Success -> {
-                    config = GitHubAuthStore.load(context)
-                    message = "已加密上传至 GitHub 私有库：${outcome.summary}"
+    fun confirmUpload(req: CloudUploadRequest, forceOverwrite: Boolean) {
+        val targetPath = req.targetEntry?.remoteId ?: client.resolvePathForFileName(req.fileName)
+        val expectedSha = if (req.overwrite) req.targetEntry?.validator.orEmpty() else ""
+        launchIo(onDone = { res ->
+            @Suppress("UNCHECKED_CAST")
+            (res as Result<GitHubUploadOutcome>).onSuccess { outcome ->
+                when (outcome) {
+                    is GitHubUploadOutcome.Success -> {
+                        uploadFiles = null; conflictMessage = null; conflictRequest = null; conflictPath = null
+                        config = GitHubAuthStore.load(context)
+                        message = "已加密上传至 GitHub 私有库：${outcome.summary}"
+                    }
+                    is GitHubUploadOutcome.Conflict -> {
+                        uploadFiles = null
+                        conflictMessage = outcome.reason; conflictRequest = req; conflictPath = targetPath
+                    }
                 }
-                is GitHubUploadOutcome.Conflict -> conflictMessage = outcome.reason
-            }
-        }.onFailure { message = it.message ?: "GitHub 上传失败" }
-    }) { GitHubSyncClient.uploadEncryptedSnapshotBlocking(context, repository, config, forceOverwrite) }
+            }.onFailure { message = it.message ?: "GitHub 上传失败" }
+        }) {
+            GitHubSyncClient.uploadEncryptedSnapshotBlocking(
+                context, repository, config, forceOverwrite, targetPath, req.overwrite, expectedSha
+            )
+        }
+    }
 
-    fun download(refSha: String? = null) = launchIo(onDone = { res ->
+    fun download(refSha: String? = null, targetPath: String? = null) = launchIo(onDone = { res ->
         @Suppress("UNCHECKED_CAST")
-        (res as Result<CloudDownloadPreview>).onSuccess { historyList = null; pendingPreview = it }
-            .onFailure { message = it.message ?: "GitHub 拉取失败" }
-    }) { GitHubSyncClient.downloadAndPreviewSnapshotBlocking(config, refSha) }
+        (res as Result<CloudDownloadPreview>).onSuccess {
+            browseFiles = null; historyList = null; pendingPreview = it
+        }.onFailure { message = it.message ?: "GitHub 拉取失败" }
+    }) { GitHubSyncClient.downloadAndPreviewSnapshotBlocking(config, refSha, targetPath) }
 
-    fun loadHistory() = launchBusy {
-        GitHubSyncClient(config.accessToken, config.accountLogin, config.repoName, config.snapshotPath)
-            .listHistoryCommits()
+    fun loadHistory(targetPath: String? = null) = launchBusy {
+        val resolved = targetPath ?: config.snapshotPath
+        client.listHistoryCommits(pathOverride = resolved)
             .onSuccess { list ->
-                if (list.isEmpty()) message = "GitHub 私有库中尚无历史快照记录" else historyList = list
+                if (list.isEmpty()) {
+                    message = "该文件尚无 GitHub 历史快照记录"
+                } else {
+                    browseFiles = null; historyTargetPath = resolved; historyList = list
+                }
             }
             .onFailure { message = it.message ?: "读取 GitHub 历史版本失败" }
     }
@@ -162,14 +188,6 @@ private class GitHubSyncUiController(
             config = GitHubAuthStore.load(context); showConfigDialog = false; message = "已清除本机 GitHub 登录令牌"
         }) { GitHubAuthStore.clearAuth(context) }
     }
-
-    fun copyAndNotify(code: String) {
-        copyCodeToClipboard(context, code); message = "已复制设备验证码：$code"
-    }
-
-    fun openVerify(url: String) {
-        if (!openUrlInExternalBrowser(context, url)) message = "请手动访问 $url"
-    }
 }
 
 @Composable
@@ -186,20 +204,7 @@ internal fun GitHubSyncEntry(repository: MinusOneRepository) {
     GitHubSyncOverviewBlock(ctrl, restoreGuard.restoreAllowed)
     if (ctrl.showConfigDialog) GitHubConfigDialog(ctrl)
     GitHubExtraDialogs(ctrl)
-    CloudSyncRestoreAndMessageDialogs(
-        dialogTitle = "GitHub 加密同步", repository = repository, pendingPreview = ctrl.pendingPreview,
-        message = ctrl.message, busy = ctrl.busy, restoreAllowed = restoreGuard.restoreAllowed,
-        onDismissPreview = { if (!ctrl.busy) ctrl.pendingPreview = null },
-        onConfirmRestore = { sel ->
-            val preview = ctrl.pendingPreview ?: return@CloudSyncRestoreAndMessageDialogs
-            ctrl.launchBusy {
-                ctrl.message = executeCloudSnapshotRestore(context, repository, preview, sel, "GitHub") {
-                    ctrl.pendingPreview = null
-                }
-            }
-        },
-        onDismissMessage = { ctrl.message = null }
-    )
+    CloudSyncDialogsHost("GitHub 加密同步", repository, ctrl, restoreGuard.restoreAllowed)
 }
 
 @NonRestartableComposable
@@ -219,17 +224,19 @@ private fun GitHubSyncOverviewBlock(ctrl: GitHubSyncUiController, restoreAllowed
     }
     CloudSyncOverviewBlock(
         title = "GitHub 端到端加密同步（推荐）",
-        description = "本地 AES-256-GCM 加密后同步至您账号下的专属私有仓库，自带多端冲突检测与 Git 历史版本回滚。",
+        description = "本地 AES-256-GCM 加密后同步至专属私有仓库，支持多份配置共存（新建不覆盖或覆盖指定文件）与历史回滚。",
         statusLine = statusLine
     ) {
         if (!config.isAuthorized) {
             SyncActionButton("一键登录 / 配置", { ctrl.showConfigDialog = true }, enabled = !busy, style = SYNC_BTN_FILLED)
         } else {
             SyncActionButton("配置", { ctrl.showConfigDialog = true }, enabled = !busy)
-            SyncActionButton("加密上传", { ctrl.upload(false) }, enabled = !busy && config.isReadyForSync)
-            SyncActionButton("拉取恢复…", { ctrl.download(null) }, enabled = !busy && config.isReadyForSync && restoreAllowed)
+            SyncActionButton("加密上传…", ctrl::openUploadDialog, enabled = !busy && config.isReadyForSync)
             SyncActionButton(
-                "历史", { ctrl.loadHistory() }, enabled = !busy && config.isReadyForSync && restoreAllowed,
+                "拉取恢复…", ctrl::openBrowseDialog, enabled = !busy && config.isReadyForSync && restoreAllowed
+            )
+            SyncActionButton(
+                "历史", { ctrl.loadHistory(null) }, enabled = !busy && config.isReadyForSync && restoreAllowed,
                 style = SYNC_BTN_TEXT
             )
         }
@@ -266,7 +273,7 @@ private fun GitHubConfigDialog(ctrl: GitHubSyncUiController) {
             GitHubAuthControlSection(ctrl, hasBuiltIn)
             SyncTextField(passphrase, { passphrase = it }, "端到端加密口令（至少 6 位，多端需一致）", password = true)
             SyncTextField(repoName, { repoName = it }, "私有同步仓库名（首次上传自动创建）")
-            SyncTextField(snapshotPath, { snapshotPath = it }, "快照路径")
+            SyncTextField(snapshotPath, { snapshotPath = it }, "默认快照路径（同目录支持多文件）")
             GitHubPatSection(showPatBox, patInput, ctrl.busy, { showPatBox = !showPatBox }, { patInput = it }) {
                 ctrl.connectPat(patInput)
             }
@@ -285,8 +292,15 @@ private fun ColumnScope.GitHubAuthControlSection(ctrl: GitHubSyncUiController, h
             fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SyncActionButton("复制码", { ctrl.copyAndNotify(deviceCode.userCode) })
-            SyncActionButton("打开授权页", { ctrl.openVerify(deviceCode.verificationUri) }, style = SYNC_BTN_FILLED)
+            SyncActionButton("复制码", {
+                copyCodeToClipboard(ctrl.context, deviceCode.userCode)
+                ctrl.message = "已复制设备验证码：${deviceCode.userCode}"
+            })
+            SyncActionButton("打开授权页", {
+                if (!openUrlInExternalBrowser(ctrl.context, deviceCode.verificationUri)) {
+                    ctrl.message = "请手动访问 ${deviceCode.verificationUri}"
+                }
+            }, style = SYNC_BTN_FILLED)
             SyncActionButton("取消", ctrl::cancelDeviceFlow, style = SYNC_BTN_TEXT)
         }
     } else {
@@ -321,36 +335,51 @@ private fun ColumnScope.GitHubPatSection(
 @Composable
 private fun GitHubExtraDialogs(ctrl: GitHubSyncUiController) {
     ctrl.conflictMessage?.let { text ->
+        val req = ctrl.conflictRequest
+        val path = ctrl.conflictPath
         WorkspaceDialogFrame(
-            title = "检测到远端同步冲突", onDismiss = { ctrl.conflictMessage = null },
+            title = "检测到远端文件冲突", onDismiss = { ctrl.conflictMessage = null },
             dismissButton = {
-                SyncActionButton("取消", { ctrl.conflictMessage = null }, enabled = !ctrl.busy, style = SYNC_BTN_TEXT)
+                SyncActionButton("另存为新文件", {
+                    ctrl.conflictMessage = null; ctrl.openUploadDialog()
+                }, enabled = !ctrl.busy, style = SYNC_BTN_TEXT)
             },
             confirmButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SyncActionButton(
-                        "拉取远端", { ctrl.conflictMessage = null; ctrl.download(null) }, enabled = !ctrl.busy
+                        "拉取远端", { ctrl.conflictMessage = null; ctrl.download(null, path) }, enabled = !ctrl.busy
                     )
-                    SyncActionButton(
-                        "覆盖上传", { ctrl.conflictMessage = null; ctrl.upload(true) },
-                        enabled = !ctrl.busy, style = SYNC_BTN_FILLED
-                    )
+                    if (req != null) {
+                        SyncActionButton(
+                            "强制覆盖", {
+                                ctrl.conflictMessage = null
+                                ctrl.confirmUpload(req.copy(overwrite = true), forceOverwrite = true)
+                            },
+                            enabled = !ctrl.busy, style = SYNC_BTN_FILLED
+                        )
+                    }
                 }
             }
         ) { Text(text) }
     }
     ctrl.historyList?.let { commits ->
+        val path = ctrl.historyTargetPath
         WorkspaceDialogFrame(
-            title = "选择历史快照版本", subtitle = "点击任意提交记录下载并预览恢复",
+            title = "选择历史快照版本",
+            subtitle = "${path?.substringAfterLast('/').orEmpty()} · 点击任意记录下载并预览恢复",
             onDismiss = { ctrl.historyList = null },
-            confirmButton = { SyncActionButton("关闭", { ctrl.historyList = null }, enabled = !ctrl.busy, style = SYNC_BTN_TEXT) }
+            confirmButton = {
+                SyncActionButton("关闭", { ctrl.historyList = null }, enabled = !ctrl.busy, style = SYNC_BTN_TEXT)
+            }
         ) {
             Column(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())
             ) {
                 commits.forEach { entry ->
-                    OutlinedButton(onClick = { ctrl.download(entry.sha) }, enabled = !ctrl.busy, modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = { ctrl.download(entry.sha, path) }, enabled = !ctrl.busy, modifier = Modifier.fillMaxWidth()
+                    ) {
                         Column(Modifier.fillMaxWidth()) {
                             Text("${entry.shortSha} · ${entry.dateIso.take(16).replace('T', ' ')}", fontWeight = FontWeight.Medium)
                             if (entry.message.isNotBlank()) {

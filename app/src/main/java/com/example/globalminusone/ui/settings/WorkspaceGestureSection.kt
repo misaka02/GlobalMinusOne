@@ -12,6 +12,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -142,6 +143,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.triggerSectionListIte
     item { MultiTriggerSpotsCard(state = state, repository = repository) }
 }
 
+@NonRestartableComposable
 @Composable
 private fun GestureDialogHosts(
     cfg: TriggerConfig,
@@ -180,6 +182,7 @@ private fun updateEdgeMode(repository: MinusOneRepository, block: (TriggerConfig
     repository.updateTriggerConfig { cur -> TriggerModeProfilePolicy.syncActiveProfile(block(cur)) }
 }
 
+@NonRestartableComposable
 @Composable
 private fun TriggerWaySelectorCard(cfg: TriggerConfig, repository: MinusOneRepository) {
     val ways = TriggerWay.entries
@@ -198,6 +201,7 @@ private fun TriggerWaySelectorCard(cfg: TriggerConfig, repository: MinusOneRepos
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun TriggerDisabledStatusCard(onEnableSidePull: () -> Unit) {
     WorkspaceSectionCard(title = "当前未启用任何唤出方式") {
@@ -212,6 +216,7 @@ private fun TriggerDisabledStatusCard(onEnableSidePull: () -> Unit) {
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun TriggerPlacementCard(cfg: TriggerConfig, sidePullOnly: Boolean, repository: MinusOneRepository) {
     val positions = if (sidePullOnly) {
@@ -246,6 +251,7 @@ private fun TriggerPlacementCard(cfg: TriggerConfig, sidePullOnly: Boolean, repo
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun TriggerGeometryCard(cfg: TriggerConfig, sidePullOnly: Boolean, repository: MinusOneRepository) {
     val isHoriz = !sidePullOnly && (cfg.triggerPosition == TriggerPosition.TOP || cfg.triggerPosition == TriggerPosition.BOTTOM)
@@ -263,6 +269,7 @@ private fun TriggerGeometryCard(cfg: TriggerConfig, sidePullOnly: Boolean, repos
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun SidePullEdgeOffsetRow(dpVal: Int, repository: MinusOneRepository) {
     WorkspaceSliderRow(
@@ -275,6 +282,7 @@ private fun SidePullEdgeOffsetRow(dpVal: Int, repository: MinusOneRepository) {
     )
 }
 
+@NonRestartableComposable
 @Composable
 private fun TriggerFeedbackCard(cfg: TriggerConfig, repository: MinusOneRepository) {
     val landscapeOptions = listOf(
@@ -306,6 +314,7 @@ private fun TriggerFeedbackCard(cfg: TriggerConfig, repository: MinusOneReposito
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun TriggerGestureGridCard(cfg: TriggerConfig, onSelectKey: (String) -> Unit) {
     val entries = listOf(

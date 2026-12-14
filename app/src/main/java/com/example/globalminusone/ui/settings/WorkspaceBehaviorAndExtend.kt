@@ -10,6 +10,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -71,6 +72,7 @@ internal fun WorkspaceBehaviorSection(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun BehaviorLaunchCard(
     adv: AdvancedConfig,
@@ -211,6 +213,7 @@ internal fun WorkspaceExtendSection(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun ExtendScenarioCard(
     repository: MinusOneRepository,
@@ -239,6 +242,7 @@ private fun ExtendScenarioCard(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun ExtendEyeCard(
     repository: MinusOneRepository,

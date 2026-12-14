@@ -326,6 +326,7 @@ private fun OverviewPermissionsHealthCard(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun OverviewQuickFixRow(permissions: OverviewPermissionStatus) {
     if (permissions.canDrawOverlays && permissions.isAccessibilityEnabled && permissions.isBatteryOptIgnored) return
@@ -351,6 +352,7 @@ private fun OverviewQuickFixRow(permissions: OverviewPermissionStatus) {
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun OverviewQuickFixChip(label: String, onClick: () -> Unit) {
     Surface(
@@ -368,6 +370,7 @@ private fun OverviewQuickFixChip(label: String, onClick: () -> Unit) {
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun OverviewDailyControlsCard(repository: MinusOneRepository) {
     val (layoutLocked, autoStartOnBoot) = repository.collectStateSlice {
@@ -407,6 +410,7 @@ private fun OverviewDailyControlsCard(repository: MinusOneRepository) {
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun OverviewQuickUtilityGrid(
     onOpenAppearance: () -> Unit,
@@ -431,6 +435,7 @@ private fun OverviewQuickUtilityGrid(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun OverviewUtilityTile(
     icon: ImageVector,

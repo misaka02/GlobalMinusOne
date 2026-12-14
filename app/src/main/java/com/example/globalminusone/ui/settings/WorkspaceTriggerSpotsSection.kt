@@ -21,6 +21,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -105,6 +106,7 @@ internal fun MultiTriggerSpotsCard(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun TriggerSpotSummaryRow(
     spot: TriggerSpotConfig,
@@ -198,6 +200,7 @@ private fun TriggerSpotEditorDialog(
 }
 
 @OptIn(ExperimentalLayoutApi::class)
+@NonRestartableComposable
 @Composable
 private fun SpotEdgeAndWaySection(
     spot: TriggerSpotConfig,
@@ -235,6 +238,7 @@ private fun SpotEdgeAndWaySection(
 }
 
 @OptIn(ExperimentalLayoutApi::class)
+@NonRestartableComposable
 @Composable
 private fun SpotAnchorAndLandscapeSection(
     spot: TriggerSpotConfig,
@@ -275,6 +279,7 @@ private fun SpotAnchorAndLandscapeSection(
 }
 
 @OptIn(ExperimentalLayoutApi::class)
+@NonRestartableComposable
 @Composable
 private fun SpotBindingSection(
     spot: TriggerSpotConfig,

@@ -73,7 +73,8 @@ internal object GoogleDriveAuthStore {
     const val DRIVE_APPDATA_SCOPE = "https://www.googleapis.com/auth/drive.appdata"
     const val REDIRECT_SCHEME = "com.example.globalminusone"
     const val REDIRECT_HOST = "oauth2redirect"
-    const val REDIRECT_URI = "$REDIRECT_SCHEME://$REDIRECT_HOST"
+    const val REDIRECT_PATH = "/oauth2redirect"
+    const val REDIRECT_URI = "$REDIRECT_SCHEME:$REDIRECT_PATH"
 
     private const val PENDING_SESSION_TTL_MS = 10 * 60 * 1000L
 
@@ -175,16 +176,21 @@ internal object GoogleDriveAuthStore {
     fun deliverCallbackUri(
         uri: Uri?,
         nowMs: Long = System.currentTimeMillis()
-    ): Boolean = deliverCallbackParameters(
-        scheme = uri?.scheme,
-        host = uri?.host,
-        code = uri?.getQueryParameter("code"),
-        state = uri?.getQueryParameter("state"),
-        error = uri?.getQueryParameter("error"),
-        errorDescription = uri?.getQueryParameter("error_description"),
-        nowMs = nowMs
-    )
+    ): Boolean {
+        if (uri == null || !uri.isHierarchical) return false
+        return deliverCallbackParameters(
+            scheme = uri.scheme,
+            host = uri.host,
+            code = uri.getQueryParameter("code"),
+            state = uri.getQueryParameter("state"),
+            error = uri.getQueryParameter("error"),
+            errorDescription = uri.getQueryParameter("error_description"),
+            nowMs = nowMs,
+            path = uri.path
+        )
+    }
 
+    @Suppress("LongParameterList")
     internal fun deliverCallbackParameters(
         scheme: String?,
         host: String?,
@@ -192,9 +198,11 @@ internal object GoogleDriveAuthStore {
         state: String?,
         error: String?,
         errorDescription: String?,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        path: String? = null
     ): Boolean {
-        if (scheme != REDIRECT_SCHEME || host != REDIRECT_HOST) return false
+        val routeMatches = path == REDIRECT_PATH || host == REDIRECT_HOST
+        if (scheme != REDIRECT_SCHEME || !routeMatches) return false
         val session = synchronized(stateLock) { pendingSession } ?: return false
         if (nowMs - session.createdAtMs > PENDING_SESSION_TTL_MS) {
             synchronized(stateLock) {

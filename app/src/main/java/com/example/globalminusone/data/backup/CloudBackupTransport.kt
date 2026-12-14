@@ -34,6 +34,14 @@ internal data class CloudRemoteSnapshotMeta(
     val remoteId: String = ""
 )
 
+internal data class CloudRemoteFileEntry(
+    val name: String,
+    val remoteId: String,
+    val validator: String = "",
+    val sizeBytes: Long = -1L,
+    val modifiedTime: String = ""
+)
+
 internal data class CloudDownloadPreview(
     val provider: CloudBackupProvider,
     val backup: DecodedNativeBackup,
@@ -54,7 +62,60 @@ internal interface CloudBackupTransport {
 
 internal object CloudBackupArchiveHelper {
     const val MIN_PASSPHRASE_LENGTH = 6
+    const val SNAPSHOT_EXT = ".gmo.enc"
     const val MAX_ENCRYPTED_BYTES = NativeBackupCodec.MAX_ARCHIVE_BYTES + 1024 * 1024
+    private const val CONNECT_TIMEOUT_MS = 15_000
+    private const val READ_TIMEOUT_MS = 30_000
+    private const val MAX_FILE_STEM_LEN = 56
+    private val illegalFileChars = Regex("[\\\\/:*?\"<>|'\\r\\n\\t]")
+
+    fun sanitizeCloudFileName(
+        raw: String,
+        fallback: String = GoogleDriveSyncClient.SNAPSHOT_FILE_NAME
+    ): String {
+        val cleaned = raw.replace(illegalFileChars, "").trim().trimStart('.')
+        if (cleaned.isEmpty() || cleaned == "." || cleaned == "..") return fallback
+        val stem = stripSnapshotExt(cleaned).trim().trimEnd('.').take(MAX_FILE_STEM_LEN).trim()
+        return if (stem.isEmpty()) fallback else "$stem$SNAPSHOT_EXT"
+    }
+
+    fun stripSnapshotExt(name: String): String =
+        if (name.endsWith(SNAPSHOT_EXT, ignoreCase = true)) name.dropLast(SNAPSHOT_EXT.length) else name
+
+    fun suggestNewFileName(
+        existingNames: Collection<String>,
+        nowMs: Long = System.currentTimeMillis()
+    ): String {
+        if (existingNames.isEmpty()) return GoogleDriveSyncClient.SNAPSHOT_FILE_NAME
+        fun taken(name: String) = existingNames.any { it.equals(name, ignoreCase = true) }
+        val minStamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.ROOT).format(Date(nowMs))
+        val candidate = "backup-$minStamp$SNAPSHOT_EXT"
+        if (!taken(candidate)) return candidate
+        val secStamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(Date(nowMs))
+        val secCandidate = "backup-$secStamp$SNAPSHOT_EXT"
+        if (!taken(secCandidate)) return secCandidate
+        for (i in 2..99) {
+            val numbered = "backup-$secStamp-$i$SNAPSHOT_EXT"
+            if (!taken(numbered)) return numbered
+        }
+        return "backup-${nowMs}$SNAPSHOT_EXT"
+    }
+
+    fun openFormPostConnection(
+        url: String,
+        contentLength: Int,
+        userAgent: String? = null
+    ): HttpURLConnection = (URL(url).openConnection() as HttpURLConnection).apply {
+        requestMethod = "POST"
+        connectTimeout = CONNECT_TIMEOUT_MS
+        readTimeout = READ_TIMEOUT_MS
+        instanceFollowRedirects = false
+        doOutput = true
+        setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+        setRequestProperty("Accept", "application/json")
+        if (!userAgent.isNullOrEmpty()) setRequestProperty("User-Agent", userAgent)
+        setFixedLengthStreamingMode(contentLength)
+    }
 
     fun captureAndEncryptSnapshot(
         context: Context,

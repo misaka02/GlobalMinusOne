@@ -20,6 +20,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -188,6 +189,7 @@ internal fun buildSavedDraftProfile(draft: AiProfileDraft): Result<AiProviderPro
     )
 }
 
+@NonRestartableComposable
 @Composable
 internal fun AiPoolStatusBanner(status: String) {
     Surface(
@@ -257,6 +259,7 @@ internal fun SearchableAiModelPickerModal(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun ModelPickerBody(
     query: String,
@@ -308,6 +311,7 @@ private fun ModelPickerBody(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun ModelPickerRow(
     target: ResolvedAiTarget,
