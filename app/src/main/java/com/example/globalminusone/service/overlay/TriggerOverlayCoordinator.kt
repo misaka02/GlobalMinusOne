@@ -84,6 +84,8 @@ internal class TriggerOverlayCoordinator(private val host: TriggerOverlayCoordin
     val ballView: SuspensionBallView?
         get() = ballSpotSlots.values.firstNotNullOfOrNull { it.view }
 
+    fun hasActiveEdgeDrag(): Boolean = edgeSpotSlots.values.any { it.view?.isDraggingPanel == true }
+
     fun areTriggersReady(config: TriggerConfig): Boolean {
         val state = repository.state.value
         if (!config.serviceEnabled) return true
@@ -132,31 +134,21 @@ internal class TriggerOverlayCoordinator(private val host: TriggerOverlayCoordin
         repository.setOverlayServiceRunning(host.panelAttached && areTriggersReady(repository.state.value.triggerConfig))
     }
 
-    fun updateSuspensionBallView() {
+    fun updateSuspensionBallView(configOverride: Configuration? = null) {
         val state = repository.state.value
         val config = state.triggerConfig
         val ballSpots = if (config.serviceEnabled) {
             resolveEffectiveTriggerSpots(state).filter { it.enabled && it.spotType == TriggerSpotType.FLOATING_BALL }
-        } else {
-            emptyList()
-        }
+        } else emptyList()
         val activeIds = ballSpots.mapTo(HashSet()) { it.id }
-        ballSpotSlots.keys.filter { it !in activeIds }.forEach { staleId ->
-            ballSpotSlots.remove(staleId)?.remove()
-        }
+        ballSpotSlots.keys.filter { it !in activeIds }.forEach { ballSpotSlots.remove(it)?.remove() }
         if (ballSpots.isEmpty()) {
-            host.accessibilityMouse?.exit()
-            updateTriggerViewsVisibility()
-            publishOverlayLayerStatus()
-            return
+            host.accessibilityMouse?.exit(); updateTriggerViewsVisibility(configOverride); publishOverlayLayerStatus(); return
         }
         val accTarget = host.resolveAccessibilityTarget()
         val (screenWidth, screenHeight) = host.getScreenSize()
-        ballSpots.forEach { spot ->
-            ensureOrUpdateBallSpot(spot, state.suspensionBallConfig, screenWidth, screenHeight, accTarget)
-        }
-        updateTriggerViewsVisibility()
-        publishOverlayLayerStatus()
+        ballSpots.forEach { ensureOrUpdateBallSpot(it, state.suspensionBallConfig, screenWidth, screenHeight, accTarget) }
+        updateTriggerViewsVisibility(configOverride); publishOverlayLayerStatus()
     }
 
     fun updateTriggerViewsVisibility(configOverride: Configuration? = null) {
@@ -422,7 +414,7 @@ private fun syncSlotVisibilityMap(
 ) {
     slots.forEach { (spotId, slot) ->
         val view = slot.view ?: return@forEach
-        val show = shouldShowSpot(spotsById[spotId])
+        val show = shouldShowSpot(spotsById[spotId]) || (view as? EdgeTriggerView)?.isDraggingPanel == true
         val mouseHide = host.accessibilityMouse?.keepBallHiddenForClick(view) == true
         applyEdgeOrBallVisibility(view, show, mouseHide) { host.accessibilityMouse?.exit() }
     }

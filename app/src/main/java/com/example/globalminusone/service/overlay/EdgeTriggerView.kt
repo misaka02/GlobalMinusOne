@@ -99,6 +99,7 @@ internal class EdgeTriggerView(
     private val secondSlideGuard = SecondSlideGuard()
     private var isSecondSlideHighlighted = false; private var secondSlideResetRunnable: Runnable? = null
 
+    val isDraggingPanel: Boolean get() = gestureMode == GestureMode.FOLLOW_PANEL_DRAG
     private fun clearSecondSlideHighlight() {
         secondSlideResetRunnable?.let { removeCallbacks(it) }; secondSlideResetRunnable = null
         if (isSecondSlideHighlighted) { isSecondSlideHighlighted = false; invalidate() }
@@ -200,13 +201,11 @@ internal class EdgeTriggerView(
     }
 
     override fun onDetachedFromWindow() {
-        isTouched = false
-        gestureMode = GestureMode.IDLE
-        cancelGestureDetector()
-        secondSlideGuard.cancel()
-        clearSecondSlideHighlight()
-        recycleVelocityTracker()
+        val wasDragging = gestureMode == GestureMode.FOLLOW_PANEL_DRAG
+        isTouched = false; gestureMode = GestureMode.IDLE
+        cancelGestureDetector(); secondSlideGuard.cancel(); clearSecondSlideHighlight(); recycleVelocityTracker()
         super.onDetachedFromWindow()
+        if (wasDragging) host.animateClosePanel()
     }
 
     fun updateGestureExclusion(enabled: Boolean) {

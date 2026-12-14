@@ -107,11 +107,14 @@ import com.example.globalminusone.service.capture.ScreenAssistantBrowseResumePil
 import com.example.globalminusone.service.capture.ScreenAssistantFrameSnapshot
 import com.example.globalminusone.service.capture.ScreenAssistantOverlay
 import com.example.globalminusone.service.embedded.embeddedHostFocusFlags
+import com.example.globalminusone.service.overlay.OverlayReconcileSignal
 import com.example.globalminusone.service.overlay.OverlayStartOutcomeBus
 import com.example.globalminusone.service.overlay.ensureOverlayWindowRegistered
 import com.example.globalminusone.service.overlay.handleOverlayStart
 import com.example.globalminusone.service.overlay.overlayUpdates
 import com.example.globalminusone.service.overlay.replaceWindowInputAdjustment
+import com.example.globalminusone.service.overlay.shouldResetGhostPanelProgress
+import com.example.globalminusone.service.overlay.shouldSettlePanelOnScreenOff
 
 /**
  * 全局负一屏核心前台悬浮窗与手势服务。
@@ -232,10 +235,13 @@ class OverlayService : Service() {
             }
         }
         if (powerGuard == null) {
-            powerGuard = OverlayPowerGuard(this, serviceScope, widgetHostManager,
+            powerGuard = OverlayPowerGuard(
+                this, serviceScope, widgetHostManager,
                 hasWidgets = { !repository.state.value.advancedConfig.widgetSafeMode &&
                     repository.retainedWidgetIdsForHost().isNotEmpty() },
-                onScreenInteractiveChanged = { triggerCoordinator.ballView?.setScreenInteractive(it) }
+                onScreenInteractiveChanged = { triggerCoordinator.ballView?.setScreenInteractive(it) },
+                onScreenOff = ::settleTransientPanelOnScreenOff,
+                onUserPresent = { reconcileOverlayHealth("user_present", refreshWindows = true) }
             ).also { it.register() }
         }
         if (scenarioConditionMonitor == null) {
@@ -354,7 +360,70 @@ class OverlayService : Service() {
                 }
             }
         }
+        serviceScope.launch {
+            OverlayReconcileSignal.requests.collect { reason ->
+                reconcileOverlayHealth(reason, refreshWindows = true)
+            }
+        }
         observeRepository()
+    }
+
+    private fun settleTransientPanelOnScreenOff() {
+        if (!initialized || windowCoordination.destroying) return
+        val shouldSettle = shouldSettlePanelOnScreenOff(
+            openProgress = openProgressState.floatValue,
+            panelClosing = windowCoordination.panelClosing,
+            panelExpanded = repository.isPanelExpanded.value,
+            isAnimating = panelMotionController.isAnimating
+        )
+        if (!shouldSettle) return
+        windowCoordination.beginClosing()
+        panelMotionController.snapTo(0f)
+        ensurePanelGoneAndUnfocused()
+        repository.setPanelExpanded(false)
+        updateTriggerViewsVisibility()
+        com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.info(
+            com.example.globalminusone.data.diagnostics.RuntimeLogCategory.OVERLAY,
+            "SCREEN_OFF_SETTLED",
+            "息屏时收尾未完成面板状态并恢复触发条"
+        )
+    }
+
+    private fun clearGhostPanelProgressIfNeeded(reason: String): Boolean {
+        val panelVisibleNow = panelWindowBinding.hasView && panelComposeView.visibility == View.VISIBLE
+        val ghost = shouldResetGhostPanelProgress(
+            openProgress = openProgressState.floatValue,
+            panelVisibleNow = panelVisibleNow,
+            panelClosing = windowCoordination.panelClosing,
+            isAnimating = panelMotionController.isAnimating,
+            anyEdgeDragging = triggerCoordinator.hasActiveEdgeDrag()
+        )
+        if (!ghost) return false
+        windowCoordination.beginClosing()
+        panelMotionController.snapTo(0f)
+        ensurePanelGoneAndUnfocused()
+        repository.setPanelExpanded(false)
+        com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.warn(
+            com.example.globalminusone.data.diagnostics.RuntimeLogCategory.OVERLAY,
+            "GHOST_PROGRESS_RESET",
+            "检测到残留展开进度，已在 $reason 自动重置"
+        )
+        return true
+    }
+
+    private fun reconcileOverlayHealth(reason: String, refreshWindows: Boolean) {
+        if (!initialized || windowCoordination.destroying) return
+        val clearedGhost = clearGhostPanelProgressIfNeeded(reason)
+        val canRun = repository.state.value.triggerConfig.serviceEnabled && Settings.canDrawOverlays(this)
+        if (refreshWindows && canRun && !triggerCoordinator.hasActiveEdgeDrag()) {
+            recoverPanelWindow()
+            updateTriggerViews()
+            updateSuspensionBallView()
+            publishRunningState()
+        } else if (clearedGhost) {
+            updateTriggerViewsVisibility()
+            publishRunningState()
+        }
     }
 
     private fun windowsReady(): Boolean {
@@ -389,6 +458,7 @@ class OverlayService : Service() {
                     val wasInitialized = initialized
                     initializeWindows()
                     if (wasInitialized) {
+                        clearGhostPanelProgressIfNeeded("start_command")
                         // Reconcile real WM registration on every explicit/warm/sticky start.
                         recoverPanelWindow()
                     }
@@ -403,19 +473,33 @@ class OverlayService : Service() {
             onFailure = { failure -> Log.e(TAG, "Cannot start overlay windows", failure) }
         )
         OverlayStartOutcomeBus.publish(accepted)
-        if (!accepted) return START_NOT_STICKY
+        if (!accepted) {
+            if (action != ACTION_STOP) {
+                com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.warn(
+                    com.example.globalminusone.data.diagnostics.RuntimeLogCategory.OVERLAY,
+                    "START_NOT_READY",
+                    "悬浮窗启动未就绪(action=${action ?: "sticky"})"
+                )
+            }
+            return START_NOT_STICKY
+        }
+        dispatchOverlayAction(action)
+        return START_STICKY
+    }
+
+    private fun dispatchOverlayAction(action: String?) {
         when (action) {
             ACTION_OPEN_PANEL -> animateOpenPanel()
             ACTION_CLOSE_PANEL -> animateClosePanel()
-            ACTION_TOGGLE_PANEL -> if (openProgressState.floatValue > 0.3f) animateClosePanel() else animateOpenPanel()
+            ACTION_TOGGLE_PANEL -> {
+                clearGhostPanelProgressIfNeeded("toggle_panel")
+                if (openProgressState.floatValue > 0.3f) animateClosePanel() else animateOpenPanel()
+            }
             ACTION_ENTER_EDIT_MODE -> if (repository.setEditMode(true)) animateOpenPanel()
             ACTION_REGION_SCREENSHOT, ACTION_SCREEN_ASSISTANT -> requestCapture(action)
             ACTION_BREENO_TOUCH -> startBreenoTouch()
-            ACTION_START -> {
-                // 启动并保持运行
-            }
+            ACTION_START -> Unit
         }
-        return START_STICKY
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -445,7 +529,7 @@ class OverlayService : Service() {
         }
         if (::applicationWindows.isInitialized) applicationWindows.onConfigurationChanged()
         GlobalAccessibilityService.instance?.reevaluateActiveScenario()
-        updateTriggerViews(newConfig); updateSuspensionBallView(); publishRunningState()
+        updateTriggerViews(newConfig); updateSuspensionBallView(newConfig); publishRunningState()
     }
 
     override fun onDestroy() {
@@ -747,6 +831,11 @@ class OverlayService : Service() {
             runCatching { panelWindowBinding.updateLayout() }
             panelComposeView.requestLayout()
             panelComposeView.invalidate()
+        }
+        val hiddenAfterRecover = !panelWindowBinding.hasView || panelComposeView.visibility != View.VISIBLE
+        if (hiddenAfterRecover && openProgressState.floatValue > 0f) {
+            panelMotionController.snapTo(0f)
+            repository.setPanelExpanded(false)
         }
         publishOverlayLayerStatus()
     }
@@ -1367,7 +1456,8 @@ class OverlayService : Service() {
     private fun updateTriggerViews(configOverride: Configuration? = null) =
         triggerCoordinator.updateTriggerViews(configOverride)
 
-    private fun updateSuspensionBallView() = triggerCoordinator.updateSuspensionBallView()
+    private fun updateSuspensionBallView(configOverride: Configuration? = null) =
+        triggerCoordinator.updateSuspensionBallView(configOverride)
 
     private fun updateTriggerViewsVisibility(configOverride: Configuration? = null) =
         triggerCoordinator.updateTriggerViewsVisibility(configOverride)

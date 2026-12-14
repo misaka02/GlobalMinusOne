@@ -26,7 +26,9 @@ internal class OverlayPowerGuard(
         (context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager)?.isInteractive != false
     },
     private val onPauseWidgets: () -> Unit = { widgetHostManager?.pauseListening() },
-    private val onStartWidgets: () -> Unit = { widgetHostManager?.startListening() }
+    private val onStartWidgets: () -> Unit = { widgetHostManager?.startListening() },
+    private val onScreenOff: () -> Unit = {},
+    private val onUserPresent: () -> Unit = {}
 ) {
     private var panelExpanded = false
     private var screenInteractive = true
@@ -48,6 +50,7 @@ internal class OverlayPowerGuard(
                     resumeWidgetsJob = null
                     onPauseWidgets()
                     onScreenInteractiveChanged(false)
+                    onScreenOff()
                 }
                 Intent.ACTION_SCREEN_ON -> {
                     screenInteractive = true
@@ -55,6 +58,14 @@ internal class OverlayPowerGuard(
                     if (panelExpanded && hasWidgets()) {
                         scheduleWidgetResume()
                     }
+                }
+                Intent.ACTION_USER_PRESENT -> {
+                    screenInteractive = true
+                    onScreenInteractiveChanged(true)
+                    if (panelExpanded && hasWidgets()) {
+                        scheduleWidgetResume()
+                    }
+                    onUserPresent()
                 }
             }
         }
@@ -67,6 +78,7 @@ internal class OverlayPowerGuard(
                 val filter = IntentFilter().apply {
                     addAction(Intent.ACTION_SCREEN_OFF)
                     addAction(Intent.ACTION_SCREEN_ON)
+                    addAction(Intent.ACTION_USER_PRESENT)
                 }
                 ContextCompat.registerReceiver(context, screenReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
                 true

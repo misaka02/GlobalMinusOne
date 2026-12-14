@@ -34,6 +34,7 @@ import com.example.globalminusone.service.overlay.NotificationEventGate
 import com.example.globalminusone.service.overlay.ScenarioAdjustmentTracker
 import com.example.globalminusone.service.overlay.ScenarioConditionMonitor
 import com.example.globalminusone.service.overlay.SharedPreferencesScenarioRestorePersistence
+import com.example.globalminusone.service.overlay.tryRestoreOverlayOnUnlock
 import com.example.globalminusone.service.overlay.SilentScreenshotRetryCoordinator
 import com.example.globalminusone.service.overlay.captureAccessibilityScreenSnapshot
 import com.example.globalminusone.service.overlay.executeSilentScreenshotPass
@@ -79,12 +80,20 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
                 Intent.ACTION_SCREEN_OFF -> restoreScenario()
                 Intent.ACTION_USER_PRESENT -> {
                     ActivityStatisticsStore.get(this@GlobalAccessibilityService).recordUnlock()
-                    tryRecoverPendingStartupScenario()
-                    reevaluateActiveScenario()
+                    tryRecoverPendingStartupScenario(); reevaluateActiveScenario(); restoreOverlayOnUnlockIfNeeded()
                 }
             }
         }
     }
+    private fun restoreOverlayOnUnlockIfNeeded() {
+        val repo = MinusOneRepository.getInstance(this)
+        val cfg = repo.state.value.triggerConfig
+        tryRestoreOverlayOnUnlock(
+            this, cfg.serviceEnabled, cfg.autoStartOnBoot,
+            repo.isOverlayServiceRunning.value, repo.isStartupConfigDegraded
+        ) { OverlayService.start(this, silentOnReject = true) }
+    }
+
     private fun unregisterScreenReceiver() {
         if (screenReceiverRegistered) runCatching { unregisterReceiver(screenReceiver) }
         screenReceiverRegistered = false

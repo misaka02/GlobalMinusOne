@@ -23,6 +23,7 @@ import com.example.globalminusone.data.policy.Android17CompatPolicy
 import com.example.globalminusone.data.policy.TabletAdaptiveUiPolicy
 import com.example.globalminusone.data.state.SettingsThemeSlice
 import com.example.globalminusone.service.OverlayService
+import com.example.globalminusone.service.overlay.OverlayReconcileSignal
 import com.example.globalminusone.service.overlay.OverlayStartOutcomeBus
 import com.example.globalminusone.service.overlay.OverlayStartReceipt
 import com.example.globalminusone.service.overlay.awaitOverlayStartReady
@@ -62,6 +63,7 @@ class MainActivity : ComponentActivity() {
     private val navigationNonceGenerator = java.util.concurrent.atomic.AtomicLong(0L)
     private val navigationRequestState = androidx.compose.runtime.mutableStateOf<com.example.globalminusone.ui.settings.SettingsNavigationRequest?>(null)
     private var pendingPanelTransitionJob: kotlinx.coroutines.Job? = null
+    private var overlayBootstrapDispatchedOnCreate = false
 
     private fun nextNavigationNonce(): Long = navigationNonceGenerator.incrementAndGet()
     private fun finishPermissionRequest() {
@@ -106,6 +108,15 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         if (!::repository.isInitialized) return
         val enabled = repository.state.value.triggerConfig.serviceEnabled
+        val skipFirstBootstrap = overlayBootstrapDispatchedOnCreate
+        overlayBootstrapDispatchedOnCreate = false
+        if (!skipFirstBootstrap && enabled && Settings.canDrawOverlays(this)) {
+            if (!repository.isOverlayServiceRunning.value) {
+                OverlayService.start(this, silentOnReject = true)
+            } else {
+                OverlayReconcileSignal.request("activity_resume")
+            }
+        }
         lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             com.example.globalminusone.system.accessibility.AccessibilityKeepAliveManager.ensureAccessibilityAliveIfOptedIn(
                 this@MainActivity, enabled, { com.example.globalminusone.service.GlobalAccessibilityService.instance != null },
@@ -213,7 +224,10 @@ class MainActivity : ComponentActivity() {
 
         // 若已获得悬浮窗权限且服务主开关已开启，自动启动常驻边缘手势服务
         if (!directOpenAccepted && !permissionRequest && hasOverlayPermission && state.triggerConfig.serviceEnabled) {
+            overlayBootstrapDispatchedOnCreate = true
             OverlayService.start(this)
+        } else if (directOpenAccepted) {
+            overlayBootstrapDispatchedOnCreate = true
         }
 
         enableEdgeToEdge()
