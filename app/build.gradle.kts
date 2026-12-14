@@ -30,8 +30,8 @@ android {
         minSdk = 26
         targetSdk = 37
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 194
-        versionName = "2.42.0"
+        versionCode = 195
+        versionName = "2.42.1"
         buildConfigField(
             "String",
             "GITHUB_DEFAULT_CLIENT_ID",

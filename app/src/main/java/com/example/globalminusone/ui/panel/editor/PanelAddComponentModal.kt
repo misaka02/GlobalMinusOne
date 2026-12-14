@@ -86,7 +86,8 @@ fun AddComponentModal(
     onDismiss: () -> Unit,
     targetContainerId: String? = null,
     beforeComponentId: String? = null,
-    targetGridCell: Pair<Int, Int>? = null
+    targetGridCell: Pair<Int, Int>? = null,
+    onComplete: () -> Unit = onDismiss
 ) {
     val context = LocalContext.current
     val folderReturn = LocalFolderReturnState.current
@@ -187,7 +188,7 @@ fun AddComponentModal(
         }
         repository.selectComponent(prepared.id)
         Toast.makeText(context, toastMsg, Toast.LENGTH_SHORT).show()
-        onDismiss()
+        onComplete()
         return true
     }
     fun selectAction(kind: ActionPickerKind, shortcutComponent: String? = null) {
@@ -195,7 +196,7 @@ fun AddComponentModal(
         val pageId = targetPageId?.takeIf { id -> latest.pages.any { it.id == id } } ?: return
         if (latest.advancedConfig.layoutLocked) return
         folderReturn?.clear()
-        onDismiss()
+        onComplete()
         com.example.globalminusone.service.OverlayService.start(context, com.example.globalminusone.service.OverlayService.ACTION_CLOSE_PANEL)
         context.startActivity(
             ActionPickerRequest(kind, pageId, targetContainerId, beforeComponentId, shortcutComponent,

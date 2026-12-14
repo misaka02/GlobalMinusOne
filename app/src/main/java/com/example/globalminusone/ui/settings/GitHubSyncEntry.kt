@@ -6,6 +6,8 @@ import android.content.Context
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -28,24 +30,25 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.backup.CloudDownloadPreview
 import com.example.globalminusone.data.backup.CloudRemoteFileEntry
 import com.example.globalminusone.data.backup.GitHubAuthStore
 import com.example.globalminusone.data.backup.GitHubCommitEntry
-import com.example.globalminusone.data.backup.GitHubDeviceCodeResponse
-import com.example.globalminusone.data.backup.GitHubDevicePollOutcome
 import com.example.globalminusone.data.backup.GitHubSyncClient
 import com.example.globalminusone.data.backup.GitHubSyncConfig
 import com.example.globalminusone.data.backup.GitHubUploadOutcome
+import com.example.globalminusone.data.backup.PendingGitHubDeviceSession
+import com.example.globalminusone.data.backup.finishGitHubDeviceLogin
+import com.example.globalminusone.data.backup.pollGitHubDeviceFlow
 import com.example.globalminusone.data.state.RestoreGuardSlice
 import com.example.globalminusone.ui.collectStateSlice
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -58,7 +61,7 @@ private class GitHubSyncUiController(
     override val supportsFileHistory: Boolean = true
 
     var config by mutableStateOf(GitHubSyncConfig())
-    var activeDeviceCode by mutableStateOf<GitHubDeviceCodeResponse?>(null)
+    var activeDeviceSession by mutableStateOf<PendingGitHubDeviceSession?>(null)
     var conflictMessage by mutableStateOf<String?>(null)
     var conflictRequest by mutableStateOf<CloudUploadRequest?>(null)
     var conflictPath by mutableStateOf<String?>(null)
@@ -70,12 +73,61 @@ private class GitHubSyncUiController(
     private val client get() = GitHubSyncClient(config.accessToken, config.accountLogin, config.repoName, config.snapshotPath)
 
     suspend fun reload() {
-        config = withContext(Dispatchers.IO) { GitHubAuthStore.load(context) }
+        val seq = deviceFlowSeq
+        val loadedCfg = withContext(Dispatchers.IO) { GitHubAuthStore.load(context) }
+        val pending = withContext(Dispatchers.IO) { GitHubAuthStore.loadPendingDeviceSession(context) }
+        config = loadedCfg
         loaded = true
+        if (seq == deviceFlowSeq && pending != null && activeDeviceSession == null) {
+            activeDeviceSession = pending
+            ensurePolling(pending, immediate = true)
+        }
     }
 
-    fun cancelDeviceFlow() {
-        deviceFlowSeq++; pollJob?.cancel(); pollJob = null; activeDeviceCode = null
+    private fun stopPollingLocked() {
+        deviceFlowSeq++; pollJob?.cancel(); pollJob = null
+    }
+
+    fun cancelDeviceFlow(clearPersisted: Boolean = true, clearUiSession: Boolean = true) {
+        stopPollingLocked()
+        if (clearUiSession) activeDeviceSession = null
+        if (clearPersisted) scope.launch(Dispatchers.IO) { GitHubAuthStore.clearPendingDeviceSession(context) }
+    }
+
+    fun resumePendingDeviceFlowIfAny(immediate: Boolean = true) {
+        val cur = activeDeviceSession
+        if (cur != null) {
+            ensurePolling(cur, immediate = immediate)
+        } else {
+            val seq = deviceFlowSeq
+            scope.launch {
+                val restored = withContext(Dispatchers.IO) { GitHubAuthStore.loadPendingDeviceSession(context) }
+                if (seq == deviceFlowSeq && restored != null && activeDeviceSession == null) {
+                    activeDeviceSession = restored
+                    ensurePolling(restored, immediate = immediate)
+                }
+            }
+        }
+    }
+
+    private fun ensurePolling(session: PendingGitHubDeviceSession, immediate: Boolean) {
+        if (pollJob?.isActive == true && !immediate) return
+        stopPollingLocked()
+        val seq = deviceFlowSeq
+        val cid = GitHubAuthStore.builtInClientId()
+        if (cid.isBlank()) return
+        pollJob = scope.launch {
+            val res = pollGitHubDeviceFlow(
+                session = session,
+                immediateFirstPoll = immediate,
+                pollFn = { devCode, iv -> GitHubSyncClient.pollDeviceAccessToken(cid, devCode, iv) },
+                onAuthorized = { token -> finishGitHubDeviceLogin(context, token) }
+            )
+            if (seq != deviceFlowSeq) return@launch
+            activeDeviceSession = null; pollJob = null
+            withContext(Dispatchers.IO) { GitHubAuthStore.clearPendingDeviceSession(context) }
+            reload(); message = res
+        }
     }
 
     override suspend fun fetchRemoteFiles(): Result<List<CloudRemoteFileEntry>> = client.listFiles()
@@ -140,20 +192,24 @@ private class GitHubSyncUiController(
     }
 
     fun startDeviceFlow() = launchBusy {
-        cancelDeviceFlow()
+        cancelDeviceFlow(clearPersisted = true)
         val seq = deviceFlowSeq
         val cid = GitHubAuthStore.builtInClientId()
         GitHubSyncClient.requestDeviceCode(cid)
             .onSuccess { code ->
-                if (!showConfigDialog || seq != deviceFlowSeq) return@onSuccess
-                activeDeviceCode = code
+                if (seq != deviceFlowSeq) return@onSuccess
+                val session = PendingGitHubDeviceSession(
+                    deviceCode = code.deviceCode,
+                    userCode = code.userCode,
+                    verificationUri = code.verificationUri,
+                    expiresAtMs = System.currentTimeMillis() + code.expiresInSeconds * 1000L,
+                    intervalSeconds = code.intervalSeconds
+                )
+                withContext(Dispatchers.IO) { GitHubAuthStore.savePendingDeviceSession(context, session) }
+                activeDeviceSession = session
                 copyCodeToClipboard(context, code.userCode)
                 openUrlInExternalBrowser(context, code.verificationUri)
-                pollJob = scope.launch {
-                    val res = pollUntilGitHubAuthorized(context, cid, code)
-                    if (seq != deviceFlowSeq) return@launch
-                    activeDeviceCode = null; pollJob = null; reload(); message = res
-                }
+                ensurePolling(session, immediate = false)
             }
             .onFailure { if (seq == deviceFlowSeq) message = it.message ?: "无法发起 GitHub 一键登录" }
     }
@@ -197,9 +253,19 @@ internal fun GitHubSyncEntry(repository: MinusOneRepository) {
     val restoreGuard by repository.collectStateSlice { RestoreGuardSlice(it.editMode, it.advancedConfig.layoutLocked) }
     val ctrl = remember(context, repository, scope) { GitHubSyncUiController(context, repository, scope) }
     val storeVersion by GitHubAuthStore.metadataVersion.collectAsState()
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     LaunchedEffect(ctrl, storeVersion) { ctrl.reload() }
-    DisposableEffect(ctrl) { onDispose { ctrl.cancelDeviceFlow() } }
+    DisposableEffect(ctrl, lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) ctrl.resumePendingDeviceFlowIfAny(immediate = true)
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            ctrl.cancelDeviceFlow(clearPersisted = false, clearUiSession = false)
+        }
+    }
 
     GitHubSyncOverviewBlock(ctrl, restoreGuard.restoreAllowed)
     if (ctrl.showConfigDialog) GitHubConfigDialog(ctrl)
@@ -215,8 +281,10 @@ private fun GitHubSyncOverviewBlock(ctrl: GitHubSyncUiController, restoreAllowed
     val statusLine = buildString {
         append(
             when {
+                ctrl.activeDeviceSession != null -> "等待浏览器授权（验证码 ${ctrl.activeDeviceSession?.userCode}）· 切回后自动完成"
                 config.isReadyForSync -> "已登录 @${config.accountLogin} · ${config.repoName} · 端到端加密就绪"
                 config.isAuthorized -> "已登录 @${config.accountLogin} · 待设置至少 6 位加密口令"
+                config.credentialCorrupted -> "本机密钥库解密失败，请重新点击「一键登录」"
                 else -> "未登录（任意 GitHub 账号一键登录，无需谷歌服务，自动创建私有同步库）"
             }
         )
@@ -227,7 +295,11 @@ private fun GitHubSyncOverviewBlock(ctrl: GitHubSyncUiController, restoreAllowed
         description = "本地 AES-256-GCM 加密后同步至专属私有仓库，支持多份配置共存（新建不覆盖或覆盖指定文件）与历史回滚。",
         statusLine = statusLine
     ) {
-        if (!config.isAuthorized) {
+        if (ctrl.activeDeviceSession != null) {
+            SyncActionButton("立即检查登录", { ctrl.resumePendingDeviceFlowIfAny(immediate = true) }, enabled = !busy, style = SYNC_BTN_FILLED)
+            SyncActionButton("查看验证码", { ctrl.showConfigDialog = true }, enabled = !busy)
+            SyncActionButton("取消", { ctrl.cancelDeviceFlow(clearPersisted = true) }, enabled = !busy, style = SYNC_BTN_TEXT)
+        } else if (!config.isAuthorized) {
             SyncActionButton("一键登录 / 配置", { ctrl.showConfigDialog = true }, enabled = !busy, style = SYNC_BTN_FILLED)
         } else {
             SyncActionButton("配置", { ctrl.showConfigDialog = true }, enabled = !busy)
@@ -252,7 +324,7 @@ private fun GitHubConfigDialog(ctrl: GitHubSyncUiController) {
     var passphrase by remember(initial.encryptionPassphrase) { mutableStateOf(initial.encryptionPassphrase) }
     var showPatBox by remember { mutableStateOf(!hasBuiltIn) }
     var patInput by remember { mutableStateOf("") }
-    val closeDialog = { ctrl.cancelDeviceFlow(); ctrl.showConfigDialog = false }
+    val closeDialog = { ctrl.showConfigDialog = false }
 
     WorkspaceDialogFrame(
         title = "GitHub 端到端加密同步",
@@ -281,27 +353,29 @@ private fun GitHubConfigDialog(ctrl: GitHubSyncUiController) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @NonRestartableComposable
 @Composable
 private fun ColumnScope.GitHubAuthControlSection(ctrl: GitHubSyncUiController, hasBuiltIn: Boolean) {
-    val deviceCode = ctrl.activeDeviceCode
+    val deviceCode = ctrl.activeDeviceSession
     if (deviceCode != null) {
-        Text("已自动复制 8 位设备码，请在浏览器粘贴确认授权：", style = MaterialTheme.typography.bodySmall)
+        Text("已自动复制 8 位设备码，请在浏览器粘贴确认授权（切回后自动检测）：", style = MaterialTheme.typography.bodySmall)
         Text(
             deviceCode.userCode, style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SyncActionButton("复制码", {
-                copyCodeToClipboard(ctrl.context, deviceCode.userCode)
-                ctrl.message = "已复制设备验证码：${deviceCode.userCode}"
-            })
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             SyncActionButton("打开授权页", {
                 if (!openUrlInExternalBrowser(ctrl.context, deviceCode.verificationUri)) {
                     ctrl.message = "请手动访问 ${deviceCode.verificationUri}"
                 }
             }, style = SYNC_BTN_FILLED)
-            SyncActionButton("取消", ctrl::cancelDeviceFlow, style = SYNC_BTN_TEXT)
+            SyncActionButton("立即检查", { ctrl.resumePendingDeviceFlowIfAny(immediate = true) })
+            SyncActionButton("复制码", {
+                copyCodeToClipboard(ctrl.context, deviceCode.userCode)
+                ctrl.message = "已复制设备验证码：${deviceCode.userCode}"
+            })
+            SyncActionButton("取消", { ctrl.cancelDeviceFlow(clearPersisted = true) }, style = SYNC_BTN_TEXT)
         }
     } else {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -396,38 +470,4 @@ private fun GitHubExtraDialogs(ctrl: GitHubSyncUiController) {
 private fun copyCodeToClipboard(context: Context, userCode: String) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
     cm.setPrimaryClip(ClipData.newPlainText("GitHub Device Code", userCode))
-}
-
-private suspend fun pollUntilGitHubAuthorized(
-    context: Context, clientId: String, code: GitHubDeviceCodeResponse
-): String {
-    val deadline = System.currentTimeMillis() + code.expiresInSeconds * 1000L
-    var intervalSec = code.intervalSeconds
-    var outcomeMessage: String? = null
-    while (outcomeMessage == null && System.currentTimeMillis() < deadline && currentCoroutineContext().isActive) {
-        delay(intervalSec * 1000L)
-        val poll = GitHubSyncClient.pollDeviceAccessToken(clientId, code.deviceCode, intervalSec)
-        outcomeMessage = poll.fold(
-            onFailure = { it.message ?: "GitHub 授权轮询失败" },
-            onSuccess = { outcome ->
-                when (outcome) {
-                    GitHubDevicePollOutcome.Pending -> null
-                    is GitHubDevicePollOutcome.SlowDown -> { intervalSec = outcome.nextIntervalSeconds; null }
-                    GitHubDevicePollOutcome.Expired -> "GitHub 设备验证码已过期，请重新点击一键登录"
-                    GitHubDevicePollOutcome.Denied -> "您已取消 GitHub 授权"
-                    is GitHubDevicePollOutcome.Authorized -> finishGitHubDeviceLogin(context, outcome.accessToken)
-                }
-            }
-        )
-    }
-    return outcomeMessage ?: "GitHub 授权等待超时，请重试"
-}
-
-private suspend fun finishGitHubDeviceLogin(context: Context, accessToken: String): String {
-    val login = GitHubSyncClient.fetchAuthenticatedLogin(accessToken).getOrElse { err ->
-        return err.message ?: "获取 GitHub 账号信息失败"
-    }
-    val ok = withContext(Dispatchers.IO) { GitHubAuthStore.saveAuth(context, accessToken, login) }
-    return if (ok) "GitHub 登录成功（@$login），请确认已设置 6 位以上加密口令"
-    else "GitHub 令牌加密保存失败，请检查系统密钥库状态"
 }

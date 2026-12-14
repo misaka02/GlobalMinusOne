@@ -34,6 +34,7 @@ import com.example.globalminusone.data.state.RestoreGuardSlice
 import com.example.globalminusone.ui.collectStateSlice
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 
 private class GoogleDriveUiController(
@@ -105,23 +106,25 @@ internal fun GoogleDriveSyncEntry(repository: MinusOneRepository) {
     val restoreGuard by repository.collectStateSlice { RestoreGuardSlice(it.editMode, it.advancedConfig.layoutLocked) }
     val ctrl = remember(context, repository, scope) { GoogleDriveUiController(context, repository, scope) }
     val storeVersion by GoogleDriveAuthStore.metadataVersion.collectAsState()
-    val callbackEvent by GoogleDriveAuthStore.callbackEvent.collectAsState()
 
     LaunchedEffect(ctrl, storeVersion) { ctrl.reload() }
-    LaunchedEffect(callbackEvent) {
-        val event = callbackEvent ?: return@LaunchedEffect
-        ctrl.busy = true
-        try {
-            val (ok, msg) = handleGoogleOAuthCallback(context, event)
-            ctrl.reload()
-            if (ok && ctrl.config.isAuthorized && !ctrl.config.isReadyForSync) {
-                ctrl.showConfigDialog = true
-                ctrl.message = "Google Drive 授权成功！请先设置至少 6 位端到端加密口令，保存后即可上传与恢复。"
-            } else {
-                ctrl.message = msg
+    LaunchedEffect(ctrl) {
+        GoogleDriveAuthStore.callbackEvent.collect { event ->
+            if (event == null) return@collect
+            if (!GoogleDriveAuthStore.consumeCallbackEvent(event.eventId)) return@collect
+            ctrl.busy = true
+            try {
+                val (ok, msg) = handleGoogleOAuthCallback(context, event)
+                ctrl.reload()
+                if (ok && ctrl.config.isAuthorized && !ctrl.config.isReadyForSync) {
+                    ctrl.showConfigDialog = true
+                    ctrl.message = "Google Drive 授权成功！请先设置至少 6 位端到端加密口令，保存后即可上传与恢复。"
+                } else {
+                    ctrl.message = msg
+                }
+            } finally {
+                ctrl.busy = false
             }
-        } finally {
-            ctrl.busy = false
         }
     }
 
@@ -141,6 +144,7 @@ private fun GoogleDriveOverviewBlock(ctrl: GoogleDriveUiController, restoreAllow
             when {
                 config.isReadyForSync -> "已授权 · 端到端加密就绪"
                 config.isAuthorized -> "已授权 · 待设置至少 6 位加密口令"
+                config.credentialCorrupted -> "本机密钥库解密失败，请重新点击「一键登录」授权"
                 config.clientId.isNotBlank() -> "已填写自定义 Client ID · 待浏览器授权"
                 hasBuiltIn -> "已内置客户端 · 支持谷歌账号一键授权（零 GMS）"
                 else -> "未配置（纯 HTTPS + OAuth2 PKCE，不依赖 GMS）"
@@ -258,12 +262,10 @@ private suspend fun handleGoogleOAuthCallback(
     event: GoogleOAuthCallbackEvent
 ): Pair<Boolean, String> = when (event) {
     is GoogleOAuthCallbackEvent.Failed -> {
-        GoogleDriveAuthStore.consumeCallbackEvent(event.eventId)
         AppRuntimeLogStore.warn(RuntimeLogCategory.WEBDAV, "GDRIVE_OAUTH_CALLBACK_ERR", event.reason)
         false to event.reason
     }
-    is GoogleOAuthCallbackEvent.CodeReceived -> {
-        GoogleDriveAuthStore.consumeCallbackEvent(event.eventId)
+    is GoogleOAuthCallbackEvent.CodeReceived -> withContext(NonCancellable) {
         val currentCfg = withContext(Dispatchers.IO) { GoogleDriveAuthStore.load(context) }
         val resp = GoogleDriveSyncClient.exchangeAuthorizationCode(
             code = event.code, codeVerifier = event.codeVerifier, clientId = event.clientId,
@@ -271,13 +273,13 @@ private suspend fun handleGoogleOAuthCallback(
         ).getOrElse { err ->
             val msg = err.message ?: "Google OAuth 令牌交换失败"
             AppRuntimeLogStore.error(RuntimeLogCategory.WEBDAV, "GDRIVE_OAUTH_TOKEN_FAIL", msg)
-            return false to msg
+            return@withContext false to msg
         }
         val refresh = resp.refreshToken ?: currentCfg.refreshToken
         if (refresh.isBlank()) {
             val msg = "Google 未返回 Refresh Token，请点击「重新授权」并确认授权提示"
             AppRuntimeLogStore.warn(RuntimeLogCategory.WEBDAV, "GDRIVE_OAUTH_NO_REFRESH", msg)
-            return false to msg
+            return@withContext false to msg
         }
         val expiresAt = System.currentTimeMillis() + resp.expiresInSeconds.coerceAtLeast(60L) * 1000L
         val saved = withContext(Dispatchers.IO) {

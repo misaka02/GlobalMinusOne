@@ -36,20 +36,25 @@ internal class GoogleDriveSyncClient(
     private val accessTokenProvider: suspend () -> Result<String>,
     private val driveApiBaseUrl: String = DEFAULT_DRIVE_API_BASE,
     private val driveUploadBaseUrl: String = DEFAULT_DRIVE_UPLOAD_BASE,
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val forceRefreshTokenProvider: (suspend () -> Result<String>)? = null
 ) : CloudBackupTransport {
 
     override val provider: CloudBackupProvider = CloudBackupProvider.GOOGLE_DRIVE
 
-    override suspend fun probe(): Result<CloudRemoteSnapshotMeta> {
+    private suspend fun <T> withDriveToken(block: (String) -> T): Result<T> {
         val token = accessTokenProvider().getOrElse { return Result.failure(it) }
-        return CloudBackupArchiveHelper.runCloudIo(ioDispatcher, "Google Drive") { probeAppDataFile(token) }
+        val first = CloudBackupArchiveHelper.runCloudIo(ioDispatcher, "Google Drive") { block(token) }
+        val refreshFn = forceRefreshTokenProvider
+        val err = first.exceptionOrNull()
+        if (err == null || refreshFn == null || err.cause !is DriveUnauthorizedException) return first
+        val freshToken = refreshFn().getOrElse { return Result.failure(it) }
+        return CloudBackupArchiveHelper.runCloudIo(ioDispatcher, "Google Drive") { block(freshToken) }
     }
 
-    suspend fun listFiles(): Result<List<CloudRemoteFileEntry>> {
-        val token = accessTokenProvider().getOrElse { return Result.failure(it) }
-        return CloudBackupArchiveHelper.runCloudIo(ioDispatcher, "Google Drive") { listAppDataFiles(token) }
-    }
+    override suspend fun probe(): Result<CloudRemoteSnapshotMeta> = withDriveToken { probeAppDataFile(it) }
+
+    suspend fun listFiles(): Result<List<CloudRemoteFileEntry>> = withDriveToken { listAppDataFiles(it) }
 
     override suspend fun upload(encryptedBytes: ByteArray): Result<CloudRemoteSnapshotMeta> =
         uploadFile(SNAPSHOT_FILE_NAME, encryptedBytes, overwrite = true)
@@ -61,9 +66,8 @@ internal class GoogleDriveSyncClient(
         targetFileId: String = ""
     ): Result<CloudRemoteSnapshotMeta> {
         require(encryptedBytes.isNotEmpty()) { "加密快照为空，无法上传" }
-        val token = accessTokenProvider().getOrElse { return Result.failure(it) }
         val safeName = CloudBackupArchiveHelper.sanitizeCloudFileName(fileName, SNAPSHOT_FILE_NAME)
-        return CloudBackupArchiveHelper.runCloudIo(ioDispatcher, "Google Drive") {
+        return withDriveToken { token ->
             val existing = listAppDataFiles(token)
             if (!overwrite) {
                 if (existing.any { it.name.equals(safeName, ignoreCase = true) }) {
@@ -73,49 +77,38 @@ internal class GoogleDriveSyncClient(
                 }
                 createMultipartAppDataFile(token, safeName, encryptedBytes)
             } else {
-            val explicitId = targetFileId.trim()
-            if (explicitId.isNotEmpty()) {
-                check(existing.any { it.remoteId == explicitId }) { "Google Drive 目标文件已不存在，请刷新文件列表后重试" }
-                updateExistingMedia(token, explicitId, encryptedBytes)
-            } else {
-                val matchedId = existing.firstOrNull { it.name.equals(safeName, ignoreCase = true) }?.remoteId
-                if (matchedId != null) updateExistingMedia(token, matchedId, encryptedBytes)
-                else createMultipartAppDataFile(token, safeName, encryptedBytes)
-            }
+                val explicitId = targetFileId.trim()
+                if (explicitId.isNotEmpty()) {
+                    check(existing.any { it.remoteId == explicitId }) { "Google Drive 目标文件已不存在，请刷新文件列表后重试" }
+                    updateExistingMedia(token, explicitId, encryptedBytes)
+                } else {
+                    val matchedId = existing.firstOrNull { it.name.equals(safeName, ignoreCase = true) }?.remoteId
+                    if (matchedId != null) updateExistingMedia(token, matchedId, encryptedBytes)
+                    else createMultipartAppDataFile(token, safeName, encryptedBytes)
+                }
             }
         }
     }
 
-    override suspend fun download(): Result<Pair<ByteArray, CloudRemoteSnapshotMeta>> {
-        val token = accessTokenProvider().getOrElse { return Result.failure(it) }
-        return CloudBackupArchiveHelper.runCloudIo(ioDispatcher, "Google Drive") {
-            val meta = probeAppDataFile(token)
-            if (!meta.exists || meta.remoteId.isBlank()) {
-                throw IllegalStateException("Google Drive 云端暂无加密备份快照")
-            }
-            downloadMediaBytes(token, meta.remoteId) to meta
-        }
+    override suspend fun download(): Result<Pair<ByteArray, CloudRemoteSnapshotMeta>> = withDriveToken { token ->
+        val meta = probeAppDataFile(token)
+        if (!meta.exists || meta.remoteId.isBlank()) throw IllegalStateException("Google Drive 云端暂无加密备份快照")
+        downloadMediaBytes(token, meta.remoteId) to meta
     }
 
-    suspend fun downloadFile(entry: CloudRemoteFileEntry): Result<Pair<ByteArray, CloudRemoteSnapshotMeta>> {
-        val token = accessTokenProvider().getOrElse { return Result.failure(it) }
-        return CloudBackupArchiveHelper.runCloudIo(ioDispatcher, "Google Drive") {
+    suspend fun downloadFile(entry: CloudRemoteFileEntry): Result<Pair<ByteArray, CloudRemoteSnapshotMeta>> =
+        withDriveToken { token ->
             require(entry.remoteId.isNotBlank()) { "云端文件 ID 无效" }
             val bytes = downloadMediaBytes(token, entry.remoteId)
             val meta = CloudRemoteSnapshotMeta(true, entry.validator, entry.sizeBytes, entry.modifiedTime, entry.remoteId)
             bytes to meta
         }
-    }
 
-    suspend fun deleteFile(fileId: String): Result<Unit> {
-        val token = accessTokenProvider().getOrElse { return Result.failure(it) }
-        return CloudBackupArchiveHelper.runCloudIo(ioDispatcher, "Google Drive") {
-            val cleanId = fileId.trim()
-            require(cleanId.isNotEmpty()) { "云端文件 ID 无效" }
-            val url = "$driveApiBaseUrl/files/${CloudBackupArchiveHelper.urlEncode(cleanId)}"
-            executeJsonRequest(url, "DELETE", token)
-            Unit
-        }
+    suspend fun deleteFile(fileId: String): Result<Unit> = withDriveToken { token ->
+        val cleanId = fileId.trim()
+        require(cleanId.isNotEmpty()) { "云端文件 ID 无效" }
+        val url = "$driveApiBaseUrl/files/${CloudBackupArchiveHelper.urlEncode(cleanId)}"
+        executeJsonRequest(url, "DELETE", token)
     }
 
     private fun probeAppDataFile(accessToken: String): CloudRemoteSnapshotMeta {
@@ -185,7 +178,7 @@ internal class GoogleDriveSyncClient(
         return try {
             val status = conn.responseCode
             if (status !in 200..299) {
-                throw IOException(formatDriveHttpError("下载失败", status, CloudBackupArchiveHelper.readErrorSnippet(conn)))
+                throw driveHttpException("下载失败", status, CloudBackupArchiveHelper.readErrorSnippet(conn))
             }
             CloudBackupArchiveHelper.readBoundedBytes(conn, CloudBackupArchiveHelper.MAX_ENCRYPTED_BYTES)
         } finally {
@@ -199,7 +192,7 @@ internal class GoogleDriveSyncClient(
         return try {
             val status = conn.responseCode
             if (status !in 200..299) {
-                throw IOException(formatDriveHttpError("请求失败", status, CloudBackupArchiveHelper.readErrorSnippet(conn)))
+                throw driveHttpException("请求失败", status, CloudBackupArchiveHelper.readErrorSnippet(conn))
             }
             if (status == 204) "" else conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
         } finally {
@@ -227,7 +220,7 @@ internal class GoogleDriveSyncClient(
             conn.outputStream.use { it.write(payload) }
             val status = conn.responseCode
             if (status !in 200..299) {
-                throw IOException(formatDriveHttpError("上传失败", status, CloudBackupArchiveHelper.readErrorSnippet(conn)))
+                throw driveHttpException("上传失败", status, CloudBackupArchiveHelper.readErrorSnippet(conn))
             }
             conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
         } finally {
@@ -287,17 +280,19 @@ internal class GoogleDriveSyncClient(
             postFormTokenRequest(tokenEndpoint, params)
         }
 
+        @Suppress("LongParameterList")
         suspend fun ensureValidAccessToken(
             context: Context,
             config: GoogleDriveSyncConfig,
             nowMs: Long = System.currentTimeMillis(),
             tokenEndpoint: String = GoogleDriveAuthStore.OAUTH_TOKEN_ENDPOINT,
-            ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+            ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+            forceRefresh: Boolean = false
         ): Result<String> {
             if (!config.isAuthorized) {
                 return Result.failure(IllegalStateException("请先完成 Google Drive OAuth 授权"))
             }
-            if (config.accessToken.isNotBlank() && config.accessTokenExpiresAtMs - TOKEN_REFRESH_LEAD_MS > nowMs) {
+            if (!forceRefresh && config.accessToken.isNotBlank() && config.accessTokenExpiresAtMs - TOKEN_REFRESH_LEAD_MS > nowMs) {
                 return Result.success(config.accessToken)
             }
             return refreshAccessToken(
@@ -316,7 +311,10 @@ internal class GoogleDriveSyncClient(
         private fun createClient(context: Context, config: GoogleDriveSyncConfig, ioDispatcher: CoroutineDispatcher) =
             GoogleDriveSyncClient(
                 accessTokenProvider = { ensureValidAccessToken(context, config, ioDispatcher = ioDispatcher) },
-                ioDispatcher = ioDispatcher
+                ioDispatcher = ioDispatcher,
+                forceRefreshTokenProvider = {
+                    ensureValidAccessToken(context, config, ioDispatcher = ioDispatcher, forceRefresh = true)
+                }
             )
 
         suspend fun listSnapshotFiles(
@@ -474,6 +472,13 @@ private fun parseDriveFileEntry(obj: JsonObject): CloudRemoteFileEntry? {
     return if (meta.exists && name.isNotEmpty()) {
         CloudRemoteFileEntry(name, meta.remoteId, meta.validator, meta.sizeBytes, meta.modifiedTime)
     } else null
+}
+
+private class DriveUnauthorizedException(message: String) : IOException(message)
+
+private fun driveHttpException(action: String, status: Int, snippet: String): IOException {
+    val msg = formatDriveHttpError(action, status, snippet)
+    return if (status == 401) DriveUnauthorizedException(msg) else IOException(msg)
 }
 
 internal fun formatDriveHttpError(action: String, status: Int, snippet: String): String {

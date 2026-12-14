@@ -27,7 +27,8 @@ internal data class GoogleDriveSyncConfig(
     val accessTokenExpiresAtMs: Long = 0L,
     val lastSyncSummary: String = "",
     val lastRemoteValidator: String = "",
-    val lastRemoteFileId: String = ""
+    val lastRemoteFileId: String = "",
+    val credentialCorrupted: Boolean = false
 ) {
     fun effectiveClientId(defaultClientId: String = GoogleDriveAuthStore.builtInClientId()): String =
         clientId.trim().ifBlank { defaultClientId.trim() }
@@ -52,15 +53,17 @@ internal data class PendingGoogleOAuthSession(
 )
 
 internal sealed interface GoogleOAuthCallbackEvent {
+    val eventId: Long
+
     data class CodeReceived(
         val code: String,
         val codeVerifier: String,
         val clientId: String,
         val redirectUri: String,
-        val eventId: Long
+        override val eventId: Long
     ) : GoogleOAuthCallbackEvent
 
-    data class Failed(val reason: String, val eventId: Long) : GoogleOAuthCallbackEvent
+    data class Failed(val reason: String, override val eventId: Long) : GoogleOAuthCallbackEvent
 }
 
 /**
@@ -259,15 +262,11 @@ internal object GoogleDriveAuthStore {
         return true
     }
 
-    fun consumeCallbackEvent(eventId: Long) {
-        synchronized(stateLock) {
-            val current = _callbackEvent.value ?: return
-            val currentId = when (current) {
-                is GoogleOAuthCallbackEvent.CodeReceived -> current.eventId
-                is GoogleOAuthCallbackEvent.Failed -> current.eventId
-            }
-            if (currentId == eventId) _callbackEvent.value = null
-        }
+    fun consumeCallbackEvent(eventId: Long): Boolean = synchronized(stateLock) {
+        val current = _callbackEvent.value ?: return@synchronized false
+        if (current.eventId != eventId) return@synchronized false
+        _callbackEvent.value = null
+        true
     }
 
     internal fun resetPendingSessionForTest() {
@@ -279,16 +278,19 @@ internal object GoogleDriveAuthStore {
 
     fun load(context: Context): GoogleDriveSyncConfig = synchronized(stateLock) {
         val prefs = AppPrefs.open(context, AppPrefs.GOOGLE_DRIVE_SYNC)
+        val rawRefresh = prefs.getString(KEY_REFRESH_TOKEN_ENC, "").orEmpty()
+        val refreshToken = secretBox.decryptOrEmpty(rawRefresh)
         GoogleDriveSyncConfig(
             clientId = prefs.getString(KEY_CLIENT_ID, "").orEmpty(),
             clientSecret = secretBox.decryptOrEmpty(prefs.getString(KEY_CLIENT_SECRET_ENC, "").orEmpty()),
             encryptionPassphrase = secretBox.decryptOrEmpty(prefs.getString(KEY_PASSPHRASE_ENC, "").orEmpty()),
-            refreshToken = secretBox.decryptOrEmpty(prefs.getString(KEY_REFRESH_TOKEN_ENC, "").orEmpty()),
+            refreshToken = refreshToken,
             accessToken = secretBox.decryptOrEmpty(prefs.getString(KEY_ACCESS_TOKEN_ENC, "").orEmpty()),
             accessTokenExpiresAtMs = prefs.getLong(KEY_ACCESS_EXPIRES_MS, 0L),
             lastSyncSummary = prefs.getString(KEY_LAST_SYNC, "").orEmpty(),
             lastRemoteValidator = prefs.getString(KEY_LAST_VALIDATOR, "").orEmpty(),
-            lastRemoteFileId = prefs.getString(KEY_LAST_FILE_ID, "").orEmpty()
+            lastRemoteFileId = prefs.getString(KEY_LAST_FILE_ID, "").orEmpty(),
+            credentialCorrupted = rawRefresh.isNotBlank() && refreshToken.isEmpty()
         )
     }
 

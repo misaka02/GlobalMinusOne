@@ -101,6 +101,8 @@ import com.example.globalminusone.ui.panel.editor.LocalCardDragTrashState
 import com.example.globalminusone.ui.panel.container.ContainerPresentation
 import com.example.globalminusone.ui.panel.file.FloatingFileBrowser
 import com.example.globalminusone.ui.panel.shell.BottomDrawerDragHandle
+import com.example.globalminusone.ui.panel.shell.CommandSheetReturnState
+import com.example.globalminusone.ui.panel.shell.CommandSheetSubmenu
 import com.example.globalminusone.ui.panel.shell.EditStudioActions
 import com.example.globalminusone.ui.panel.shell.EditStudioState
 import com.example.globalminusone.ui.panel.shell.PanelCommandSheet
@@ -242,6 +244,7 @@ internal fun MinusOneOverlayContainer(
     var isDraggingPanelGeometry by remember(isEditMode) { mutableStateOf(false) }
     val modalHost = remember { PanelModalHostState() }
     val folderReturnState = remember { FolderReturnState() }
+    val commandSheetReturn = remember { CommandSheetReturnState() }
     val cardDragTrashState = remember { CardDragTrashState() }
     val subPanelPortalProgress = rememberSubPanelPortalProgress(subPanelNav, themeConfig.resolvedSubPanelMs())
     val corruptStateNotice by repository.corruptStateRecoveredNotice.collectAsState()
@@ -351,7 +354,7 @@ internal fun MinusOneOverlayContainer(
         if (!isPanelOpen) {
             overlayPortal.clear(); modalHost.dismiss()
             keyboardCandidateHost.dismiss(); keyboardCandidateHost.clearAutoOpenPod()
-            folderReturnState.clear(); cardDragTrashState.cancelDrag()
+            folderReturnState.clear(); commandSheetReturn.clear(); cardDragTrashState.cancelDrag()
             PanelFileBrowser.consumeReturnToBrowser(); showQuickToolsPopup = false
             showNineKeyMenu = false; showAddComponent = false
             addTargetContainerId = null; addBeforeComponentId = null; addTargetGridCell = null
@@ -379,19 +382,34 @@ internal fun MinusOneOverlayContainer(
         if (repository.hasPanelEditChanges()) showEditExitConfirmation = true
         else finishEditing(save = true)
     }
+    fun dismissAddComponent(reopenCommandSheet: Boolean = true) {
+        showAddComponent = false; CustomCardPanelImportBridge.clear()
+        addTargetContainerId = null; addBeforeComponentId = null; addTargetGridCell = null
+        folderReturnState.triggerPendingReopen()
+        if (commandSheetReturn.finishSubmenu(CommandSheetSubmenu.ADD_COMPONENT, reopenCommandSheet)) showNineKeyMenu = true
+    }
+    fun dismissThemeAppearance() {
+        showThemeAppearance = false; themeInitialSection = ""
+        if (commandSheetReturn.consumeReturn(CommandSheetSubmenu.THEME_APPEARANCE)) showNineKeyMenu = true
+    }
+    fun dismissNewPage(reopenCommandSheet: Boolean = true) {
+        showNewPageTypeDialog = false
+        if (commandSheetReturn.finishSubmenu(CommandSheetSubmenu.NEW_PAGE, reopenCommandSheet)) showNineKeyMenu = true
+    }
+    fun dismissDeletePage() {
+        showDeletePageConfirm = false
+        if (commandSheetReturn.consumeReturn(CommandSheetSubmenu.DELETE_PAGE)) showNineKeyMenu = true
+    }
     val editorBack by rememberUpdatedState<() -> Boolean>({
         when {
-            showDeletePageConfirm -> { showDeletePageConfirm = false; true }
-            showNewPageTypeDialog -> { showNewPageTypeDialog = false; true }
+            showDeletePageConfirm -> { dismissDeletePage(); true }
+            showNewPageTypeDialog -> { dismissNewPage(); true }
             pendingBackupPageImport != null -> { pendingBackupPageImport = null; true }
             showEditExitConfirmation -> { showEditExitConfirmation = false; afterEditExit = null; true }
             editingComponent != null -> { editingComponent = null; true }
             subPanelNav.editingSubPanelId != null -> { subPanelNav.editingSubPanelId = null; true }
-            showAddComponent -> {
-                showAddComponent = false; addTargetContainerId = null; addBeforeComponentId = null; addTargetGridCell = null
-                folderReturnState.triggerPendingReopen(); true
-            }
-            showThemeAppearance -> { showThemeAppearance = false; themeInitialSection = ""; true }
+            showAddComponent -> { dismissAddComponent(); true }
+            showThemeAppearance -> { dismissThemeAppearance(); true }
             showNineKeyMenu -> { showNineKeyMenu = false; true }
             showQuickToolsPopup -> { showQuickToolsPopup = false; true }
             panelNumbersOpen -> { panelNumbersOpen = false; true }
@@ -433,10 +451,9 @@ internal fun MinusOneOverlayContainer(
         isPanelOpen = isPanelOpen,
         layoutLocked = layoutLocked,
         onCustomCardImportReady = { target ->
-            addTargetContainerId = target.containerId
-            addBeforeComponentId = target.beforeComponentId
-            addTargetGridCell = target.targetGridCell
-            showAddComponent = true
+            commandSheetReturn.clear()
+            addTargetContainerId = target.containerId; addBeforeComponentId = target.beforeComponentId
+            addTargetGridCell = target.targetGridCell; showAddComponent = true
         },
         onBackupPageImportReady = { incoming -> pendingBackupPageImport = incoming }
     )
@@ -452,12 +469,8 @@ internal fun MinusOneOverlayContainer(
     }
     LaunchedEffect(layoutLocked) {
         if (layoutLocked) {
-            showAddComponent = false
-            showDeletePageConfirm = false
-            showNewPageTypeDialog = false
-            editingComponent = null
-            subPanelNav.editingSubPanelId = null
-            cardDragTrashState.cancelDrag()
+            commandSheetReturn.clear(); showAddComponent = false; showDeletePageConfirm = false; showNewPageTypeDialog = false
+            editingComponent = null; subPanelNav.editingSubPanelId = null; cardDragTrashState.cancelDrag()
         }
     }
 
@@ -606,22 +619,20 @@ internal fun MinusOneOverlayContainer(
             }
         }
     }
-    val onOpenBottomNineKeyBar = remember { { showQuickToolsPopup = false; showNineKeyMenu = true } }
-    val onOpenAddComponent = remember(repository) {
+    val onOpenBottomNineKeyBar = remember { { showQuickToolsPopup = false; commandSheetReturn.clear(); showNineKeyMenu = true } }
+    val openAddComponentCore = remember(repository) {
         {
             showQuickToolsPopup = false
             if (latestAllowLayoutEdit()) {
-                addTargetContainerId = null
-                addTargetGridCell = null
+                addTargetContainerId = null; addTargetGridCell = null
                 addBeforeComponentId = repository.state.value.pages
-                    .getOrNull(latestCurrentTruePage())
-                    ?.components
-                    ?.lastOrNull { it.type == ComponentType.OPERATION_BAR }
-                    ?.id
+                    .getOrNull(latestCurrentTruePage())?.components
+                    ?.lastOrNull { it.type == ComponentType.OPERATION_BAR }?.id
                 showAddComponent = true
             }
         }
     }
+    val onOpenAddComponent = remember(openAddComponentCore) { { commandSheetReturn.clear(); openAddComponentCore() } }
     val onOpenAddAtGridCell = remember(repository) {
         { col: Int, row: Int ->
             if (latestAllowLayoutEdit()) {
@@ -683,32 +694,17 @@ internal fun MinusOneOverlayContainer(
                             editingComponent = null
                         } else if (subPanelNav.editingSubPanelId != null) {
                             subPanelNav.editingSubPanelId = null
-                        } else if (showNineKeyMenu) {
-                            showNineKeyMenu = false
-                        } else if (showQuickToolsPopup) {
-                            showQuickToolsPopup = false
-                        } else if (showAddComponent && !layoutLocked) {
-                            showAddComponent = false; addTargetContainerId = null; addBeforeComponentId = null; addTargetGridCell = null
-                            folderReturnState.triggerPendingReopen()
-                        } else if (showThemeAppearance) {
-                            showThemeAppearance = false
-                        } else if (showDeletePageConfirm && !layoutLocked) {
-                            showDeletePageConfirm = false
-                        } else if (showNewPageTypeDialog && !layoutLocked) {
-                            showNewPageTypeDialog = false
-                        } else if (panelGeometryExpanded) {
-                            panelGeometryExpanded = false; previewPanelTheme = null
-                        } else if (triggerZoneExpanded) {
-                            triggerZoneExpanded = false
+                        } else if (showNineKeyMenu) { showNineKeyMenu = false
+                        } else if (showQuickToolsPopup) { showQuickToolsPopup = false
+                        } else if (showAddComponent && !layoutLocked) { dismissAddComponent()
+                        } else if (showThemeAppearance) { dismissThemeAppearance()
+                        } else if (showDeletePageConfirm && !layoutLocked) { dismissDeletePage()
+                        } else if (showNewPageTypeDialog && !layoutLocked) { dismissNewPage()
+                        } else if (panelGeometryExpanded) { panelGeometryExpanded = false; previewPanelTheme = null
+                        } else if (triggerZoneExpanded) { triggerZoneExpanded = false
                         } else if (isEditMode) {
-                            if (state.selectedComponentId != null) {
-                                repository.selectComponent(null)
-                            } else {
-                                requestFinishEditing()
-                            }
-                        } else {
-                            onRequestClose()
-                        }
+                            if (state.selectedComponentId != null) repository.selectComponent(null) else requestFinishEditing()
+                        } else { onRequestClose() }
                     }
             )
 
@@ -1062,7 +1058,7 @@ internal fun MinusOneOverlayContainer(
                                     reportLayoutMutation(context, res, "已切换为${chosen.label}")
                                 }
                             },
-                            onNewPage = { if (allowLayoutEdit()) showNewPageTypeDialog = true },
+                            onNewPage = { commandSheetReturn.clear(); if (allowLayoutEdit()) showNewPageTypeDialog = true },
                             onPanelGeometry = {
                                 panelGeometryExpanded = !panelGeometryExpanded
                                 if (panelGeometryExpanded) triggerZoneExpanded = false else previewPanelTheme = null
@@ -1072,7 +1068,7 @@ internal fun MinusOneOverlayContainer(
                                 triggerZoneExpanded = !triggerZoneExpanded
                                 if (triggerZoneExpanded) { panelGeometryExpanded = false; previewPanelTheme = null }
                             },
-                            onGlobalProperties = { themeInitialSection = ""; showThemeAppearance = true },
+                            onGlobalProperties = { commandSheetReturn.clear(); themeInitialSection = ""; showThemeAppearance = true },
                             onCardProperties = selectedCard?.let { sel -> ({ editingComponent = sel }) },
                             onClearSelection = { repository.selectComponent(null) },
                             onExitSubPanel = if (subPanelNav.canPop()) ({ subPanelNav.pop(activeScopeId) }) else null,
@@ -1168,12 +1164,16 @@ internal fun MinusOneOverlayContainer(
                                     onSwapPageLeft = { if (allowLayoutEdit()) repository.swapPageLeft(modalRealPage) },
                                     onSwapPageRight = { if (allowLayoutEdit()) repository.swapPageRight(modalRealPage) },
                                     onNewPage = {
-                                        showNineKeyMenu = false
-                                        if (allowLayoutEdit()) showNewPageTypeDialog = true
+                                        if (allowLayoutEdit()) {
+                                            commandSheetReturn.enterFromCommandSheet(CommandSheetSubmenu.NEW_PAGE)
+                                            showNineKeyMenu = false; showNewPageTypeDialog = true
+                                        }
                                     },
                                     onDeleteCurrentPage = {
-                                        showNineKeyMenu = false
-                                        if (allowLayoutEdit()) showDeletePageConfirm = true
+                                        if (allowLayoutEdit()) {
+                                            commandSheetReturn.enterFromCommandSheet(CommandSheetSubmenu.DELETE_PAGE)
+                                            showNineKeyMenu = false; showDeletePageConfirm = true
+                                        }
                                     },
                                     onToggleEditMode = {
                                         if (allowLayoutEdit()) {
@@ -1184,18 +1184,18 @@ internal fun MinusOneOverlayContainer(
                                         }
                                     },
                                     onOpenAddComponent = {
-                                        showNineKeyMenu = false
-                                        onOpenAddComponent()
+                                        if (allowLayoutEdit()) {
+                                            commandSheetReturn.enterFromCommandSheet(CommandSheetSubmenu.ADD_COMPONENT)
+                                            showNineKeyMenu = false; openAddComponentCore()
+                                        }
                                     },
                                     onOpenThemeAppearance = {
-                                        showNineKeyMenu = false
-                                        themeInitialSection = ""
-                                        showThemeAppearance = true
+                                        commandSheetReturn.enterFromCommandSheet(CommandSheetSubmenu.THEME_APPEARANCE)
+                                        showNineKeyMenu = false; themeInitialSection = ""; showThemeAppearance = true
                                     },
                                     onOpenPanelSize = {
-                                        showNineKeyMenu = false
-                                        themeInitialSection = "面板尺寸与布局"
-                                        showThemeAppearance = true
+                                        commandSheetReturn.enterFromCommandSheet(CommandSheetSubmenu.THEME_APPEARANCE)
+                                        showNineKeyMenu = false; themeInitialSection = "面板尺寸与布局"; showThemeAppearance = true
                                     },
                                     onToggleLayoutLock = {
                                         val locked = !repository.state.value.advancedConfig.layoutLocked
@@ -1276,17 +1276,15 @@ internal fun MinusOneOverlayContainer(
                                 beforeComponentId = addBeforeComponentId,
                                 targetGridCell = addTargetGridCell,
                                 onRequestBindWidget = { pageId ->
-                                    showAddComponent = false; CustomCardPanelImportBridge.clear(); folderReturnState.clear()
+                                    showAddComponent = false; CustomCardPanelImportBridge.clear()
+                                    folderReturnState.clear(); commandSheetReturn.clear()
                                     if (allowLayoutEdit()) {
                                         onRequestBindWidget(pageId, addTargetContainerId, addBeforeComponentId, addTargetGridCell)
                                     }
                                     addTargetContainerId = null; addBeforeComponentId = null; addTargetGridCell = null
                                 },
-                                onDismiss = {
-                                    showAddComponent = false; CustomCardPanelImportBridge.clear()
-                                    addTargetContainerId = null; addBeforeComponentId = null; addTargetGridCell = null
-                                    folderReturnState.triggerPendingReopen()
-                                }
+                                onDismiss = { dismissAddComponent(reopenCommandSheet = true) },
+                                onComplete = { dismissAddComponent(reopenCommandSheet = false) }
                             )
                         }
 
@@ -1299,7 +1297,7 @@ internal fun MinusOneOverlayContainer(
                                 repository = repository,
                                 initialSection = themeInitialSection,
                                 activeSubPanelId = activeSubPanel?.id,
-                                onDismiss = { showThemeAppearance = false; themeInitialSection = "" }
+                                onDismiss = ::dismissThemeAppearance
                             )
                         }
 
@@ -1314,8 +1312,8 @@ internal fun MinusOneOverlayContainer(
                             overlayAnimMs = overlayAnimMs,
                             repository = repository,
                             allowLayoutEdit = ::allowLayoutEdit,
-                            onDismissDeletePage = { showDeletePageConfirm = false },
-                            onDismissNewPage = { showNewPageTypeDialog = false },
+                            onDismissDeletePage = ::dismissDeletePage,
+                            onDismissNewPage = ::dismissNewPage,
                             onScheduleAfterEditExit = { afterEditExit = it },
                             onRequestFinishEditing = { requestFinishEditing() },
                             onDismissBackupImport = { pendingBackupPageImport = null }

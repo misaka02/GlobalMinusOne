@@ -106,9 +106,7 @@ internal class GitHubSyncClient(
         val url = githubContentsUrl(apiBaseUrl, cleanOwner, cleanRepo, dir, null)
         val resp = executeGitHubRequest(url, "GET", accessToken)
         if (resp.status == 404) return emptyList()
-        if (resp.status !in 200..299) {
-            throw IOException(formatGitHubError("读取云端配置列表失败", resp.status, resp.body))
-        }
+        if (resp.status !in 200..299) throw IOException(formatGitHubError("读取云端配置列表失败", resp.status, resp.body))
         val parsed = CloudBackupArchiveHelper.json.parseToJsonElement(resp.body) as? JsonArray ?: return emptyList()
         return parsed.mapNotNull { el ->
             val obj = el.jsonObject
@@ -245,7 +243,9 @@ internal class GitHubSyncClient(
                 }
                 "expired_token" -> GitHubDevicePollOutcome.Expired
                 "access_denied" -> GitHubDevicePollOutcome.Denied
-                else -> throw IOException(CloudBackupArchiveHelper.optStr(obj, "error_description").ifEmpty { "GitHub 授权失败：$err" })
+                else -> throw IllegalArgumentException(
+                    CloudBackupArchiveHelper.optStr(obj, "error_description").ifEmpty { "GitHub 授权失败：$err" }
+                )
             }
         }
 

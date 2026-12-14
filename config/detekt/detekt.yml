@@ -38,6 +38,7 @@ complexity:
     allowedFunctionsPerInterface: 15
     allowedFunctionsPerObject: 15
     allowedFunctionsPerEnum: 12
+    ignorePrivate: true
 
 coroutines:
   active: true

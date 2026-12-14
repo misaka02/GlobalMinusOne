@@ -63,7 +63,7 @@ internal fun PanelPageAndImportModals(
     repository: MinusOneRepository,
     allowLayoutEdit: () -> Boolean,
     onDismissDeletePage: () -> Unit,
-    onDismissNewPage: () -> Unit,
+    onDismissNewPage: (reopenCommandSheet: Boolean) -> Unit,
     onScheduleAfterEditExit: (() -> Unit) -> Unit,
     onRequestFinishEditing: () -> Unit,
     onDismissBackupImport: () -> Unit
@@ -82,15 +82,15 @@ internal fun PanelPageAndImportModals(
     if (showNewPageTypeDialog && !layoutLocked) {
         NewPageTypeModal(
             onSelectType = { layoutType: PageLayoutType ->
-                onDismissNewPage()
+                onDismissNewPage(true)
                 if (allowLayoutEdit()) repository.addPage(layoutType, subPanelId = activeScopeId)
             },
             onSelectPreset = { preset, customName ->
-                onDismissNewPage()
+                onDismissNewPage(true)
                 if (allowLayoutEdit()) repository.addPagePreset(preset, customName, subPanelId = activeScopeId)
             },
             onImportFromBackup = {
-                onDismissNewPage()
+                onDismissNewPage(false)
                 launchBackupPageImportWithPrecheck(
                     context = context,
                     repository = repository,
@@ -98,7 +98,7 @@ internal fun PanelPageAndImportModals(
                     onRequestFinishEditing = onRequestFinishEditing
                 )
             },
-            onDismiss = onDismissNewPage
+            onDismiss = { onDismissNewPage(true) }
         )
     }
 

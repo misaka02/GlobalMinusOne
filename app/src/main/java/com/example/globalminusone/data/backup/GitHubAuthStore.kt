@@ -2,12 +2,21 @@ package com.example.globalminusone.data.backup
 
 import android.content.Context
 import com.example.globalminusone.BuildConfig
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.data.security.AndroidKeyStoreSecretBox
 import com.example.globalminusone.data.storage.AppPrefs
+import java.io.IOException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 
 internal data class GitHubSyncConfig(
     val accessToken: String = "",
@@ -16,7 +25,8 @@ internal data class GitHubSyncConfig(
     val snapshotPath: String = GitHubAuthStore.DEFAULT_SNAPSHOT_PATH,
     val encryptionPassphrase: String = "",
     val lastSyncSummary: String = "",
-    val lastRemoteSha: String = ""
+    val lastRemoteSha: String = "",
+    val credentialCorrupted: Boolean = false
 ) {
     val isAuthorized: Boolean get() = accessToken.isNotBlank() && accountLogin.isNotBlank()
     val isReadyForSync: Boolean
@@ -26,6 +36,14 @@ internal data class GitHubSyncConfig(
 internal data class GitHubDeviceCodeResponse(
     val deviceCode: String, val userCode: String, val verificationUri: String,
     val expiresInSeconds: Int, val intervalSeconds: Int
+)
+
+internal class PendingGitHubDeviceSession(
+    val deviceCode: String,
+    val userCode: String,
+    val verificationUri: String,
+    val expiresAtMs: Long,
+    val intervalSeconds: Int
 )
 
 internal sealed interface GitHubDevicePollOutcome {
@@ -59,6 +77,7 @@ internal object GitHubAuthStore {
     private const val KEY_PASSPHRASE_ENC = "passphrase_enc"
     private const val KEY_LAST_SYNC = "last_sync_summary"
     private const val KEY_LAST_REMOTE_SHA = "last_remote_sha"
+    internal const val KEY_PENDING_DEVICE_ENC = "pending_device_flow_enc"
 
     private val repoNamePattern = Regex("^[A-Za-z0-9._-]{1,100}$")
     private val secretBox = AndroidKeyStoreSecretBox("gmo_github_sync_secret_v1", "GitHubAuthStore")
@@ -84,14 +103,17 @@ internal object GitHubAuthStore {
 
     fun load(context: Context): GitHubSyncConfig = synchronized(stateLock) {
         val prefs = AppPrefs.open(context, AppPrefs.GITHUB_SYNC)
+        val rawToken = prefs.getString(KEY_ACCESS_TOKEN_ENC, "").orEmpty()
+        val accessToken = secretBox.decryptOrEmpty(rawToken)
         GitHubSyncConfig(
-            accessToken = secretBox.decryptOrEmpty(prefs.getString(KEY_ACCESS_TOKEN_ENC, "").orEmpty()),
+            accessToken = accessToken,
             accountLogin = prefs.getString(KEY_ACCOUNT_LOGIN, "").orEmpty(),
             repoName = sanitizeRepoName(prefs.getString(KEY_REPO_NAME, DEFAULT_REPO_NAME).orEmpty()),
             snapshotPath = sanitizeSnapshotPath(prefs.getString(KEY_SNAPSHOT_PATH, DEFAULT_SNAPSHOT_PATH).orEmpty()),
             encryptionPassphrase = secretBox.decryptOrEmpty(prefs.getString(KEY_PASSPHRASE_ENC, "").orEmpty()),
             lastSyncSummary = prefs.getString(KEY_LAST_SYNC, "").orEmpty(),
-            lastRemoteSha = prefs.getString(KEY_LAST_REMOTE_SHA, "").orEmpty()
+            lastRemoteSha = prefs.getString(KEY_LAST_REMOTE_SHA, "").orEmpty(),
+            credentialCorrupted = rawToken.isNotBlank() && accessToken.isEmpty()
         )
     }
 
@@ -126,7 +148,7 @@ internal object GitHubAuthStore {
         val prefs = AppPrefs.open(context, AppPrefs.GITHUB_SYNC)
         val prevLogin = prefs.getString(KEY_ACCOUNT_LOGIN, "").orEmpty()
         val encToken = secretBox.encryptOrNull(cleanToken) ?: return false
-        val editor = prefs.edit().putString(KEY_ACCOUNT_LOGIN, cleanLogin)
+        val editor = prefs.edit().putString(KEY_ACCOUNT_LOGIN, cleanLogin).remove(KEY_PENDING_DEVICE_ENC)
         AndroidKeyStoreSecretBox.putOrRemove(editor, KEY_ACCESS_TOKEN_ENC, encToken)
         if (cleanLogin != prevLogin) {
             editor.remove(KEY_LAST_REMOTE_SHA)
@@ -157,8 +179,125 @@ internal object GitHubAuthStore {
             .remove(KEY_ACCESS_TOKEN_ENC)
             .remove(KEY_ACCOUNT_LOGIN)
             .remove(KEY_LAST_REMOTE_SHA)
+            .remove(KEY_PENDING_DEVICE_ENC)
             .commit()
         if (ok) _metadataVersion.update { it + 1L }
         ok
+    }
+
+    fun savePendingDeviceSession(context: Context, session: PendingGitHubDeviceSession) = synchronized(stateLock) {
+        val saved = runCatching {
+            val enc = secretBox.encryptOrNull(encodePendingGitHubDeviceSession(session)) ?: return@runCatching false
+            val editor = AppPrefs.open(context, AppPrefs.GITHUB_SYNC).edit()
+            AndroidKeyStoreSecretBox.putOrRemove(editor, KEY_PENDING_DEVICE_ENC, enc)
+            editor.commit()
+        }.getOrDefault(false)
+        if (!saved) {
+            AppRuntimeLogStore.warn(
+                RuntimeLogCategory.WEBDAV,
+                "GITHUB_DEVICE_PERSIST_WARN",
+                "无法持久化 GitHub 待授权会话，将仅依赖当前界面内存"
+            )
+        }
+    }
+
+    fun loadPendingDeviceSession(
+        context: Context,
+        nowMs: Long = System.currentTimeMillis()
+    ): PendingGitHubDeviceSession? = synchronized(stateLock) {
+        val prefs = AppPrefs.open(context, AppPrefs.GITHUB_SYNC)
+        val enc = prefs.getString(KEY_PENDING_DEVICE_ENC, "").orEmpty()
+        if (enc.isBlank()) return@synchronized null
+        val decoded = decodePendingGitHubDeviceSession(secretBox.decryptOrEmpty(enc))
+        if (decoded == null || decoded.expiresAtMs <= nowMs) {
+            prefs.edit().remove(KEY_PENDING_DEVICE_ENC).apply()
+            null
+        } else {
+            decoded
+        }
+    }
+
+    fun clearPendingDeviceSession(context: Context) = synchronized(stateLock) {
+        runCatching {
+            AppPrefs.open(context, AppPrefs.GITHUB_SYNC).edit().remove(KEY_PENDING_DEVICE_ENC).apply()
+        }
+    }
+}
+
+internal fun encodePendingGitHubDeviceSession(s: PendingGitHubDeviceSession): String =
+    listOf(s.deviceCode, s.userCode, s.verificationUri, s.expiresAtMs.toString(), s.intervalSeconds.toString())
+        .joinToString("\n")
+
+internal fun decodePendingGitHubDeviceSession(raw: String): PendingGitHubDeviceSession? {
+    val parts = raw.split('\n')
+    if (parts.size != 5) return null
+    val expiresAt = parts[3].toLongOrNull() ?: return null
+    val interval = parts[4].toIntOrNull()?.coerceIn(3, 60) ?: return null
+    if (parts[0].isBlank() || parts[1].isBlank() || parts[2].isBlank()) return null
+    return PendingGitHubDeviceSession(parts[0], parts[1], parts[2], expiresAt, interval)
+}
+
+internal fun isRetryableGitHubPollError(err: Throwable): Boolean =
+    err !is IllegalArgumentException && (err is IOException || err.cause is IOException)
+
+@Suppress("LongParameterList")
+internal suspend fun pollGitHubDeviceFlow(
+    session: PendingGitHubDeviceSession,
+    immediateFirstPoll: Boolean = false,
+    nowProvider: () -> Long = System::currentTimeMillis,
+    sleepFn: suspend (Long) -> Unit = { delay(it) },
+    pollFn: suspend (String, Int) -> Result<GitHubDevicePollOutcome>,
+    onAuthorized: suspend (String) -> String
+): String {
+    var intervalSec = session.intervalSeconds
+    var outcomeMessage: String? = null
+    var firstAttempt = true
+    var loggedTransient = false
+    while (outcomeMessage == null && nowProvider() < session.expiresAtMs && currentCoroutineContext().isActive) {
+        if (!firstAttempt || !immediateFirstPoll) sleepFn(intervalSec * 1000L)
+        firstAttempt = false
+        val poll = pollFn(session.deviceCode, intervalSec)
+        outcomeMessage = poll.fold(
+            onFailure = { err ->
+                if (isRetryableGitHubPollError(err)) {
+                    if (!loggedTransient) {
+                        loggedTransient = true
+                        AppRuntimeLogStore.warn(
+                            RuntimeLogCategory.WEBDAV,
+                            "GITHUB_DEVICE_POLL_RETRY",
+                            "后台或网络波动，将继续等待 GitHub 授权完成：${err.message.orEmpty().take(80)}"
+                        )
+                    }
+                    null
+                } else {
+                    err.message ?: "GitHub 授权轮询失败"
+                }
+            },
+            onSuccess = { outcome ->
+                loggedTransient = false
+                when (outcome) {
+                    GitHubDevicePollOutcome.Pending -> null
+                    is GitHubDevicePollOutcome.SlowDown -> { intervalSec = outcome.nextIntervalSeconds; null }
+                    GitHubDevicePollOutcome.Expired -> "GitHub 设备验证码已过期，请重新点击一键登录"
+                    GitHubDevicePollOutcome.Denied -> "您已取消 GitHub 授权"
+                    is GitHubDevicePollOutcome.Authorized -> onAuthorized(outcome.accessToken)
+                }
+            }
+        )
+    }
+    return outcomeMessage ?: "GitHub 授权等待超时，请重试"
+}
+
+internal suspend fun finishGitHubDeviceLogin(context: Context, accessToken: String): String = withContext(NonCancellable) {
+    val login = GitHubSyncClient.fetchAuthenticatedLogin(accessToken).getOrElse { err ->
+        return@withContext err.message ?: "获取 GitHub 账号信息失败"
+    }
+    val ok = withContext(Dispatchers.IO) { GitHubAuthStore.saveAuth(context, accessToken, login) }
+    if (ok) {
+        AppRuntimeLogStore.info(RuntimeLogCategory.WEBDAV, "GITHUB_OAUTH_OK", "GitHub 登录成功（@$login）")
+        "GitHub 登录成功（@$login），请确认已设置 6 位以上加密口令"
+    } else {
+        AppRuntimeLogStore.error(RuntimeLogCategory.WEBDAV, "GITHUB_OAUTH_SAVE_FAIL", "GitHub 令牌加密保存失败")
+        "GitHub 令牌加密保存失败，请检查系统密钥库状态"
     }
 }

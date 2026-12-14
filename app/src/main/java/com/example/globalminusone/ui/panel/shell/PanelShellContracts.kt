@@ -15,6 +15,40 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.globalminusone.data.PageLayoutType
 
+internal enum class CommandSheetSubmenu {
+    ADD_COMPONENT,
+    THEME_APPEARANCE,
+    NEW_PAGE,
+    DELETE_PAGE
+}
+
+internal class CommandSheetReturnState {
+    private var pendingTarget: CommandSheetSubmenu? = null
+
+    val pendingSubmenu: CommandSheetSubmenu? get() = pendingTarget
+
+    fun enterFromCommandSheet(submenu: CommandSheetSubmenu) {
+        pendingTarget = submenu
+    }
+
+    fun clear() {
+        pendingTarget = null
+    }
+
+    fun clearIfMatches(submenu: CommandSheetSubmenu) {
+        if (pendingTarget == submenu) pendingTarget = null
+    }
+
+    fun consumeReturn(submenu: CommandSheetSubmenu): Boolean {
+        if (pendingTarget != submenu) return false
+        pendingTarget = null
+        return true
+    }
+
+    fun finishSubmenu(submenu: CommandSheetSubmenu, reopen: Boolean): Boolean =
+        if (reopen) consumeReturn(submenu) else { clearIfMatches(submenu); false }
+}
+
 @Immutable
 internal data class EditStudioState(
     val currentPage: Int,
