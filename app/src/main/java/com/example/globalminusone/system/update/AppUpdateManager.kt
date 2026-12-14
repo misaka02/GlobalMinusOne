@@ -10,6 +10,9 @@ import android.provider.Settings
 import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
 import com.example.globalminusone.BuildConfig
+import com.example.globalminusone.data.backup.GitHubAuthStore
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.data.storage.AppPrefs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -45,6 +48,7 @@ object AppUpdateManager {
     internal const val KEY_CACHED_VERSION = "cached_latest_version"
     internal const val KEY_CACHED_TAG = "cached_latest_tag"
     private const val DAILY_CHECK_INTERVAL_MS = 24L * 60L * 60L * 1000L
+    internal const val STALE_APK_MIN_AGE_MS = 2L * 60L * 60L * 1000L
     private const val UPDATE_CACHE_SUBDIR = "app-updates"
     internal val channelEpoch = java.util.concurrent.atomic.AtomicLong(0L)
 
@@ -99,10 +103,17 @@ object AppUpdateManager {
         }
     }
 
-    fun cleanupStaleUpdateApks(context: Context) {
+    fun cleanupStaleUpdateApks(
+        context: Context,
+        minAgeMs: Long = STALE_APK_MIN_AGE_MS,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
         val dir = File(context.cacheDir, UPDATE_CACHE_SUBDIR)
         if (!dir.isDirectory) return
-        dir.listFiles()?.forEach { file -> if (file.isFile) runCatching { file.delete() } }
+        dir.listFiles()?.forEach { file ->
+            val expired = minAgeMs <= 0L || (nowMs - file.lastModified()) >= minAgeMs
+            if (file.isFile && expired) runCatching { file.delete() }
+        }
     }
 
     internal suspend fun checkSilentlyIfDue(
@@ -126,11 +137,23 @@ object AppUpdateManager {
         context: Context,
         currentVersion: String = BuildConfig.VERSION_NAME,
         currentIsPrerelease: Boolean = AppUpdatePolicy.isPrereleaseVersionName(currentVersion),
-        http: GitHubHttpClient = GitHubReleaseApiClient
+        http: GitHubHttpClient = GitHubReleaseApiClient,
+        authToken: String? = null
     ): AppUpdateCheckResult = withContext(Dispatchers.IO) {
         val startEpoch = channelEpoch.get()
         val prefs = loadPreferences(context)
-        val parsed = fetchLatestMatchingRelease(prefs.channel, currentVersion, currentIsPrerelease, http)
+        val token = authToken?.trim().orEmpty().ifBlank {
+            runCatching { GitHubAuthStore.load(context).accessToken.trim() }.getOrDefault("")
+        }
+        val authHeader = token.takeIf { it.isNotEmpty() }?.let { "Bearer $it" }
+        val parsed = fetchReleaseWithFallback(
+            channel = prefs.channel,
+            currentVersion = currentVersion,
+            currentIsPrerelease = currentIsPrerelease,
+            mirrorPrefix = prefs.mirrorPrefix,
+            http = http,
+            authHeader = authHeader
+        )
         if (parsed == null) {
             writeCacheIfChannelUnchanged(context, startEpoch, prefs.channel, null)
             return@withContext AppUpdateCheckResult.UpToDate(currentVersion)
@@ -156,7 +179,7 @@ object AppUpdateManager {
         release: AppUpdateRelease,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> }
     ): File = withContext(Dispatchers.IO) {
-        cleanupStaleUpdateApks(context)
+        cleanupStaleUpdateApks(context, minAgeMs = 0L)
         val dir = File(context.cacheDir, UPDATE_CACHE_SUBDIR).apply { mkdirs() }
         val target = File(dir, release.apkAssetName)
         val urls = buildCandidateDownloadUrls(release.apkDownloadUrl, loadPreferences(context).mirrorPrefix)
@@ -174,13 +197,22 @@ object AppUpdateManager {
                 runCatching { target.delete() }; lastError = e
             }
         }
-        if (lastError != null) throw lastError
+        if (lastError != null) {
+            AppRuntimeLogStore.error(
+                RuntimeLogCategory.STORAGE,
+                "UPDATE_DOWNLOAD_FAIL",
+                "下载更新包 ${release.apkAssetName} 失败：${lastError.message.orEmpty()}"
+            )
+            throw lastError
+        }
         try {
             verifyDownloadedApkFile(context, target, actualSha, release.expectedSha256)
             target
         } catch (e: IllegalArgumentException) {
+            AppRuntimeLogStore.error(RuntimeLogCategory.STORAGE, "UPDATE_VERIFY_FAIL", e.message ?: "APK 校验失败")
             runCatching { target.delete() }; throw e
         } catch (e: IllegalStateException) {
+            AppRuntimeLogStore.error(RuntimeLogCategory.STORAGE, "UPDATE_VERIFY_FAIL", e.message ?: "APK 校验失败")
             runCatching { target.delete() }; throw e
         }
     }
@@ -192,13 +224,18 @@ object AppUpdateManager {
         onProgress: (Long, Long) -> Unit
     ): String = GitHubReleaseApiClient.runCancellableHttps(url, 15_000, 30_000) { conn, cancel ->
         if (conn.responseCode != 200) throw IOException("安装包下载失败（HTTP ${conn.responseCode}）")
+        val totalForProgress = when {
+            release.apkSizeBytes > 0L -> release.apkSizeBytes
+            conn.contentLengthLong > 0L -> conn.contentLengthLong
+            else -> 0L
+        }
         conn.inputStream.use { input ->
             GitHubReleaseApiClient.copyStreamWithSha256(
                 input = input, dest = target, maxBytes = AppUpdatePolicy.MAX_APK_BYTES,
                 exactBytes = release.apkSizeBytes.takeIf { it > 0L }, label = release.apkAssetName,
                 onProgress = { count ->
                     if (cancel.get()) throw CancellationException("Download cancelled")
-                    onProgress(count, release.apkSizeBytes)
+                    onProgress(count, totalForProgress)
                 }
             ).second
         }
@@ -212,21 +249,21 @@ object AppUpdateManager {
         expectedSha256: String
     ) {
         val pm = context.packageManager
-        val sigFlags = PackageManager.GET_SIGNING_CERTIFICATES
+        val sigFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
+        } else {
+            PackageManager.GET_SIGNATURES
+        }
         val archiveInfo = when {
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
                 pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.PackageInfoFlags.of(sigFlags.toLong()))
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ->
-                pm.getPackageArchiveInfo(apkFile.absolutePath, sigFlags)
-            else -> pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNATURES)
+            else -> pm.getPackageArchiveInfo(apkFile.absolutePath, sigFlags)
         } ?: error("无法解析下载的安装包，文件可能已损坏")
         val selfInfo = runCatching {
             when {
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
                     pm.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(sigFlags.toLong()))
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ->
-                    pm.getPackageInfo(context.packageName, sigFlags)
-                else -> pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
+                else -> pm.getPackageInfo(context.packageName, sigFlags)
             }
         }.getOrNull()
         val expectedCert = selfInfo?.let(::extractSignerSha256Set)?.singleOrNull()
@@ -244,10 +281,13 @@ object AppUpdateManager {
 
     @Suppress("DEPRECATION")
     private fun extractSignerSha256Set(info: PackageInfo): Set<String> {
-        val sigs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val modernSigs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             info.signingInfo?.let { if (it.hasMultipleSigners()) it.apkContentsSigners else it.signingCertificateHistory }
-        } else info.signatures
-        return sigs?.map { GitHubReleaseApiClient.sha256Hex(it.toByteArray()) }?.toSet().orEmpty()
+        } else null
+        return resolveEffectiveSignerSha256s(
+            modernCertBytes = modernSigs?.map { it.toByteArray() },
+            legacyCertBytes = info.signatures?.map { it.toByteArray() }
+        )
     }
 
     fun canRequestPackageInstalls(context: Context): Boolean = context.packageManager.canRequestPackageInstalls()
@@ -267,22 +307,67 @@ object AppUpdateManager {
 
 private const val RELEASES_PAGE_SIZE = 30
 private const val MAX_RELEASE_PAGES = 4
+private const val MAX_ATOM_CANDIDATES_TO_PROBE = 3
+
+internal fun resolveEffectiveSignerSha256s(
+    modernCertBytes: List<ByteArray>?,
+    legacyCertBytes: List<ByteArray>?
+): Set<String> {
+    val effective = modernCertBytes?.takeIf { it.isNotEmpty() } ?: legacyCertBytes.orEmpty()
+    return effective.map { GitHubReleaseApiClient.sha256Hex(it) }.toSet()
+}
+
+@Suppress("LongParameterList")
+internal fun fetchReleaseWithFallback(
+    channel: AppUpdateChannel,
+    currentVersion: String,
+    currentIsPrerelease: Boolean,
+    mirrorPrefix: String,
+    http: GitHubHttpClient,
+    authHeader: String? = null
+): AppUpdateRelease? {
+    val apiError: IOException = try {
+        return fetchLatestMatchingRelease(channel, currentVersion, currentIsPrerelease, http, authHeader)
+    } catch (e: IOException) {
+        AppRuntimeLogStore.warn(
+            RuntimeLogCategory.STORAGE,
+            "UPDATE_API_FALLBACK",
+            "GitHub API 查询失败（${e.message.orEmpty()}），自动降级为 releases.atom"
+        )
+        e
+    }
+    return try {
+        fetchLatestFromAtom(channel, currentVersion, currentIsPrerelease, mirrorPrefix, http)
+    } catch (fallbackErr: IOException) {
+        AppRuntimeLogStore.error(
+            RuntimeLogCategory.STORAGE,
+            "UPDATE_CHECK_FAIL",
+            "在线检查更新失败：API(${apiError.message.orEmpty()}) / Atom(${fallbackErr.message.orEmpty()})"
+        )
+        throw IOException(
+            "检查更新失败：${apiError.message ?: "API 不可用"}；备用通道也失败（${fallbackErr.message ?: "网络不可达"}）",
+            fallbackErr
+        )
+    }
+}
 
 private fun fetchLatestMatchingRelease(
     channel: AppUpdateChannel,
     currentVersion: String,
     currentIsPrerelease: Boolean,
-    http: GitHubHttpClient
+    http: GitHubHttpClient,
+    authHeader: String?
 ): AppUpdateRelease? {
     var totalEligible = 0
     var sawEndOfList = false
     var page = 1
     var bestFound: AppUpdateRelease? = null
     while (page <= MAX_RELEASE_PAGES && !sawEndOfList) {
-        val resp = http.get(
+        val resp = http.getWithAuth(
             "$GITHUB_REPO_API_BASE/releases?per_page=$RELEASES_PAGE_SIZE&page=$page",
             "application/vnd.github+json",
-            AppUpdatePolicy.MAX_RELEASES_JSON_BYTES
+            AppUpdatePolicy.MAX_RELEASES_JSON_BYTES,
+            authHeader
         )
         check(resp.code == 200) { "检查更新失败（HTTP ${resp.code}）" }
         val result = AppUpdatePolicy.parseReleasesPage(
@@ -304,6 +389,76 @@ private fun fetchLatestMatchingRelease(
         "最近 ${RELEASES_PAGE_SIZE * MAX_RELEASE_PAGES} 条发布记录中未找到当前频道版本，请稍后或前往 GitHub Releases 查看"
     }
     return null
+}
+
+private fun fetchLatestFromAtom(
+    channel: AppUpdateChannel,
+    currentVersion: String,
+    currentIsPrerelease: Boolean,
+    mirrorPrefix: String,
+    http: GitHubHttpClient
+): AppUpdateRelease? {
+    val atomUrls = AppUpdateManager.buildCandidateDownloadUrls("$GITHUB_OFFICIAL_RELEASES_BASE.atom", mirrorPrefix)
+    val atomXml = fetchFirstTextOrThrow(
+        atomUrls,
+        "application/atom+xml,application/xml,text/xml",
+        AppUpdatePolicy.MAX_RELEASES_JSON_BYTES,
+        http
+    ) { it.contains("<feed", ignoreCase = true) }
+    val candidates = AppUpdatePolicy.parseAtomReleasesXml(atomXml, channel, currentVersion, currentIsPrerelease)
+    if (candidates.isEmpty()) return null
+    for (cand in candidates.take(MAX_ATOM_CANDIDATES_TO_PROBE)) {
+        val sumsUrl = "$GITHUB_OFFICIAL_RELEASES_BASE/download/${cand.tagName}/${AppUpdatePolicy.SHA256SUMS_ASSET_NAME}"
+        val sumsText = runCatching {
+            fetchFirstTextOrThrow(
+                AppUpdateManager.buildCandidateDownloadUrls(sumsUrl, mirrorPrefix),
+                "text/plain",
+                AppUpdatePolicy.MAX_SHA256SUMS_BYTES,
+                http
+            )
+        }.getOrNull()
+        val resolved = AppUpdatePolicy.findOfficialApkAndSha(cand.versionName, sumsText, cand.notes) ?: continue
+        return AppUpdateRelease(
+            tagName = cand.tagName,
+            versionName = cand.versionName,
+            isPrerelease = cand.isPrerelease,
+            title = cand.title,
+            notes = cand.notes,
+            publishedAt = cand.publishedAt,
+            apkAssetName = resolved.first,
+            apkDownloadUrl = "$GITHUB_OFFICIAL_RELEASES_BASE/download/${cand.tagName}/${resolved.first}",
+            apkSizeBytes = 0L,
+            expectedSha256 = resolved.second,
+            sha256SumsUrl = sumsUrl,
+            htmlUrl = cand.htmlUrl
+        )
+    }
+    error("发现新版本 ${candidates.first().tagName}，但未获取到官方 SHA-256 校验文件，已阻止下载")
+}
+
+private fun fetchFirstTextOrThrow(
+    urls: List<String>,
+    accept: String,
+    maxBytes: Int,
+    http: GitHubHttpClient,
+    validator: (String) -> Boolean = { true }
+): String {
+    var lastError: IOException? = null
+    for (url in urls) {
+        try {
+            val resp = http.get(url, accept, maxBytes)
+            if (resp.code == 200) {
+                val text = resp.body.decodeToString(throwOnInvalidSequence = true)
+                if (validator(text)) return text
+                lastError = IOException("响应内容格式无效")
+            } else {
+                lastError = GitHubHttpException(resp.code, "HTTP ${resp.code}")
+            }
+        } catch (e: IOException) {
+            lastError = e
+        }
+    }
+    throw lastError ?: IOException("请求失败")
 }
 
 private fun isHigherRelease(candidate: AppUpdateRelease, currentBest: AppUpdateRelease): Boolean {
@@ -330,18 +485,11 @@ private fun writeCacheIfChannelUnchanged(
     editor.apply()
 }
 
-private fun resolveShaFromSums(
-    release: AppUpdateRelease,
-    mirrorPrefix: String,
-    http: GitHubHttpClient
-): String {
+private fun resolveShaFromSums(release: AppUpdateRelease, mirrorPrefix: String, http: GitHubHttpClient): String {
     if (release.sha256SumsUrl.isBlank()) return ""
-    for (url in AppUpdateManager.buildCandidateDownloadUrls(release.sha256SumsUrl, mirrorPrefix)) {
-        val text = runCatching {
-            val r = http.get(url, "text/plain", AppUpdatePolicy.MAX_SHA256SUMS_BYTES)
-            if (r.code == 200) r.body.decodeToString(throwOnInvalidSequence = true) else null
-        }.getOrNull() ?: continue
-        AppUpdatePolicy.parseSha256Sums(text, release.apkAssetName)?.let { return it }
-    }
-    return ""
+    val urls = AppUpdateManager.buildCandidateDownloadUrls(release.sha256SumsUrl, mirrorPrefix)
+    val text = runCatching {
+        fetchFirstTextOrThrow(urls, "text/plain", AppUpdatePolicy.MAX_SHA256SUMS_BYTES, http)
+    }.getOrNull() ?: return ""
+    return AppUpdatePolicy.parseSha256Sums(text, release.apkAssetName).orEmpty()
 }

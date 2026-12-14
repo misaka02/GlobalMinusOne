@@ -3,6 +3,8 @@ package com.example.globalminusone.data.backup
 import android.content.Context
 import android.net.Uri
 import com.example.globalminusone.BuildConfig
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.data.security.AndroidKeyStoreSecretBox
 import com.example.globalminusone.data.storage.AppPrefs
 import java.net.URLEncoder
@@ -87,6 +89,7 @@ internal object GoogleDriveAuthStore {
     private const val KEY_LAST_SYNC = "last_sync_summary"
     private const val KEY_LAST_VALIDATOR = "last_remote_validator"
     private const val KEY_LAST_FILE_ID = "last_remote_file_id"
+    internal const val KEY_PENDING_SESSION_ENC = "pending_session_enc"
 
     private val secretBox = AndroidKeyStoreSecretBox("gmo_gdrive_sync_secret_v1", "GoogleDriveAuthStore")
     private val stateLock = Any()
@@ -145,7 +148,8 @@ internal object GoogleDriveAuthStore {
     fun beginAuthorization(
         clientId: String,
         nowMs: Long = System.currentTimeMillis(),
-        random: SecureRandom = SecureRandom()
+        random: SecureRandom = SecureRandom(),
+        context: Context? = null
     ): Result<String> {
         val cleanClientId = clientId.trim()
         if (cleanClientId.isEmpty()) {
@@ -164,18 +168,20 @@ internal object GoogleDriveAuthStore {
         synchronized(stateLock) {
             pendingSession = session
             _callbackEvent.value = null
+            if (context != null) persistPendingSessionLocked(context, secretBox, session)
         }
         return Result.success(buildAuthorizationUrl(cleanClientId, challenge, state, REDIRECT_URI))
     }
 
     /**
-     * Validates an incoming OAuth redirect URI against the active in-memory PKCE session
-     * using constant-time CSRF `state` verification. Returns `true` if a matching active
-     * authorization session existed and was consumed.
+     * Validates an incoming OAuth redirect URI against the active PKCE session (in-memory or
+     * encrypted-disk restored across process death) using constant-time CSRF `state` verification.
+     * Returns `true` if a matching active authorization session existed and was consumed.
      */
     fun deliverCallbackUri(
         uri: Uri?,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        context: Context? = null
     ): Boolean {
         if (uri == null || !uri.isHierarchical) return false
         return deliverCallbackParameters(
@@ -186,11 +192,12 @@ internal object GoogleDriveAuthStore {
             error = uri.getQueryParameter("error"),
             errorDescription = uri.getQueryParameter("error_description"),
             nowMs = nowMs,
-            path = uri.path
+            path = uri.path,
+            context = context
         )
     }
 
-    @Suppress("LongParameterList")
+    @Suppress("LongParameterList", "ReturnCount")
     internal fun deliverCallbackParameters(
         scheme: String?,
         host: String?,
@@ -199,14 +206,26 @@ internal object GoogleDriveAuthStore {
         error: String?,
         errorDescription: String?,
         nowMs: Long = System.currentTimeMillis(),
-        path: String? = null
+        path: String? = null,
+        context: Context? = null
     ): Boolean {
-        val routeMatches = path == REDIRECT_PATH || host == REDIRECT_HOST
-        if (scheme != REDIRECT_SCHEME || !routeMatches) return false
-        val session = synchronized(stateLock) { pendingSession } ?: return false
+        if (!isGoogleOAuthRedirectRoute(scheme, host, path)) return false
+        val session = synchronized(stateLock) {
+            pendingSession ?: context?.let { restorePendingSessionLocked(it, secretBox) }?.also {
+                pendingSession = it
+            }
+        }
+        if (session == null) {
+            _callbackEvent.value = GoogleOAuthCallbackEvent.Failed(
+                "Google 授权会话已失效或已被系统回收，请重新点击「一键登录」完成授权",
+                eventSeq.incrementAndGet()
+            )
+            return false
+        }
         if (nowMs - session.createdAtMs > PENDING_SESSION_TTL_MS) {
             synchronized(stateLock) {
                 if (pendingSession == session) pendingSession = null
+                if (context != null) clearPersistedPendingSessionLocked(context)
             }
             _callbackEvent.value = GoogleOAuthCallbackEvent.Failed(
                 "Google 授权会话已超时（超过 10 分钟），请重新点击授权",
@@ -228,28 +247,13 @@ internal object GoogleDriveAuthStore {
         }
         synchronized(stateLock) {
             if (pendingSession == session) pendingSession = null
+            if (context != null) clearPersistedPendingSessionLocked(context)
         }
-        if (!error.isNullOrBlank()) {
-            val detail = errorDescription?.takeIf { it.isNotBlank() }?.let { "：$it" }.orEmpty()
-            _callbackEvent.value = GoogleOAuthCallbackEvent.Failed(
-                "Google 授权已取消或失败（$error$detail）",
-                eventSeq.incrementAndGet()
-            )
-            return true
-        }
-        val cleanCode = code?.trim().orEmpty()
-        if (cleanCode.isEmpty()) {
-            _callbackEvent.value = GoogleOAuthCallbackEvent.Failed(
-                "Google 授权回调缺少授权码（code）",
-                eventSeq.incrementAndGet()
-            )
-            return true
-        }
-        _callbackEvent.value = GoogleOAuthCallbackEvent.CodeReceived(
-            code = cleanCode,
-            codeVerifier = session.codeVerifier,
-            clientId = session.clientId,
-            redirectUri = session.redirectUri,
+        _callbackEvent.value = buildOAuthCallbackOutcome(
+            session = session,
+            code = code,
+            error = error,
+            errorDescription = errorDescription,
             eventId = eventSeq.incrementAndGet()
         )
         return true
@@ -303,11 +307,13 @@ internal object GoogleDriveAuthStore {
         AndroidKeyStoreSecretBox.putOrRemove(editor, KEY_CLIENT_SECRET_ENC, encSecret)
         AndroidKeyStoreSecretBox.putOrRemove(editor, KEY_PASSPHRASE_ENC, encPhrase)
         if (cleanClientId != prevClientId) {
+            pendingSession = null
             editor.remove(KEY_REFRESH_TOKEN_ENC)
                 .remove(KEY_ACCESS_TOKEN_ENC)
                 .remove(KEY_ACCESS_EXPIRES_MS)
                 .remove(KEY_LAST_VALIDATOR)
                 .remove(KEY_LAST_FILE_ID)
+                .remove(KEY_PENDING_SESSION_ENC)
         }
         val ok = editor.commit()
         if (ok) _metadataVersion.update { it + 1L }
@@ -351,6 +357,7 @@ internal object GoogleDriveAuthStore {
     }
 
     fun clearTokens(context: Context): Boolean = synchronized(stateLock) {
+        pendingSession = null
         val prefs = AppPrefs.open(context, AppPrefs.GOOGLE_DRIVE_SYNC)
         val ok = prefs.edit()
             .remove(KEY_REFRESH_TOKEN_ENC)
@@ -358,8 +365,88 @@ internal object GoogleDriveAuthStore {
             .remove(KEY_ACCESS_EXPIRES_MS)
             .remove(KEY_LAST_VALIDATOR)
             .remove(KEY_LAST_FILE_ID)
+            .remove(KEY_PENDING_SESSION_ENC)
             .commit()
         if (ok) _metadataVersion.update { it + 1L }
         ok
+    }
+}
+
+internal fun isGoogleOAuthRedirectRoute(scheme: String?, host: String?, path: String?): Boolean =
+    scheme == GoogleDriveAuthStore.REDIRECT_SCHEME &&
+        (path == GoogleDriveAuthStore.REDIRECT_PATH || host == GoogleDriveAuthStore.REDIRECT_HOST)
+
+internal fun isGoogleOAuthRedirectUri(uri: Uri?): Boolean =
+    uri != null && uri.isHierarchical && isGoogleOAuthRedirectRoute(uri.scheme, uri.host, uri.path)
+
+internal fun encodePendingGoogleOAuthSession(s: PendingGoogleOAuthSession): String =
+    listOf(s.state, s.codeVerifier, s.clientId, s.redirectUri, s.createdAtMs.toString()).joinToString("\n")
+
+internal fun decodePendingGoogleOAuthSession(raw: String): PendingGoogleOAuthSession? {
+    val parts = raw.split('\n')
+    if (parts.size != 5) return null
+    val created = parts[4].toLongOrNull() ?: return null
+    if (parts[0].isBlank() || parts[1].isBlank() || parts[2].isBlank() || parts[3].isBlank()) return null
+    return PendingGoogleOAuthSession(parts[0], parts[1], parts[2], parts[3], created)
+}
+
+private fun persistPendingSessionLocked(
+    context: Context,
+    secretBox: AndroidKeyStoreSecretBox,
+    session: PendingGoogleOAuthSession
+) {
+    val saved = runCatching {
+        val enc = secretBox.encryptOrNull(encodePendingGoogleOAuthSession(session)) ?: return@runCatching false
+        val editor = AppPrefs.open(context, AppPrefs.GOOGLE_DRIVE_SYNC).edit()
+        AndroidKeyStoreSecretBox.putOrRemove(editor, GoogleDriveAuthStore.KEY_PENDING_SESSION_ENC, enc)
+        editor.commit()
+    }.getOrDefault(false)
+    if (!saved) {
+        AppRuntimeLogStore.warn(
+            RuntimeLogCategory.WEBDAV,
+            "GDRIVE_OAUTH_PERSIST_WARN",
+            "无法加密持久化待回调的 Google OAuth 会话，将仅依赖内存会话"
+        )
+    }
+}
+
+private fun restorePendingSessionLocked(
+    context: Context,
+    secretBox: AndroidKeyStoreSecretBox
+): PendingGoogleOAuthSession? = runCatching {
+    val enc = AppPrefs.open(context, AppPrefs.GOOGLE_DRIVE_SYNC)
+        .getString(GoogleDriveAuthStore.KEY_PENDING_SESSION_ENC, "").orEmpty()
+    if (enc.isBlank()) null else decodePendingGoogleOAuthSession(secretBox.decryptOrEmpty(enc))
+}.getOrNull()
+
+private fun buildOAuthCallbackOutcome(
+    session: PendingGoogleOAuthSession,
+    code: String?,
+    error: String?,
+    errorDescription: String?,
+    eventId: Long
+): GoogleOAuthCallbackEvent {
+    if (!error.isNullOrBlank()) {
+        val detail = errorDescription?.takeIf { it.isNotBlank() }?.let { "：$it" }.orEmpty()
+        return GoogleOAuthCallbackEvent.Failed("Google 授权已取消或失败（$error$detail）", eventId)
+    }
+    val cleanCode = code?.trim().orEmpty()
+    if (cleanCode.isEmpty()) {
+        return GoogleOAuthCallbackEvent.Failed("Google 授权回调缺少授权码（code）", eventId)
+    }
+    return GoogleOAuthCallbackEvent.CodeReceived(
+        code = cleanCode,
+        codeVerifier = session.codeVerifier,
+        clientId = session.clientId,
+        redirectUri = session.redirectUri,
+        eventId = eventId
+    )
+}
+
+private fun clearPersistedPendingSessionLocked(context: Context) {
+    runCatching {
+        AppPrefs.open(context, AppPrefs.GOOGLE_DRIVE_SYNC).edit()
+            .remove(GoogleDriveAuthStore.KEY_PENDING_SESSION_ENC)
+            .apply()
     }
 }

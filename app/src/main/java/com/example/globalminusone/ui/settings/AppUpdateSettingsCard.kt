@@ -38,6 +38,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.io.File
+import java.util.Locale
 
 /** Lightweight online update card rendered inside AboutScreen (reuses GitHub Releases + 4-layer verification). */
 @Composable
@@ -98,7 +99,8 @@ private class AppUpdateCardState(
                 }
                 .onFailure { err ->
                     if (err is CancellationException) throw err
-                    statusText = "检查失败：${err.message ?: "请检查网络或设置 HTTPS 加速前缀"}"
+                    val detail = err.message?.takeIf { it.isNotBlank() } ?: "请检查网络或配置 HTTPS 加速前缀"
+                    statusText = if (detail.startsWith("检查更新失败")) detail else "检查失败：$detail"
                 }
             checking = false
         }
@@ -229,10 +231,14 @@ private fun AppUpdateReleasePanel(
     onCancelDownload: () -> Unit,
     onInstallReady: (File) -> Unit
 ) {
-    val sizeMb = "%.2f MB".format(release.apkSizeBytes / (1024f * 1024f))
+    val sizeLabel = if (release.apkSizeBytes > 0L) {
+        String.format(Locale.ROOT, "%.2f MB", release.apkSizeBytes / (1024f * 1024f))
+    } else {
+        "体积下载时确认"
+    }
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
-            "${release.title} · $sizeMb",
+            "${release.title} · $sizeLabel",
             fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary
         )
         if (release.notes.isNotBlank()) {
@@ -243,7 +249,11 @@ private fun AppUpdateReleasePanel(
             )
         }
         if (downloading) {
-            LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+            if (progress > 0f) {
+                LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+            } else {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             when {

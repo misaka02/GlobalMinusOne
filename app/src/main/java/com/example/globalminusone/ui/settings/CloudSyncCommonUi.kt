@@ -4,6 +4,7 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Bundle
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -467,15 +468,27 @@ internal suspend fun executeCloudSnapshotRestore(
     e.message ?: "恢复失败：当前状态不允许恢复"
 }
 
-internal fun openUrlInExternalBrowser(context: Context, url: String): Boolean {
-    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-        addCategory(Intent.CATEGORY_BROWSABLE)
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+private val CHROME_CUSTOM_TAB_PACKAGES =
+    listOf("com.android.chrome", "com.chrome.beta", "com.chrome.dev", "com.chrome.canary")
+
+internal fun openUrlInExternalBrowser(context: Context, url: String, preferCustomTab: Boolean = false): Boolean {
+    val parsed = Uri.parse(url)
+    if (preferCustomTab) {
+        val pkg = CHROME_CUSTOM_TAB_PACKAGES.firstOrNull {
+            runCatching { context.packageManager.getPackageInfo(it, 0) }.isSuccess
+        }
+        if (pkg != null) {
+            val tab = Intent(Intent.ACTION_VIEW, parsed).apply {
+                setPackage(pkg)
+                putExtras(Bundle().apply { putBinder("android.support.customtabs.extra.SESSION", null) })
+                putExtra("android.support.customtabs.extra.TITLE_VISIBILITY", 1)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (try { context.startActivity(tab); true } catch (_: ActivityNotFoundException) { false }) return true
+        }
     }
-    return try {
-        context.startActivity(intent)
-        true
-    } catch (_: ActivityNotFoundException) {
-        false
+    val intent = Intent(Intent.ACTION_VIEW, parsed).apply {
+        addCategory(Intent.CATEGORY_BROWSABLE); addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
+    return try { context.startActivity(intent); true } catch (_: ActivityNotFoundException) { false }
 }

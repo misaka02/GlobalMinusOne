@@ -21,12 +21,19 @@ import kotlin.coroutines.resumeWithException
 internal const val GITHUB_REPO_API_BASE = "https://api.github.com/repos/misaka02/GlobalMinusOne"
 internal const val GITHUB_OFFICIAL_RELEASES_BASE = "https://github.com/misaka02/GlobalMinusOne/releases"
 
-internal data class GitHubHttpResponse(val code: Int, val body: ByteArray)
+internal class GitHubHttpResponse(val code: Int, val body: ByteArray)
 
 internal class GitHubHttpException(val code: Int, message: String) : IOException(message)
 
 internal fun interface GitHubHttpClient {
     fun get(url: String, accept: String?, maxBytes: Int): GitHubHttpResponse
+
+    fun getWithAuth(
+        url: String,
+        accept: String?,
+        maxBytes: Int,
+        authorizationHeader: String?
+    ): GitHubHttpResponse = get(url, accept, maxBytes)
 }
 
 /**
@@ -35,34 +42,60 @@ internal fun interface GitHubHttpClient {
  */
 internal object GitHubReleaseApiClient : GitHubHttpClient {
 
-    private const val USER_AGENT = "GlobalMinusOne/2.38"
+    private const val USER_AGENT = "GlobalMinusOne/2.42"
+    private const val GITHUB_API_HOST = "api.github.com"
 
-    override fun get(url: String, accept: String?, maxBytes: Int): GitHubHttpResponse {
+    override fun get(url: String, accept: String?, maxBytes: Int): GitHubHttpResponse =
+        getWithAuth(url, accept, maxBytes, null)
+
+    override fun getWithAuth(
+        url: String,
+        accept: String?,
+        maxBytes: Int,
+        authorizationHeader: String?
+    ): GitHubHttpResponse {
         var current = url
         repeat(5) {
             val uri = URI(current)
             require(uri.scheme.equals("https", true) && !uri.host.isNullOrBlank()) { "仅支持 HTTPS 资源请求" }
-            val conn = (URL(current).openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = false
-                connectTimeout = 12_000
-                readTimeout = 15_000
-                requestMethod = "GET"
-                setRequestProperty("User-Agent", USER_AGENT)
-                if (!accept.isNullOrBlank()) setRequestProperty("Accept", accept)
-            }
+            val conn = openGetConnection(current, uri, accept, authorizationHeader)
             try {
                 val code = conn.responseCode
                 if (code in 301..308 && code != 304 && code != 305) {
                     current = resolveRedirectLocation(uri, conn, code)
                     return@repeat
                 }
-                if (code >= 400) throw GitHubHttpException(code, "HTTP $code")
+                if (code >= 400) throw buildHttpError(code, conn)
                 return GitHubHttpResponse(code, readBoundedBytes(conn, maxBytes))
             } finally {
                 conn.disconnect()
             }
         }
         throw IOException("HTTP 重定向次数过多")
+    }
+
+    private fun openGetConnection(
+        current: String,
+        uri: URI,
+        accept: String?,
+        authorizationHeader: String?
+    ): HttpURLConnection = (URL(current).openConnection() as HttpURLConnection).apply {
+        instanceFollowRedirects = false
+        connectTimeout = 12_000
+        readTimeout = 15_000
+        requestMethod = "GET"
+        setRequestProperty("User-Agent", USER_AGENT)
+        if (!accept.isNullOrBlank()) setRequestProperty("Accept", accept)
+        if (!authorizationHeader.isNullOrBlank() && uri.host.equals(GITHUB_API_HOST, true)) {
+            setRequestProperty("Authorization", authorizationHeader)
+        }
+    }
+
+    private fun buildHttpError(code: Int, conn: HttpURLConnection): GitHubHttpException {
+        val rateLimited = code == 429 ||
+            (code == 403 && conn.getHeaderField("X-RateLimit-Remaining") == "0")
+        val msg = if (rateLimited) "GitHub API 触发频率限制（HTTP $code）" else "HTTP $code"
+        return GitHubHttpException(code, msg)
     }
 
     private fun resolveRedirectLocation(uri: URI, conn: HttpURLConnection, code: Int): String {

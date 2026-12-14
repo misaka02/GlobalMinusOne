@@ -47,6 +47,25 @@ object AppUpdatePolicy {
     private val hex64Regex = Regex("^[0-9a-fA-F]{64}$")
     private val sha256LineRegex = Regex("^([0-9a-fA-F]{64})\\s+\\*?(.+)$")
     private val inlineHex64Regex = Regex("\\b([0-9a-fA-F]{64})\\b")
+    private val atomEntryRegex = Regex("<entry\\b[^>]*>(.*?)</entry>", RegexOption.DOT_MATCHES_ALL)
+    private val atomTagHrefRegex =
+        Regex("href=\"${Regex.escape(GITHUB_OFFICIAL_RELEASES_BASE)}/tag/([^\"]+)\"")
+    private val atomIdTagRegex = Regex("<id>[^<]*/([^/<]+)</id>")
+    private val atomTitleRegex = Regex("<title[^>]*>(.*?)</title>", RegexOption.DOT_MATCHES_ALL)
+    private val atomUpdatedRegex = Regex("<updated[^>]*>(.*?)</updated>", RegexOption.DOT_MATCHES_ALL)
+    private val atomContentRegex = Regex("<content[^>]*>(.*?)</content>", RegexOption.DOT_MATCHES_ALL)
+    private val htmlTagRegex = Regex("<[^>]+>")
+    private val blankLinesRegex = Regex("\n{3,}")
+
+    internal class AtomReleaseCandidate(
+        val tagName: String,
+        val versionName: String,
+        val isPrerelease: Boolean,
+        val title: String,
+        val notes: String,
+        val publishedAt: String,
+        val htmlUrl: String
+    )
 
     fun parseSemVer(raw: String): List<Int>? {
         val m = semVerRegex.matchEntire(raw.trim()) ?: return null
@@ -81,7 +100,7 @@ object AppUpdatePolicy {
         return cmp > 0 || (cmp == 0 && currentIsPrerelease && !candidatePrerelease)
     }
 
-    internal data class ParsedReleasesPage(
+    internal class ParsedReleasesPage(
         val rawItemCount: Int,
         val eligibleReleaseCount: Int,
         val bestNewerRelease: AppUpdateRelease?
@@ -182,6 +201,68 @@ object AppUpdatePolicy {
         }
     }
 
+    internal fun parseAtomReleasesXml(
+        atomXml: String,
+        channel: AppUpdateChannel,
+        currentVersion: String,
+        currentIsPrerelease: Boolean = isPrereleaseVersionName(currentVersion)
+    ): List<AtomReleaseCandidate> {
+        require(atomXml.contains("<feed", ignoreCase = true)) { "无效的 GitHub Releases Atom 响应" }
+        return atomEntryRegex.findAll(atomXml).mapNotNull { match ->
+        val body = match.groupValues[1]
+        val tag = (atomTagHrefRegex.find(body) ?: atomIdTagRegex.find(body))?.groupValues?.get(1)?.trim().orEmpty()
+        val tagMatch = if (tag.startsWith("ocr-", ignoreCase = true)) null else tagRegex.matchEntire(tag)
+        if (tagMatch == null) return@mapNotNull null
+        val versionName = tagMatch.groupValues[2]
+        val isPrerelease = tagMatch.groupValues[1].isNotEmpty()
+        if (channel == AppUpdateChannel.STABLE && isPrerelease) return@mapNotNull null
+        if (!isNewerVersion(versionName, isPrerelease, currentVersion, currentIsPrerelease)) return@mapNotNull null
+        val rawTitle = atomTitleRegex.find(body)?.groupValues?.get(1)?.trim().orEmpty()
+        val rawContent = atomContentRegex.find(body)?.groupValues?.get(1).orEmpty()
+        val decodedNotes = unescapeXmlEntities(htmlTagRegex.replace(unescapeXmlEntities(rawContent), "\n"))
+            .lines().map { it.trim() }.joinToString("\n").replace(blankLinesRegex, "\n\n").trim()
+        AtomReleaseCandidate(
+            tagName = tag,
+            versionName = versionName,
+            isPrerelease = isPrerelease,
+            title = unescapeXmlEntities(rawTitle).ifBlank { "GlobalMinusOne $tag" },
+            notes = decodedNotes,
+            publishedAt = atomUpdatedRegex.find(body)?.groupValues?.get(1)?.trim().orEmpty(),
+            htmlUrl = "$GITHUB_OFFICIAL_RELEASES_BASE/tag/$tag"
+        )
+    }.sortedWith(
+        Comparator { a, b ->
+            val cmp = compareSemVer(b.versionName, a.versionName)
+            if (cmp != 0) cmp else compareValues(!b.isPrerelease, !a.isPrerelease)
+        }
+    ).toList()
+    }
+
+    fun findOfficialApkAndSha(
+        expectedVersion: String,
+        sumsText: String? = null,
+        notes: String = ""
+    ): Pair<String, String>? {
+        val expectedPrefix = "GlobalMinusOne-v$expectedVersion-release-"
+        if (!sumsText.isNullOrBlank()) {
+            sumsText.lineSequence().firstNotNullOfOrNull { rawLine ->
+                val line = rawLine.trim()
+                val m = if (line.isNotEmpty() && !line.startsWith("#")) sha256LineRegex.matchEntire(line) else null
+                val file = m?.groupValues?.get(2)?.trim()?.substringAfterLast('/')?.substringAfterLast('\\')
+                if (m != null && file != null && file.startsWith(expectedPrefix) && releaseApkRegex.matches(file)) {
+                    file to m.groupValues[1].lowercase()
+                } else null
+            }?.let { return it }
+        }
+        if (notes.isNotBlank()) {
+            val pattern = Regex("GlobalMinusOne-v${Regex.escape(expectedVersion)}-release-[A-Za-z0-9._-]+\\.apk")
+            val apkName = pattern.find(notes)?.value?.takeIf { releaseApkRegex.matches(it) }
+            val sha = apkName?.let { parseSha256FromReleaseNotes(notes, it) }
+            if (apkName != null && sha != null) return apkName to sha
+        }
+        return null
+    }
+
     fun parseSha256FromReleaseNotes(notes: String, assetName: String): String? {
         if (notes.isBlank() || assetName.isBlank()) return null
         val lines = notes.lines()
@@ -226,3 +307,11 @@ object AppUpdatePolicy {
     private fun JsonObject.str(key: String): String? =
         (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
 }
+
+private fun unescapeXmlEntities(raw: String): String = raw
+    .replace("&lt;", "<")
+    .replace("&gt;", ">")
+    .replace("&quot;", "\"")
+    .replace("&#39;", "'")
+    .replace("&apos;", "'")
+    .replace("&amp;", "&")
