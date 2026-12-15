@@ -33,7 +33,7 @@ internal data class GitHubSyncConfig(
         get() = isAuthorized && encryptionPassphrase.length >= CloudBackupArchiveHelper.MIN_PASSPHRASE_LENGTH
 }
 
-internal data class GitHubDeviceCodeResponse(
+internal class GitHubDeviceCodeResponse(
     val deviceCode: String, val userCode: String, val verificationUri: String,
     val expiresInSeconds: Int, val intervalSeconds: Int
 )

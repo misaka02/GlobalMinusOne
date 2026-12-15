@@ -30,7 +30,7 @@ enum class BackupCrossFormFactorMode(val label: String, val description: String)
 }
 
 @Immutable
-data class CrossFormFactorAssessment(
+class CrossFormFactorAssessment(
     val isCrossFormFactor: Boolean, val detectedByHeuristic: Boolean,
     val sourceFormFactor: ScreenFormFactor, val hostFormFactor: ScreenFormFactor,
     val sourceWidthDp: Int, val sourceHeightDp: Int,
@@ -56,7 +56,7 @@ data class CrossFormFactorAdaptationResult(
 
 internal data class DualOrientationWidths(val portraitPercent: Int, val landscapePercent: Int, val targetDp: Float)
 
-internal data class CrossFormFactorScreenContext(
+internal class CrossFormFactorScreenContext(
     val srcRefW: Float, val srcRefH: Float, val hostW: Float, val hostH: Float,
     val srcFactor: ScreenFormFactor, val hostFactor: ScreenFormFactor
 ) {

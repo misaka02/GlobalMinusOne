@@ -22,7 +22,7 @@ import kotlin.math.sin
 
 internal const val BALL_HALO_PADDING_DP = 10f
 
-internal data class BallWindowGeometry(
+internal class BallWindowGeometry(
     val windowSizePx: Int,
     val padPx: Int,
     val visualSizePx: Int,
@@ -30,7 +30,7 @@ internal data class BallWindowGeometry(
     val windowY: Int
 )
 
-internal data class BallRenderState(
+internal class BallRenderState(
     val visualRadiusPx: Float,
     val baseAlpha: Int,
     val breatheScale: Float,

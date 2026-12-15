@@ -18,7 +18,19 @@ import kotlinx.serialization.json.put
  */
 internal object AiUsageParser {
     private val lenientJson = Json { ignoreUnknownKeys = true; isLenient = true }
-    private const val IMAGE_PROMPT_TOKENS_ESTIMATE = 256
+    private const val IMAGE_PROMPT_TOKENS_SMALL = 256
+    private const val IMAGE_PROMPT_TOKENS_MEDIUM = 512
+    private const val IMAGE_PROMPT_TOKENS_LARGE = 765
+
+    fun estimateImageTokens(base64Jpeg: String?): Int {
+        val len = base64Jpeg?.length ?: return 0
+        if (len <= 0) return 0
+        return when {
+            len >= 90_000 -> IMAGE_PROMPT_TOKENS_LARGE
+            len >= 32_000 -> IMAGE_PROMPT_TOKENS_MEDIUM
+            else -> IMAGE_PROMPT_TOKENS_SMALL
+        }
+    }
 
     val STREAM_OPTIONS_INCLUDE_USAGE: JsonObject = buildJsonObject {
         put("include_usage", true)
@@ -63,7 +75,7 @@ internal object AiUsageParser {
             val isCjk = code in 0x4E00..0x9FFF || code in 0x3040..0x30FF || code in 0xAC00..0xD7AF
             if (isCjk) cjk++ else other++
         }
-        return (cjk + (other + 3) / 4).coerceAtLeast(1)
+        return ((cjk * 3 + 3) / 4 + (other + 3) / 4).coerceAtLeast(1)
     }
 
     fun estimateUsageForRequest(
@@ -80,14 +92,16 @@ internal object AiUsageParser {
             promptTokens += estimateTokensForText(msg.text)
             val sentReasoning = when {
                 msg.role != "assistant" || msg.reasoningContent.isNullOrBlank() -> null
-                model.isNotBlank() -> AiClientCompatPolicy.sanitizeReasoningContentForRequest(model, msg.reasoningContent)
+                model.isNotBlank() -> AiClientCompatPolicy.sanitizeReasoningContentForRequest(
+                    model, msg.reasoningContent, msg.toolCalls.isNotEmpty()
+                )
                 countReasoningInPrompt -> msg.reasoningContent.take(4_000)
                 else -> null
             }
             if (!sentReasoning.isNullOrBlank()) {
                 promptTokens += estimateTokensForText(sentReasoning)
             }
-            if (!msg.imageBase64Jpeg.isNullOrBlank()) promptTokens += IMAGE_PROMPT_TOKENS_ESTIMATE
+            if (!msg.imageBase64Jpeg.isNullOrBlank()) promptTokens += estimateImageTokens(msg.imageBase64Jpeg)
             msg.toolCalls.forEach { tc ->
                 promptTokens += estimateTokensForText(tc.name) + estimateTokensForText(tc.argumentsJson)
             }
@@ -118,7 +132,7 @@ internal object AiUsageParser {
             parseUsageFromJson(root)
         }.getOrNull()
         if (parsed != null) return parsed
-        val promptTok = (estimateTokensForText(promptText) + imageCount.coerceAtLeast(0) * IMAGE_PROMPT_TOKENS_ESTIMATE)
+        val promptTok = (estimateTokensForText(promptText) + imageCount.coerceAtLeast(0) * IMAGE_PROMPT_TOKENS_LARGE)
             .coerceAtLeast(1)
         val compTok = estimateTokensForText(completionText)
         return AiTokenUsage(
@@ -129,6 +143,7 @@ internal object AiUsageParser {
         )
     }
 
+    @Suppress("LongParameterList")
     fun formatCompactMessageUsage(
         usage: AiTokenUsage,
         costAmount: Double,
@@ -140,19 +155,32 @@ internal object AiUsageParser {
         val up = AiPricingCatalog.formatTokenCount(usage.promptTokens.toLong())
         val down = AiPricingCatalog.formatTokenCount(usage.completionTokens.toLong())
         val tot = AiPricingCatalog.formatTokenCount(usage.totalTokens.toLong())
-        val base = "$up↑ $down↓ · $tot tok"
-        val sym = AiPricingCatalog.normalizeCurrency(currencySymbol)
+        val cachePart = if (usage.cachedTokens > 0) " (缓存${AiPricingCatalog.formatTokenCount(usage.cachedTokens.toLong())})" else ""
         val isUnknown = costSource == AiCostSource.UNKNOWN || (costSource == null && costUnknown)
-        val costPart = when {
+        val costPart = formatCompactCostPart(costAmount, currencySymbol, costEstimated, isUnknown, costSource)
+        val suffix = if (usage.estimated || (costEstimated && !isUnknown && costAmount > 0.0)) " (估算)" else ""
+        return "$up↑$cachePart $down↓ · $tot tok$costPart$suffix"
+    }
+
+    private fun formatCompactCostPart(
+        costAmount: Double,
+        currencySymbol: String,
+        costEstimated: Boolean,
+        isUnknown: Boolean,
+        costSource: AiCostSource?
+    ): String {
+        val sym = AiPricingCatalog.normalizeCurrency(currencySymbol)
+        val isPricedSource = costSource == AiCostSource.CUSTOM ||
+            costSource == AiCostSource.CATALOG ||
+            costSource == AiCostSource.LIVE_CATALOG
+        return when {
             isUnknown -> " · 费用未知"
             costAmount > 0.0 -> " · ${AiPricingCatalog.formatCost(costAmount, currencySymbol)}"
             costSource == AiCostSource.LOCAL_FREE -> " · 本地免费"
-            costSource == AiCostSource.CUSTOM || costSource == AiCostSource.CATALOG -> " · ${sym}0.00"
+            isPricedSource -> " · ${sym}0.00"
             costSource == null && !costEstimated -> " · 未分类"
             else -> ""
         }
-        val suffix = if (usage.estimated || (costEstimated && !isUnknown && costAmount > 0.0)) " (估算)" else ""
-        return "$base$costPart$suffix"
     }
 
     private fun readInt(obj: JsonObject, vararg keys: String): Int {

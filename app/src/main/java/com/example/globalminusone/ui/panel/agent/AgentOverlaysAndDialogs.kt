@@ -27,6 +27,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -121,6 +122,7 @@ internal fun ActiveModelSelectorPill(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun ModelSelectorPillChip(
     active: ResolvedAiTarget?,
@@ -152,6 +154,7 @@ private fun ModelSelectorPillChip(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun CrossProviderSwitchConfirmDialog(
     target: ResolvedAiTarget?,
@@ -215,7 +218,10 @@ internal fun AgentMoreActionSheet(
                 MoreActionSheetRow(Icons.Rounded.History, "历史对话", "查看、切换或删除过往会话") {
                     onDismiss(); onOpenOverlay(AgentActiveOverlay.SESSIONS)
                 }
-                MoreActionSheetRow(Icons.Rounded.Tune, "模型池与接口设置", "新增接口、拉取 /models 与连通测试") {
+                MoreActionSheetRow(Icons.Rounded.Tune, "模型参数与思考强度", "调节思考档位、温度、最大输出与上下文长度") {
+                    onDismiss(); onOpenOverlay(AgentActiveOverlay.PARAMS)
+                }
+                MoreActionSheetRow(Icons.Rounded.Settings, "模型池与接口设置", "新增接口、拉取 /models、单价与连通测试") {
                     onDismiss(); onOpenOverlay(AgentActiveOverlay.MODEL_POOL)
                 }
                 MoreActionSheetRow(Icons.Rounded.Shield, "隐私读取授权", "管理便签、待办、剪贴板与中转站读取") {
@@ -240,6 +246,7 @@ internal fun AgentMoreActionSheet(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun MoreActionSheetRow(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit) {
     Surface(
@@ -351,6 +358,7 @@ internal fun AgentSessionsOverlayBody(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun SessionSearchBarRow(
     query: String,
@@ -426,6 +434,7 @@ private fun SessionHistoryRow(
     }
 }
 
+@NonRestartableComposable
 @Composable
 internal fun AgentPrivacyOverlayBody(
     privacy: AgentPrivacySettings,
@@ -459,6 +468,7 @@ internal fun AgentPrivacyOverlayBody(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun PrivacyToggleRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(
@@ -471,6 +481,7 @@ private fun PrivacyToggleRow(label: String, checked: Boolean, onChange: (Boolean
     }
 }
 
+@NonRestartableComposable
 @Composable
 internal fun AgentModelPoolOverlayBody(saConfig: ScreenAssistantConfig) {
     Box(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {

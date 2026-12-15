@@ -13,6 +13,7 @@ import com.example.globalminusone.ui.AppIcons as Icons
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -27,6 +28,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+@NonRestartableComposable
 @Composable
 fun QqAvatarIcon(modifier: Modifier = Modifier) {
     Canvas(modifier = modifier) {
@@ -93,6 +95,7 @@ fun QqAvatarIcon(modifier: Modifier = Modifier) {
     }
 }
 
+@NonRestartableComposable
 @Composable
 fun WechatAvatarIcon(modifier: Modifier = Modifier) {
     Box(
@@ -141,6 +144,7 @@ fun WechatAvatarIcon(modifier: Modifier = Modifier) {
     }
 }
 
+@NonRestartableComposable
 @Composable
 fun CoolapkAvatarIcon(modifier: Modifier = Modifier) {
     Box(
@@ -171,6 +175,7 @@ fun CoolapkAvatarIcon(modifier: Modifier = Modifier) {
     }
 }
 
+@NonRestartableComposable
 @Composable
 fun GlobalMinusOneAvatarIcon(modifier: Modifier = Modifier) {
     Box(
@@ -202,6 +207,7 @@ fun GlobalMinusOneAvatarIcon(modifier: Modifier = Modifier) {
     }
 }
 
+@NonRestartableComposable
 @Composable
 fun AlipayPayAvatarIcon(modifier: Modifier = Modifier) {
     Box(
@@ -219,11 +225,13 @@ fun AlipayPayAvatarIcon(modifier: Modifier = Modifier) {
     }
 }
 
+@NonRestartableComposable
 @Composable
 fun WechatPayAvatarIcon(modifier: Modifier = Modifier) {
     WechatAvatarIcon(modifier = modifier)
 }
 
+@NonRestartableComposable
 @Composable
 fun CropShortcutIcon(modifier: Modifier = Modifier) {
     Box(
@@ -247,6 +255,7 @@ fun CropShortcutIcon(modifier: Modifier = Modifier) {
     }
 }
 
+@NonRestartableComposable
 @Composable
 fun EyeShortcutIcon(active: Boolean, modifier: Modifier = Modifier) {
     val bgCol = if (active) Color(0xFFFFA000) else Color(0xFF9E9E9E)
@@ -265,6 +274,7 @@ fun EyeShortcutIcon(active: Boolean, modifier: Modifier = Modifier) {
     }
 }
 
+@NonRestartableComposable
 @Composable
 fun PlayPauseShortcutIcon(modifier: Modifier = Modifier) {
     Box(
@@ -282,6 +292,7 @@ fun PlayPauseShortcutIcon(modifier: Modifier = Modifier) {
     }
 }
 
+@NonRestartableComposable
 @Composable
 fun VoiceShortcutIcon(modifier: Modifier = Modifier) {
     Box(
@@ -299,6 +310,7 @@ fun VoiceShortcutIcon(modifier: Modifier = Modifier) {
     }
 }
 
+@NonRestartableComposable
 @Composable
 fun WebLinkAvatarIcon(modifier: Modifier = Modifier) {
     Box(

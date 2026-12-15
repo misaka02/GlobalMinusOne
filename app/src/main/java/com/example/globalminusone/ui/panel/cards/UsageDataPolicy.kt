@@ -12,7 +12,7 @@ internal data class AppUsageTransition(
     val isStopEvent: Boolean = false
 )
 
-internal data class AppUsageEntry(
+internal class AppUsageEntry(
     val packageName: String,
     val foregroundMillis: Long,
     val launchCount: Int,

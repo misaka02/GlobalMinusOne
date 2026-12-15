@@ -19,7 +19,7 @@ internal object ScreenTextInpainter {
     private const val COLOR_WHITE = 0xFFFFFFFF.toInt()
     private const val COLOR_BLACK = 0xFF000000.toInt()
 
-    internal data class BlockTypographyStyle(
+    internal class BlockTypographyStyle(
         val bgTopArgb: Int,
         val bgBottomArgb: Int,
         val textColorArgb: Int,

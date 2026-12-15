@@ -70,8 +70,16 @@ internal object AgentPromptBuilder {
 
     fun shouldIncludeCustomCardGuide(userMessage: String): Boolean {
         val lower = userMessage.lowercase(Locale.ROOT)
-        return listOf("卡片", "card", "html", "json", "番茄", "天气", "小组件", "脚本", "修复", "自定义")
-            .any { it in lower }
+        if (listOf(
+                "自定义卡片", "gmocard", "gmo-manifest", "custom card", "custom_card",
+                "declarative", "html", "写卡片", "做卡片", "生成卡片", "写个卡片", "写一个卡片",
+                "做个卡片", "做一个卡片", "开发卡片", "设计卡片", "脚本卡片", "修复卡片", "修复自定义",
+                "番茄钟卡片", "倒计时卡片", "天气卡片", "自定义组件"
+            ).any { it in lower }
+        ) return true
+        return ("卡片" in lower || "card" in lower) &&
+            listOf("json", "写一个", "帮我写", "帮我做", "开发", "源码", "代码", "脚本", "插件", "预览")
+                .any { it in lower }
     }
 
     fun buildAttachmentContextPrefix(sourceLabel: String, width: Int, height: Int, ocrText: String): String {

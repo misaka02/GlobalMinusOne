@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
@@ -346,6 +347,7 @@ private fun SpotlightQuickPodBody(
     }
 }
 
+@NonRestartableComposable
 @Composable
 internal fun UnifiedSearchResultsStrip(
     overlay: KeyboardCandidateOverlayState,
@@ -360,6 +362,7 @@ internal fun UnifiedSearchResultsStrip(
     )
 }
 
+@NonRestartableComposable
 @Composable
 internal fun UnifiedSearchResultsStrip(
     extraResults: List<UnifiedSearchSourceItem>,

@@ -21,6 +21,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -138,6 +139,7 @@ internal fun CustomCardInspectAndPreviewPanel(
 }
 
 @OptIn(ExperimentalLayoutApi::class)
+@NonRestartableComposable
 @Composable
 private fun PasteCodeEditorSection(
     rawCode: String,
@@ -164,6 +166,7 @@ private fun PasteCodeEditorSection(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun InspectErrorBanner(err: String, rawCode: String) {
     val context = LocalContext.current
@@ -178,6 +181,7 @@ private fun InspectErrorBanner(err: String, rawCode: String) {
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun PreviewPermissionSummary(manifest: CustomCardManifest, colors: CardColorPalette) {
     val perms = manifest.parsedPermissions()

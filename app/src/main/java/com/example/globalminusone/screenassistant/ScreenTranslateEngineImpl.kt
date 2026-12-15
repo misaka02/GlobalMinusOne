@@ -133,7 +133,7 @@ internal object ScreenTranslateEngineImpl {
         )
     }
 
-    private data class TranslateEndpointSpec(
+    private class TranslateEndpointSpec(
         val context: Context, val profile: AiProviderProfile?, val endpoint: String, val model: String,
         val apiKey: String, val targetLanguage: String, val temperature: Double,
         val disableThinking: Boolean, val timeoutMs: Int, val rateLimitHint: String

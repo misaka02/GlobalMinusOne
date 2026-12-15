@@ -388,7 +388,7 @@ private fun triggerPendingRepruneLocked(app: Context, baseItems: List<TransferSt
     return reDropped.mapTo(HashSet(reDropped.size)) { it.id }
 }
 
-private data class SyncStashCommitPrep(
+private class SyncStashCommitPrep(
     val previous: List<TransferStashItem>,
     val cleaned: List<TransferStashItem>,
     val dropped: List<TransferStashItem>,

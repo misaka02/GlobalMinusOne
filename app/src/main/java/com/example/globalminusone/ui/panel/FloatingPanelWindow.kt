@@ -25,6 +25,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -85,6 +86,7 @@ private data class FloatingDragHandleMod(val value: Modifier)
 
 /** Shared screen workspace window; the caller provides full-overlay constraints and persistence. */
 @Suppress("LongParameterList")
+@NonRestartableComposable
 @Composable
 internal fun FloatingPanelWindow(
     windowId: String,
@@ -316,6 +318,7 @@ private fun FloatingWindowShell(
 }
 
 @Suppress("LongParameterList")
+@NonRestartableComposable
 @Composable
 private fun FloatingWindowHeaderRow(
     headerDp: Int,
@@ -343,6 +346,7 @@ private fun FloatingWindowHeaderRow(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun FloatingWindowBodyFrame(
     shownHeightPx: Float,
@@ -400,6 +404,7 @@ private fun RowScope.FloatingWindowDefaultHeader(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun FloatingWindowCollapseButton(
     narrow: Boolean,
@@ -421,6 +426,7 @@ private fun FloatingWindowCollapseButton(
 }
 
 @Suppress("LongParameterList")
+@NonRestartableComposable
 @Composable
 private fun FloatingWindowResizeBar(
     state: FloatingWindowGeometryState,

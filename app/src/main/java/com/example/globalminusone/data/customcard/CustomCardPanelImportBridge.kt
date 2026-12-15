@@ -12,7 +12,7 @@ internal data class PanelCustomCardImportTarget(
     val targetGridCell: Pair<Int, Int>? = null
 )
 
-internal data class PanelCustomCardImportResult(
+internal class PanelCustomCardImportResult(
     val sequence: Long,
     val target: PanelCustomCardImportTarget,
     val staged: StagedCustomCardPackage? = null,

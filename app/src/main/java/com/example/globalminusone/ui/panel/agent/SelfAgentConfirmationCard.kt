@@ -15,6 +15,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,6 +68,7 @@ internal fun SelfAgentConfirmationCard(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun PendingActionItemBlock(
     act: PendingAgentAction,
@@ -89,6 +91,7 @@ private fun PendingActionItemBlock(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun ConfirmationActionFooter(
     resolved: Boolean,
@@ -110,6 +113,7 @@ private fun ConfirmationActionFooter(
     }
 }
 
+@NonRestartableComposable
 @Composable
 internal fun AgentPrivacySettingsInlinePanel(
     privacy: AgentPrivacySettings,
@@ -136,6 +140,7 @@ internal fun AgentPrivacySettingsInlinePanel(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun PrivacyToggleRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {

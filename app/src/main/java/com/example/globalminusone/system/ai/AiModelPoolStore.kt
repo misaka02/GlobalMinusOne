@@ -5,7 +5,11 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Log
 import com.example.globalminusone.data.ScreenAssistantConfig
+import com.example.globalminusone.data.ai.AiGenerationParams
+import com.example.globalminusone.data.ai.AiModelOverride
 import com.example.globalminusone.data.ai.AiModelPoolConfig
+import com.example.globalminusone.data.ai.encodeGenerationParams
+import com.example.globalminusone.data.ai.encodeModelOverride
 import com.example.globalminusone.data.ai.AiModelPoolPolicy
 import com.example.globalminusone.data.ai.AiProviderProfile
 import com.example.globalminusone.data.ai.AiUsageSlot
@@ -110,6 +114,15 @@ internal object AiModelPoolStore {
         synchronized(lock) {
             persistConfigLocked(context, next)
             loadedOnce = true
+        }
+    }
+
+    fun updateConfig(context: Context, transform: (AiModelPoolConfig) -> AiModelPoolConfig): AiModelPoolConfig {
+        synchronized(lock) {
+            val cur = ensureLoaded(context)
+            val next = transform(cur)
+            persistConfigLocked(context, next)
+            return next
         }
     }
 
@@ -253,3 +266,41 @@ internal object AiModelPoolStore {
         )
     }
 }
+
+internal fun updateAiGenerationParams(context: Context, params: AiGenerationParams): AiModelPoolConfig =
+    AiModelPoolStore.updateConfig(context) { it.copy(generationParamsEncoded = encodeGenerationParams(params)) }
+
+internal fun updateAiDailyCostAlerts(context: Context, alertCny: Double, alertUsd: Double): AiModelPoolConfig =
+    AiModelPoolStore.updateConfig(context) {
+        it.copy(
+            dailyCostAlertCny = alertCny.takeIf { v -> v.isFinite() && v >= 0.0 } ?: 0.0,
+            dailyCostAlertUsd = alertUsd.takeIf { v -> v.isFinite() && v >= 0.0 } ?: 0.0
+        )
+    }
+
+internal fun upsertAiModelOverride(
+    context: Context,
+    profileId: String,
+    model: String,
+    override: AiModelOverride?
+): AiModelPoolConfig {
+    val cleanModel = model.trim()
+    if (cleanModel.isEmpty()) return AiModelPoolStore.ensureLoaded(context)
+    return AiModelPoolStore.updateConfig(context) { cfg ->
+        val nextProfiles = cfg.profiles.map { p ->
+            if (p.id != profileId) p
+            else {
+                val map = LinkedHashMap(p.modelOverridesEncoded)
+                if (override == null || isEmptyModelOverride(override)) map.remove(cleanModel)
+                else map[cleanModel] = encodeModelOverride(override)
+                p.copy(modelOverridesEncoded = map)
+            }
+        }
+        cfg.copy(profiles = nextProfiles)
+    }
+}
+
+private fun isEmptyModelOverride(ov: AiModelOverride): Boolean =
+    ov.supportsVision == null && ov.supportsTools == null && ov.supportsReasoning == null &&
+        ov.contextLength <= 0 && ov.inputPricePerMillion == null &&
+        ov.outputPricePerMillion == null && ov.cacheReadPricePerMillion == null && ov.currencySymbol == null

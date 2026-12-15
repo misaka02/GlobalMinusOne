@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -237,6 +238,7 @@ private fun CountdownPresetsRow(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun CountdownActionButtons(
     running: Boolean,
@@ -260,6 +262,7 @@ private fun CountdownActionButtons(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun CountdownSmallBtn(label: String, bg: Color, fg: Color, onClick: () -> Unit) {
     Box(

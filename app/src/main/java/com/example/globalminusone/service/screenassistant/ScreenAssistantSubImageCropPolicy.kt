@@ -3,7 +3,7 @@ package com.example.globalminusone.service.screenassistant
 import com.example.globalminusone.screenassistant.ExtractedSubImageCandidate
 
 internal object ScreenAssistantSubImageCropPolicy {
-    internal data class ResolvedSubImageCrop(
+    internal class ResolvedSubImageCrop(
         val index: Int,
         val left: Int,
         val top: Int,

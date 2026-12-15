@@ -17,6 +17,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -231,6 +232,7 @@ internal fun launchNoteMarkdownPicker(
     startActivitySafely(context, intent, failureMessage = "无法打开文件选择器")
 }
 
+@NonRestartableComposable
 @Composable
 internal fun NoteMarkdownBindingSection(
     pageId: String,
@@ -296,6 +298,7 @@ internal fun NoteMarkdownBindingSection(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun NoteMarkdownTemplateFields(
     fileTemplate: String,

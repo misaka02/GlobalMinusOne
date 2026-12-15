@@ -34,6 +34,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -109,6 +110,7 @@ private fun registerAudioStateListeners(
 
 private const val VOLUME_STEP_PERCENT = 8
 
+@NonRestartableComposable
 @Composable
 internal fun MediaControlCardContent(
     expandedState: () -> StateFlow<Boolean> = { MutableStateFlow(true) }
@@ -272,6 +274,7 @@ private fun MediaTrackInfoBanner(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun MediaStatusBanner(
     statusText: String,
@@ -315,6 +318,7 @@ private fun MediaStatusBanner(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun MediaTransportRow(
     isPlaying: Boolean,
@@ -337,6 +341,7 @@ private fun MediaTransportRow(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun MediaVolumeStepRow(
     volumePercent: Int,
@@ -373,6 +378,7 @@ private fun MediaVolumeStepRow(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun MediaTransportTile(
     label: String,
@@ -396,6 +402,7 @@ private fun MediaTransportTile(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun MediaActionChip(label: String, bg: Color, fg: Color, onClick: () -> Unit) {
     Box(

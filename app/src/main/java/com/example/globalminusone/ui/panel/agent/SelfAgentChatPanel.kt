@@ -24,13 +24,17 @@ import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.ScreenAssistantConfig
 import com.example.globalminusone.data.agent.AgentBubbleActions
 import com.example.globalminusone.data.agent.AgentPrivacySettings
+import com.example.globalminusone.data.agent.AgentReaderTab
+import com.example.globalminusone.data.agent.AgentReaderTarget
 import com.example.globalminusone.data.agent.AgentSessionSummary
 import com.example.globalminusone.data.ai.AiModelPoolPolicy
 import com.example.globalminusone.data.ai.AiUsageSlot
+import com.example.globalminusone.data.ai.resolveEffectiveCapabilities
 import com.example.globalminusone.service.OverlayService
 import com.example.globalminusone.system.agent.SelfAgentOrchestrator
 import com.example.globalminusone.system.ai.AiCaptureMode
 import com.example.globalminusone.system.ai.AiCaptureReturnTarget
+import com.example.globalminusone.system.ai.AiLivePricingStore
 import com.example.globalminusone.system.ai.AiModelPoolStore
 import com.example.globalminusone.system.ai.CapturedScreenAttachment
 import com.example.globalminusone.system.ai.ScreenCaptureAiBridge
@@ -72,6 +76,7 @@ internal fun SelfAgentChatPanel(
     var internalShowDiagnostics by remember(initialShowDiagnostics) { mutableStateOf(initialShowDiagnostics) }
     var internalOverlay by remember { mutableStateOf(AgentActiveOverlay.NONE) }
     var moreMenuOpen by remember { mutableStateOf(false) }
+    var readerTarget by remember { mutableStateOf<AgentReaderTarget?>(null) }
     val showDiagnostics = externalShowDiagnostics ?: internalShowDiagnostics
     val activeOverlay = externalOverlay ?: internalOverlay
     val setDiag: (Boolean) -> Unit = { internalShowDiagnostics = it; onDiagnosticsChange(it) }
@@ -79,15 +84,13 @@ internal fun SelfAgentChatPanel(
     val draft = rememberSessionDraftState(activeSessionId)
 
     LaunchedEffect(sessions, activeSessionId, sessionsReady) {
-        if (sessionsReady) {
-            draft.pruneDeletedSessions(sessions.mapTo(HashSet()) { it.id } + activeSessionId)
-        }
+        if (sessionsReady) draft.pruneDeletedSessions(sessions.mapTo(HashSet()) { it.id } + activeSessionId)
     }
-
     BindAgentDraftEffects(context, sessionsReady, deliveredCapture, panelAiWindow.requestToken, draft, setDiag)
     AgentInternalBackEffect(
-        activeOverlay != AgentActiveOverlay.NONE, moreMenuOpen,
-        { setOverlay(AgentActiveOverlay.NONE) }, { moreMenuOpen = false }
+        readerTarget != null || activeOverlay != AgentActiveOverlay.NONE, moreMenuOpen,
+        { if (readerTarget != null) readerTarget = null else setOverlay(AgentActiveOverlay.NONE) },
+        { moreMenuOpen = false }
     )
     val visibleUndoTitle = undoSnap?.takeIf { it.targetSessionId.isBlank() || it.targetSessionId == activeSessionId }?.description
     val activeSessionTitle = sessions.firstOrNull { it.id == activeSessionId }?.title
@@ -96,24 +99,23 @@ internal fun SelfAgentChatPanel(
         repository = repository, showDiagnostics = showDiagnostics, compact = compact, returnTarget = returnTarget,
         callbacks = callbacks, windowActions = windowActions, saConfig = saConfig,
         uiState = AgentStageUiState(draft.text, draft.attachment, messages, busy, visibleUndoTitle, activeSessionId, activeSessionTitle),
-        activeOverlay = activeOverlay, moreMenuOpen = moreMenuOpen, sessions = sessions,
+        activeOverlay = activeOverlay, moreMenuOpen = moreMenuOpen, readerTarget = readerTarget, sessions = sessions,
         activeSessionId = activeSessionId, privacy = privacy, onInputChange = { draft.text = it },
         onAttachmentChange = { draft.attachment = it },
         onSubmit = { prompt ->
-            val submittedSessionId = activeSessionId
+            val sid = activeSessionId
             launchAgentPromptSubmit(prompt, busy, draft.attachment, context, repository, scope) {
-                draft.clearSubmitted(submittedSessionId)
-                setDiag(false)
+                draft.clearSubmitted(sid); setDiag(false)
             }
         },
         onSelectMode = { moreMenuOpen = false; setDiag(it) },
         onNewChat = {
-            moreMenuOpen = false; setDiag(false); setOverlay(AgentActiveOverlay.NONE)
+            moreMenuOpen = false; setDiag(false); setOverlay(AgentActiveOverlay.NONE); readerTarget = null
             SelfAgentOrchestrator.startNewSession(context)
-            draft.switchTo(SelfAgentOrchestrator.activeSessionId.value)
-            draft.clearCurrent()
+            draft.switchTo(SelfAgentOrchestrator.activeSessionId.value); draft.clearCurrent()
         },
-        onMoreMenuChange = { moreMenuOpen = it }, onOverlayChange = setOverlay, modifier = modifier
+        onMoreMenuChange = { moreMenuOpen = it }, onOverlayChange = setOverlay,
+        onReaderTargetChange = { readerTarget = it }, modifier = modifier
     )
 }
 
@@ -131,6 +133,8 @@ private fun BindAgentDraftEffects(
     LaunchedEffect(context) {
         SelfAgentOrchestrator.ensureSessionsLoaded(context)
         SelfAgentOrchestrator.loadPrivacy(context)
+        AiLivePricingStore.ensureLoaded(context)
+        launch { AiLivePricingStore.refreshIfStale(context) }
     }
     LaunchedEffect(deliveredCapture, sessionsReady) {
         if (sessionsReady && deliveredCapture != null) {
@@ -226,6 +230,7 @@ private fun AgentPanelFrame(
     uiState: AgentStageUiState,
     activeOverlay: AgentActiveOverlay,
     moreMenuOpen: Boolean,
+    readerTarget: AgentReaderTarget?,
     sessions: List<AgentSessionSummary>,
     activeSessionId: String,
     privacy: AgentPrivacySettings,
@@ -236,15 +241,19 @@ private fun AgentPanelFrame(
     onNewChat: () -> Unit,
     onMoreMenuChange: (Boolean) -> Unit,
     onOverlayChange: (AgentActiveOverlay) -> Unit,
+    onReaderTargetChange: (AgentReaderTarget?) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val pool by AiModelPoolStore.config.collectAsState()
+    val paramsBadge = remember(pool.generationParams) { formatReasoningEffortBadge(pool.generationParams) }
     Box(modifier = modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
             SelfAgentMainStage(
                 repository, showDiagnostics, compact, returnTarget, callbacks, uiState,
                 onInputChange, onAttachmentChange, onSubmit,
                 onOpenSessions = { onMoreMenuChange(false); onOverlayChange(AgentActiveOverlay.SESSIONS) },
+                onOpenReader = { id, tab -> onReaderTargetChange(AgentReaderTarget(id, tab)) },
                 modifier = Modifier.weight(1f)
             )
             AgentBottomDockBar(
@@ -252,7 +261,9 @@ private fun AgentPanelFrame(
                 onSelectMode = onSelectMode, onNewChat = onNewChat,
                 onOpenSessions = { onMoreMenuChange(false); onOverlayChange(AgentActiveOverlay.SESSIONS) },
                 onToggleMoreMenu = { onOverlayChange(AgentActiveOverlay.NONE); onMoreMenuChange(!moreMenuOpen) },
-                onOpenModelPool = { onMoreMenuChange(false); onOverlayChange(AgentActiveOverlay.MODEL_POOL) }
+                onOpenModelPool = { onMoreMenuChange(false); onOverlayChange(AgentActiveOverlay.MODEL_POOL) },
+                paramsBadge = paramsBadge,
+                onOpenParams = { onMoreMenuChange(false); onOverlayChange(AgentActiveOverlay.PARAMS) }
             )
         }
         if (moreMenuOpen) AgentMoreActionSheet(windowActions, onOverlayChange, onDismiss = { onMoreMenuChange(false) })
@@ -260,6 +271,14 @@ private fun AgentPanelFrame(
             AgentActiveOverlayHost(context, activeOverlay, sessions, activeSessionId, uiState.messages, privacy, saConfig) {
                 onOverlayChange(AgentActiveOverlay.NONE)
             }
+        }
+        val readerMsg = readerTarget?.let { tgt -> uiState.messages.firstOrNull { it.id == tgt.messageId } }
+        if (readerTarget != null && readerMsg != null) {
+            AgentReaderOverlay(
+                message = readerMsg,
+                initialTab = readerTarget.initialTab,
+                onDismiss = { onReaderTargetChange(null) }
+            )
         }
     }
 }
@@ -293,7 +312,7 @@ private fun AgentInternalBackEffect(
     }
 }
 
-private data class AgentStageUiState(
+private class AgentStageUiState(
     val inputText: String,
     val pendingAttachment: CapturedScreenAttachment?,
     val messages: List<com.example.globalminusone.data.agent.AgentChatUiMessage>,
@@ -316,6 +335,7 @@ private fun SelfAgentMainStage(
     onAttachmentChange: (CapturedScreenAttachment?) -> Unit,
     onSubmit: (String) -> Unit,
     onOpenSessions: () -> Unit,
+    onOpenReader: (Long, AgentReaderTab) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -329,7 +349,7 @@ private fun SelfAgentMainStage(
         )
         return
     }
-    val actions = remember(uiState.busy, repository, callbacks) {
+    val actions = remember(uiState.busy, repository, callbacks, onOpenReader) {
         AgentBubbleActions(
             onConfirmActions = { id ->
                 SelfAgentOrchestrator.launchConfirmMessageActions(context, repository, id, callbacks.onOpenPanelPod)
@@ -338,11 +358,15 @@ private fun SelfAgentMainStage(
             onRegenerateLast = { scope.launch { SelfAgentOrchestrator.regenerateLastReply(context, repository) } },
             isLastAssistant = false,
             isBusy = uiState.busy,
-            onEditPrompt = { onInputChange(it) }
+            onEditPrompt = { onInputChange(it) },
+            onOpenReader = onOpenReader
         )
     }
     val pool by AiModelPoolStore.config.collectAsState()
-    val visionOn = remember(pool) { AiModelPoolPolicy.resolveActiveTarget(pool, AiUsageSlot.AGENT)?.profile?.supportsVision == true }
+    val visionOn = remember(pool) {
+        val active = AiModelPoolPolicy.resolveActiveTarget(pool, AiUsageSlot.AGENT)
+        active != null && resolveEffectiveCapabilities(active.profile, active.model).supportsVision
+    }
     Column(modifier = modifier.fillMaxSize()) {
         AgentConversationArea(
             repository, uiState.activeSessionId, uiState.activeSessionTitle,
@@ -423,6 +447,7 @@ private fun AgentActiveOverlayHost(
         AgentActiveOverlay.PRIVACY -> "隐私与模块读取授权"
         AgentActiveOverlay.MODEL_POOL -> "模型池与接口管理"
         AgentActiveOverlay.USAGE_STATS -> "Tokens 与费用统计"
+        AgentActiveOverlay.PARAMS -> "模型参数与思考强度"
         AgentActiveOverlay.NONE -> ""
     }
     AgentOverlayScrimCard(title = title, onDismiss = onDismiss) {
@@ -442,6 +467,7 @@ private fun AgentActiveOverlayHost(
             )
             AgentActiveOverlay.MODEL_POOL -> AgentModelPoolOverlayBody(saConfig)
             AgentActiveOverlay.USAGE_STATS -> AgentUsageOverlayBody(sessionMessages)
+            AgentActiveOverlay.PARAMS -> AgentParamsOverlayBody()
             AgentActiveOverlay.NONE -> {}
         }
     }

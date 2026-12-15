@@ -32,15 +32,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import android.widget.Toast
+import com.example.globalminusone.data.ai.AiModelOverride
 import com.example.globalminusone.data.ai.AiModelPoolConfig
 import com.example.globalminusone.data.ai.AiModelPoolPolicy
 import com.example.globalminusone.data.ai.AiPricingCatalog
 import com.example.globalminusone.data.ai.AiProviderProfile
 import com.example.globalminusone.data.ai.AiUsageSlot
 import com.example.globalminusone.data.ai.ResolvedAiTarget
+import com.example.globalminusone.data.ai.encodeModelOverride
 import com.example.globalminusone.data.ai.filterModelChoices
 import com.example.globalminusone.system.ai.AiChatMessage
 import com.example.globalminusone.system.ai.AiChatRequest
+import com.example.globalminusone.system.ai.AiLivePricingStore
 import com.example.globalminusone.system.ai.AiModelPoolStore
 import com.example.globalminusone.system.ai.SharedAiLlmClient
 import com.example.globalminusone.ui.AppIcons as Icons
@@ -63,7 +66,9 @@ internal data class AiProfileDraft(
     val supportsTools: Boolean = true,
     val inputPriceText: String = "",
     val outputPriceText: String = "",
-    val currencySymbol: String = "¥"
+    val currencySymbol: String = "¥",
+    val cachePriceText: String = "",
+    val modelOverrides: Map<String, AiModelOverride> = emptyMap()
 )
 
 private fun formatEditablePrice(price: Double): String =
@@ -77,13 +82,48 @@ private fun parseOptionalPrice(raw: String, label: String): Double {
     return v
 }
 
-internal fun profileToDraft(p: AiProviderProfile): AiProfileDraft = AiProfileDraft(
-    p.id, p.name, p.baseUrl, "",
-    p.models.joinToString(", "), p.selectedModel, p.supportsVision, p.supportsTools,
-    formatEditablePrice(p.inputPricePerMillion),
-    formatEditablePrice(p.outputPricePerMillion),
-    AiPricingCatalog.normalizeCurrency(p.currencySymbol)
-)
+internal fun profileToDraft(p: AiProviderProfile): AiProfileDraft {
+    val sel = p.selectedModel.trim().ifBlank { p.models.firstOrNull().orEmpty() }
+    val overrides = p.decodedOverrides()
+    val ov = overrides[sel]
+    val inP = ov?.inputPricePerMillion ?: p.inputPricePerMillion
+    val outP = ov?.outputPricePerMillion ?: p.outputPricePerMillion
+    val cacheP = ov?.cacheReadPricePerMillion ?: 0.0
+    val sym = AiPricingCatalog.normalizeCurrency(ov?.currencySymbol ?: p.currencySymbol)
+    return AiProfileDraft(
+        p.id, p.name, p.baseUrl, "",
+        p.models.joinToString(", "), sel, p.supportsVision, p.supportsTools,
+        formatEditablePrice(inP), formatEditablePrice(outP), sym,
+        formatEditablePrice(cacheP), overrides
+    )
+}
+
+internal fun switchDraftSelectedModel(draft: AiProfileDraft, nextModel: String): AiProfileDraft {
+    val prev = draft.selectedModel.trim()
+    val updated = LinkedHashMap(draft.modelOverrides)
+    if (prev.isNotEmpty()) {
+        val prevIn = draft.inputPriceText.trim().toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+        val prevOut = draft.outputPriceText.trim().toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+        val prevCache = draft.cachePriceText.trim().toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+        val baseOv = updated[prev] ?: AiModelOverride()
+        val merged = baseOv.copy(
+            inputPricePerMillion = prevIn,
+            outputPricePerMillion = prevOut,
+            cacheReadPricePerMillion = prevCache,
+            currencySymbol = if (prevIn != null || prevOut != null || prevCache != null) draft.currencySymbol else null
+        )
+        if (merged == AiModelOverride()) updated.remove(prev) else updated[prev] = merged
+    }
+    val nextOv = updated[nextModel]
+    return draft.copy(
+        selectedModel = nextModel,
+        inputPriceText = formatEditablePrice(nextOv?.inputPricePerMillion ?: 0.0),
+        outputPriceText = formatEditablePrice(nextOv?.outputPricePerMillion ?: 0.0),
+        cachePriceText = formatEditablePrice(nextOv?.cacheReadPricePerMillion ?: 0.0),
+        currencySymbol = AiPricingCatalog.normalizeCurrency(nextOv?.currencySymbol ?: draft.currencySymbol),
+        modelOverrides = updated
+    )
+}
 
 internal suspend fun applyFetchModelsForDraft(
     context: android.content.Context,
@@ -92,13 +132,25 @@ internal suspend fun applyFetchModelsForDraft(
     val key = draft.apiKey.ifBlank {
         withContext(Dispatchers.IO) { AiModelPoolStore.getApiKey(context, draft.editingId) }
     }
-    return SharedAiLlmClient.fetchAvailableModels(draft.baseUrl, key).fold(
-        onSuccess = { list ->
+    val label = draft.name.trim().ifBlank { "接口" }
+    return SharedAiLlmClient.fetchAvailableModelsWithMetadata(draft.baseUrl, key, label).fold(
+        onSuccess = { res ->
+            if (res.metadataByModel.isNotEmpty()) {
+                withContext(Dispatchers.IO) {
+                    AiLivePricingStore.mergeProviderEndpointMeta(
+                        context = context,
+                        providerName = label,
+                        metaByModel = res.metadataByModel,
+                        providerBaseUrl = draft.baseUrl
+                    )
+                }
+            }
             val next = draft.copy(
-                modelsText = list.joinToString(", "),
-                selectedModel = draft.selectedModel.ifBlank { list.firstOrNull().orEmpty() }
+                modelsText = res.models.joinToString(", "),
+                selectedModel = draft.selectedModel.ifBlank { res.models.firstOrNull().orEmpty() }
             )
-            next to "拉取成功：共 ${list.size} 个模型"
+            val metaNote = if (res.metadataByModel.isNotEmpty()) "（含 ${res.metadataByModel.size} 项实时价格/能力）" else ""
+            next to "拉取成功：共 ${res.models.size} 个模型$metaNote"
         },
         onFailure = { err -> null to "拉取失败：${err.message ?: "请检查地址与密钥"}" }
     )
@@ -175,17 +227,32 @@ internal fun buildSavedDraftProfile(draft: AiProfileDraft): Result<AiProviderPro
     val id = draft.editingId.ifBlank { "custom_${UUID.randomUUID().toString().take(8)}" }
     val inPrice = parseOptionalPrice(draft.inputPriceText, "输入单价")
     val outPrice = parseOptionalPrice(draft.outputPriceText, "输出单价")
+    val cachePrice = parseOptionalPrice(draft.cachePriceText, "缓存读单价")
+    val sym = AiPricingCatalog.normalizeCurrency(draft.currencySymbol)
+    val nextOverrides = LinkedHashMap(draft.modelOverrides)
+    val baseOv = nextOverrides[sel] ?: AiModelOverride()
+    val hasCustomPrice = inPrice > 0.0 || outPrice > 0.0 || cachePrice > 0.0
+    val updatedOv = baseOv.copy(
+        inputPricePerMillion = inPrice.takeIf { it > 0.0 },
+        outputPricePerMillion = outPrice.takeIf { it > 0.0 },
+        cacheReadPricePerMillion = cachePrice.takeIf { it > 0.0 },
+        currencySymbol = if (hasCustomPrice) sym else null
+    )
+    if (updatedOv == AiModelOverride()) nextOverrides.remove(sel) else nextOverrides[sel] = updatedOv
+    val allModels = (models + sel).distinct()
+    val keepProfilePrice = allModels.size <= 1
     AiProviderProfile(
         id = id,
         name = draft.name.trim().ifEmpty { "自定义模型接口" },
         baseUrl = draft.baseUrl.trim(),
-        models = (models + sel).distinct(),
+        models = allModels,
         selectedModel = sel,
         supportsVision = draft.supportsVision,
         supportsTools = draft.supportsTools,
-        inputPricePerMillion = inPrice,
-        outputPricePerMillion = outPrice,
-        currencySymbol = AiPricingCatalog.normalizeCurrency(draft.currencySymbol)
+        inputPricePerMillion = if (keepProfilePrice) inPrice else 0.0,
+        outputPricePerMillion = if (keepProfilePrice) outPrice else 0.0,
+        currencySymbol = sym,
+        modelOverridesEncoded = nextOverrides.mapValues { (_, ov) -> encodeModelOverride(ov) }
     )
 }
 

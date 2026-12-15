@@ -1,5 +1,6 @@
 package com.example.globalminusone.system.ai
 
+import com.example.globalminusone.data.ai.AiGenerationParams
 import com.example.globalminusone.data.ai.AiModelPoolPolicy
 import com.example.globalminusone.data.ai.AiTokenUsage
 import kotlinx.coroutines.CancellationException
@@ -15,15 +16,12 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
-import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
 import java.io.IOException
-import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.URL
@@ -52,7 +50,8 @@ data class AiChatRequest(
     val messages: List<AiChatMessage>,
     val tools: JsonArray? = null,
     val temperature: Double = 0.2,
-    val timeoutMs: Int = 90_000
+    val timeoutMs: Int = 90_000,
+    val generationParams: AiGenerationParams = AiGenerationParams()
 )
 
 data class AiChatResponse(
@@ -77,12 +76,22 @@ internal object SharedAiLlmClient {
         timeoutMs: Int = 12_000,
         ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
         resolver: (String) -> Array<InetAddress> = { InetAddress.getAllByName(it) }
-    ): Result<List<String>> = withContext(ioDispatcher) {
+    ): Result<List<String>> = fetchAvailableModelsWithMetadata(baseUrl, apiKey, "接口", timeoutMs, ioDispatcher, resolver)
+        .map { it.models }
+
+    suspend fun fetchAvailableModelsWithMetadata(
+        baseUrl: String,
+        apiKey: String,
+        providerLabel: String = "接口",
+        timeoutMs: Int = 12_000,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+        resolver: (String) -> Array<InetAddress> = { InetAddress.getAllByName(it) }
+    ): Result<AiFetchedModelsResult> = withContext(ioDispatcher) {
         try {
             val endpoint = AiModelPoolPolicy.resolveModelsEndpoint(baseUrl)
             val parsed = AiModelPoolPolicy.validateEndpointForConnect(endpoint, resolver).getOrThrow()
             val raw = executeHttp(parsed, method = "GET", apiKey = apiKey, body = null, timeoutMs = timeoutMs).getOrThrow()
-            Result.success(parseModelsResponse(raw))
+            Result.success(parseModelsWithMetadata(raw, providerLabel))
         } catch (c: CancellationException) { throw c
         } catch (e: IOException) { Result.failure(e)
         } catch (e: IllegalStateException) { Result.failure(e)
@@ -98,9 +107,10 @@ internal object SharedAiLlmClient {
         try {
             val endpoint = AiModelPoolPolicy.resolveChatCompletionsEndpoint(request.baseUrl)
             val parsed = AiModelPoolPolicy.validateEndpointForConnect(endpoint, resolver).getOrThrow()
-            val payload = buildChatPayload(request, stream = false).toString()
-            val raw = executeHttp(parsed, "POST", request.apiKey, payload, request.timeoutMs).getOrThrow()
-            Result.success(parseChatResponse(raw))
+            executeWithCompatRetry(request) { flags ->
+                val payload = buildChatPayload(request, stream = false, flags = flags).toString()
+                executeHttp(parsed, "POST", request.apiKey, payload, request.timeoutMs).map(::parseChatResponse)
+            }
         } catch (c: CancellationException) { throw c
         } catch (e: IOException) { Result.failure(e)
         } catch (e: IllegalStateException) { Result.failure(e)
@@ -117,14 +127,10 @@ internal object SharedAiLlmClient {
         try {
             val endpoint = AiModelPoolPolicy.resolveChatCompletionsEndpoint(request.baseUrl)
             val parsed = AiModelPoolPolicy.validateEndpointForConnect(endpoint, resolver).getOrThrow()
-            val tryUsage = AiClientCompatPolicy.shouldSendStreamOptions(request.baseUrl, request.model)
-            val payload = buildChatPayload(request, stream = true, includeUsage = tryUsage).toString()
-            val first = executeStreamingPost(parsed, request.apiKey, payload, request.timeoutMs, ioDispatcher, onDelta)
-            if (tryUsage && first.isFailure && AiClientCompatPolicy.shouldRetryWithoutStreamOptions(first.exceptionOrNull())) {
-                val noOpt = buildChatPayload(request, stream = true, includeUsage = false).toString()
-                executeStreamingPost(parsed, request.apiKey, noOpt, request.timeoutMs, ioDispatcher, onDelta)
-                    .onSuccess { AiClientCompatPolicy.markStreamOptionsUnsupported(request.baseUrl, request.model) }
-            } else first
+            executeWithCompatRetry(request) { flags ->
+                val payload = buildChatPayload(request, stream = true, includeUsage = flags.sendStreamOptions, flags = flags).toString()
+                executeStreamingPost(parsed, request.apiKey, payload, request.timeoutMs, ioDispatcher, onDelta)
+            }
         } catch (c: CancellationException) { throw c
         } catch (e: IOException) { Result.failure(e)
         } catch (e: IllegalStateException) { Result.failure(e)
@@ -132,24 +138,46 @@ internal object SharedAiLlmClient {
         } catch (e: SerializationException) { Result.failure(e) }
     }
 
-    internal fun parseModelsResponse(rawBody: String): List<String> {
-        val root = json.parseToJsonElement(rawBody).jsonObject
-        val data = root["data"]?.jsonArray ?: root["models"]?.jsonArray ?: return emptyList()
-        return data.mapNotNull { el ->
-            when (el) {
-                is JsonObject -> el["id"]?.jsonPrimitive?.contentOrNull ?: el["name"]?.jsonPrimitive?.contentOrNull
-                is JsonPrimitive -> el.contentOrNull
-                else -> null
-            }?.trim()?.takeIf { it.isNotEmpty() }
-        }.distinct().sorted()
+    private suspend fun executeWithCompatRetry(
+        request: AiChatRequest,
+        attempt: suspend (AiRequestCompatFlags) -> Result<AiChatResponse>
+    ): Result<AiChatResponse> {
+        val hasExplicitTemp = request.generationParams.sanitized().temperature != null
+        var flags = AiClientCompatPolicy.resolveCompatFlags(request.baseUrl, request.model).let {
+            if (hasExplicitTemp) it.copy(sendTemperature = true) else it
+        }
+        val droppedKinds = ArrayList<AiRejectedParamKind>(3)
+        repeat(4) {
+            val res = attempt(flags)
+            if (res.isSuccess) {
+                droppedKinds.forEach { AiClientCompatPolicy.markParamUnsupported(request.baseUrl, request.model, it) }
+                return res
+            }
+            val rejected = AiClientCompatPolicy.detectRejectedParamKind(res.exceptionOrNull()) ?: return res
+            val nextFlags = applyRejectedParamFallback(flags, rejected, hasExplicitTemp) ?: return res
+            droppedKinds += rejected
+            flags = nextFlags
+        }
+        return attempt(flags)
     }
 
+    internal fun parseModelsResponse(rawBody: String): List<String> = parseModelsWithMetadata(rawBody).models
+
     internal fun buildChatPayload(
-        request: AiChatRequest, stream: Boolean = false, includeUsage: Boolean = false
+        request: AiChatRequest,
+        stream: Boolean = false,
+        includeUsage: Boolean = false,
+        flags: AiRequestCompatFlags = AiRequestCompatFlags(
+            sendStreamOptions = includeUsage,
+            useMaxCompletionTokens = prefersMaxCompletionTokens(request.model)
+        )
     ): JsonObject = buildJsonObject {
         put("model", request.model)
-        put("temperature", request.temperature)
-        if (stream) { put("stream", true); if (includeUsage) put("stream_options", AiUsageParser.STREAM_OPTIONS_INCLUDE_USAGE) }
+        appendGenerationParamsToPayload(request.baseUrl, request.model, request.temperature, request.generationParams, flags)
+        if (stream) {
+            put("stream", true)
+            if (includeUsage && flags.sendStreamOptions) put("stream_options", AiUsageParser.STREAM_OPTIONS_INCLUDE_USAGE)
+        }
         put("messages", buildJsonArray { request.messages.forEach { add(encodeMessage(it, request.model)) } })
         request.tools?.takeIf { it.isNotEmpty() }?.let { put("tools", it) }
     }
@@ -341,155 +369,4 @@ internal object SharedAiLlmClient {
         }
         out.toString("UTF-8")
     }.orEmpty()
-}
-
-private const val MAX_STREAM_CHARS = 2 * 1024 * 1024
-private const val STREAM_EMIT_INTERVAL_MS = 80L
-
-private class StreamToolBuilder(var id: String = "", var name: String = "", val args: StringBuilder = StringBuilder())
-
-private fun extractReasoningText(obj: JsonObject): String =
-    obj["reasoning_content"]?.jsonPrimitive?.contentOrNull
-        ?: obj["reasoning"]?.jsonPrimitive?.contentOrNull
-        ?: ""
-
-private fun extractToolCalls(arr: JsonArray?): List<AiToolCallChunk> = arr?.mapNotNull { el ->
-    val obj = el as? JsonObject ?: return@mapNotNull null
-    val fn = obj["function"]?.jsonObject ?: return@mapNotNull null
-    val name = fn["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-    if (name.isEmpty()) return@mapNotNull null
-    val id = obj["id"]?.jsonPrimitive?.contentOrNull?.ifBlank { null } ?: "call_$name"
-    val args = when (val a = fn["arguments"]) {
-        is JsonPrimitive -> a.contentOrNull ?: "{}"
-        is JsonObject -> a.toString()
-        else -> "{}"
-    }
-    AiToolCallChunk(id = id, name = name, argumentsJson = args)
-}.orEmpty()
-
-private class SseEmitThrottle(var lastEmitMs: Long = 0L, var lastThinking: Boolean = false)
-
-private class SseReadCounters(
-    var validPayloads: Int = 0, var malformedPayloads: Int = 0,
-    val throttle: SseEmitThrottle = SseEmitThrottle(), var usage: AiTokenUsage? = null
-)
-
-private fun readSseCompletion(
-    inputStream: java.io.InputStream,
-    json: Json,
-    onDelta: (AiStreamDelta) -> Unit,
-    isStillActive: () -> Boolean
-): AiChatResponse {
-    val parser = AiReasoningStreamParser()
-    val toolBuilders = LinkedHashMap<Int, StreamToolBuilder>()
-    val counters = SseReadCounters()
-    var totalChars = 0
-    BufferedReader(InputStreamReader(inputStream, Charsets.UTF_8)).use { reader ->
-        var done = false
-        var line = AiClientCompatPolicy.readBoundedSseLine(reader, MAX_STREAM_CHARS - totalChars)
-        while (line != null && !done) {
-            if (!isStillActive()) throw CancellationException("Streaming cancelled")
-            totalChars += line.length + 1
-            require(totalChars <= MAX_STREAM_CHARS) { "流式响应超出安全上限" }
-            done = consumeSseLine(line, json, parser, toolBuilders, counters, onDelta)
-            if (!done) line = AiClientCompatPolicy.readBoundedSseLine(reader, MAX_STREAM_CHARS - totalChars)
-        }
-    }
-    check(counters.validPayloads > 0 || counters.malformedPayloads == 0) {
-        "流式响应解析失败（收到 ${counters.malformedPayloads} 条异常数据块）"
-    }
-    parser.flush()
-    val finalReasoning = parser.currentReasoning().trim()
-    val finalAnswer = parser.currentAnswer().trim()
-    onDelta(AiStreamDelta(finalReasoning, finalAnswer, isThinking = false))
-    return AiChatResponse(finalAnswer, buildStreamToolCalls(toolBuilders), "", finalReasoning, counters.usage)
-}
-
-private fun consumeSseLine(
-    line: String,
-    json: Json,
-    parser: AiReasoningStreamParser,
-    toolBuilders: LinkedHashMap<Int, StreamToolBuilder>,
-    counters: SseReadCounters,
-    onDelta: (AiStreamDelta) -> Unit
-): Boolean {
-    val payload = extractSseDataLine(line) ?: run {
-        if (counters.validPayloads == 0) AiClientCompatPolicy.checkInitialSseErrorLine(line, json)
-        return false
-    }
-    if (payload == "[DONE]") return true
-    if (applySsePayloadChunk(payload, json, parser, toolBuilders) { counters.usage = it }) {
-        counters.validPayloads++
-        emitThrottledSseDelta(parser, counters.throttle, onDelta)
-    } else {
-        counters.malformedPayloads++
-    }
-    return false
-}
-
-private fun emitThrottledSseDelta(
-    parser: AiReasoningStreamParser,
-    throttle: SseEmitThrottle,
-    onDelta: (AiStreamDelta) -> Unit
-) {
-    val thinking = isStreamCurrentlyThinking(parser)
-    val now = System.currentTimeMillis()
-    if (thinking != throttle.lastThinking || now - throttle.lastEmitMs >= STREAM_EMIT_INTERVAL_MS) {
-        throttle.lastThinking = thinking
-        throttle.lastEmitMs = now
-        onDelta(AiStreamDelta(parser.currentReasoning(), parser.currentAnswer(), thinking))
-    }
-}
-
-private fun extractSseDataLine(line: String): String? {
-    if (!line.startsWith("data:")) return null
-    return line.removePrefix("data:").trim().takeIf { it.isNotEmpty() }
-}
-
-private fun isStreamCurrentlyThinking(parser: AiReasoningStreamParser): Boolean =
-    parser.isInThinkTag() || (parser.currentReasoning().isNotEmpty() && parser.currentAnswer().isEmpty())
-
-private fun buildStreamToolCalls(toolBuilders: LinkedHashMap<Int, StreamToolBuilder>): List<AiToolCallChunk> =
-    toolBuilders.values.mapNotNull { tb ->
-        val cleanName = tb.name.trim()
-        if (cleanName.isEmpty()) null
-        else AiToolCallChunk(tb.id.ifBlank { "call_$cleanName" }, cleanName, tb.args.toString().ifBlank { "{}" })
-    }
-
-private fun applySsePayloadChunk(
-    data: String,
-    json: Json,
-    parser: AiReasoningStreamParser,
-    toolBuilders: LinkedHashMap<Int, StreamToolBuilder>,
-    onUsage: (AiTokenUsage) -> Unit
-): Boolean {
-    val root = runCatching { json.parseToJsonElement(data) as? JsonObject }.getOrNull() ?: return false
-    AiClientCompatPolicy.extractApiErrorMessage(root)?.let { throw IllegalStateException("模型接口错误：$it") }
-    AiUsageParser.parseUsageFromJson(root)?.let(onUsage)
-    val choice = (root["choices"] as? JsonArray)?.firstOrNull() as? JsonObject ?: return true
-    val delta = (choice["delta"] as? JsonObject) ?: (choice["message"] as? JsonObject) ?: return true
-    extractReasoningText(delta).takeIf { it.isNotEmpty() }?.let(parser::appendReasoning)
-    (delta["content"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotEmpty() }?.let(parser::appendContent)
-    (delta["tool_calls"] as? JsonArray)?.forEachIndexed { idx, el ->
-        (el as? JsonObject)?.let { appendToolCallDelta(it, idx, toolBuilders) }
-    }
-    return true
-}
-
-private fun appendToolCallDelta(
-    tc: JsonObject,
-    fallbackIdx: Int,
-    toolBuilders: LinkedHashMap<Int, StreamToolBuilder>
-) {
-    val idx = (tc["index"] as? JsonPrimitive)?.intOrNull ?: fallbackIdx
-    val b = toolBuilders.getOrPut(idx) { StreamToolBuilder() }
-    (tc["id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let { b.id = it }
-    val fn = tc["function"] as? JsonObject ?: return
-    (fn["name"] as? JsonPrimitive)?.contentOrNull?.let { b.name += it }
-    val argText = when (val args = fn["arguments"]) {
-        is JsonPrimitive -> args.contentOrNull
-        is JsonObject -> args.toString()
-        else -> null
-    }
-    argText?.let { b.args.append(it) }
 }

@@ -1,31 +1,57 @@
 package com.example.globalminusone.system.ai
 
+import com.example.globalminusone.data.ai.AiGenerationParams
+import com.example.globalminusone.data.ai.AiReasoningEffort
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.put
 import java.net.URI
 import java.util.Locale
 
+internal data class AiRequestCompatFlags(
+    val sendStreamOptions: Boolean = true,
+    val sendReasoningParams: Boolean = true,
+    val sendTemperature: Boolean = true,
+    val sendMaxTokens: Boolean = true,
+    val useMaxCompletionTokens: Boolean = false
+)
+
+internal enum class AiRejectedParamKind {
+    STREAM_OPTIONS,
+    REASONING_PARAM,
+    TEMPERATURE,
+    MAX_COMPLETION_TOKENS_FALLBACK
+}
+
 /**
  * Provider compatibility and prompt-token guardrails:
- * 1) Only relays reasoning_content back to reasoning model families that require it in tool loops.
- * 2) Narrows HTTP 400/422 stream_options retries and caches only verified unsupported endpoints.
+ * 1) Relays reasoning_content only to reasoning model families that require it in tool loops.
+ * 2) Narrows HTTP 400/422 retries for stream_options, reasoning_effort/enable_thinking, temperature,
+ *    and max_tokens/max_completion_tokens, caching verified unsupported endpoints per baseUrl|model.
  */
 internal object AiClientCompatPolicy {
     private const val MAX_REASONING_CONTENT_CHARS = 16_000
-    private const val MAX_CACHED_ENDPOINTS = 32
+    private const val MAX_CACHED_ENDPOINTS = 64
 
     private val REASONING_MODEL_TOKENS = listOf(
         "deepseek-reasoner",
         "deepseek-r1",
         "deepseek-v3",
         "thinking",
-        "kimi-k2-thinking",
+        "kimi-k2",
         "qwq",
         "qvq",
+        "qwen3",
         "gemini-2.5-pro-thinking",
-        "glm-z1"
+        "glm-z1",
+        "glm-4.5",
+        "glm-4.6",
+        "glm-4.7",
+        "glm-5"
     )
 
     private val STREAM_OPT_EXCLUDE_KEYWORDS = listOf(
@@ -45,10 +71,10 @@ internal object AiClientCompatPolicy {
         "vision"
     )
 
-    private val STREAM_OPT_FIELD_KEYWORDS = listOf(
-        "stream_options",
-        "include_usage"
-    )
+    private val STREAM_OPT_FIELD_KEYWORDS = listOf("stream_options", "include_usage")
+    private val REASONING_FIELD_KEYWORDS = listOf("reasoning_effort", "enable_thinking", "\"reasoning\"", "'reasoning'")
+    private val TEMP_FIELD_KEYWORDS = listOf("temperature")
+    private val MAX_COMPLETION_TOK_KEYWORDS = listOf("max_completion_tokens")
 
     private val STREAM_OPT_SCHEMA_KEYWORDS = listOf(
         "unrecognized",
@@ -65,9 +91,10 @@ internal object AiClientCompatPolicy {
 
     private val cacheLock = Any()
     private val unsupportedStreamOptKeys = LinkedHashSet<String>()
+    private val unsupportedParamKeys = LinkedHashSet<String>()
 
     fun shouldAttachReasoningContent(model: String): Boolean {
-        val normalized = model.trim().substringAfterLast('/').lowercase(Locale.ROOT)
+        val normalized = normalizeShortModelId(model)
         if (normalized.isEmpty()) return false
         return REASONING_MODEL_TOKENS.any { normalized.contains(it) }
     }
@@ -85,14 +112,26 @@ internal object AiClientCompatPolicy {
         return if (hasToolCalls && shouldAttachReasoningContent(model)) "" else null
     }
 
-    fun shouldRetryWithoutStreamOptions(error: Throwable?): Boolean {
+    fun shouldRetryWithoutStreamOptions(error: Throwable?): Boolean =
+        detectRejectedParamKind(error) == AiRejectedParamKind.STREAM_OPTIONS
+
+    fun detectRejectedParamKind(error: Throwable?): AiRejectedParamKind? {
         val msg = error?.message.orEmpty()
-        if (!msg.startsWith("HTTP 400") && !msg.startsWith("HTTP 422")) return false
+        if (!msg.startsWith("HTTP 400") && !msg.startsWith("HTTP 422")) return null
         val lower = msg.lowercase(Locale.ROOT)
-        if (STREAM_OPT_EXCLUDE_KEYWORDS.any { lower.contains(it) }) return false
-        val mentionsStreamOpt = STREAM_OPT_FIELD_KEYWORDS.any { lower.contains(it) }
-        if (!mentionsStreamOpt) return false
-        return STREAM_OPT_SCHEMA_KEYWORDS.any { lower.contains(it) } || lower.contains("stream_options")
+        if (STREAM_OPT_EXCLUDE_KEYWORDS.any { lower.contains(it) }) return null
+        val isSchemaErr = STREAM_OPT_SCHEMA_KEYWORDS.any { lower.contains(it) }
+        return when {
+            STREAM_OPT_FIELD_KEYWORDS.any { lower.contains(it) } && (isSchemaErr || lower.contains("stream_options")) ->
+                AiRejectedParamKind.STREAM_OPTIONS
+            MAX_COMPLETION_TOK_KEYWORDS.any { lower.contains(it) } && isSchemaErr ->
+                AiRejectedParamKind.MAX_COMPLETION_TOKENS_FALLBACK
+            TEMP_FIELD_KEYWORDS.any { lower.contains(it) } && isSchemaErr ->
+                AiRejectedParamKind.TEMPERATURE
+            REASONING_FIELD_KEYWORDS.any { lower.contains(it) } && isSchemaErr ->
+                AiRejectedParamKind.REASONING_PARAM
+            else -> null
+        }
     }
 
     fun normalizeEndpointKey(baseUrl: String): String {
@@ -128,18 +167,50 @@ internal object AiClientCompatPolicy {
     fun markStreamOptionsUnsupported(baseUrl: String, model: String = "") {
         val key = streamOptionsCacheKey(baseUrl, model)
         if (key.isEmpty()) return
-        synchronized(cacheLock) {
-            unsupportedStreamOptKeys.remove(key)
-            unsupportedStreamOptKeys.add(key)
-            while (unsupportedStreamOptKeys.size > MAX_CACHED_ENDPOINTS) {
-                val oldest = unsupportedStreamOptKeys.firstOrNull() ?: break
-                unsupportedStreamOptKeys.remove(oldest)
-            }
+        synchronized(cacheLock) { addLruKeyLocked(unsupportedStreamOptKeys, key) }
+    }
+
+    fun resolveCompatFlags(baseUrl: String, model: String): AiRequestCompatFlags {
+        val key = streamOptionsCacheKey(baseUrl, model)
+        val defaultUseMaxComp = prefersMaxCompletionTokens(model)
+        if (key.isEmpty()) return AiRequestCompatFlags(useMaxCompletionTokens = defaultUseMaxComp)
+        return synchronized(cacheLock) {
+            val useMaxComp = defaultUseMaxComp &&
+                "$key|${AiRejectedParamKind.MAX_COMPLETION_TOKENS_FALLBACK.name}" !in unsupportedParamKeys
+            AiRequestCompatFlags(
+                sendStreamOptions = key !in unsupportedStreamOptKeys,
+                sendReasoningParams = "$key|${AiRejectedParamKind.REASONING_PARAM.name}" !in unsupportedParamKeys,
+                sendTemperature = "$key|${AiRejectedParamKind.TEMPERATURE.name}" !in unsupportedParamKeys,
+                sendMaxTokens = true,
+                useMaxCompletionTokens = useMaxComp
+            )
+        }
+    }
+
+    fun markParamUnsupported(baseUrl: String, model: String, kind: AiRejectedParamKind) {
+        if (kind == AiRejectedParamKind.STREAM_OPTIONS) {
+            markStreamOptionsUnsupported(baseUrl, model)
+            return
+        }
+        val key = streamOptionsCacheKey(baseUrl, model)
+        if (key.isEmpty()) return
+        synchronized(cacheLock) { addLruKeyLocked(unsupportedParamKeys, "$key|${kind.name}") }
+    }
+
+    private fun addLruKeyLocked(set: LinkedHashSet<String>, key: String) {
+        set.remove(key)
+        set.add(key)
+        while (set.size > MAX_CACHED_ENDPOINTS) {
+            val oldest = set.firstOrNull() ?: break
+            set.remove(oldest)
         }
     }
 
     fun resetForTests() {
-        synchronized(cacheLock) { unsupportedStreamOptKeys.clear() }
+        synchronized(cacheLock) {
+            unsupportedStreamOptKeys.clear()
+            unsupportedParamKeys.clear()
+        }
     }
 
     /**
@@ -186,4 +257,78 @@ internal object AiClientCompatPolicy {
         val obj = runCatching { json.parseToJsonElement(line) as? JsonObject }.getOrNull() ?: return
         extractApiErrorMessage(obj)?.let { throw IllegalStateException("模型接口错误：$it") }
     }
+}
+
+internal fun normalizeShortModelId(model: String): String =
+    model.trim().substringAfterLast('/').lowercase(Locale.ROOT)
+
+internal fun isTemperatureRestrictedReasoningModel(model: String): Boolean {
+    val norm = normalizeShortModelId(model)
+    return norm.startsWith("o1") || norm.startsWith("o3") || norm.startsWith("o4") || norm.startsWith("gpt-5")
+}
+
+internal fun prefersMaxCompletionTokens(model: String): Boolean = isTemperatureRestrictedReasoningModel(model)
+
+internal fun usesEnableThinkingToggle(model: String): Boolean {
+    val norm = normalizeShortModelId(model)
+    return norm.contains("qwen3") || norm.contains("glm-4.5") || norm.contains("glm-4.6") ||
+        norm.contains("glm-4.7") || norm.contains("glm-5") || norm.contains("deepseek-v3")
+}
+
+internal fun JsonObjectBuilder.appendGenerationParamsToPayload(
+    baseUrl: String,
+    model: String,
+    defaultTemperature: Double,
+    params: AiGenerationParams,
+    flags: AiRequestCompatFlags
+) {
+    val safe = params.sanitized()
+    val effectiveTemp = safe.temperature ?: defaultTemperature.takeUnless { isTemperatureRestrictedReasoningModel(model) }
+    if (flags.sendTemperature && effectiveTemp != null) {
+        put("temperature", effectiveTemp)
+    }
+    if (flags.sendMaxTokens && safe.maxOutputTokens > 0) {
+        put(if (flags.useMaxCompletionTokens) "max_completion_tokens" else "max_tokens", safe.maxOutputTokens)
+    }
+    if (flags.sendReasoningParams && safe.reasoningEffort != AiReasoningEffort.AUTO) {
+        appendReasoningEffortParam(baseUrl, model, safe.reasoningEffort)
+    }
+}
+
+private fun JsonObjectBuilder.appendReasoningEffortParam(
+    baseUrl: String,
+    model: String,
+    effort: AiReasoningEffort
+) {
+    val isOpenRouter = baseUrl.contains("openrouter.ai", ignoreCase = true)
+    if (effort == AiReasoningEffort.OFF) {
+        when {
+            isOpenRouter -> put("reasoning", buildJsonObject { put("effort", "none") })
+            usesEnableThinkingToggle(model) -> put("enable_thinking", false)
+            else -> put("reasoning_effort", "none")
+        }
+        return
+    }
+    val wire = effort.wireValue ?: return
+    if (isOpenRouter) {
+        put("reasoning", buildJsonObject { put("effort", wire) })
+    } else {
+        if (usesEnableThinkingToggle(model)) put("enable_thinking", true)
+        put("reasoning_effort", wire)
+    }
+}
+
+internal fun applyRejectedParamFallback(
+    current: AiRequestCompatFlags,
+    rejected: AiRejectedParamKind,
+    hasExplicitTemperature: Boolean = false
+): AiRequestCompatFlags? = when (rejected) {
+    AiRejectedParamKind.STREAM_OPTIONS ->
+        if (current.sendStreamOptions) current.copy(sendStreamOptions = false) else null
+    AiRejectedParamKind.REASONING_PARAM ->
+        if (current.sendReasoningParams) current.copy(sendReasoningParams = false) else null
+    AiRejectedParamKind.TEMPERATURE ->
+        if (current.sendTemperature && !hasExplicitTemperature) current.copy(sendTemperature = false) else null
+    AiRejectedParamKind.MAX_COMPLETION_TOKENS_FALLBACK ->
+        if (current.useMaxCompletionTokens) current.copy(useMaxCompletionTokens = false) else null
 }

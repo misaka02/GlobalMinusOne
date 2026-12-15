@@ -28,6 +28,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -182,6 +183,7 @@ private fun rememberPageImportCrossAssessment(
     return assessment to showToggle
 }
 
+@NonRestartableComposable
 @Composable
 private fun NativePageCrossAdaptToggle(
     visible: Boolean,
@@ -225,6 +227,7 @@ private fun buildNativePageImportSelection(
     )
 }
 
+@NonRestartableComposable
 @Composable
 private fun NativePageImportModeGroup(
     pageMode: PageImportMode,
@@ -261,6 +264,7 @@ private fun PanelImportPageCheckboxList(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun PanelImportActionBar(
     busy: Boolean,

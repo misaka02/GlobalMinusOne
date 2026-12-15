@@ -149,6 +149,7 @@ internal fun WorkspaceOptionStrip(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun WorkspaceOptionChip(label: String, selected: Boolean, onClick: () -> Unit) {
     val bg = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainer
@@ -230,6 +231,7 @@ internal fun WorkspaceSliderRow(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun WorkspaceSliderHeader(
     title: String,
@@ -331,6 +333,7 @@ internal fun WorkspaceColorSwatchStrip(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun WorkspaceColorChip(label: String, hex: Long, selected: Boolean, onClick: () -> Unit) {
     val bg = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer
@@ -354,6 +357,7 @@ private fun WorkspaceColorChip(label: String, hex: Long, selected: Boolean, onCl
     }
 }
 
+@NonRestartableComposable
 @Composable
 internal fun WorkspaceGestureGrid(
     entries: List<Triple<String, String, String>>,

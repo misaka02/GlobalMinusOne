@@ -15,6 +15,56 @@ enum class AiUsageSlot(val label: String) {
     USAGE_EVAL("使用统计评估")
 }
 
+enum class AiReasoningEffort(val label: String, val wireValue: String?) {
+    AUTO("自动", null),
+    OFF("关闭", "none"),
+    LOW("低", "low"),
+    MEDIUM("中", "medium"),
+    HIGH("高", "high"),
+    XHIGH("超高", "xhigh")
+}
+
+enum class AiHistoryContextTier(
+    val label: String,
+    val maxTurns: Int,
+    val oldMsgMaxChars: Int,
+    val recentFullMessages: Int
+) {
+    COMPACT("精简", 6, 1_200, 4),
+    STANDARD("均衡", 14, 3_000, 6),
+    EXTENDED("长文本", 24, 8_000, 10)
+}
+
+data class AiGenerationParams(
+    val reasoningEffort: AiReasoningEffort = AiReasoningEffort.AUTO,
+    val temperature: Double? = null,
+    val maxOutputTokens: Int = 0,
+    val contextTier: AiHistoryContextTier = AiHistoryContextTier.STANDARD
+) {
+    fun sanitized(): AiGenerationParams = copy(
+        temperature = temperature?.takeIf { it.isFinite() }?.coerceIn(0.0, 2.0),
+        maxOutputTokens = maxOutputTokens.coerceIn(0, 131_072)
+    )
+}
+
+data class AiModelOverride(
+    val supportsVision: Boolean? = null,
+    val supportsTools: Boolean? = null,
+    val supportsReasoning: Boolean? = null,
+    val contextLength: Int = 0,
+    val inputPricePerMillion: Double? = null,
+    val outputPricePerMillion: Double? = null,
+    val cacheReadPricePerMillion: Double? = null,
+    val currencySymbol: String? = null
+)
+
+class AiEffectiveCapabilities(
+    val supportsVision: Boolean,
+    val supportsTools: Boolean,
+    val supportsReasoning: Boolean,
+    val contextLength: Int = 0
+)
+
 @Serializable
 data class AiProviderProfile(
     val id: String,
@@ -26,8 +76,12 @@ data class AiProviderProfile(
     val supportsTools: Boolean = true,
     val inputPricePerMillion: Double = 0.0,
     val outputPricePerMillion: Double = 0.0,
-    val currencySymbol: String = "¥"
-)
+    val currencySymbol: String = "¥",
+    val modelOverridesEncoded: Map<String, String> = emptyMap()
+) {
+    fun decodedOverrides(): Map<String, AiModelOverride> =
+        modelOverridesEncoded.mapValues { (_, raw) -> decodeModelOverride(raw) }
+}
 
 @Serializable
 data class AiModelPoolConfig(
@@ -37,8 +91,14 @@ data class AiModelPoolConfig(
     val activeTranslateProfileId: String = "",
     val activeTranslateModel: String = "",
     val activeVisionProfileId: String = "",
-    val activeVisionModel: String = ""
-)
+    val activeVisionModel: String = "",
+    val generationParamsEncoded: String = "",
+    val dailyCostAlertCny: Double = 0.0,
+    val dailyCostAlertUsd: Double = 0.0
+) {
+    val generationParams: AiGenerationParams
+        get() = decodeGenerationParams(generationParamsEncoded)
+}
 
 data class AiProviderPreset(
     val id: String,
@@ -136,26 +196,33 @@ internal object AiModelPoolPolicy {
             AiUsageSlot.VISION_OCR -> config.activeVisionProfileId to config.activeVisionModel
         }
         val candidates = if (slot == AiUsageSlot.VISION_OCR) {
-            config.profiles.filter { it.supportsVision }
+            config.profiles.filter { profileSupportsAnyVision(it) }
         } else {
             config.profiles
         }
         val profile = candidates.firstOrNull { it.id == prefProfileId }
             ?: candidates.firstOrNull()
             ?: return null
-        val model = prefModel.trim().ifBlank {
-            profile.selectedModel.trim().ifBlank { profile.models.firstOrNull().orEmpty() }
-        }
+        val model = resolveProfileModelForSlot(profile, prefModel, slot)
         if (profile.baseUrl.isBlank() || model.isBlank()) return null
         return ResolvedAiTarget(profile, model)
     }
 
+    private fun resolveProfileModelForSlot(profile: AiProviderProfile, prefModel: String, slot: AiUsageSlot): String {
+        val ordered = (listOf(prefModel, profile.selectedModel) + profile.models)
+            .map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (slot != AiUsageSlot.VISION_OCR) return ordered.firstOrNull().orEmpty()
+        return ordered.firstOrNull { m -> resolveEffectiveCapabilities(profile, m).supportsVision }.orEmpty()
+    }
+
     fun selectSlotModel(config: AiModelPoolConfig, slot: AiUsageSlot, profileId: String, model: String): AiModelPoolConfig {
         val targetProfile = config.profiles.firstOrNull { it.id == profileId }
-        if (slot == AiUsageSlot.VISION_OCR && targetProfile?.supportsVision == false) {
+        val cleanModel = model.trim()
+        if (slot == AiUsageSlot.VISION_OCR && targetProfile != null &&
+            !resolveEffectiveCapabilities(targetProfile, cleanModel).supportsVision
+        ) {
             return config
         }
-        val cleanModel = model.trim()
         val updatedProfiles = config.profiles.map { p ->
             if (p.id != profileId || cleanModel.isBlank()) p
             else {
@@ -174,10 +241,15 @@ internal object AiModelPoolPolicy {
     }
 
     fun buildFlatModelChoices(config: AiModelPoolConfig, slot: AiUsageSlot? = null): List<ResolvedAiTarget> {
-        val source = if (slot == AiUsageSlot.VISION_OCR) config.profiles.filter { it.supportsVision } else config.profiles
+        val source = if (slot == AiUsageSlot.VISION_OCR) config.profiles.filter { profileSupportsAnyVision(it) } else config.profiles
         return source.flatMap { p ->
             val list = (p.models + p.selectedModel).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-            list.map { m -> ResolvedAiTarget(p, m) }
+            val filtered = if (slot == AiUsageSlot.VISION_OCR) {
+                list.filter { m -> resolveEffectiveCapabilities(p, m).supportsVision }
+            } else {
+                list
+            }
+            filtered.map { m -> ResolvedAiTarget(p, m) }
         }
     }
 
@@ -211,4 +283,86 @@ internal fun filterModelChoices(choices: List<ResolvedAiTarget>, query: String):
             it.profile.name.contains(q, ignoreCase = true) ||
             it.profile.baseUrl.contains(q, ignoreCase = true)
     }
+}
+
+internal fun encodeGenerationParams(p: AiGenerationParams): String {
+    val s = p.sanitized()
+    return "${s.reasoningEffort.name}|${s.temperature?.toString().orEmpty()}|${s.maxOutputTokens}|${s.contextTier.name}"
+}
+
+internal fun decodeGenerationParams(raw: String): AiGenerationParams {
+    if (raw.isBlank()) return AiGenerationParams()
+    val parts = raw.split('|')
+    val effort = parts.getOrNull(0)?.let { n -> AiReasoningEffort.entries.firstOrNull { it.name == n } } ?: AiReasoningEffort.AUTO
+    val temp = parts.getOrNull(1)?.takeIf { it.isNotEmpty() }?.toDoubleOrNull()
+    val maxTok = parts.getOrNull(2)?.toIntOrNull() ?: 0
+    val tier = parts.getOrNull(3)?.let { n -> AiHistoryContextTier.entries.firstOrNull { it.name == n } }
+        ?: AiHistoryContextTier.STANDARD
+    return AiGenerationParams(effort, temp, maxTok, tier).sanitized()
+}
+
+internal fun encodeModelOverride(ov: AiModelOverride): String {
+    fun b(v: Boolean?): String = when (v) { true -> "1"; false -> "0"; null -> "" }
+    fun d(v: Double?): String = v?.takeIf { it.isFinite() && it >= 0.0 }?.toString().orEmpty()
+    return listOf(
+        b(ov.supportsVision), b(ov.supportsTools), b(ov.supportsReasoning),
+        ov.contextLength.coerceAtLeast(0).toString(),
+        d(ov.inputPricePerMillion), d(ov.outputPricePerMillion), d(ov.cacheReadPricePerMillion),
+        ov.currencySymbol.orEmpty()
+    ).joinToString("|")
+}
+
+internal fun decodeModelOverride(raw: String): AiModelOverride {
+    val p = raw.split('|')
+    fun b(i: Int): Boolean? = when (p.getOrNull(i)) { "1" -> true; "0" -> false; else -> null }
+    fun d(i: Int): Double? = p.getOrNull(i)?.takeIf { it.isNotEmpty() }?.toDoubleOrNull()
+    return AiModelOverride(
+        supportsVision = b(0), supportsTools = b(1), supportsReasoning = b(2),
+        contextLength = p.getOrNull(3)?.toIntOrNull()?.coerceAtLeast(0) ?: 0,
+        inputPricePerMillion = d(4), outputPricePerMillion = d(5), cacheReadPricePerMillion = d(6),
+        currencySymbol = p.getOrNull(7)?.takeIf { it.isNotEmpty() }
+    )
+}
+
+internal fun findModelOverride(profile: AiProviderProfile?, model: String): AiModelOverride? {
+    if (profile == null || profile.modelOverridesEncoded.isEmpty()) return null
+    val clean = model.trim()
+    if (clean.isEmpty()) return null
+    profile.modelOverridesEncoded[clean]?.let { return decodeModelOverride(it) }
+    val lower = clean.lowercase(Locale.ROOT)
+    val queryQualified = '/' in lower
+    val short = lower.substringAfterLast('/')
+    return profile.modelOverridesEncoded.entries.firstOrNull { (k, _) ->
+        val kl = k.trim().lowercase(Locale.ROOT)
+        val keyQualified = '/' in kl
+        kl == lower || ((!queryQualified || !keyQualified) && kl.substringAfterLast('/') == short)
+    }?.value?.let { decodeModelOverride(it) }
+}
+
+internal fun profileSupportsAnyVision(profile: AiProviderProfile): Boolean =
+    profile.supportsVision || profile.modelOverridesEncoded.values.any { it.startsWith("1|") }
+
+internal fun resolveEffectiveCapabilities(
+    profile: AiProviderProfile?,
+    model: String,
+    liveMeta: AiLiveModelMeta? = null
+): AiEffectiveCapabilities {
+    val ov = findModelOverride(profile, model)
+    val live = liveMeta ?: AiPricingCatalog.lookupLiveMeta(model, profile?.baseUrl.orEmpty())
+    val vision = ov?.supportsVision ?: live?.supportsVision ?: profile?.supportsVision ?: false
+    val tools = ov?.supportsTools ?: live?.supportsTools ?: profile?.supportsTools ?: true
+    val reasoning = ov?.supportsReasoning ?: live?.supportsReasoning ?: isLikelyReasoningModelId(model)
+    val ctx = ov?.contextLength?.takeIf { it > 0 } ?: live?.contextLength?.takeIf { it > 0 } ?: 0
+    return AiEffectiveCapabilities(vision, tools, reasoning, ctx)
+}
+
+internal fun isLikelyReasoningModelId(model: String): Boolean {
+    val norm = model.trim().substringAfterLast('/').lowercase(Locale.ROOT)
+    if (norm.isEmpty()) return false
+    return listOf(
+        "deepseek-reasoner", "deepseek-r1", "thinking", "qwq", "qvq", "glm-z1",
+        "o1", "o3", "o4-mini", "gpt-5", "gemini-2.5", "gemini-3",
+        "claude-3-7", "claude-3.7", "claude-sonnet-4", "claude-opus-4", "claude-4",
+        "qwen3", "kimi-k2"
+    ).any { norm.contains(it) }
 }

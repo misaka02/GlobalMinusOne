@@ -25,6 +25,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -55,7 +56,7 @@ internal data class AddCatalogPalette(
 )
 
 @Immutable
-internal data class AddCatalogHost(
+internal class AddCatalogHost(
     val repository: MinusOneRepository,
     val targetPageId: String?,
     val targetContainerId: String?,
@@ -149,6 +150,7 @@ private fun scoreCatalogCategories(
     }.sortedByDescending { it.second }.map { it.first }
 }
 
+@NonRestartableComposable
 @Composable
 private fun CatalogSearchField(query: String, onQueryChange: (String) -> Unit) {
     OutlinedTextField(
@@ -169,6 +171,7 @@ private fun CatalogSearchField(query: String, onQueryChange: (String) -> Unit) {
     )
 }
 
+@NonRestartableComposable
 @Composable
 private fun CatalogFilterTabRow(selectedGroup: String, colors: AddCatalogPalette, onSelectGroup: (String) -> Unit) {
     val filterTabs = listOf(
@@ -199,6 +202,7 @@ private fun CatalogFilterTabRow(selectedGroup: String, colors: AddCatalogPalette
 }
 
 @Suppress("LongParameterList")
+@NonRestartableComposable
 @Composable
 private fun CatalogGridContent(
     filtered: List<AddCategoryItem>,
@@ -248,6 +252,7 @@ private fun CatalogGridContent(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun CatalogHeroRow(heroFeatured: List<AddCategoryItem>, colors: AddCatalogPalette, onTrigger: (Int) -> Unit) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -279,6 +284,7 @@ private fun CatalogHeroRow(heroFeatured: List<AddCategoryItem>, colors: AddCatal
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun CatalogGridCard(cat: AddCategoryItem, colors: AddCatalogPalette, onClick: () -> Unit) {
     Surface(

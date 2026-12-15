@@ -14,6 +14,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -29,6 +30,7 @@ import com.example.globalminusone.data.policy.PanelOpenPageMode
 import com.example.globalminusone.data.updateSubPanelTheme
 import com.example.globalminusone.ui.panel.PanelOverlayTokens
 
+@NonRestartableComposable
 @Composable
 internal fun SubPanelStartupAndThemeOverrideSection(
     subPanel: SubPanelConfig,
@@ -46,6 +48,7 @@ internal fun SubPanelStartupAndThemeOverrideSection(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun SubPanelFullThemeToggleRow(
     subPanel: SubPanelConfig,
@@ -77,6 +80,7 @@ private fun SubPanelFullThemeToggleRow(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun SubPanelLandscapeResetRow(
     subPanelId: String,
@@ -95,6 +99,7 @@ private fun SubPanelLandscapeResetRow(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun SubPanelOpenPageModeSelector(
     subPanel: SubPanelConfig,
@@ -133,6 +138,7 @@ private fun SubPanelOpenPageModeSelector(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun SubPanelLockedPageChipsRow(
     subPanel: SubPanelConfig,

@@ -152,7 +152,10 @@ class V2270AgentSavingsToolsAndCustomCardParityTest {
         val cost = AiPricingCatalog.computeCost(badProf, "custom-unknown-model", usage)
         assertTrue(cost.totalCost.isFinite() && cost.totalCost >= 0.0)
 
-        val poisonedCost = cost.copy(totalCost = Double.NaN)
+        val poisonedCost = com.example.globalminusone.data.ai.AiCostResult(
+            cost.inputCost, cost.outputCost, Double.NaN, cost.currencySymbol,
+            cost.isEstimatedPrice, cost.priceConfidence, cost.costSource, cost.cacheSavedCost
+        )
         val next = AiUsageStatsStore.applyUsageToLedger(
             AiUsageLedgerSnapshot(), AiUsageSlot.AGENT, "Bad", "m", usage, poisonedCost, "2026-12-04", "2026-12"
         )
@@ -235,15 +238,17 @@ class V2270AgentSavingsToolsAndCustomCardParityTest {
             step++
             capturedImagesByStep += req.messages.firstOrNull { it.role == "user" }?.imageBase64Jpeg
             capturedToolCounts += req.tools?.size
-            if (step == 1) {
-                Result.success(AiChatResponse("", listOf(AiToolCallChunk("c1", "get_runtime_health", "{}")), ""))
+            if (step <= 3) {
+                Result.success(AiChatResponse("", listOf(AiToolCallChunk("c$step", "get_runtime_health", "{}")), ""))
             } else {
                 Result.success(AiChatResponse("已看完", emptyList(), ""))
             }
         }) { _, tx -> bubble = tx(bubble) }
-        assertEquals(2, step)
+        assertEquals(4, step)
         assertEquals("ZmFrZUJhc2U2NEltYWdl", capturedImagesByStep[0])
-        assertNull(capturedImagesByStep[1])
+        assertEquals("ZmFrZUJhc2U2NEltYWdl", capturedImagesByStep[1])
+        assertEquals("ZmFrZUJhc2U2NEltYWdl", capturedImagesByStep[2])
+        assertNull(capturedImagesByStep[3])
         assertEquals(AgentToolRegistry.specs.size - 1, capturedToolCounts[0])
 
         ScreenCaptureAiBridge.clearAll()

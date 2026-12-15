@@ -24,6 +24,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -60,6 +61,7 @@ import kotlinx.coroutines.delay
 
 internal val INTERACTIVE_LEAF_TYPES = setOf("icon", "input", "textarea", "toggle", "switch", "checkbox", "slider")
 
+@NonRestartableComposable
 @Composable
 internal fun RenderDeclarativeInteractiveLeaf(
     kind: String,
@@ -245,6 +247,7 @@ private fun DeclarativeInputFieldBox(
     }
 }
 
+@NonRestartableComposable
 @Composable
 internal fun RenderDeclarativeToggleNode(
     node: DeclarativeNode,
@@ -362,6 +365,7 @@ private fun computeSliderStepCount(minVal: Float, maxVal: Float, step: Double): 
     } else 0
 }
 
+@NonRestartableComposable
 @Composable
 internal fun RenderDeclarativeGridNode(
     node: DeclarativeNode,
@@ -393,6 +397,7 @@ internal fun RenderDeclarativeGridNode(
     }
 }
 
+@NonRestartableComposable
 @Composable
 internal fun RenderDeclarativeIconNode(
     node: DeclarativeNode,

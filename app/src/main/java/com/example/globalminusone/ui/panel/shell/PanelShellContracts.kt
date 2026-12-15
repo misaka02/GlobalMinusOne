@@ -63,7 +63,7 @@ internal data class EditStudioState(
 )
 
 @Immutable
-internal data class EditStudioActions(
+internal class EditStudioActions(
     val onPrevPage: () -> Unit,
     val onNextPage: () -> Unit,
     val onAdd: () -> Unit,
@@ -84,7 +84,7 @@ internal data class EditStudioActions(
 )
 
 @Immutable
-internal data class PanelCommandSheetActions(
+internal class PanelCommandSheetActions(
     val onDismiss: () -> Unit,
     val onNavigatePage: (Int) -> Unit,
     val onSelectLayoutType: (PageLayoutType) -> Unit,

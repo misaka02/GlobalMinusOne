@@ -394,7 +394,8 @@ private suspend fun runSendUserMessageLocked(
             )
             val cfg = AgentStreamConfig(
                 context, repository, priv, profile, model, apiKey, cleanText, attachment,
-                privacyProvider = { _privacy.value }, historyCutoffMessageId = cutoff
+                privacyProvider = { _privacy.value }, historyCutoffMessageId = cutoff,
+                generationParams = com.example.globalminusone.system.ai.AiModelPoolStore.config.value.generationParams
             )
             runStreamingAgentLoop(cfg, assistantId, seeded.second, streamExecutor) { id, transform ->
                 seededTurn = seededTurn!!.first to applyTurnDelta(seeded.first, seededTurn!!.second, id, transform)

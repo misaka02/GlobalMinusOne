@@ -42,6 +42,7 @@ internal object AgentToolRegistry {
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val fallbackJsonFenceRegex = Regex("""```json\s*\r?\n(.*?)```""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val strictEnumDescRegex = Regex("""^[A-Za-z0-9_]+(?:/[A-Za-z0-9_]+)+$""")
 
     val specs: List<AgentToolSpec> by lazy { parseToolSpecs() }
 
@@ -121,6 +122,12 @@ internal object AgentToolRegistry {
         }
         put("type", typeName)
         if (code == "a") put("items", buildJsonObject { put("type", "string") })
+        if (code == "s" && strictEnumDescRegex.matches(desc.trim())) {
+            val values = desc.trim().split('/').filter { it.isNotEmpty() }.distinct()
+            if (values.size >= 2) {
+                put("enum", buildJsonArray { values.forEach { add(JsonPrimitive(it)) } })
+            }
+        }
         put("description", desc)
     }
 }

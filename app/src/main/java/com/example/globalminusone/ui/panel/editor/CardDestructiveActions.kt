@@ -3,6 +3,7 @@ package com.example.globalminusone.ui.panel.editor
 import android.widget.Toast
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.ui.platform.LocalContext
 import com.example.globalminusone.data.*
 import com.example.globalminusone.data.ClipboardClearResult
@@ -53,12 +54,14 @@ internal fun confirmCardDestructiveAction(actions: CardLayoutActions, request: C
 internal fun clipboardClearStillMatches(records: List<ClipboardRecord>, expected: Set<String>): Boolean =
     expected.isNotEmpty() && records.filterNot { it.pinned }.map { it.id }.toSet() == expected
 
+@NonRestartableComposable
 @Composable
 internal fun CardDestructiveConfirmation(request: CardDestructiveRequest, repository: MinusOneRepository,
     onDismiss: () -> Unit) {
     CardDestructiveConfirmationContent(request, rememberCardLayoutActions(repository), onDismiss)
 }
 
+@NonRestartableComposable
 @Composable
 internal fun CardDestructiveConfirmationContent(request: CardDestructiveRequest, actions: CardLayoutActions,
     onDismiss: () -> Unit) {
@@ -78,11 +81,13 @@ internal fun CardDestructiveConfirmationContent(request: CardDestructiveRequest,
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } })
 }
 
+@NonRestartableComposable
 @Composable
 internal fun ClipboardClearConfirmation(expected: Set<String>, repository: MinusOneRepository, onDismiss: () -> Unit) {
     ClipboardClearConfirmationContent(expected, rememberClipboardHistoryActions(repository), onDismiss)
 }
 
+@NonRestartableComposable
 @Composable
 internal fun ClipboardClearConfirmationContent(expected: Set<String>, history: ClipboardHistoryActions, onDismiss: () -> Unit) {
     val context = LocalContext.current

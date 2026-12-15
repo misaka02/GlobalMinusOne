@@ -5,7 +5,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import com.example.globalminusone.data.PageTransition
 import kotlin.math.abs
 
-internal data class PageTransitionSpec(
+internal class PageTransitionSpec(
     val translationX: Float = 0f,
     val translationY: Float = 0f,
     val scaleX: Float = 1f,

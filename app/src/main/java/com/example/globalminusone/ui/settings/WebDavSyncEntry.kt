@@ -177,7 +177,7 @@ internal fun WebDavSyncEntry(repository: MinusOneRepository) {
     WebDavSyncDialogs(repository, ctrl, restoreGuard.restoreAllowed)
 }
 
-private data class WebDavUploadParams(
+private class WebDavUploadParams(
     val forceOverwrite: Boolean,
     val expectedGeneration: Long,
     val cfgSnapshot: WebDavSyncConfig,

@@ -338,7 +338,7 @@ private fun AiProfileDraftFields(draft: AiProfileDraft, onDraftChange: (AiProfil
             modifier = Modifier.fillMaxWidth()
         )
         AiProfileModelChipsRow(parsedModels, draft.selectedModel) { picked ->
-            onDraftChange(draft.copy(selectedModel = picked))
+            onDraftChange(switchDraftSelectedModel(draft, picked))
         }
         AiModelPriceFields(draft, onDraftChange)
         AiProfileCapabilityToggles(draft, onDraftChange)

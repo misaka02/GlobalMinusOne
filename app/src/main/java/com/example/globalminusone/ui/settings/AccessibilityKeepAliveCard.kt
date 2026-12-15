@@ -18,6 +18,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -100,6 +101,7 @@ internal fun AccessibilityKeepAliveCard(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun AccessibilityKeepAliveHeader(enabled: Boolean, compact: Boolean, onToggle: (Boolean) -> Unit) {
     Row(
@@ -124,6 +126,7 @@ private fun AccessibilityKeepAliveHeader(enabled: Boolean, compact: Boolean, onT
 }
 
 @OptIn(ExperimentalLayoutApi::class)
+@NonRestartableComposable
 @Composable
 private fun AccessibilityKeepAliveActionsRow(
     context: Context,

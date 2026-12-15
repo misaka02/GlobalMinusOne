@@ -59,13 +59,15 @@ internal object AiUsageStatsStore {
         }
     }
 
+    @Suppress("LongParameterList")
     fun recordUsage(
         context: Context,
         slot: AiUsageSlot,
         profile: AiProviderProfile?,
         model: String,
         usage: AiTokenUsage,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        apiCalls: Int = 1
     ): AiCostResult {
         ensureLoaded(context, nowMs)
         val cost = AiPricingCatalog.computeCost(profile, model, usage)
@@ -80,7 +82,8 @@ internal object AiUsageStatsStore {
                 usage = usage,
                 cost = cost,
                 dayKey = dayKey,
-                monthKey = monthKey
+                monthKey = monthKey,
+                apiCalls = apiCalls
             )
             _snapshot.value = next
             loaded = true
@@ -104,6 +107,7 @@ internal object AiUsageStatsStore {
         }
     }
 
+    @Suppress("LongParameterList")
     internal fun applyUsageToLedger(
         current: AiUsageLedgerSnapshot,
         slot: AiUsageSlot,
@@ -112,11 +116,12 @@ internal object AiUsageStatsStore {
         usage: AiTokenUsage,
         cost: AiCostResult,
         dayKey: String,
-        monthKey: String
+        monthKey: String,
+        apiCalls: Int = 1
     ): AiUsageLedgerSnapshot {
         val base = rolloverIfNeeded(current, dayKey, monthKey)
         val nextSlots = base.bySlot.toMutableMap()
-        nextSlots[slot.name] = accumulateBucket(nextSlots[slot.name] ?: AiUsageBucket(), usage, cost)
+        nextSlots[slot.name] = accumulateBucket(nextSlots[slot.name] ?: AiUsageBucket(), usage, cost, apiCalls)
 
         val cleanModel = model.trim().ifBlank { "unknown" }
         val cleanProvider = providerName.trim().ifBlank { "默认接口" }
@@ -130,15 +135,15 @@ internal object AiUsageStatsStore {
             providerName = cleanProvider,
             slot = slot,
             currencySymbol = cost.currencySymbol,
-            bucket = accumulateBucket(existingBucket, usage, cost)
+            bucket = accumulateBucket(existingBucket, usage, cost, apiCalls)
         )
         if (existingIdx >= 0) mergedModels[existingIdx] = nextEntry else mergedModels += nextEntry
         val trimmedModels = mergedModels.sortedByDescending { it.bucket.totalTokens }.take(MAX_MODEL_ENTRIES)
 
         return base.copy(
-            today = accumulateBucket(base.today, usage, cost),
-            month = accumulateBucket(base.month, usage, cost),
-            allTime = accumulateBucket(base.allTime, usage, cost),
+            today = accumulateBucket(base.today, usage, cost, apiCalls),
+            month = accumulateBucket(base.month, usage, cost, apiCalls),
+            allTime = accumulateBucket(base.allTime, usage, cost, apiCalls),
             bySlot = nextSlots,
             byModel = trimmedModels
         )
@@ -162,6 +167,7 @@ internal object AiUsageStatsStore {
 
     private fun sanitizeBucket(b: AiUsageBucket): AiUsageBucket = b.copy(
         requestCount = b.requestCount.coerceAtLeast(0),
+        apiCallCount = b.apiCallCount.coerceAtLeast(0),
         promptTokens = b.promptTokens.coerceAtLeast(0L),
         completionTokens = b.completionTokens.coerceAtLeast(0L),
         totalTokens = b.totalTokens.coerceAtLeast(0L),
@@ -187,20 +193,25 @@ internal object AiUsageStatsStore {
     private fun accumulateBucket(
         bucket: AiUsageBucket,
         usage: AiTokenUsage,
-        cost: AiCostResult
+        cost: AiCostResult,
+        apiCalls: Int = 1
     ): AiUsageBucket {
         val safeBase = sanitizeBucket(bucket)
+        val safeCalls = apiCalls.coerceAtLeast(1)
         val safeTotal = cost.totalCost.safeCost()
         val addUsd = if (cost.currencySymbol == "$") safeTotal else 0.0
         val addCny = if (cost.currencySymbol == "$") 0.0 else safeTotal
         val addUnknown = if (cost.costSource == AiCostSource.UNKNOWN) 1 else 0
         val addFree = if (cost.costSource == AiCostSource.LOCAL_FREE) 1 else 0
-        val addEstimated = if (cost.costSource == AiCostSource.CATALOG) 1 else 0
+        val addEstimated = if (cost.costSource == AiCostSource.CATALOG || cost.costSource == AiCostSource.LIVE_CATALOG) 1 else 0
         val addZeroCustom = if (safeTotal == 0.0 &&
-            (cost.costSource == AiCostSource.CUSTOM || cost.costSource == AiCostSource.CATALOG)
+            (cost.costSource == AiCostSource.CUSTOM ||
+                cost.costSource == AiCostSource.CATALOG ||
+                cost.costSource == AiCostSource.LIVE_CATALOG)
         ) 1 else 0
         return safeBase.copy(
             requestCount = safeBase.requestCount + 1,
+            apiCallCount = safeBase.apiCallCount + safeCalls,
             promptTokens = safeBase.promptTokens + usage.promptTokens.coerceAtLeast(0),
             completionTokens = safeBase.completionTokens + usage.completionTokens.coerceAtLeast(0),
             totalTokens = safeBase.totalTokens + usage.totalTokens.coerceAtLeast(0),

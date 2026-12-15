@@ -37,7 +37,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-data class RuntimeHealthSnapshot(
+class RuntimeHealthSnapshot(
     val serviceRunning: Boolean,
     val accessibilityConnected: Boolean,
     val canDrawOverlays: Boolean,

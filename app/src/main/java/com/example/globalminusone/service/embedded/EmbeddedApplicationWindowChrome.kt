@@ -33,7 +33,7 @@ internal enum class FloatingChromeIcon {
     BACK, MINIMIZE, MORE, CLOSE, RESIZE_GRIP, FULLSCREEN, DOCK_LEFT, DOCK_RIGHT, FLOAT_BUBBLE, LOCK_RATIO, PAN
 }
 
-internal data class FloatingChromeViewRefs(
+internal class FloatingChromeViewRefs(
     val root: View,
     val frameDrawable: GradientDrawable,
     val borderDrawable: GradientDrawable,
@@ -63,7 +63,7 @@ internal fun interface FloatingMenuHandler {
     fun onAction(action: Int, zoom: Float)
 }
 
-internal data class FloatingMenuState(
+internal class FloatingMenuState(
     val appLabel: String,
     val minimized: Boolean,
     val mode: ApplicationWindowMode,

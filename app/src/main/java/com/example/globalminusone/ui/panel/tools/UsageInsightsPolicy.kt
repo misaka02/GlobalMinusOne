@@ -24,7 +24,7 @@ internal enum class UsageSortMode(val label: String) {
     LAUNCHES("按启动")
 }
 
-internal data class LocalUsageInsights(
+internal class LocalUsageInsights(
     val totalMillis: Long,
     val activeAppCount: Int,
     val totalLaunches: Int,
@@ -155,7 +155,7 @@ internal data class UsageAiDestinationPreview(
     val isConfigured: Boolean
 )
 
-private data class ResolvedUsageAiTarget(
+private class ResolvedUsageAiTarget(
     val baseUrl: String,
     val model: String,
     val apiKey: String,

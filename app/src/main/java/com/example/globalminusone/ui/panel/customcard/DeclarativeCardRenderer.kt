@@ -19,6 +19,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -37,6 +38,7 @@ import com.example.globalminusone.ui.panel.cards.CardColorPalette
 import java.io.File
 import java.util.Locale
 
+@NonRestartableComposable
 @Composable
 internal fun DeclarativeNodeList(
     nodes: List<DeclarativeNode>,
@@ -60,6 +62,7 @@ internal fun DeclarativeNodeList(
 }
 
 @Suppress("LongParameterList")
+@NonRestartableComposable
 @Composable
 private fun DeclarativeNodeItem(
     node: DeclarativeNode,
@@ -103,6 +106,7 @@ private fun DeclarativeNodeItem(
 }
 
 @Suppress("LongParameterList")
+@NonRestartableComposable
 @Composable
 private fun RenderDeclarativeLeafDisplayNode(
     kind: String,
@@ -141,6 +145,7 @@ private fun RenderDeclarativeLeafDisplayNode(
 }
 
 @Suppress("LongParameterList")
+@NonRestartableComposable
 @Composable
 private fun RenderDeclarativeContainerNode(
     kind: String,
@@ -200,6 +205,7 @@ private fun RenderDeclarativeContainerNode(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun RenderTextNode(
     node: DeclarativeNode,
@@ -223,6 +229,7 @@ private fun RenderTextNode(
     )
 }
 
+@NonRestartableComposable
 @Composable
 private fun RenderMetricNode(
     node: DeclarativeNode,
@@ -253,6 +260,7 @@ private fun RenderMetricNode(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun RenderProgressNode(
     node: DeclarativeNode,
@@ -280,6 +288,7 @@ private fun RenderProgressNode(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun RenderBadgeNode(
     node: DeclarativeNode,
@@ -310,6 +319,7 @@ private fun RenderBadgeNode(
 }
 
 @Suppress("LongParameterList")
+@NonRestartableComposable
 @Composable
 private fun RenderButtonNode(
     node: DeclarativeNode,

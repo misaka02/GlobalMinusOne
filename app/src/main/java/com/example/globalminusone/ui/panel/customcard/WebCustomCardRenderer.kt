@@ -29,6 +29,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -73,6 +74,7 @@ private class WebCardViewHolder {
     var lastThemeTokens: WebCardThemeTokens? = null
 }
 
+@NonRestartableComposable
 @Composable
 internal fun WebCustomCardSurface(
     item: ComponentItem,
@@ -278,6 +280,7 @@ private fun mountWebCardIntoHolder(
     return wv
 }
 
+@NonRestartableComposable
 @Composable
 private fun WebCardPlaceholderBox(title: String, subtitle: String) {
     val colors = LocalCardColors.current
@@ -289,6 +292,7 @@ private fun WebCardPlaceholderBox(title: String, subtitle: String) {
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun WebCardStandbyCover(title: String, description: String, onWake: () -> Unit) {
     val colors = LocalCardColors.current
@@ -315,6 +319,7 @@ private fun WebCardStandbyCover(title: String, description: String, onWake: () -
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun WebCardCrashFallbackBox(title: String, onReload: () -> Unit) {
     val colors = LocalCardColors.current
@@ -339,6 +344,7 @@ internal fun appendWebCardDiagnostic(
     return (history + clean).takeLast(maxEntries)
 }
 
+@NonRestartableComposable
 @Composable
 private fun WebCardDiagnosticPill(
     history: List<String>,

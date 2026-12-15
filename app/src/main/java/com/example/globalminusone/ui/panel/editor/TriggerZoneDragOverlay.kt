@@ -46,7 +46,7 @@ import kotlin.math.roundToInt
 import com.example.globalminusone.ui.panel.gesture.LocalPanelGestureOwnership
 import com.example.globalminusone.ui.panel.LocalPanelPalette
 
-internal data class TriggerZonePreviewGeometry(
+internal class TriggerZonePreviewGeometry(
     val position: TriggerPosition,
     val xPx: Float,
     val yPx: Float,

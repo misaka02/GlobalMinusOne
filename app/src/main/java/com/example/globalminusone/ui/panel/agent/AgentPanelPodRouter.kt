@@ -199,7 +199,7 @@ private fun resolvePodOpener(
     return null
 }
 
-private data class QuickPodSpec(
+private class QuickPodSpec(
     val tag: String,
     val type: ComponentType,
     val kind: FloatingPodKind,

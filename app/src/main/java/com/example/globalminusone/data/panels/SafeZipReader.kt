@@ -28,7 +28,7 @@ object SafeZipReader {
     private const val METHOD_STORED = 0
     private const val METHOD_DEFLATED = 8
 
-    data class EntryMeta(
+    class EntryMeta(
         val name: String,
         val isDirectory: Boolean,
         val compressedSize: Long,

@@ -18,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -92,6 +93,7 @@ internal fun ClipboardQrCardContent(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun QrHeaderBar(
     activeText: String,
@@ -166,6 +168,7 @@ private fun QrHistoryChipsRow(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun QrCodePreviewBox(matrix: QrMatrix?, activeText: String, textSecondary: Color) {
     if (matrix == null) {

@@ -28,7 +28,7 @@ import com.example.globalminusone.ui.panel.PanelOverlayRadii
 import com.example.globalminusone.ui.panel.PanelOverlayTokens
 
 @Immutable
-private data class CommandTileSpec(
+private class CommandTileSpec(
     val icon: ImageVector,
     val title: String,
     val subtitle: String,

@@ -54,6 +54,7 @@ import com.example.globalminusone.ui.panel.panelOverlayTokens
 
 /** Unified bottom thumb-zone dock replacing the legacy top bar and tiny footer page pill. */
 @Suppress("LongParameterList")
+@NonRestartableComposable
 @Composable
 internal fun PanelThumbDock(
     currentPageProvider: () -> Int,
@@ -221,6 +222,7 @@ private fun ThumbDockBarSurface(
 }
 
 @Suppress("LongParameterList")
+@NonRestartableComposable
 @Composable
 private fun ThumbDockPagePill(
     realPage: Int,
@@ -356,6 +358,7 @@ private fun ThumbPrimaryActionCluster(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun DockIconAction(
     icon: ImageVector,

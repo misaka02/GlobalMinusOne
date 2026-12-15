@@ -32,6 +32,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -189,6 +190,7 @@ private fun launchDiagnosticsClear(context: Context, scope: kotlinx.coroutines.C
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun DiagnosticsLogList(filtered: List<RuntimeLogEntry>, modifier: Modifier = Modifier) {
     if (filtered.isEmpty()) {
@@ -207,6 +209,7 @@ private fun DiagnosticsLogList(filtered: List<RuntimeLogEntry>, modifier: Modifi
 }
 
 @Suppress("LongParameterList")
+@NonRestartableComposable
 @Composable
 private fun DiagnosticsHealthCard(
     compactSummary: String,
@@ -275,6 +278,7 @@ private fun DiagnosticsHealthCard(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun CrashBannerCard(crash: CrashSnapshot, onClear: () -> Unit) {
     Surface(
@@ -303,6 +307,7 @@ private fun CrashBannerCard(crash: CrashSnapshot, onClear: () -> Unit) {
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun DiagnosticsFilterStrip(
     filterLevel: RuntimeLogLevel?,
@@ -375,6 +380,7 @@ private fun RuntimeLogEntryRow(entry: RuntimeLogEntry) {
 }
 
 @OptIn(ExperimentalLayoutApi::class)
+@NonRestartableComposable
 @Composable
 private fun DiagnosticsSelfHealSection(
     health: RuntimeHealthSnapshot,
@@ -405,6 +411,7 @@ private fun DiagnosticsSelfHealSection(
 }
 
 @OptIn(ExperimentalLayoutApi::class)
+@NonRestartableComposable
 @Composable
 private fun MissingPermissionHealRow(context: Context, health: RuntimeHealthSnapshot) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -471,6 +478,7 @@ private fun BrokenCardHealList(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun SelfHealActionChip(label: String, onClick: () -> Unit) {
     Surface(onClick = onClick, shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surface) {

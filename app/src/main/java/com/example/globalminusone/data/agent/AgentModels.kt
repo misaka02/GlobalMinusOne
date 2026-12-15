@@ -106,13 +106,25 @@ internal data class AgentChatUiMessage(
     val createdAtMs: Long = 0L
 )
 
+internal enum class AgentReaderTab(val label: String) {
+    ANSWER("回复正文"),
+    REASONING("思考过程"),
+    CODE("代码块")
+}
+
+internal class AgentReaderTarget(
+    val messageId: Long,
+    val initialTab: AgentReaderTab = AgentReaderTab.ANSWER
+)
+
 internal data class AgentBubbleActions(
     val onConfirmActions: (Long) -> Unit,
     val onDismissActions: (Long) -> Unit,
     val onRegenerateLast: () -> Unit,
     val isLastAssistant: Boolean,
     val isBusy: Boolean,
-    val onEditPrompt: (String) -> Unit = {}
+    val onEditPrompt: (String) -> Unit = {},
+    val onOpenReader: (Long, AgentReaderTab) -> Unit = { _, _ -> }
 )
 
 internal data class AgentSessionSummary(

@@ -93,7 +93,7 @@ internal data class OverviewPermissionStatus(
         get() = coreReadyCount + optionalReadyCount
 }
 
-internal data class MainWorkspaceDestination(
+internal class MainWorkspaceDestination(
     val tab: MainWorkspaceTab,
     val triggerSegment: TriggerSegment = TriggerSegment.GESTURE,
     val toolsSegment: ToolsSegment = ToolsSegment.SCREEN,

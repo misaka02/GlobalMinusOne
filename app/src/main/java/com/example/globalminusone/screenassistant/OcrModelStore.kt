@@ -371,7 +371,7 @@ internal class OcrModelStore(private val context: Context) {
         val ortSha256: String
     )
 
-    internal data class NativeInventory(
+    internal class NativeInventory(
         val arm64Supported: Boolean,
         val installed: Boolean,
         val installedVersion: String,

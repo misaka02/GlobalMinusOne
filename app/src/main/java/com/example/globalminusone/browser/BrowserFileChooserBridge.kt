@@ -18,7 +18,7 @@ internal object BrowserFileChooserBridge {
     private const val EXTRA_ACCEPT_TYPES = "browser_upload_accept_types"
     private const val EXTRA_ALLOW_MULTIPLE = "browser_upload_allow_multiple"
 
-    private data class PendingUpload(
+    private class PendingUpload(
         val requestId: Long,
         val ownerId: String,
         val preservePrivate: Boolean,

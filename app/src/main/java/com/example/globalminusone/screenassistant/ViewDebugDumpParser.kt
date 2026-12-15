@@ -31,7 +31,7 @@ internal object ViewDebugDumpParser {
 
     fun isValidViewDescriptor(raw: String): Boolean = DESCRIPTOR_REGEX.matches(raw.trim())
 
-    private data class AncestorState(
+    private class AncestorState(
         val indent: Int,
         val nodeIndex: Int,
         val screenX: Int,

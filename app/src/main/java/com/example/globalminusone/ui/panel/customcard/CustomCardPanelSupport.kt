@@ -17,6 +17,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -381,6 +382,7 @@ internal suspend fun handleDeclarativeCardAction(
     )
 }
 
+@NonRestartableComposable
 @Composable
 internal fun CustomCardCompactHeader(
     title: String,
@@ -420,6 +422,7 @@ internal fun CustomCardCompactHeader(
     }
 }
 
+@NonRestartableComposable
 @Composable
 internal fun CustomCardFallbackBox(
     title: String,

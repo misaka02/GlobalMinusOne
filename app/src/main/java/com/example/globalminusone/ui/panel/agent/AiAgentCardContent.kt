@@ -106,6 +106,7 @@ internal fun AiAgentCardContent(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun AiAgentCardHeader(
     modelLabel: String,
@@ -157,6 +158,7 @@ private fun AiAgentCardHeader(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun AgentCardChip(
     label: String,

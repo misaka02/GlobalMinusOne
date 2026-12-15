@@ -31,6 +31,7 @@ data class AiTokenUsage(
 @Serializable
 enum class AiCostSource(val label: String) {
     LOCAL_FREE("本地免费"),
+    LIVE_CATALOG("在线最新价"),
     CATALOG("参考目录"),
     CUSTOM("自定义单价"),
     UNKNOWN("单价未知")
@@ -40,39 +41,61 @@ enum class AiCostSource(val label: String) {
 enum class AiPriceConfidence(val label: String) {
     CUSTOM("自定义单价"),
     LOCAL_FREE("本地免费"),
+    LIVE_CATALOG("在线最新价"),
     REFERENCE("参考估算"),
     UNKNOWN("单价未知")
 }
 
 internal fun AiPriceConfidence.toCostSource(): AiCostSource = when (this) {
     AiPriceConfidence.LOCAL_FREE -> AiCostSource.LOCAL_FREE
+    AiPriceConfidence.LIVE_CATALOG -> AiCostSource.LIVE_CATALOG
     AiPriceConfidence.REFERENCE -> AiCostSource.CATALOG
     AiPriceConfidence.CUSTOM -> AiCostSource.CUSTOM
     AiPriceConfidence.UNKNOWN -> AiCostSource.UNKNOWN
 }
 
-data class AiModelPriceRate(
+class AiLiveModelMeta(
+    val inputPerMillion: Double = 0.0,
+    val outputPerMillion: Double = 0.0,
+    val cacheReadPerMillion: Double? = null,
+    val currencySymbol: String = "$",
+    val contextLength: Int = 0,
+    val supportsVision: Boolean? = null,
+    val supportsTools: Boolean? = null,
+    val supportsReasoning: Boolean? = null,
+    val sourceLabel: String = ""
+) {
+    fun withSourceLabel(label: String): AiLiveModelMeta = AiLiveModelMeta(
+        inputPerMillion, outputPerMillion, cacheReadPerMillion, currencySymbol,
+        contextLength, supportsVision, supportsTools, supportsReasoning, label
+    )
+}
+
+class AiModelPriceRate(
     val inputPerMillion: Double,
     val outputPerMillion: Double,
     val currencySymbol: String,
     val isReference: Boolean,
     val matchedLabel: String = "",
-    val priceConfidence: AiPriceConfidence = if (isReference) AiPriceConfidence.REFERENCE else AiPriceConfidence.CUSTOM
+    val priceConfidence: AiPriceConfidence = if (isReference) AiPriceConfidence.REFERENCE else AiPriceConfidence.CUSTOM,
+    val cacheReadPerMillion: Double? = null
 )
 
-data class AiCostResult(
+class AiCostResult(
     val inputCost: Double,
     val outputCost: Double,
     val totalCost: Double,
     val currencySymbol: String,
     val isEstimatedPrice: Boolean,
     val priceConfidence: AiPriceConfidence = if (isEstimatedPrice) AiPriceConfidence.REFERENCE else AiPriceConfidence.CUSTOM,
-    val costSource: AiCostSource = priceConfidence.toCostSource()
+    val costSource: AiCostSource = priceConfidence.toCostSource(),
+    val cacheSavedCost: Double = 0.0
 )
 
 @Serializable
 data class AiUsageBucket(
     val requestCount: Int = 0,
+    val apiCallCount: Int = 0,
     val promptTokens: Long = 0L,
     val completionTokens: Long = 0L,
     val totalTokens: Long = 0L,
@@ -108,100 +131,166 @@ data class AiUsageLedgerSnapshot(
     val byModel: List<AiModelUsageEntry> = emptyList()
 )
 
-private data class BuiltinPriceSpec(
+private class BuiltinPriceSpec(
     val needle: String,
     val inputPerMillion: Double,
     val outputPerMillion: Double,
     val currencySymbol: String,
-    val label: String
+    val label: String,
+    val cacheReadPerMillion: Double? = null
 )
 
 /**
- * Built-in reference pricing table and formatting helpers for AI model cost accounting.
- * User-configured positive rates on [AiProviderProfile] always take precedence over reference rates.
+ * Built-in reference pricing table, live-catalog lookup bridge, and cache-aware cost accounting.
+ * Priority: per-model custom > profile custom > localhost free > live synced catalog > builtin fallback > unknown.
  */
 internal object AiPricingCatalog {
-    private val builtinSpecs: List<BuiltinPriceSpec> = listOf(
-        BuiltinPriceSpec("deepseek-reasoner", 4.0, 16.0, "¥", "DeepSeek-R1 参考价"),
-        BuiltinPriceSpec("deepseek-r1", 4.0, 16.0, "¥", "DeepSeek-R1 参考价"),
-        BuiltinPriceSpec("deepseek-chat", 2.0, 8.0, "¥", "DeepSeek-V3 参考价"),
-        BuiltinPriceSpec("deepseek-v3", 2.0, 8.0, "¥", "DeepSeek-V3 参考价"),
-        BuiltinPriceSpec("gpt-4.1-mini", 0.40, 1.60, "$", "GPT-4.1 mini 参考价"),
-        BuiltinPriceSpec("gpt-4.1-nano", 0.10, 0.40, "$", "GPT-4.1 nano 参考价"),
-        BuiltinPriceSpec("gpt-4.1", 2.00, 8.00, "$", "GPT-4.1 参考价"),
-        BuiltinPriceSpec("gpt-4o-mini", 0.15, 0.60, "$", "GPT-4o mini 参考价"),
-        BuiltinPriceSpec("gpt-4o", 2.50, 10.00, "$", "GPT-4o 参考价"),
-        BuiltinPriceSpec("o4-mini", 1.10, 4.40, "$", "o4-mini 参考价"),
-        BuiltinPriceSpec("o3-mini", 1.10, 4.40, "$", "o3-mini 参考价"),
-        BuiltinPriceSpec("gemini-2.5-pro", 1.25, 10.00, "$", "Gemini 2.5 Pro 参考价"),
-        BuiltinPriceSpec("gemini-2.5-flash", 0.15, 0.60, "$", "Gemini 2.5 Flash 参考价"),
-        BuiltinPriceSpec("gemini-2.0-flash", 0.10, 0.40, "$", "Gemini 2.0 Flash 参考价"),
-        BuiltinPriceSpec("claude-3-7-sonnet", 3.00, 15.00, "$", "Claude 3.7 Sonnet 参考价"),
-        BuiltinPriceSpec("claude-3.5-sonnet", 3.00, 15.00, "$", "Claude 3.5 Sonnet 参考价"),
-        BuiltinPriceSpec("claude-sonnet-4", 3.00, 15.00, "$", "Claude Sonnet 4 参考价"),
-        BuiltinPriceSpec("claude-3-5-haiku", 0.80, 4.00, "$", "Claude 3.5 Haiku 参考价"),
-        BuiltinPriceSpec("claude-haiku", 0.80, 4.00, "$", "Claude Haiku 参考价"),
-        BuiltinPriceSpec("qwen2.5-vl-72b", 4.0, 12.0, "¥", "Qwen2.5-VL-72B 参考价"),
-        BuiltinPriceSpec("qwen2.5-72b", 4.0, 12.0, "¥", "Qwen2.5-72B 参考价"),
-        BuiltinPriceSpec("qwen-max", 4.0, 12.0, "¥", "Qwen-Max 参考价"),
-        BuiltinPriceSpec("qwen-plus", 0.8, 2.0, "¥", "Qwen-Plus 参考价"),
-        BuiltinPriceSpec("qwen-turbo", 0.3, 0.6, "¥", "Qwen-Turbo 参考价"),
-        BuiltinPriceSpec("qwen2.5-7b", 0.5, 1.0, "¥", "Qwen2.5-7B 参考价"),
-        BuiltinPriceSpec("qwen2.5vl", 0.8, 2.0, "¥", "Qwen2.5-VL 参考价")
-    )
+    @Volatile
+    internal var liveMetaProvider: ((model: String, providerBaseUrl: String) -> AiLiveModelMeta?)? = null
+
+    fun lookupLiveMeta(model: String, providerBaseUrl: String = ""): AiLiveModelMeta? =
+        model.trim().takeIf { it.isNotEmpty() }?.let { liveMetaProvider?.invoke(it, providerBaseUrl) }
+
+    private val builtinSpecs: List<BuiltinPriceSpec> by lazy {
+        val raw = AiPricingCatalog::class.java.classLoader
+            ?.getResourceAsStream("gmo_templates/ai_builtin_prices.tsv")
+            ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+            .orEmpty()
+        raw.lineSequence().mapNotNull { row ->
+            val p = row.trim().split('|')
+            if (p.size < 5) null
+            else BuiltinPriceSpec(
+                p[0], p[1].toDouble(), p[2].toDouble(), p[3], "${p[4]} 参考价",
+                p.getOrNull(5)?.takeIf { it.isNotEmpty() }?.toDoubleOrNull()
+            )
+        }.toList()
+    }
 
     private fun Double.sanitizeNonNegative(): Double = takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
 
     fun normalizeCurrency(raw: String?): String = if (raw?.trim() == "$") "$" else "¥"
 
-    fun resolveRate(profile: AiProviderProfile?, model: String): AiModelPriceRate {
-        val sym = normalizeCurrency(profile?.currencySymbol)
-        val safeIn = profile?.inputPricePerMillion?.sanitizeNonNegative() ?: 0.0
-        val safeOut = profile?.outputPricePerMillion?.sanitizeNonNegative() ?: 0.0
-        if (profile != null && (safeIn > 0.0 || safeOut > 0.0)) {
+    private fun resolveCustomRate(profile: AiProviderProfile?, model: String): AiModelPriceRate? {
+        if (profile == null) return null
+        val ov = findModelOverride(profile, model)
+        if (ov != null) {
+            val ovIn = ov.inputPricePerMillion?.sanitizeNonNegative() ?: 0.0
+            val ovOut = ov.outputPricePerMillion?.sanitizeNonNegative() ?: 0.0
+            val ovCache = ov.cacheReadPricePerMillion?.sanitizeNonNegative()
+            if (ovIn > 0.0 || ovOut > 0.0) {
+                return AiModelPriceRate(
+                    inputPerMillion = ovIn,
+                    outputPerMillion = ovOut,
+                    currencySymbol = normalizeCurrency(ov.currencySymbol ?: profile.currencySymbol),
+                    isReference = false,
+                    matchedLabel = "单模型自定义单价",
+                    priceConfidence = AiPriceConfidence.CUSTOM,
+                    cacheReadPerMillion = ovCache
+                )
+            }
+        }
+        val safeIn = profile.inputPricePerMillion.sanitizeNonNegative()
+        val safeOut = profile.outputPricePerMillion.sanitizeNonNegative()
+        if (safeIn > 0.0 || safeOut > 0.0) {
             return AiModelPriceRate(
                 inputPerMillion = safeIn,
                 outputPerMillion = safeOut,
-                currencySymbol = sym,
+                currencySymbol = normalizeCurrency(profile.currencySymbol),
                 isReference = false,
                 matchedLabel = "自定义单价",
                 priceConfidence = AiPriceConfidence.CUSTOM
             )
         }
-        if (profile != null && AiModelPoolPolicy.isLocalHostUrl(profile.baseUrl)) {
+        return null
+    }
+
+    fun resolveRate(
+        profile: AiProviderProfile?,
+        model: String,
+        liveMeta: AiLiveModelMeta? = null
+    ): AiModelPriceRate {
+        val custom = resolveCustomRate(profile, model)
+        return when {
+            custom != null -> custom
+            profile != null && AiModelPoolPolicy.isLocalHostUrl(profile.baseUrl) ->
+                AiModelPriceRate(0.0, 0.0, "¥", false, "本地免费", AiPriceConfidence.LOCAL_FREE, 0.0)
+            else -> resolveLiveOrBuiltinRate(profile, model, liveMeta)
+        }
+    }
+
+    private fun resolveLiveOrBuiltinRate(
+        profile: AiProviderProfile?,
+        model: String,
+        liveMeta: AiLiveModelMeta?
+    ): AiModelPriceRate {
+        val live = liveMeta ?: lookupLiveMeta(model, profile?.baseUrl.orEmpty())
+        val liveIn = live?.inputPerMillion?.sanitizeNonNegative() ?: 0.0
+        val liveOut = live?.outputPerMillion?.sanitizeNonNegative() ?: 0.0
+        if (live != null && (liveIn > 0.0 || liveOut > 0.0)) {
             return AiModelPriceRate(
-                0.0, 0.0, "¥",
-                isReference = false,
-                matchedLabel = "本地免费",
-                priceConfidence = AiPriceConfidence.LOCAL_FREE
+                inputPerMillion = liveIn,
+                outputPerMillion = liveOut,
+                currencySymbol = normalizeCurrency(live.currencySymbol),
+                isReference = true,
+                matchedLabel = live.sourceLabel.ifBlank { "在线最新价" },
+                priceConfidence = AiPriceConfidence.LIVE_CATALOG,
+                cacheReadPerMillion = live.cacheReadPerMillion?.sanitizeNonNegative()
             )
         }
         val normalized = model.trim().substringAfterLast('/').lowercase(Locale.ROOT)
         val matched = builtinSpecs.firstOrNull { normalized.contains(it.needle) }
-        if (matched != null) {
-            return AiModelPriceRate(
+        return if (matched != null) {
+            AiModelPriceRate(
                 inputPerMillion = matched.inputPerMillion,
                 outputPerMillion = matched.outputPerMillion,
                 currencySymbol = matched.currencySymbol,
                 isReference = true,
                 matchedLabel = matched.label,
-                priceConfidence = AiPriceConfidence.REFERENCE
+                priceConfidence = AiPriceConfidence.REFERENCE,
+                cacheReadPerMillion = matched.cacheReadPerMillion
+            )
+        } else {
+            AiModelPriceRate(
+                0.0, 0.0, normalizeCurrency(profile?.currencySymbol),
+                isReference = true, matchedLabel = "单价未知", priceConfidence = AiPriceConfidence.UNKNOWN
             )
         }
-        return AiModelPriceRate(
-            0.0, 0.0, sym,
-            isReference = true,
-            matchedLabel = "单价未知",
-            priceConfidence = AiPriceConfidence.UNKNOWN
-        )
     }
 
-    fun computeCost(profile: AiProviderProfile?, model: String, usage: AiTokenUsage): AiCostResult {
-        val rate = resolveRate(profile, model)
+    private fun defaultCacheReadRate(model: String, inputRate: Double): Double {
+        if (inputRate <= 0.0) return 0.0
+        val norm = model.trim().substringAfterLast('/').lowercase(Locale.ROOT)
+        val ratio = when {
+            norm.contains("claude") || norm.contains("deepseek") || norm.contains("gemini-3") || norm.contains("gpt-5") -> 0.10
+            norm.contains("gemini") || norm.contains("gpt-4.1") || norm.contains("o3") || norm.contains("o4") -> 0.25
+            else -> 0.50
+        }
+        return (inputRate * ratio).sanitizeNonNegative()
+    }
+
+    fun computeCost(
+        profile: AiProviderProfile?,
+        model: String,
+        usage: AiTokenUsage,
+        liveMeta: AiLiveModelMeta? = null
+    ): AiCostResult {
+        val rate = resolveRate(profile, model, liveMeta)
         val safeInRate = rate.inputPerMillion.sanitizeNonNegative()
         val safeOutRate = rate.outputPerMillion.sanitizeNonNegative()
-        val inputCost = ((usage.promptTokens.coerceAtLeast(0) / 1_000_000.0) * safeInRate).sanitizeNonNegative()
+        val safePrompt = usage.promptTokens.coerceAtLeast(0)
+        val safeCached = usage.cachedTokens.coerceIn(0, safePrompt)
+        val uncachedPrompt = safePrompt - safeCached
+        val effectiveCacheRate = (rate.cacheReadPerMillion?.sanitizeNonNegative() ?: defaultCacheReadRate(model, safeInRate))
+            .coerceAtMost(safeInRate)
+        val uncachedCost = ((uncachedPrompt / 1_000_000.0) * safeInRate).sanitizeNonNegative()
+        val cachedCost = ((safeCached / 1_000_000.0) * effectiveCacheRate).sanitizeNonNegative()
+        val inputCost = (uncachedCost + cachedCost).sanitizeNonNegative()
         val outputCost = ((usage.completionTokens.coerceAtLeast(0) / 1_000_000.0) * safeOutRate).sanitizeNonNegative()
+        val cacheSaved = if (safeCached > 0 && effectiveCacheRate < safeInRate) {
+            ((safeCached / 1_000_000.0) * (safeInRate - effectiveCacheRate)).sanitizeNonNegative()
+        } else {
+            0.0
+        }
         return AiCostResult(
             inputCost = inputCost,
             outputCost = outputCost,
@@ -209,7 +298,8 @@ internal object AiPricingCatalog {
             currencySymbol = rate.currencySymbol,
             isEstimatedPrice = rate.isReference,
             priceConfidence = rate.priceConfidence,
-            costSource = rate.priceConfidence.toCostSource()
+            costSource = rate.priceConfidence.toCostSource(),
+            cacheSavedCost = cacheSaved
         )
     }
 

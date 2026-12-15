@@ -32,7 +32,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 
-internal data class CustomCardActionOutcome(
+internal class CustomCardActionOutcome(
     val message: String = "",
     val requestRefresh: Boolean = false,
     val requestExpandPod: Boolean = false,

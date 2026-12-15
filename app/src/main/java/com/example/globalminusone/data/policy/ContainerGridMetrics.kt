@@ -83,7 +83,7 @@ fun containerGridChildBounds(children: List<ComponentItem>, columns: Int, widthD
     val legacySize = itemSizeDp.takeIf { it > 0 }?.coerceIn(48, 240)?.toFloat() ?: 0f
     val defaultRowHeight = maxOf(legacySize, ((requestedIcon ?: 36f) + 14f * scale + labelGap + padding * 2).coerceAtLeast(24f))
 
-    data class MeasuredChild(
+    class MeasuredChild(
         val child: ComponentItem,
         val standardIcon: Boolean,
         val spanCols: Int,

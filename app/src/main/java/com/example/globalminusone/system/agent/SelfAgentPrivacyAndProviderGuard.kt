@@ -166,6 +166,7 @@ internal fun resolveAgentTurnCredential(
     context: Context,
     repository: MinusOneRepository
 ): Result<Triple<AiProviderProfile, String, String>> {
+    com.example.globalminusone.system.ai.AiLivePricingStore.ensureLoaded(context)
     val saCfg = repository.state.value.advancedConfig.screenAssistantConfig
     val resolved = AiModelPoolStore.resolveCredentialedTarget(context, AiUsageSlot.AGENT, saCfg)
         ?: return Result.failure(IllegalStateException("尚未配置 AI 模型，请先点击底部模型栏完成配置。"))

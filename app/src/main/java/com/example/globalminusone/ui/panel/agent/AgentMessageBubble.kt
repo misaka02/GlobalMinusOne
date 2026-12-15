@@ -1,24 +1,16 @@
 package com.example.globalminusone.ui.panel.agent
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,16 +22,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -48,12 +38,16 @@ import com.example.globalminusone.data.agent.AgentBubbleActions
 import com.example.globalminusone.data.agent.AgentChatUiMessage
 import com.example.globalminusone.data.agent.AgentMessageRole
 import com.example.globalminusone.data.agent.AgentNoticeTone
+import com.example.globalminusone.data.agent.AgentReaderTab
 import com.example.globalminusone.data.agent.classifyNoticeTone
 import com.example.globalminusone.data.agent.shouldRenderNoticeAsCard
 import com.example.globalminusone.system.copyTextWithToast
 import com.example.globalminusone.ui.AppIcons as Icons
-import java.util.Locale
 
+private const val LONG_REPLY_READER_HINT_CHARS = 900
+private const val LONG_REPLY_COLLAPSE_CHARS = 2_400
+
+@NonRestartableComposable
 @Composable
 internal fun AgentMessageBubble(
     msg: AgentChatUiMessage,
@@ -69,6 +63,7 @@ internal fun AgentMessageBubble(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun SystemNoticeItem(text: String) {
     val trimmed = text.trim()
@@ -152,6 +147,7 @@ private fun ExpandableNoticeCard(trimmed: String) {
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun UserChatBubble(msg: AgentChatUiMessage, onEditPrompt: (String) -> Unit) {
     val context = LocalContext.current
@@ -191,41 +187,78 @@ private fun UserChatBubble(msg: AgentChatUiMessage, onEditPrompt: (String) -> Un
     }
 }
 
+private fun shouldShowHeaderReaderButton(msg: AgentChatUiMessage): Boolean =
+    !msg.isStreaming && (msg.text.length >= LONG_REPLY_READER_HINT_CHARS || msg.reasoning.length >= 400)
+
+private fun defaultReaderTabForMessage(msg: AgentChatUiMessage): AgentReaderTab =
+    if (msg.text.isNotBlank()) AgentReaderTab.ANSWER else AgentReaderTab.REASONING
+
+@NonRestartableComposable
 @Composable
 private fun AssistantChatBubble(
     msg: AgentChatUiMessage,
     repository: MinusOneRepository,
     actions: AgentBubbleActions
 ) {
-    val bg = if (msg.isError) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceContainerLow
-    val fg = if (msg.isError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface
-    val border = if (msg.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outlineVariant
-
+    val cs = MaterialTheme.colorScheme
+    val (bg, fg, border) = if (msg.isError) {
+        Triple(cs.errorContainer, cs.onErrorContainer, cs.error)
+    } else {
+        Triple(cs.surfaceContainerLow, cs.onSurface, cs.outlineVariant)
+    }
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp, 16.dp, 16.dp, 4.dp),
         color = bg,
         border = BorderStroke(0.6.dp, border)
     ) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            AssistantHeaderRow(msg)
-            AssistantReasoningAndTraces(msg)
-            if (msg.isStreaming && msg.streamingStatus.isNotBlank()) {
-                StreamingStatusRow(msg.streamingStatus)
+        Column(Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            AssistantHeaderRow(msg, shouldShowHeaderReaderButton(msg)) {
+                actions.onOpenReader(msg.id, defaultReaderTabForMessage(msg))
             }
-            if (msg.text.isNotBlank()) {
-                AgentMarkdownText(
-                    markdown = msg.text,
-                    textColor = fg,
-                    accent = MaterialTheme.colorScheme.primary,
-                    codeBg = MaterialTheme.colorScheme.surfaceContainerHighest
-                )
-            }
+            AssistantReasoningAndTraces(msg) { actions.onOpenReader(msg.id, AgentReaderTab.REASONING) }
+            if (msg.isStreaming && msg.streamingStatus.isNotBlank()) StreamingStatusRow(msg.streamingStatus)
+            if (msg.text.isNotBlank()) AssistantReplyTextSection(msg, fg, actions)
             AssistantActionAndFooter(msg, repository, actions)
         }
     }
 }
 
+@Composable
+private fun AssistantReplyTextSection(
+    msg: AgentChatUiMessage,
+    fg: androidx.compose.ui.graphics.Color,
+    actions: AgentBubbleActions
+) {
+    val isExtraLong = !msg.isStreaming && msg.text.length > LONG_REPLY_COLLAPSE_CHARS
+    var replyCollapsed by remember(msg.id) { mutableStateOf(false) }
+    val shownText = if (isExtraLong && replyCollapsed) {
+        msg.text.take(900).trimEnd() + "\n\n…（已折叠其余 ${msg.text.length - 900} 字）"
+    } else {
+        msg.text
+    }
+    val openCode = if (!msg.isStreaming) { { actions.onOpenReader(msg.id, AgentReaderTab.CODE) } } else null
+    AgentMarkdownText(
+        markdown = shownText,
+        textColor = fg,
+        accent = MaterialTheme.colorScheme.primary,
+        codeBg = MaterialTheme.colorScheme.surfaceContainerHighest,
+        onOpenCodeReader = openCode
+    )
+    if (isExtraLong) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            SmallActionChip(
+                if (replyCollapsed) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowUp,
+                if (replyCollapsed) "展开全文 (${msg.text.length}字)" else "折叠长回复"
+            ) { replyCollapsed = !replyCollapsed }
+            SmallActionChip(Icons.Rounded.OpenInNew, "全屏阅读") {
+                actions.onOpenReader(msg.id, AgentReaderTab.ANSWER)
+            }
+        }
+    }
+}
+
+@NonRestartableComposable
 @Composable
 private fun AssistantActionAndFooter(
     msg: AgentChatUiMessage,
@@ -252,14 +285,16 @@ private fun AssistantActionAndFooter(
     }
 }
 
+@NonRestartableComposable
 @Composable
-private fun AssistantReasoningAndTraces(msg: AgentChatUiMessage) {
+private fun AssistantReasoningAndTraces(msg: AgentChatUiMessage, onOpenReasoningReader: () -> Unit) {
     val context = LocalContext.current
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (msg.reasoning.isNotBlank() || msg.isThinkingNow) {
             ThinkingChainCard(
                 msg = msg,
-                onCopyReasoning = { copyTextWithToast(context, "Reasoning", msg.reasoning, "已复制思考过程") }
+                onCopyReasoning = { copyTextWithToast(context, "Reasoning", msg.reasoning, "已复制思考过程") },
+                onOpenReader = onOpenReasoningReader
             )
         }
         if (msg.traces.isNotEmpty()) {
@@ -268,6 +303,7 @@ private fun AssistantReasoningAndTraces(msg: AgentChatUiMessage) {
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun StreamingStatusRow(status: String) {
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -276,104 +312,37 @@ private fun StreamingStatusRow(status: String) {
     }
 }
 
+@NonRestartableComposable
 @Composable
-private fun AssistantHeaderRow(msg: AgentChatUiMessage) {
+private fun AssistantHeaderRow(
+    msg: AgentChatUiMessage,
+    showReaderBtn: Boolean = false,
+    onOpenReader: () -> Unit = {}
+) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(13.dp), tint = MaterialTheme.colorScheme.primary)
             Text(
                 text = if (msg.modelLabel.isNotBlank()) "AI 管家 · ${msg.modelLabel}" else "AI 管家",
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.primary
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
             )
         }
-    }
-}
-
-@Composable
-private fun ThinkingChainCard(
-    msg: AgentChatUiMessage,
-    onCopyReasoning: () -> Unit
-) {
-    var userToggled by remember(msg.id) { mutableStateOf<Boolean?>(null) }
-    val streamingKeepOpen = msg.isStreaming && msg.text.isBlank()
-    val expanded = userToggled ?: (msg.isThinkingNow || streamingKeepOpen)
-    val secText = if (msg.thinkingDurationMs > 0L) String.format(Locale.ROOT, "%.1fs", msg.thinkingDurationMs / 1000f) else ""
-    val title = resolveThinkingTitle(msg.isThinkingNow, secText)
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
-    ) {
-        Column(Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { userToggled = !expanded }
-                    .padding(horizontal = 10.dp, vertical = 7.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (msg.isThinkingNow) CircularProgressIndicator(Modifier.size(11.dp), strokeWidth = 1.6.dp)
-                    Text(
-                        text = title,
-                        style = TextStyle(
-                            fontSize = 11.sp, fontWeight = FontWeight.Medium,
-                            fontFeatureSettings = "tnum", color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    )
-                }
-                Text(if (expanded) "收起 ▴" else "展开 ▾", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.primary)
-            }
-            AnimatedVisibility(
-                visible = expanded && msg.reasoning.isNotBlank(),
-                enter = fadeIn(tween(150)) + expandVertically(tween(150)),
-                exit = fadeOut(tween(150)) + shrinkVertically(tween(150))
-            ) {
-                ThinkingChainBody(msg.reasoning, msg.isThinkingNow || streamingKeepOpen, onCopyReasoning)
-            }
+        if (showReaderBtn) {
+            SmallActionChip(Icons.Rounded.OpenInNew, "全屏阅读", onOpenReader)
         }
     }
-}
-
-@Composable
-private fun ThinkingChainBody(reasoning: String, useStreamingBox: Boolean, onCopyReasoning: () -> Unit) {
-    val scrollState = rememberScrollState()
-    LaunchedEffect(reasoning.length, useStreamingBox) {
-        if (useStreamingBox) scrollState.scrollTo(scrollState.maxValue)
-    }
-    Column(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, bottom = 8.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(
-                Modifier.width(2.5.dp).height(18.dp).clip(RoundedCornerShape(2.dp))
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
-            )
-            if (useStreamingBox) {
-                Box(Modifier.weight(1f).heightIn(max = 136.dp).verticalScroll(scrollState)) {
-                    Text(reasoning, fontSize = 11.5.sp, lineHeight = 16.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            } else {
-                SelectionContainer(Modifier.weight(1f)) {
-                    Text(reasoning, fontSize = 11.5.sp, lineHeight = 16.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        }
-        Row(modifier = Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.End) {
-            SmallActionChip(Icons.Rounded.ContentCopy, "复制思考", onCopyReasoning)
-        }
-    }
-}
-
-private fun resolveThinkingTitle(isThinkingNow: Boolean, secText: String): String = when {
-    isThinkingNow -> if (secText.isNotEmpty()) "正在深度思考 · $secText" else "正在深度思考…"
-    secText.isNotEmpty() -> "已深度思考 · $secText"
-    else -> "思考过程"
 }
 
 @Composable
@@ -409,13 +378,17 @@ private fun ToolTraceCollapsiblePill(msg: AgentChatUiMessage) {
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun AssistantFooterActions(msg: AgentChatUiMessage, actions: AgentBubbleActions) {
     val context = LocalContext.current
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         if (msg.text.isNotBlank()) {
-            SmallActionChip(Icons.Rounded.ContentCopy, "复制回复") {
+            SmallActionChip(Icons.Rounded.ContentCopy, "复制") {
                 copyTextWithToast(context, "AgentReply", msg.text, "已复制回复全文")
+            }
+            SmallActionChip(Icons.Rounded.OpenInNew, "阅读") {
+                actions.onOpenReader(msg.id, AgentReaderTab.ANSWER)
             }
         }
         if (msg.reasoning.isNotBlank()) {
@@ -442,8 +415,9 @@ private fun AssistantFooterActions(msg: AgentChatUiMessage, actions: AgentBubble
     }
 }
 
+@NonRestartableComposable
 @Composable
-private fun SmallActionChip(
+internal fun SmallActionChip(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
     onClick: () -> Unit

@@ -155,7 +155,7 @@ internal class ShizukuUserServiceClient(
         return sharedDeferred.await()
     }
 
-    private data class PendingBindStart(
+    private class PendingBindStart(
         val gen: Long,
         val conn: ServiceConnection,
         val staleConn: ServiceConnection?,

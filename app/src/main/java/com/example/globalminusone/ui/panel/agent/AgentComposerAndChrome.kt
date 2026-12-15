@@ -60,7 +60,7 @@ import com.example.globalminusone.ui.AppIcons as Icons
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-internal enum class AgentActiveOverlay { NONE, SESSIONS, PRIVACY, MODEL_POOL, USAGE_STATS }
+internal enum class AgentActiveOverlay { NONE, SESSIONS, PRIVACY, MODEL_POOL, USAGE_STATS, PARAMS }
 
 internal class AgentChatCallbacks(
     val onOpenPanelPod: (String) -> Boolean = { false },
@@ -85,7 +85,9 @@ internal fun AgentBottomDockBar(
     onOpenSessions: () -> Unit,
     onToggleMoreMenu: () -> Unit,
     onOpenModelPool: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    paramsBadge: String = "参数",
+    onOpenParams: () -> Unit = {}
 ) {
     val pillShape = RoundedCornerShape(999.dp)
     Column(modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow)) {
@@ -107,11 +109,12 @@ internal fun AgentBottomDockBar(
                 onOpenModelPool = onOpenModelPool,
                 modifier = Modifier.weight(1f)
             )
-            IconButton(onClick = onOpenSessions, modifier = Modifier.size(34.dp)) {
-                Icon(Icons.Rounded.History, "历史对话", Modifier.size(18.dp))
+            DockQuickParamsPill(paramsBadge, onOpenParams)
+            IconButton(onClick = onOpenSessions, modifier = Modifier.size(32.dp)) {
+                Icon(Icons.Rounded.History, "历史对话", Modifier.size(17.dp))
             }
-            IconButton(onClick = onNewChat, modifier = Modifier.size(34.dp)) {
-                Icon(Icons.Rounded.Add, "新对话", Modifier.size(18.dp))
+            IconButton(onClick = onNewChat, modifier = Modifier.size(32.dp)) {
+                Icon(Icons.Rounded.Add, "新对话", Modifier.size(17.dp))
             }
             Box(
                 Modifier.size(34.dp).clip(CircleShape).background(
@@ -168,8 +171,8 @@ internal fun AgentConversationArea(
     val isNearBottom by remember {
         derivedStateOf {
             val info = listState.layoutInfo
-            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
-            info.totalItemsCount == 0 || lastVisible >= info.totalItemsCount - 2
+            val last = info.visibleItemsInfo.lastOrNull()
+            isAgentListNearBottom(info.totalItemsCount, last?.index ?: 0, last?.let { it.offset + it.size } ?: 0, info.viewportEndOffset)
         }
     }
     BindAgentScrollEffects(listState, activeSessionId, messages, isNearBottom)
@@ -199,6 +202,7 @@ internal fun AgentConversationArea(
                 }
                 if (!isNearBottom) {
                     ScrollToBottomPill(
+                        label = if (busy) "回到底部 · 生成中" else "回到底部",
                         onClick = { scope.launch { listState.animateScrollToItem(messages.size) } },
                         modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp)
                     )
@@ -254,19 +258,10 @@ private fun ActiveSessionHeaderStrip(title: String, messageCount: Int, onOpenSes
         ) {
             Text(
                 text = "${title.ifBlank { "当前对话" }} ($messageCount)",
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
+                fontSize = 11.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
             )
-            Text(
-                text = "历史 ▾",
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.primary
-            )
+            Text("历史 ▾", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
         }
         HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
     }
@@ -274,7 +269,7 @@ private fun ActiveSessionHeaderStrip(title: String, messageCount: Int, onOpenSes
 
 @NonRestartableComposable
 @Composable
-private fun ScrollToBottomPill(onClick: () -> Unit, modifier: Modifier = Modifier) {
+private fun ScrollToBottomPill(label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
     Surface(
         onClick = onClick,
         modifier = modifier,
@@ -289,7 +284,7 @@ private fun ScrollToBottomPill(onClick: () -> Unit, modifier: Modifier = Modifie
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Icon(Icons.Rounded.ArrowDownward, null, Modifier.size(13.dp), tint = MaterialTheme.colorScheme.primary)
-            Text("回到底部", fontSize = 11.sp, fontWeight = FontWeight.Medium)
+            Text(label, fontSize = 11.sp, fontWeight = FontWeight.Medium)
         }
     }
 }

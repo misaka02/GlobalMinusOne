@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -33,6 +34,7 @@ import com.example.globalminusone.data.customcard.formatExprNum
 import com.example.globalminusone.ui.panel.cards.CardColorPalette
 import kotlin.math.max
 
+@NonRestartableComposable
 @Composable
 internal fun RenderSparklineNode(
     node: DeclarativeNode,
@@ -78,6 +80,7 @@ internal fun RenderSparklineNode(
     }
 }
 
+@NonRestartableComposable
 @Composable
 internal fun RenderBarChartNode(
     node: DeclarativeNode,
@@ -111,6 +114,7 @@ internal fun RenderBarChartNode(
     }
 }
 
+@NonRestartableComposable
 @Composable
 internal fun RenderRingProgressNode(
     node: DeclarativeNode,
@@ -146,6 +150,7 @@ internal fun RenderRingProgressNode(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun ChartHeaderRow(label: String, series: List<Float>, minVal: Float, maxVal: Float, colors: CardColorPalette) {
     if (label.isEmpty() && series.isEmpty()) return

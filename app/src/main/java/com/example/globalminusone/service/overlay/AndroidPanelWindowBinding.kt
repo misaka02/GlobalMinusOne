@@ -5,7 +5,7 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.compose.ui.platform.ComposeView
 
-internal data class PanelWindowInstance(
+internal class PanelWindowInstance(
     val root: FrameLayout,
     val composeView: ComposeView,
     val lifecycleOwner: OverlayComposeLifecycleOwner,

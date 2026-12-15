@@ -208,7 +208,7 @@ private fun rememberAsyncLoadedCustomCard(
     return state
 }
 
-private data class CustomCardHostArgs(
+private class CustomCardHostArgs(
     val item: ComponentItem,
     val loaded: LoadedCustomCard?,
     val isWebReady: Boolean,

@@ -156,7 +156,7 @@ internal object WidgetSaveCoordinator {
     }
 }
 
-internal data class WidgetPickerEntry(
+internal class WidgetPickerEntry(
     val providerInfo: AppWidgetProviderInfo,
     val widgetLabel: String,
     val appName: String,

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -84,6 +85,7 @@ internal fun QuickCalculatorCardContent() {
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun CalculatorDisplayBox(
     expression: String,
@@ -145,6 +147,7 @@ private fun CalculatorDisplayBox(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun CalculatorKeyTile(
     token: String,

@@ -126,7 +126,11 @@ class V2240OverlaySafetyAndAuditFixTest {
             assertTrue("Informational Q&A must not stage fallback install card", infoBubble.pendingActions.isEmpty())
 
             var buildBubble = AgentChatUiMessage(id = 4L, role = AgentMessageRole.ASSISTANT, text = "", isStreaming = true)
-            val buildConfig = infoConfig.copy(latestUserText = "帮我写一个天气自定义卡片")
+            val buildConfig = AgentStreamConfig(
+                context = null, repo = repo, privacy = AgentPrivacySettings(), profile = sampleProfile(),
+                model = "deepseek-chat", apiKey = "sk-test",
+                latestUserText = "帮我写一个天气自定义卡片", attachment = null, customCardFilesDir = tempDir
+            )
             runStreamingAgentLoop(
                 buildConfig, 4L,
                 listOf(AgentChatUiMessage(3L, AgentMessageRole.USER, buildConfig.latestUserText), buildBubble),

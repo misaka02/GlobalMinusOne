@@ -20,7 +20,7 @@ internal object SpotlightCommandPolicy {
         val urlTemplate: String
     )
 
-    internal data class LocalActionSpec(
+    internal class LocalActionSpec(
         val command: String,
         val actionId: String,
         val title: String,

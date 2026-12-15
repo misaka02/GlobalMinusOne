@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -74,6 +75,7 @@ internal fun rememberCandidateAppBitmap(
     }
 }
 
+@NonRestartableComposable
 @Composable
 internal fun CandidateAppIconBox(
     bitmap: ImageBitmap?,
@@ -171,6 +173,7 @@ internal fun KeyboardCandidateStrip(
     }
 }
 
+@NonRestartableComposable
 @Composable
 internal fun KeyboardCandidateChip(
     context: Context,

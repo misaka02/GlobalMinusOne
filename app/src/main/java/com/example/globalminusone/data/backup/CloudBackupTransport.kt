@@ -26,7 +26,7 @@ internal enum class CloudBackupProvider(val displayName: String) {
     GITHUB("GitHub")
 }
 
-internal data class CloudRemoteSnapshotMeta(
+internal class CloudRemoteSnapshotMeta(
     val exists: Boolean,
     val validator: String = "",
     val sizeBytes: Long = -1L,

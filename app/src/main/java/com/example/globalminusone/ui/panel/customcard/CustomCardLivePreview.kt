@@ -23,6 +23,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -161,6 +162,7 @@ internal fun CustomCardLivePreviewBox(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun PreviewHeaderBar(manifest: CustomCardManifest, colors: CardColorPalette, onRefresh: () -> Unit) {
     val tag = if (manifest.runtime == CustomCardRuntime.WEBVIEW) "HTML/JS 实时预览" else "JSON 实时预览"
@@ -371,6 +373,7 @@ private fun updatePreviewStorageList(
     )
 }
 
+@NonRestartableComposable
 @Composable
 private fun PreviewDiagnosticStrip(context: Context, manifest: CustomCardManifest, diagnostic: String?) {
     if (diagnostic.isNullOrBlank()) {

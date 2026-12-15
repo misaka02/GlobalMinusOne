@@ -192,7 +192,7 @@ internal class EmbeddedApplicationWindowHost(
         Rect(0, dp(24), metrics.widthPixels, metrics.heightPixels - dp(24))
     }
 
-    private data class FullDisplayGestureMetrics(
+    private class FullDisplayGestureMetrics(
         val fullWidth: Int,
         val fullHeight: Int,
         val leftGesturePx: Int,

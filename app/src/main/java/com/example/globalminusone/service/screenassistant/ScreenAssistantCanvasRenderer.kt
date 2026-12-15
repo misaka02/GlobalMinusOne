@@ -98,7 +98,7 @@ internal class ScreenAssistantCanvasRenderer(
     private val previewRectF = RectF()
     private val pillRectF = RectF()
 
-    data class FrameOverlayState(
+    class FrameOverlayState(
         val dragSelectOrHandle: Boolean = false,
         val dragViewX: Float = 0f,
         val dragViewY: Float = 0f,

@@ -24,6 +24,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -154,6 +155,7 @@ private fun rememberResolvedActiveWindow(
     return pkg to className
 }
 
+@NonRestartableComposable
 @Composable
 private fun ActiveActivitySection(
     pkg: String,
@@ -189,6 +191,7 @@ private fun ActiveActivitySection(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun ActiveActivityDetails(
     pkg: String,
@@ -312,6 +315,7 @@ private fun PowerAndBatterySection(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun BatteryUnitModeChip(
     unitMode: BatteryCurrentUnitMode,
@@ -353,6 +357,7 @@ private fun formatDisplayedPowerAndCurrent(hw: HardwareStatus, unitMode: Battery
     return currentText to powerText
 }
 
+@NonRestartableComposable
 @Composable
 private fun NetworkSpeedSection(hw: HardwareStatus, bootTraffic: Long?, textPrimary: Color, textSecondary: Color) {
     MonitorSectionCard(title = "实时网速与流量", accent = Color(0xFF0F766E), textPrimary = textPrimary) {
@@ -364,6 +369,7 @@ private fun NetworkSpeedSection(hw: HardwareStatus, bootTraffic: Long?, textPrim
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun MemoryAndStorageSection(hw: HardwareStatus, accent: Color, textPrimary: Color) {
     MonitorSectionCard(title = "内存与存储", accent = accent, textPrimary = textPrimary) {
@@ -383,6 +389,7 @@ private fun MemoryAndStorageSection(hw: HardwareStatus, accent: Color, textPrima
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun MonitorSectionCard(
     title: String,
@@ -410,6 +417,7 @@ private fun MonitorSectionCard(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun MetricTile(label: String, value: String, textPrimary: Color, textSecondary: Color) {
     Column(horizontalAlignment = Alignment.Start) {
@@ -425,6 +433,7 @@ private fun MetricTile(label: String, value: String, textPrimary: Color, textSec
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun MetricProgressRow(label: String, fraction: Float, accent: Color, textPrimary: Color) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(3.dp)) {

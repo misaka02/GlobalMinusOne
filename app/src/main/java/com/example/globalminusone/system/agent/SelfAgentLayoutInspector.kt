@@ -32,7 +32,7 @@ private const val DEFAULT_INSPECT_LIMIT = 60
 private const val MAX_INSPECT_LIMIT = 120
 private const val MAX_CHILD_DEPTH = 4
 
-private data class InspectPageContext(
+private class InspectPageContext(
     val state: GlobalMinusOneState,
     val measured: MeasuredPanelLayoutMetrics,
     val fontScale: Float,

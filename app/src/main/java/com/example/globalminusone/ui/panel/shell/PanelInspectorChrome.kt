@@ -121,7 +121,7 @@ internal data class InspectorViewportMetrics(
     val sheetAlpha: Float
 )
 
-internal data class InspectorSheetConfig(
+internal class InspectorSheetConfig(
     val title: String,
     val subtitle: String = "",
     val peekLabel: String = "正在预览面板 · 点击恢复编辑",

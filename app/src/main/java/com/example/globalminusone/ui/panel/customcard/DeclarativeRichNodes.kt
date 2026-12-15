@@ -23,6 +23,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -56,6 +57,7 @@ import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
+@NonRestartableComposable
 @Composable
 internal fun RenderCardOrBoxNode(
     kind: String,
@@ -95,6 +97,7 @@ internal fun RenderCardOrBoxNode(
     }
 }
 
+@NonRestartableComposable
 @Composable
 internal fun RenderSpacerNode(node: DeclarativeNode, modifier: Modifier = Modifier) {
     var m = modifier
@@ -106,6 +109,7 @@ internal fun RenderSpacerNode(node: DeclarativeNode, modifier: Modifier = Modifi
 
 internal val LocalCustomCardImageRefreshNonce = androidx.compose.runtime.compositionLocalOf { 0 }
 
+@NonRestartableComposable
 @Composable
 internal fun RenderImageNode(
     node: DeclarativeNode,
@@ -198,6 +202,7 @@ internal fun RenderTabsOrChipsNode(
     }
 }
 
+@NonRestartableComposable
 @Composable
 private fun TabsOrChipsPill(
     label: String,

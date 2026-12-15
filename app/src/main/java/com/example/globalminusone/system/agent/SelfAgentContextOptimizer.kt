@@ -6,6 +6,7 @@ import com.example.globalminusone.data.agent.AgentPrivacySettings
 import com.example.globalminusone.data.agent.AgentPromptBuilder
 import com.example.globalminusone.data.agent.AgentToolRegistry
 import com.example.globalminusone.data.agent.PendingAgentAction
+import com.example.globalminusone.data.ai.AiHistoryContextTier
 import com.example.globalminusone.system.ai.AiChatMessage
 import com.example.globalminusone.system.ai.CapturedScreenAttachment
 import kotlinx.serialization.json.Json
@@ -24,7 +25,6 @@ internal object SelfAgentContextOptimizer {
     const val RECENT_FULL_MESSAGES = 4
     const val OLD_HISTORY_MAX_CHARS = 700
     private const val MAX_CACHED_ATTACHMENTS = 12
-    private const val MAX_HISTORY_TURNS = 10
     private const val TRUNCATE_HEAD_RATIO = 0.65f
     private val argsJson = Json { ignoreUnknownKeys = true; isLenient = true }
 
@@ -37,24 +37,31 @@ internal object SelfAgentContextOptimizer {
             sec.equals("advanced", ignoreCase = true) && locked?.booleanOrNull == false
         }
 
+    @Suppress("LongParameterList")
     fun buildHistoryMessages(
         allMessages: List<AgentChatUiMessage>,
         systemPrompt: String,
         latestAttachment: CapturedScreenAttachment?,
         supportsVision: Boolean,
         excludeMessageId: Long,
-        historyCutoffMessageId: Long = 0L
+        historyCutoffMessageId: Long = 0L,
+        contextTier: AiHistoryContextTier = AiHistoryContextTier.STANDARD
     ): MutableList<AiChatMessage> {
         val list = mutableListOf(AiChatMessage("system", systemPrompt))
         val recent = allMessages
             .filter { it.id != excludeMessageId && it.id > historyCutoffMessageId }
-            .takeLast(MAX_HISTORY_TURNS * 2)
-        val fullFromIdx = (recent.size - RECENT_FULL_MESSAGES).coerceAtLeast(0)
+            .takeLast(contextTier.maxTurns * 2)
+        val fullFromIdx = (recent.size - contextTier.recentFullMessages).coerceAtLeast(0)
         val lastUserIdx = recent.indexOfLast { it.role == AgentMessageRole.USER }
         recent.forEachIndexed { idx, m ->
             val isLastUser = idx == lastUserIdx
             list += formatHistoryTurnMessage(
-                m, isLastUser, truncateOlder = idx < fullFromIdx, latestAttachment, supportsVision
+                m = m,
+                isLastUser = isLastUser,
+                truncateOlder = idx < fullFromIdx,
+                latestAttachment = latestAttachment,
+                supportsVision = supportsVision,
+                oldMsgMaxChars = contextTier.oldMsgMaxChars
             )
         }
         return list
@@ -125,42 +132,60 @@ internal object SelfAgentContextOptimizer {
         }
     }
 
+    @Suppress("LongParameterList")
     fun formatHistoryTurnMessage(
         m: AgentChatUiMessage,
         isLastUser: Boolean,
         truncateOlder: Boolean,
         latestAttachment: CapturedScreenAttachment?,
-        supportsVision: Boolean
+        supportsVision: Boolean,
+        oldMsgMaxChars: Int = OLD_HISTORY_MAX_CHARS
     ): AiChatMessage {
         if (m.role == AgentMessageRole.SYSTEM_NOTICE) {
             return AiChatMessage("user", "[系统执行回执] ${truncateOlderHistoryText(m.text.trim(), 320)}")
         }
         if (isLastUser && latestAttachment != null) {
-            val prefix = AgentPromptBuilder.buildAttachmentContextPrefix(
-                latestAttachment.sourceLabel, latestAttachment.width, latestAttachment.height, latestAttachment.ocrText
-            )
-            val fullText = listOf(prefix, m.text).filter { it.isNotBlank() }.joinToString("\n\n")
-            val img = latestAttachment.imageBase64Jpeg.takeIf { supportsVision && it.isNotBlank() }
-            return AiChatMessage("user", fullText, imageBase64Jpeg = img)
+            return buildAttachedUserHistoryMessage(m.text, latestAttachment, supportsVision)
         }
-        val raw = if (m.text.isBlank() && m.attachment != null) {
-            val preview = m.attachment.ocrPreview.takeIf { it.isNotBlank() }?.let { "：$it" }.orEmpty()
-            "[已附带${m.attachment.sourceLabel}$preview]"
-        } else {
-            m.text
+        val raw = resolvePlainHistoryBody(m)
+        val baseBody = if (truncateOlder) truncateOlderHistoryText(raw, oldMsgMaxChars) else raw
+        val bodyText = appendAssistantHistoryExtras(m, baseBody)
+        return AiChatMessage(if (m.role == AgentMessageRole.USER) "user" else "assistant", bodyText)
+    }
+
+    private fun buildAttachedUserHistoryMessage(
+        userText: String,
+        att: CapturedScreenAttachment,
+        supportsVision: Boolean
+    ): AiChatMessage {
+        val prefix = AgentPromptBuilder.buildAttachmentContextPrefix(att.sourceLabel, att.width, att.height, att.ocrText)
+        val fullText = listOf(prefix, userText).filter { it.isNotBlank() }.joinToString("\n\n")
+        val img = att.imageBase64Jpeg.takeIf { supportsVision && it.isNotBlank() }
+        return AiChatMessage("user", fullText, imageBase64Jpeg = img)
+    }
+
+    private fun resolvePlainHistoryBody(m: AgentChatUiMessage): String {
+        val att = m.attachment
+        if (m.text.isNotBlank() || att == null) return m.text
+        val preview = att.ocrPreview.takeIf { it.isNotBlank() }?.let { "：$it" }.orEmpty()
+        return "[已附带${att.sourceLabel}$preview]"
+    }
+
+    private fun appendAssistantHistoryExtras(m: AgentChatUiMessage, baseBody: String): String {
+        if (m.role != AgentMessageRole.ASSISTANT) return baseBody
+        val extras = ArrayList<String>(2)
+        if (m.traces.isNotEmpty()) {
+            val summary = m.traces.take(5).joinToString("；") { "${it.toolName}(${it.summary.take(32)})" }
+            extras += "[工具摘要: $summary]"
         }
-        val baseBody = if (truncateOlder) truncateOlderHistoryText(raw) else raw
-        val bodyText = if (m.role == AgentMessageRole.ASSISTANT && m.pendingActions.isNotEmpty()) {
+        if (m.pendingActions.isNotEmpty()) {
             val statusLabel = when {
                 !m.actionsResolved -> "待用户确认"
                 m.actionsConfirmed -> "用户已确认执行"
                 else -> "用户已取消"
             }
-            val names = m.pendingActions.joinToString("、") { it.title }
-            "$baseBody\n[操作状态: $statusLabel ($names)]"
-        } else {
-            baseBody
+            extras += "[操作状态: $statusLabel (${m.pendingActions.joinToString("、") { it.title }})]"
         }
-        return AiChatMessage(if (m.role == AgentMessageRole.USER) "user" else "assistant", bodyText)
+        return if (extras.isEmpty()) baseBody else "$baseBody\n${extras.joinToString("\n")}"
     }
 }
