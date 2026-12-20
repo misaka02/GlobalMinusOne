@@ -29,6 +29,19 @@ internal object Android17CompatPolicy {
         iconClickBehavior: IconClickBehavior
     ): Boolean = isFreshCreate && !isPermissionRequest && !forceSettings && iconClickBehavior == IconClickBehavior.OPEN_NOS
 
+    fun shouldTriggerDirectOverlayOpenOnNewIntent(
+        isPermissionRequest: Boolean,
+        forceSettings: Boolean,
+        iconClickBehavior: IconClickBehavior
+    ): Boolean = shouldTriggerDirectOverlayOpen(
+        isFreshCreate = true,
+        isPermissionRequest = isPermissionRequest,
+        forceSettings = forceSettings,
+        iconClickBehavior = iconClickBehavior
+    )
+
+    fun shouldRenderMainSettingsContent(awaitingDirectOpen: Boolean): Boolean = !awaitingDirectOpen
+
     fun isLanLocalNetworkHost(rawHost: String): Boolean {
         val normalized = normalizeHost(rawHost)
         if (normalized.isEmpty() || isLoopbackNormalizedHost(normalized)) return false

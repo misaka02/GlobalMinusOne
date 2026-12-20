@@ -320,14 +320,7 @@ internal fun MinusOneOverlayContainer(
 
     val systemDark = androidx.compose.foundation.isSystemInDarkTheme()
     val effectiveThemeConfig = remember(themeConfig, systemDark) {
-        if (themeConfig.followSystemDark) {
-            themeConfig.copy(
-                isDarkMode = systemDark,
-                defaultCardBgColorHex = if (systemDark) 0xFF1E222BL else 0xFFFFFFFFL,
-                defaultTextColorHex = if (systemDark) 0xFFF5F7FAL else 0xFF1F2329L,
-                titleColorHex = if (systemDark) 0xFFFFFFFFL else 0xFF1F2329L
-            )
-        } else themeConfig
+        com.example.globalminusone.data.policy.resolveEffectiveThemeConfig(themeConfig, systemDark)
     }
     val palette = remember(effectiveThemeConfig, appearance) {
         calculatePanelPalette(effectiveThemeConfig, appearance)

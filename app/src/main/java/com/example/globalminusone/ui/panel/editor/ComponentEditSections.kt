@@ -529,19 +529,29 @@ internal fun ComponentEditAppearanceSection(
     modalTextPrimary: Color,
     syncLive: () -> Boolean
 ) {
-    val bgSwatches = listOf(
-        "纯白亮色" to 0xFFFFFFFFL, "柔和暖白" to 0xFFF7F8FAL,
-        "暗黑深灰" to 0xFF1E222BL, "纯黑OLED" to 0xFF000000L, "雾蓝卡片" to 0xFF1E3A5FL
-    )
     Text(text = "卡片背景色", color = palette.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-    CompactColorSwatchRow(
+    com.example.globalminusone.ui.CardBgColorPicker(
         selectedHex = draft.selectedBgColor,
-        swatches = bgSwatches,
         accent = palette.accent,
-        track = modalTrack,
-        textPrimary = modalTextPrimary
-    ) { draft.selectedBgColor = it; syncLive() }
+        trackColor = modalTrack,
+        textPrimary = modalTextPrimary,
+        textSecondary = modalTextPrimary.copy(alpha = 0.68f),
+        allowFollowGlobal = true,
+        onSelect = { hex ->
+            draft.selectedBgColor = hex
+            val nextAlpha = com.example.globalminusone.data.policy.resolvePerCardBgSelectionAlpha(
+                selectedBgColor = hex,
+                currentItemBgAlphaPercent = draft.bgAlphaPercent,
+                theme = palette.themeConfig
+            )
+            if (nextAlpha != draft.bgAlphaPercent) {
+                draft.bgAlphaPercent = nextAlpha
+            }
+            syncLive()
+        }
+    )
 
+    val effectiveGlobalAlpha = if (palette.themeConfig.cardBackground) palette.themeConfig.cardBgAlphaPercent else 0
     Column {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -549,7 +559,7 @@ internal fun ComponentEditAppearanceSection(
             verticalAlignment = Alignment.CenterVertically
         ) {
             val bgAlphaText = if (draft.bgAlphaPercent >= 0) "${draft.bgAlphaPercent}%"
-            else "跟随全局 (${palette.themeConfig.cardBgAlphaPercent}%)"
+            else "跟随全局 (${effectiveGlobalAlpha}%)"
             Text(text = "背景不透明度: $bgAlphaText", color = modalTextPrimary, fontSize = 12.sp)
             if (draft.bgAlphaPercent >= 0) {
                 Text(
@@ -559,7 +569,7 @@ internal fun ComponentEditAppearanceSection(
             }
         }
         InspectorCompactSlider(
-            value = (if (draft.bgAlphaPercent >= 0) draft.bgAlphaPercent else palette.themeConfig.cardBgAlphaPercent).toFloat(),
+            value = (if (draft.bgAlphaPercent >= 0) draft.bgAlphaPercent else effectiveGlobalAlpha).toFloat(),
             onValueChange = { draft.bgAlphaPercent = it.toInt(); syncLive() },
             valueRange = 0f..100f,
             accent = palette.accent

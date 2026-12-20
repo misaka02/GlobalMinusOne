@@ -33,7 +33,7 @@ fun calculatePanelPalette(theme: ThemeConfig, appearance: AppearanceConfig): Pan
     }
 
     val baseCardRgb = Color((theme.defaultCardBgColorHex and 0x00FFFFFFL) or 0xFF000000L)
-    val cardAlpha = (theme.cardBgAlphaPercent / 100f).coerceIn(0f, 1f)
+    val cardAlpha = if (theme.cardBackground) (theme.cardBgAlphaPercent / 100f).coerceIn(0f, 1f) else 0f
     val cardBackground = baseCardRgb.copy(alpha = cardAlpha)
 
     val baseTextRgb = Color((theme.defaultTextColorHex and 0x00FFFFFFL) or 0xFF000000L)

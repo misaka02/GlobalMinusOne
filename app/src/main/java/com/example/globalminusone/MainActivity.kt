@@ -62,6 +62,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var repository: MinusOneRepository
     private val navigationNonceGenerator = java.util.concurrent.atomic.AtomicLong(0L)
     private val navigationRequestState = androidx.compose.runtime.mutableStateOf<com.example.globalminusone.ui.settings.SettingsNavigationRequest?>(null)
+    private val awaitingDirectOpenState = androidx.compose.runtime.mutableStateOf(false)
     private var pendingPanelTransitionJob: kotlinx.coroutines.Job? = null
     private var overlayBootstrapDispatchedOnCreate = false
 
@@ -130,16 +131,80 @@ class MainActivity : ComponentActivity() {
         super.onStop()
     }
 
+    private fun isForceSettingsIntent(intent: Intent?): Boolean {
+        val requestedScreen = intent?.getStringExtra("open_screen")?.takeIf { it.isNotBlank() }
+        return (intent?.getBooleanExtra("force_settings", false) ?: false) || requestedScreen != null
+    }
+
+    private fun tryDispatchDirectOverlayOpen(intent: Intent?, isFreshCreate: Boolean, fromNewIntent: Boolean = false): Boolean {
+        val permissionRequest = intent?.action == ACTION_REQUEST_BLUETOOTH_PERMISSION
+        val forceSettings = isForceSettingsIntent(intent)
+        val state = repository.state.value
+        val directOpenEnabled = if (fromNewIntent) {
+            Android17CompatPolicy.shouldTriggerDirectOverlayOpenOnNewIntent(
+                isPermissionRequest = permissionRequest,
+                forceSettings = forceSettings,
+                iconClickBehavior = state.advancedConfig.iconClickBehavior
+            )
+        } else {
+            Android17CompatPolicy.shouldTriggerDirectOverlayOpen(
+                isFreshCreate = isFreshCreate,
+                isPermissionRequest = permissionRequest,
+                forceSettings = forceSettings,
+                iconClickBehavior = state.advancedConfig.iconClickBehavior
+            )
+        }
+        val canOpenOverlay = Settings.canDrawOverlays(this) && state.triggerConfig.serviceEnabled
+        if (!directOpenEnabled || !canOpenOverlay) return false
+
+        val baselineSeq = OverlayStartOutcomeBus.currentSequence()
+        val directReceipt = OverlayService.dispatch(this, OverlayService.ACTION_TOGGLE_PANEL)
+        if (directReceipt == OverlayStartReceipt.ALREADY_SHOWN) {
+            finish()
+            return true
+        }
+        if (directReceipt == OverlayStartReceipt.REQUEST_ACCEPTED) {
+            awaitingDirectOpenState.value = true
+            pendingPanelTransitionJob?.cancel()
+            pendingPanelTransitionJob = lifecycleScope.launch {
+                val ready = awaitOverlayStartReady(
+                    receipt = directReceipt,
+                    baselineSequence = baselineSeq,
+                    isAlreadyReady = { repository.isOverlayServiceRunning.value },
+                    outcomeFlow = OverlayStartOutcomeBus.outcome
+                )
+                if (ready) {
+                    if (!isFinishing && !isDestroyed) finish()
+                } else {
+                    awaitingDirectOpenState.value = false
+                    Toast.makeText(this@MainActivity, "悬浮服务未能就绪，请在设置中检查后重试", Toast.LENGTH_SHORT).show()
+                }
+            }
+            return true
+        }
+        return false
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        val requestedScreen = intent.getStringExtra("open_screen")?.takeIf { it.isNotBlank() }
         com.example.globalminusone.ui.settings.SettingsNavigationPolicy.buildRequest(
-            intent.getStringExtra("open_screen"),
+            requestedScreen,
             ::nextNavigationNonce
         )?.let { request ->
             navigationRequestState.value = request
         }
-        if (intent.action == ACTION_REQUEST_BLUETOOTH_PERMISSION) requestBluetoothPermission()
+        if (intent.action == ACTION_REQUEST_BLUETOOTH_PERMISSION) {
+            pendingPanelTransitionJob?.cancel()
+            awaitingDirectOpenState.value = false
+            requestBluetoothPermission()
+            return
+        }
+        if (!::repository.isInitialized) return
+        if (tryDispatchDirectOverlayOpen(intent, isFreshCreate = true, fromNewIntent = true)) return
+        pendingPanelTransitionJob?.cancel()
+        awaitingDirectOpenState.value = false
     }
     companion object {
         const val ACTION_REQUEST_BLUETOOTH_PERMISSION = "com.example.globalminusone.action.REQUEST_BLUETOOTH_PERMISSION"
@@ -183,44 +248,12 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
-        val forceSettings = (intent?.getBooleanExtra("force_settings", false) ?: false) || requestedScreen != null
         val state = repository.state.value
         val hasOverlayPermission = Settings.canDrawOverlays(this)
 
         // 支持点击桌面图标行为：直接呼出负一屏或进入设置（配置重建时不重复触发）
-        val directOpenEnabled = Android17CompatPolicy.shouldTriggerDirectOverlayOpen(
-            isFreshCreate = savedInstanceState == null,
-            isPermissionRequest = permissionRequest,
-            forceSettings = forceSettings,
-            iconClickBehavior = state.advancedConfig.iconClickBehavior
-        )
-        val canOpenOverlay = hasOverlayPermission && state.triggerConfig.serviceEnabled
-        var directOpenAccepted = false
-        if (directOpenEnabled && canOpenOverlay) {
-            val baselineSeq = OverlayStartOutcomeBus.currentSequence()
-            val directReceipt = OverlayService.dispatch(this, OverlayService.ACTION_TOGGLE_PANEL)
-            if (directReceipt == OverlayStartReceipt.ALREADY_SHOWN) {
-                finish()
-                return
-            }
-            if (directReceipt == OverlayStartReceipt.REQUEST_ACCEPTED) {
-                directOpenAccepted = true
-                pendingPanelTransitionJob?.cancel()
-                pendingPanelTransitionJob = lifecycleScope.launch {
-                    val ready = awaitOverlayStartReady(
-                        receipt = directReceipt,
-                        baselineSequence = baselineSeq,
-                        isAlreadyReady = { repository.isOverlayServiceRunning.value },
-                        outcomeFlow = OverlayStartOutcomeBus.outcome
-                    )
-                    if (ready) {
-                        if (!isFinishing && !isDestroyed) finish()
-                    } else {
-                        Toast.makeText(this@MainActivity, "悬浮服务未能就绪，请在设置中检查后重试", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
-        }
+        val directOpenAccepted = tryDispatchDirectOverlayOpen(intent, isFreshCreate = savedInstanceState == null)
+        if (isFinishing) return
 
         // 若已获得悬浮窗权限且服务主开关已开启，自动启动常驻边缘手势服务
         if (!directOpenAccepted && !permissionRequest && hasOverlayPermission && state.triggerConfig.serviceEnabled) {
@@ -232,6 +265,10 @@ class MainActivity : ComponentActivity() {
 
         enableEdgeToEdge()
         setContent {
+            if (!Android17CompatPolicy.shouldRenderMainSettingsContent(awaitingDirectOpenState.value)) {
+                androidx.compose.foundation.layout.Box(modifier = Modifier.fillMaxSize())
+                return@setContent
+            }
             com.example.globalminusone.ui.RepositoryPersistenceFeedback(repository)
             val themeSlice by repository.collectStateSlice {
                 SettingsThemeSlice(

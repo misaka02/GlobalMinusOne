@@ -84,6 +84,21 @@ internal fun shouldMonitorEdgeTriggerImeInsets(
             position == TriggerPosition.RIGHT ||
             position == TriggerPosition.BOTTOM))
 
+internal fun applyEdgeTriggerGestureExclusion(view: EdgeTriggerView, host: EdgeTriggerHost, enabled: Boolean) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+    val allow = shouldApplyEdgeGestureExclusion(
+        enabled = enabled,
+        isVisible = view.visibility == View.VISIBLE,
+        triggerWay = host.triggerConfig.triggerWay,
+        position = view.position
+    )
+    val exclusion = triggerEdgeExclusions(
+        view.width, view.height, view.resources.displayMetrics.density, allow,
+        view.position == TriggerPosition.LEFT || view.position == TriggerPosition.RIGHT
+    ).map { android.graphics.Rect(it.left, it.top, it.right, it.bottom) }
+    ViewCompat.setSystemGestureExclusionRects(view, exclusion)
+}
+
 internal fun refreshEdgeTriggerImeLayout(
     view: EdgeTriggerView,
     host: EdgeTriggerHost,

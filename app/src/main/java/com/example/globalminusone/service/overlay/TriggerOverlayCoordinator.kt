@@ -234,7 +234,10 @@ internal class TriggerOverlayCoordinator(private val host: TriggerOverlayCoordin
                     if (host.authorizationPending) visibility = View.GONE
                 }
             },
-            onAfterUpdate = { it.invalidate() },
+            onAfterUpdate = {
+                it.invalidate()
+                it.updateGestureExclusion(it.visibility == View.VISIBLE)
+            },
             onFailure = { host.logFailure("Cannot register EdgeTriggerView for ${spot.id}/$safeEdge", it) }
         )
     }
@@ -268,6 +271,12 @@ internal class TriggerOverlayCoordinator(private val host: TriggerOverlayCoordin
         }
         val ballHost = createBallSpotHost(spot.id)
         val previous = slot.view
+        if (previous != null && previous.isSnapAnimating) {
+            (previous.layoutParams as? WindowManager.LayoutParams)?.let { currentLp ->
+                params.x = currentLp.x
+                params.y = currentLp.y
+            }
+        }
         val active = slot.sync(
             highestOverlay = repository.state.value.advancedConfig.highestOverlayLevel,
             accessibilityTarget = accessibilityTarget,

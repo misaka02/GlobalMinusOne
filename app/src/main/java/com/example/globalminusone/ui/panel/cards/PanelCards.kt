@@ -151,7 +151,7 @@ fun resolveCardPalette(
     theme: com.example.globalminusone.data.ThemeConfig
 ): CardColorPalette {
     val rawBgHex = item.bgColorHex ?: theme.defaultCardBgColorHex
-    val bgAlphaPct = if (!theme.cardBackground) 0 else if (item.bgAlphaPercent in 0..100) item.bgAlphaPercent else theme.cardBgAlphaPercent
+    val bgAlphaPct = com.example.globalminusone.data.policy.resolveCardBackgroundAlphaPercent(item, theme)
     val baseBgRgb = Color((rawBgHex and 0x00FFFFFFL) or 0xFF000000L)
     val bgAlpha = (bgAlphaPct / 100f).coerceIn(0f, 1f)
 
@@ -163,13 +163,13 @@ fun resolveCardPalette(
         bgLum < 0.48f
     }
 
-    val rawTextHex = item.textColorHex ?: theme.defaultTextColorHex
+    val rawTextHex = com.example.globalminusone.data.policy.resolveCardTextHex(item, theme, isDarkSurface, bgAlpha)
     val textAlphaPct = if (item.textAlphaPercent in 10..100) item.textAlphaPercent else theme.textAlphaPercent
     val textAlpha = (textAlphaPct / 100f).coerceIn(0.1f, 1f)
     val baseTextRgb = Color((rawTextHex and 0x00FFFFFFL) or 0xFF000000L)
     val primaryText = baseTextRgb.copy(alpha = textAlpha)
 
-    val rawTitleHex = item.textColorHex ?: theme.titleColorHex ?: theme.defaultTextColorHex
+    val rawTitleHex = com.example.globalminusone.data.policy.resolveCardTitleHex(item, theme, isDarkSurface, bgAlpha)
     val titleAlphaPct = if (item.textAlphaPercent in 10..100) item.textAlphaPercent else theme.titleAlphaPercent
     val titleAlpha = (titleAlphaPct / 100f).coerceIn(0.1f, 1f)
     val baseTitleRgb = Color((rawTitleHex and 0x00FFFFFFL) or 0xFF000000L)
@@ -283,13 +283,7 @@ internal fun ComponentWrapperContent(
     val cornerRadius = if (item.cornerRadiusDp >= 0) item.cornerRadiusDp.dp else theme.cardCornerRadiusDp.dp
 
     val rawBgHex = item.bgColorHex ?: theme.defaultCardBgColorHex
-    val bgAlphaPct = if (!theme.cardBackground) {
-        0
-    } else if (item.bgAlphaPercent in 0..100) {
-        item.bgAlphaPercent
-    } else {
-        theme.cardBgAlphaPercent
-    }
+    val bgAlphaPct = com.example.globalminusone.data.policy.resolveCardBackgroundAlphaPercent(item, theme)
     val baseBgRgb = Color((rawBgHex and 0x00FFFFFFL) or 0xFF000000L)
     val bgColor = baseBgRgb.copy(alpha = (bgAlphaPct / 100f).coerceIn(0f, 1f))
 

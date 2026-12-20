@@ -95,22 +95,26 @@ data class ActivePanelSession(
     val landscapeGeometryOverride: PanelGeometryOverride? = null
 )
 
+internal fun buildPrimaryTriggerSpots(
+    trigger: TriggerConfig,
+    ball: SuspensionBallConfig
+): List<TriggerSpotConfig> = when (trigger.triggerWay) {
+    TriggerWay.NONE -> emptyList()
+    TriggerWay.SUSPENSION_BALL -> listOf(
+        ballSpotFromConfig(PRIMARY_BALL_SPOT_ID, "悬浮球主入口", trigger, ball)
+    )
+    else -> when (val pos = TriggerModeProfilePolicy.effectiveTriggerPosition(trigger)) {
+        TriggerPosition.BOTH -> listOf(
+            edgeSpotFromTrigger(PRIMARY_EDGE_LEFT_SPOT_ID, "左侧主入口", TriggerPosition.LEFT, trigger),
+            edgeSpotFromTrigger(PRIMARY_EDGE_RIGHT_SPOT_ID, "右侧主入口", TriggerPosition.RIGHT, trigger)
+        )
+        else -> listOf(edgeSpotFromTrigger(PRIMARY_EDGE_SPOT_ID, "${pos.label}主入口", pos, trigger))
+    }
+}
+
 fun resolveEffectiveTriggerSpots(state: GlobalMinusOneState): List<TriggerSpotConfig> {
     if (state.triggerSpots.isNotEmpty()) return state.triggerSpots.take(MAX_TRIGGER_SPOTS)
-    val cfg = state.triggerConfig
-    return when (cfg.triggerWay) {
-        TriggerWay.NONE -> emptyList()
-        TriggerWay.SUSPENSION_BALL -> listOf(
-            ballSpotFromConfig(PRIMARY_BALL_SPOT_ID, "悬浮球主入口", cfg, state.suspensionBallConfig)
-        )
-        else -> when (val pos = TriggerModeProfilePolicy.effectiveTriggerPosition(cfg)) {
-            TriggerPosition.BOTH -> listOf(
-                edgeSpotFromTrigger(PRIMARY_EDGE_LEFT_SPOT_ID, "左侧主入口", TriggerPosition.LEFT, cfg),
-                edgeSpotFromTrigger(PRIMARY_EDGE_RIGHT_SPOT_ID, "右侧主入口", TriggerPosition.RIGHT, cfg)
-            )
-            else -> listOf(edgeSpotFromTrigger(PRIMARY_EDGE_SPOT_ID, "${pos.label}主入口", pos, cfg))
-        }
-    }
+    return buildPrimaryTriggerSpots(state.triggerConfig, state.suspensionBallConfig)
 }
 
 fun materializeTriggerSpots(state: GlobalMinusOneState): List<TriggerSpotConfig> =

@@ -64,14 +64,10 @@ import com.example.globalminusone.ui.panel.gesture.rememberContainerScrollRoute
 import com.example.globalminusone.ui.panel.cards.rememberLegacyContainerActions
 
 private fun resolveCompactBubbleSurface(item: ComponentItem, theme: ThemeConfig): Pair<Color, Int> {
-    val alphaPct = when {
-        !theme.cardBackground -> 0
-        item.bgAlphaPercent in 0..100 -> item.bgAlphaPercent
-        else -> theme.cardBgAlphaPercent
-    }
+    val alphaPct = com.example.globalminusone.data.policy.resolveCardBackgroundAlphaPercent(item, theme)
     val rgb = ((item.bgColorHex ?: theme.defaultCardBgColorHex) and 0x00FFFFFFL) or 0xFF000000L
     val radius = if (item.cornerRadiusDp >= 0) item.cornerRadiusDp else theme.cardCornerRadiusDp
-    return Color(rgb).copy(alpha = alphaPct / 100f) to radius
+    return Color(rgb).copy(alpha = (alphaPct / 100f).coerceIn(0f, 1f)) to radius
 }
 
 @NonRestartableComposable

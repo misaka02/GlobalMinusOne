@@ -3,15 +3,12 @@ package com.example.globalminusone.service.overlay
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
-import android.graphics.Rect
-import android.os.Build
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
-import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.example.globalminusone.data.GestureAction
 import com.example.globalminusone.data.PanelAnchor
@@ -208,14 +205,13 @@ internal class EdgeTriggerView(
         if (wasDragging) host.animateClosePanel()
     }
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (visibility == View.VISIBLE) updateGestureExclusion(true)
+    }
+
     fun updateGestureExclusion(enabled: Boolean) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val exclusion = triggerEdgeExclusions(width, height, resources.displayMetrics.density,
-                enabled && visibility == View.VISIBLE && host.triggerConfig.triggerWay != TriggerWay.SIDE_PULLDOWN,
-                position == TriggerPosition.LEFT || position == TriggerPosition.RIGHT)
-                .map { Rect(it.left, it.top, it.right, it.bottom) }
-            ViewCompat.setSystemGestureExclusionRects(this, exclusion)
-        }
+        applyEdgeTriggerGestureExclusion(this, host, enabled)
     }
 
     override fun onApplyWindowInsets(insets: android.view.WindowInsets): android.view.WindowInsets {
@@ -226,9 +222,9 @@ internal class EdgeTriggerView(
 
     override fun onVisibilityChanged(changedView: View, visibility: Int) {
         super.onVisibilityChanged(changedView, visibility)
-        if (visibility == VISIBLE && isAttachedToWindow) {
-            refreshEdgeTriggerImeLayout(this, host, null)
-        }
+        if (!isAttachedToWindow) return
+        if (visibility == VISIBLE) refreshEdgeTriggerImeLayout(this, host, null)
+        updateGestureExclusion(visibility == VISIBLE)
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {

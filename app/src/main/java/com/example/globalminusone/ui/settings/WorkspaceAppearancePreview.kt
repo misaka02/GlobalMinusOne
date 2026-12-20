@@ -126,14 +126,19 @@ private fun PreviewScaledPanel(
     } else {
         RoundedCornerShape(topEnd = 10.dp, bottomEnd = 10.dp)
     }
-    val panelBg = Color((themeConfig.panelBgColorHex and 0x00FFFFFFL) or 0xFF000000L)
-        .copy(alpha = (themeConfig.panelBgAlphaPercent / 100f).coerceIn(0f, 1f))
-    val cardColor = Color((themeConfig.defaultCardBgColorHex and 0x00FFFFFFL) or 0xFF000000L)
-        .copy(alpha = (themeConfig.cardBgAlphaPercent / 100f).coerceIn(0f, 1f))
-    val titleColor = Color(((themeConfig.titleColorHex ?: themeConfig.defaultTextColorHex) and 0x00FFFFFFL) or 0xFF000000L)
-        .copy(alpha = (themeConfig.titleAlphaPercent / 100f).coerceIn(0.1f, 1f))
-    val bodyColor = Color((themeConfig.defaultTextColorHex and 0x00FFFFFFL) or 0xFF000000L)
-        .copy(alpha = (themeConfig.textAlphaPercent / 100f).coerceIn(0.1f, 1f))
+    val previewTheme = com.example.globalminusone.data.policy.resolveEffectiveThemeConfig(
+        themeConfig,
+        androidx.compose.foundation.isSystemInDarkTheme()
+    )
+    val panelBg = Color((previewTheme.panelBgColorHex and 0x00FFFFFFL) or 0xFF000000L)
+        .copy(alpha = (previewTheme.panelBgAlphaPercent / 100f).coerceIn(0f, 1f))
+    val cardAlpha = if (previewTheme.cardBackground) (previewTheme.cardBgAlphaPercent / 100f).coerceIn(0f, 1f) else 0f
+    val cardColor = Color((previewTheme.defaultCardBgColorHex and 0x00FFFFFFL) or 0xFF000000L)
+        .copy(alpha = cardAlpha)
+    val titleColor = Color(((previewTheme.titleColorHex ?: previewTheme.defaultTextColorHex) and 0x00FFFFFFL) or 0xFF000000L)
+        .copy(alpha = (previewTheme.titleAlphaPercent / 100f).coerceIn(0.1f, 1f))
+    val bodyColor = Color((previewTheme.defaultTextColorHex and 0x00FFFFFFL) or 0xFF000000L)
+        .copy(alpha = (previewTheme.textAlphaPercent / 100f).coerceIn(0.1f, 1f))
     val cardRadius = (themeConfig.cardCornerRadiusDp / 2f).coerceIn(2f, 14f).dp
     Column(
         Modifier

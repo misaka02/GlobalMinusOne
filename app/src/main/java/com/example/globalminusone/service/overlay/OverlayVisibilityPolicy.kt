@@ -7,6 +7,7 @@ import com.example.globalminusone.data.PanelAnchor
 import com.example.globalminusone.data.ShowSideMode
 import com.example.globalminusone.data.TriggerPosition
 import com.example.globalminusone.data.TriggerSide
+import com.example.globalminusone.data.TriggerWay
 import com.example.globalminusone.data.policy.ScenarioRuntimeSignals
 import com.example.globalminusone.data.policy.resolveScenarioTriggerProtection
 
@@ -143,6 +144,17 @@ internal fun screenshotOrientationMatches(bitmapWidth: Int, bitmapHeight: Int, d
 }
 
 internal data class PanelEdgeRect(val left: Int, val top: Int, val right: Int, val bottom: Int)
+
+/** Edge gesture exclusion applies to visible vertical edge bars except side-pulldown mode. */
+internal fun shouldApplyEdgeGestureExclusion(
+    enabled: Boolean,
+    isVisible: Boolean,
+    triggerWay: TriggerWay,
+    position: TriggerPosition
+): Boolean = enabled &&
+    isVisible &&
+    triggerWay != TriggerWay.SIDE_PULLDOWN &&
+    (position == TriggerPosition.LEFT || position == TriggerPosition.RIGHT)
 
 /** The actual edge trigger is the only exclusion owner; the full panel never reserves a second band. */
 internal fun triggerEdgeExclusions(width: Int, height: Int, density: Float, visible: Boolean,

@@ -130,6 +130,13 @@ fun resolveSubPanelTheme(
     }
 }
 
+private fun shouldAlignSubPanelCardColors(
+    dark: Boolean,
+    mainTheme: ThemeConfig,
+    geom: ThemeConfig
+): Boolean = dark != mainTheme.isDarkMode ||
+    (mainTheme.followSystemDark && !com.example.globalminusone.data.policy.isCustomCardBgHex(geom.defaultCardBgColorHex))
+
 private fun resolveSubPanelAppearanceTheme(
     geom: ThemeConfig,
     mainTheme: ThemeConfig,
@@ -139,7 +146,7 @@ private fun resolveSubPanelAppearanceTheme(
     val fallbackBg = if (subPanel.isDarkMode) 0xFF14171DL else 0xFFF2F3F5L
     val panelBgHex = if (subPanel.panelBgColorHex == 0L && alpha > 0) fallbackBg else subPanel.panelBgColorHex
     val dark = subPanel.isDarkMode
-    val align = dark != mainTheme.isDarkMode || mainTheme.followSystemDark
+    val align = shouldAlignSubPanelCardColors(dark, mainTheme, geom)
     val alignedCardBg = if (dark) 0xFF1E222BL else 0xFFFFFFFFL
     val alignedText = if (dark) 0xFFF5F7FAL else 0xFF1F2329L
     val alignedTitle = if (dark) 0xFFFFFFFFL else 0xFF1F2329L

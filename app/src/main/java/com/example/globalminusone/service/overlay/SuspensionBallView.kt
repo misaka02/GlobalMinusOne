@@ -2,7 +2,6 @@ package com.example.globalminusone.service.overlay
 
 import android.content.Context
 import android.graphics.Canvas
-import android.view.Choreographer
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.VelocityTracker
@@ -18,7 +17,6 @@ import com.example.globalminusone.data.TriggerSide
 import com.example.globalminusone.data.isOpenPanelAction
 import com.example.globalminusone.data.policy.SuspensionBallInteractionMode
 import com.example.globalminusone.data.policy.TriggerModeProfilePolicy
-import com.example.globalminusone.ui.motion.SpringPhysics1D
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -68,8 +66,10 @@ internal class SuspensionBallView(context: Context, private val host: Suspension
     private var isTouched = false
     private var longPressHandled = false
     private var idleFadeJob: Job? = null
-    private var snapFrameCallback: Choreographer.FrameCallback? = null
+    private val snapController = SuspensionBallSnapController(this, host)
     private var velocityTracker: VelocityTracker? = null
+
+    val isSnapAnimating: Boolean get() = snapController.isAnimating
     private var edgeDwell: Runnable? = null
     private var edgeAnchorX = 0f
     private var edgeAnchorY = 0f
@@ -168,7 +168,9 @@ internal class SuspensionBallView(context: Context, private val host: Suspension
         }
     })
 
-    private fun cancelSnapAnimation() { snapFrameCallback?.let(Choreographer.getInstance()::removeFrameCallback); snapFrameCallback = null }
+    private fun cancelSnapAnimation(flushPendingSave: Boolean = false) {
+        snapController.cancel(flushPendingSave)
+    }
 
     private fun recycleVelocityTracker() { velocityTracker?.recycle(); velocityTracker = null }
 
@@ -180,35 +182,20 @@ internal class SuspensionBallView(context: Context, private val host: Suspension
         raw.recycle()
     }
 
-    private fun startSpringSnap(lp: WindowManager.LayoutParams, startX: Int, targetX: Int, initialVelocityPxPerSec: Float) {
-        cancelSnapAnimation()
-        if (startX == targetX) return
-        val spring = SpringPhysics1D(angularFrequency = 30f, positionTolerance = 0.5f, velocityTolerance = 10f)
-        val clampedVelocity = initialVelocityPxPerSec.coerceIn(-3200f, 3200f)
-        var startFrameNanos = -1L
-        val callback = object : Choreographer.FrameCallback {
-            override fun doFrame(frameTimeNanos: Long) {
-                if (snapFrameCallback !== this) return
-                if (!isAttachedToWindow || host.destroying) { snapFrameCallback = null; return }
-                if (startFrameNanos < 0L) startFrameNanos = frameTimeNanos
-                val elapsedSec = ((frameTimeNanos - startFrameNanos) / 1_000_000_000f).coerceAtLeast(0f)
-                val sample = spring.sample(startX.toFloat(), targetX.toFloat(), clampedVelocity, elapsedSec)
-                val nextX = if (sample.settled) targetX else sample.position.roundToInt()
-                if (lp.x != nextX) {
-                    lp.x = nextX
-                    runCatching { host.updateBallLayout(this@SuspensionBallView, lp) }
-                }
-                if (sample.settled) snapFrameCallback = null else Choreographer.getInstance().postFrameCallback(this)
-            }
-        }
-        snapFrameCallback = callback
-        Choreographer.getInstance().postFrameCallback(callback)
+    private fun startSpringSnap(
+        lp: WindowManager.LayoutParams,
+        startX: Int,
+        targetX: Int,
+        initialVelocityPxPerSec: Float,
+        onSettled: () -> Unit
+    ) {
+        snapController.start(lp, startX, targetX, initialVelocityPxPerSec, onSettled)
     }
 
     fun cleanup() {
         cancelMouseEntry()
         host.exitMouse()
-        cancelSnapAnimation()
+        cancelSnapAnimation(flushPendingSave = true)
         recycleVelocityTracker()
         animate().cancel()
         alpha = 1.0f
@@ -273,7 +260,7 @@ internal class SuspensionBallView(context: Context, private val host: Suspension
 
     fun onMouseModeChanged(active: Boolean) {
         cancelMouseEntry()
-        cancelSnapAnimation()
+        cancelSnapAnimation(flushPendingSave = true)
         recycleVelocityTracker()
         if (!active && isTouched) suppressNormalUntilUp = true
         immediateSingleTapConsumed = false
@@ -460,32 +447,46 @@ internal class SuspensionBallView(context: Context, private val host: Suspension
                             velocityXFractionPerSec = vxPxPerSec / maxVisualX,
                             snapToEdge = sbConfig.snapToEdge
                         )
-                        if (sbConfig.snapToEdge && lp != null) {
-                            val targetX = computeBallWindowGeometry(
+                        val targetX = if (sbConfig.snapToEdge && lp != null) {
+                            computeBallWindowGeometry(
                                 screenWidth, screenHeight, sbConfig.radiusDp, density, newPosX, newPosY
                             ).windowX
-                            startSpringSnap(lp, lp.x, targetX, vxPxPerSec)
+                        } else {
+                            lp?.x ?: 0
                         }
-                        host.savePosition(newPosX, newPosY)
+                        if (sbConfig.snapToEdge && lp != null && lp.x != targetX) {
+                            // 延迟至弹簧贴边结算后再落盘，避免仓库回推立刻 updateViewLayout 打断贴边动画
+                            startSpringSnap(lp, lp.x, targetX, vxPxPerSec) {
+                                host.savePosition(newPosX, newPosY)
+                            }
+                        } else {
+                            snapController.clearPendingSave()
+                            host.savePosition(newPosX, newPosY)
+                        }
+                    } else {
+                        snapController.flushPendingSaveIfNeeded()
                     }
-                } else if (!longPressHandled && TriggerGesturePolicy.reachesSwipeDistance(
-                        dist, host.triggerConfig.minimumSwipeDistanceDp, density
-                    )
-                ) {
-                    val act = TriggerModeProfilePolicy.resolveBallSwipeAction(sbConfig, resolveBallSwipeDirection(dx, dy))
-                    if (act != GestureAction.NONE) {
-                        if (sbConfig.vibrate) host.performTickHaptic(sbConfig.useSystemVibrate)
-                        executeBallGesture(act)
-                    }
-                } else if (!longPressHandled) {
-                    if (isImmediateSingleTapBallMode(sbConfig) &&
-                        sbConfig.singleTapAction != GestureAction.NONE &&
-                        TriggerGesturePolicy.isTap(hasMoved, dist, touchSlop.toFloat())
+                } else {
+                    snapController.flushPendingSaveIfNeeded()
+                    if (!longPressHandled && TriggerGesturePolicy.reachesSwipeDistance(
+                            dist, host.triggerConfig.minimumSwipeDistanceDp, density
+                        )
                     ) {
-                        immediateSingleTapConsumed = true
-                        super.performClick()
-                        if (sbConfig.vibrate) host.performTickHaptic(sbConfig.useSystemVibrate)
-                        executeBallGesture(sbConfig.singleTapAction)
+                        val act = TriggerModeProfilePolicy.resolveBallSwipeAction(sbConfig, resolveBallSwipeDirection(dx, dy))
+                        if (act != GestureAction.NONE) {
+                            if (sbConfig.vibrate) host.performTickHaptic(sbConfig.useSystemVibrate)
+                            executeBallGesture(act)
+                        }
+                    } else if (!longPressHandled) {
+                        if (isImmediateSingleTapBallMode(sbConfig) &&
+                            sbConfig.singleTapAction != GestureAction.NONE &&
+                            TriggerGesturePolicy.isTap(hasMoved, dist, touchSlop.toFloat())
+                        ) {
+                            immediateSingleTapConsumed = true
+                            super.performClick()
+                            if (sbConfig.vibrate) host.performTickHaptic(sbConfig.useSystemVibrate)
+                            executeBallGesture(sbConfig.singleTapAction)
+                        }
                     }
                 }
                 longPressHandled = false
@@ -500,6 +501,7 @@ internal class SuspensionBallView(context: Context, private val host: Suspension
                 immediateSingleTapConsumed = false
                 setBallDragging(false)
                 isTouched = false
+                snapController.flushPendingSaveIfNeeded()
                 feedback.onRelease(cancelOnly = true)
                 invalidate()
                 scheduleIdleFade()

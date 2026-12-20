@@ -984,20 +984,11 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
 
     // --- 触发设置、悬浮球、主题与高级设置 ---
 
-    fun updateTriggerConfig(transform: (TriggerConfig) -> TriggerConfig): Boolean {
-        return updateState { current ->
-            val updated = transform(current.triggerConfig)
-            current.copy(
-                triggerConfig = com.example.globalminusone.data.policy.TriggerModeProfilePolicy.normalizeTriggerConfig(
-                    updated.copy(minimumSwipeDistanceDp = updated.minimumSwipeDistanceDp.coerceIn(16, 160))
-                )
-            )
-        }
-    }
+    fun updateTriggerConfig(transform: (TriggerConfig) -> TriggerConfig): Boolean =
+        updateState { com.example.globalminusone.data.policy.applyTriggerConfigUpdate(it, transform) }
 
-    fun updateSuspensionBallConfig(transform: (SuspensionBallConfig) -> SuspensionBallConfig): Boolean {
-        return updateState { it.copy(suspensionBallConfig = transform(it.suspensionBallConfig)) }
-    }
+    fun updateSuspensionBallConfig(transform: (SuspensionBallConfig) -> SuspensionBallConfig): Boolean =
+        updateState { com.example.globalminusone.data.policy.applySuspensionBallConfigUpdate(it, transform) }
 
     fun updateThemeConfig(transform: (ThemeConfig) -> ThemeConfig): Boolean {
         return updateState { current ->

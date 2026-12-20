@@ -239,21 +239,28 @@ private fun applyDockPreset(repository: MinusOneRepository, idx: Int) {
 @NonRestartableComposable
 @Composable
 private fun AppearanceCardTypographySection(theme: ThemeConfig, repository: MinusOneRepository) {
-    val cardColors = listOf("纯白" to 0xFFFFFFFFL, "暖白" to 0xFFF2F4F7L, "深灰" to 0xFF1E222BL, "纯黑" to 0xFF000000L)
     val textColors = listOf("深炭黑" to 0xFF1F2329L, "纯白" to 0xFFFFFFFFL, "柔灰白" to 0xFFD0D5DDL, "科技蓝" to 0xFF2196F3L)
+    val effectiveCardAlpha = if (theme.cardBackground) theme.cardBgAlphaPercent else 0
     WorkspaceSectionCard(title = "卡片与文字", badge = "长按卡片可单独改") {
-        WorkspaceColorSwatchStrip("卡片底色", cardColors, theme.defaultCardBgColorHex) { hex ->
-            val dark = (hex and 0x00FFFFFFL) < 0x808080L
-            repository.updateThemeConfig {
-                it.copy(
-                    isDarkMode = dark, followSystemDark = false, defaultCardBgColorHex = hex,
-                    defaultTextColorHex = if (dark) 0xFFF5F7FAL else 0xFF1F2329L,
-                    titleColorHex = if (dark) 0xFFFFFFFFL else 0xFF1F2329L
-                )
+        com.example.globalminusone.ui.CardBgColorPicker(
+            title = "卡片底色",
+            selectedHex = theme.defaultCardBgColorHex,
+            accent = MaterialTheme.colorScheme.primary,
+            trackColor = MaterialTheme.colorScheme.surfaceContainer,
+            textPrimary = MaterialTheme.colorScheme.onSurface,
+            textSecondary = MaterialTheme.colorScheme.onSurfaceVariant,
+            onSelect = { hex ->
+                hex?.let { chosen ->
+                    repository.updateThemeConfig {
+                        com.example.globalminusone.data.policy.applyGlobalCardBgColor(it, chosen)
+                    }
+                }
             }
-        }
-        WorkspaceSliderRow("卡片不透明度", theme.cardBgAlphaPercent.toFloat(), 0f..100f, "${theme.cardBgAlphaPercent}%", { a ->
-            repository.updateThemeConfig { it.copy(cardBgAlphaPercent = a.toInt()) }
+        )
+        WorkspaceSliderRow("卡片不透明度", effectiveCardAlpha.toFloat(), 0f..100f, "${effectiveCardAlpha}%", { a ->
+            repository.updateThemeConfig {
+                com.example.globalminusone.data.policy.applyGlobalCardBgAlpha(it, a.toInt())
+            }
         })
         WorkspaceSliderRow("卡片圆角", theme.cardCornerRadiusDp.toFloat(), 0f..50f, "${theme.cardCornerRadiusDp}dp", { r ->
             repository.updateThemeConfig { it.copy(cardCornerRadiusDp = r.toInt()) }

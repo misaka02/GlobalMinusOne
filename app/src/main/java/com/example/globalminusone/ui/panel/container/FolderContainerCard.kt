@@ -202,6 +202,16 @@ internal fun FolderContainerContent(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = if (gridSpacing != null) Arrangement.Top else Arrangement.Center
         ) {
+            val folderTileBg = if (item.bgColorHex != null) {
+                val alphaPct = com.example.globalminusone.data.policy.resolveCardBackgroundAlphaPercent(
+                    item,
+                    panelPalette.themeConfig
+                )
+                Color(com.example.globalminusone.data.policy.normalizeOpaqueRgbHex(item.bgColorHex))
+                    .copy(alpha = (alphaPct / 100f).coerceIn(0f, 1f))
+            } else {
+                palette.iconBackground
+            }
             if (customImageBitmap != null) {
                 Image(customImageBitmap, null, Modifier.size(iconSize).clip(RoundedCornerShape(18.dp)))
             } else when (previewMode) {
@@ -210,7 +220,7 @@ internal fun FolderContainerContent(
                         Modifier
                             .size(iconSize)
                             .clip(RoundedCornerShape(18.dp))
-                            .background(palette.iconBackground),
+                            .background(folderTileBg),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
@@ -228,7 +238,7 @@ internal fun FolderContainerContent(
                         Modifier
                             .size(iconSize)
                             .clip(RoundedCornerShape(18.dp))
-                            .background(palette.iconBackground),
+                            .background(folderTileBg),
                         contentAlignment = Alignment.Center
                     ) {
                         if (sole != null) {
@@ -245,7 +255,7 @@ internal fun FolderContainerContent(
                 }
                 com.example.globalminusone.data.policy.FolderPreviewMode.GRID_2X2 -> {
                     Column(
-                        Modifier.size(iconSize).clip(RoundedCornerShape(18.dp)).background(palette.iconBackground).padding(5.dp),
+                        Modifier.size(iconSize).clip(RoundedCornerShape(18.dp)).background(folderTileBg).padding(5.dp),
                         verticalArrangement = Arrangement.SpaceEvenly
                     ) {
                         repeat(2) { row ->

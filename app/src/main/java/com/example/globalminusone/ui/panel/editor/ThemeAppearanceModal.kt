@@ -670,50 +670,28 @@ private fun ThemeCardAppearanceSection(
     modalTrack: Color,
     modalTextPrimary: Color
 ) {
-    Text(text = "全局卡片亮暗色与不透明度", color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-    val cardColors = listOf(
-        "纯白亮色" to 0xFFFFFFFFL,
-        "柔和浅灰" to 0xFFF2F4F7L,
-        "暗黑深灰" to 0xFF1E222BL,
-        "纯黑OLED" to 0xFF000000L
-    )
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        cardColors.forEach { (label, hex) ->
-            val selected = (theme.defaultCardBgColorHex and 0x00FFFFFFL) == (hex and 0x00FFFFFFL)
-            FilledTonalButton(
-                onClick = {
-                    val dark = (hex and 0x00FFFFFFL) < 0x808080L
-                    onUpdateTheme {
-                        it.copy(
-                            isDarkMode = dark,
-                            followSystemDark = false,
-                            defaultCardBgColorHex = hex,
-                            defaultTextColorHex = if (dark) 0xFFF5F7FAL else 0xFF1F2329L,
-                            titleColorHex = if (dark) 0xFFFFFFFFL else 0xFF1F2329L
-                        )
-                    }
-                },
-                colors = ButtonDefaults.filledTonalButtonColors(
-                    containerColor = if (selected) palette.accent else modalTrack,
-                    contentColor = if (selected) Color.White else modalTextPrimary
-                ),
-                shape = RoundedCornerShape(8.dp),
-                modifier = Modifier.weight(1f).height(36.dp),
-                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
-            ) {
-                Text(text = label, fontSize = 11.sp, maxLines = 1)
+    Text(text = "全局卡片底色与不透明度", color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+    com.example.globalminusone.ui.CardBgColorPicker(
+        selectedHex = theme.defaultCardBgColorHex,
+        accent = palette.accent,
+        trackColor = modalTrack,
+        textPrimary = modalTextPrimary,
+        textSecondary = modalTextPrimary.copy(alpha = 0.68f),
+        onSelect = { hex ->
+            hex?.let { chosen ->
+                onUpdateTheme { com.example.globalminusone.data.policy.applyGlobalCardBgColor(it, chosen) }
             }
         }
-    }
+    )
 
+    val effectiveCardAlpha = if (theme.cardBackground) theme.cardBgAlphaPercent else 0
     Column {
-        Text(text = "卡片背景不透明度: ${theme.cardBgAlphaPercent}%", color = modalTextPrimary, fontSize = 11.sp)
+        Text(text = "卡片背景不透明度: ${effectiveCardAlpha}%", color = modalTextPrimary, fontSize = 11.sp)
         Slider(
-            value = theme.cardBgAlphaPercent.toFloat(),
-            onValueChange = { v -> onUpdateTheme { it.copy(cardBgAlphaPercent = v.toInt()) } },
+            value = effectiveCardAlpha.toFloat(),
+            onValueChange = { v ->
+                onUpdateTheme { com.example.globalminusone.data.policy.applyGlobalCardBgAlpha(it, v.toInt()) }
+            },
             valueRange = 0f..100f,
             colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent)
         )
