@@ -108,9 +108,13 @@ import com.example.globalminusone.service.capture.ScreenAssistantFrameSnapshot
 import com.example.globalminusone.service.capture.ScreenAssistantOverlay
 import com.example.globalminusone.service.embedded.embeddedHostFocusFlags
 import com.example.globalminusone.service.overlay.OverlayReconcileSignal
+import com.example.globalminusone.service.overlay.OverlayLayerSyncCoordinator
 import com.example.globalminusone.service.overlay.OverlayStartOutcomeBus
+import com.example.globalminusone.service.overlay.computePanelFlagsForPrepare
+import com.example.globalminusone.service.overlay.createCoroutineDelayScheduler
 import com.example.globalminusone.service.overlay.ensureOverlayWindowRegistered
 import com.example.globalminusone.service.overlay.handleOverlayStart
+import com.example.globalminusone.service.overlay.isBadTokenOverlayError
 import com.example.globalminusone.service.overlay.overlayUpdates
 import com.example.globalminusone.service.overlay.replaceWindowInputAdjustment
 import com.example.globalminusone.service.overlay.shouldResetGhostPanelProgress
@@ -142,7 +146,7 @@ class OverlayService : Service() {
     private val panelComposeView: android.widget.FrameLayout get() = panelWindowBinding.view
     private val panelParams: WindowManager.LayoutParams get() = panelWindowBinding.params
 
-    private val triggerCoordinator by lazy { TriggerOverlayCoordinator(triggerCoordinatorHost) }
+    private val triggerCoordinator: TriggerOverlayCoordinator by lazy { TriggerOverlayCoordinator(triggerCoordinatorHost) }
     private var accessibilityMouse: AccessibilityMouseController? = null
     private var eyeProtectionView: View? = null
     private var brightnessWindowHost: OverlayBrightnessWindowHost? = null
@@ -163,6 +167,32 @@ class OverlayService : Service() {
     private val captureSession = OverlayCaptureSession()
 
     private val serviceScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+    private val overlayLayerSyncCoordinator: OverlayLayerSyncCoordinator by lazy {
+        OverlayLayerSyncCoordinator(
+            schedule = createCoroutineDelayScheduler(serviceScope),
+            isActive = { initialized && !windowCoordination.destroying && panelWindowBinding.hasParams },
+            isAccessibilityConnected = { GlobalAccessibilityService.connectedState.value },
+            isHighestOverlayRequested = { repository.state.value.advancedConfig.highestOverlayLevel },
+            isAccessibilityLayerActive = { panelWindowHost.activeType == WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY },
+            isEdgeDragging = { triggerCoordinator.hasActiveEdgeDrag() },
+            hasBadTokenAccessibilityFailure = {
+                isBadTokenOverlayError(panelWindowHost.lastAccessibilityError) ||
+                    isBadTokenOverlayError(triggerCoordinator.lastAccessibilityLayerError())
+            },
+            performLayerSync = { resetFailures ->
+                if (resetFailures) resetAccessibilityLayerFailures()
+                recoverPanelWindow()
+                updateTriggerViews()
+                updateSuspensionBallView()
+                publishRunningState()
+            },
+            performTriggerSync = { updateTriggerViews() },
+            onStatusOnlySync = { resetFailures ->
+                if (resetFailures) resetAccessibilityLayerFailures()
+                publishOverlayLayerStatus()
+            }
+        )
+    }
     private val openProgressState = mutableFloatStateOf(0f)
     private val openSessionTokenState = mutableIntStateOf(0)
     private val activeSideState = mutableStateOf(TriggerSide.LEFT)
@@ -346,18 +376,7 @@ class OverlayService : Service() {
         serviceScope.launch {
             GlobalAccessibilityService.connectedState.collect { connected ->
                 if (!connected) { accessibilityMouse?.exit(); repository.updateForegroundPackage("") }
-                resetAccessibilityLayerFailures()
-                if (initialized && panelWindowBinding.hasParams &&
-                    (repository.state.value.advancedConfig.highestOverlayLevel ||
-                        panelWindowHost.activeType == WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY)
-                ) {
-                    recoverPanelWindow()
-                    updateTriggerViews()
-                    updateSuspensionBallView()
-                    publishRunningState()
-                } else if (initialized) {
-                    publishOverlayLayerStatus()
-                }
+                overlayLayerSyncCoordinator.onAccessibilityConnectionChanged(connected)
             }
         }
         serviceScope.launch {
@@ -533,10 +552,19 @@ class OverlayService : Service() {
     }
 
     override fun onDestroy() {
+        val wasInitialized = initialized
+        val wasForegroundReady = foregroundReady
+        val wasPanelRegistered = panelRegistered
         windowCoordination.beginDestroying()
         foregroundReady = false
+        overlayLayerSyncCoordinator.cancel()
         accessibilityMouse?.exit()
         Log.d(TAG, "OverlayService onDestroy")
+        com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.info(
+            com.example.globalminusone.data.diagnostics.RuntimeLogCategory.OVERLAY,
+            "OVERLAY_DESTROY",
+            "reason=onDestroy initialized=$wasInitialized foregroundReady=$wasForegroundReady panelRegistered=$wasPanelRegistered"
+        )
         repository.setOverlayServiceRunning(false)
         repository.setPanelExpanded(false)
         repository.flushPendingPersistenceAsync()
@@ -660,8 +688,10 @@ class OverlayService : Service() {
                 val narrowNow = resolveScenarioTriggerProtection(
                     st, pkg, ScenarioConditionMonitor.readSignalsIfNeeded(this@OverlayService, st, pkg)
                 ).narrowEdgeWidth
-                if (narrowNow != lastNarrowEdge) { lastNarrowEdge = narrowNow; updateTriggerViews() }
-                else updateTriggerViewsVisibility()
+                if (narrowNow != lastNarrowEdge) {
+                    lastNarrowEdge = narrowNow
+                    if (!overlayLayerSyncCoordinator.requestNarrowEdgeTriggerSync()) updateTriggerViewsVisibility()
+                } else updateTriggerViewsVisibility()
             }
         }
     }
@@ -1027,7 +1057,7 @@ class OverlayService : Service() {
         }
     }
 
-    private fun preparePanelForDragging(): Boolean {
+    private fun preparePanelForDragging(forEdgeDrag: Boolean = false): Boolean {
         openSessionTokenState.intValue += 1
         val st = repository.state.value
         val fg = repository.currentForegroundPackage.value
@@ -1037,15 +1067,20 @@ class OverlayService : Service() {
         }
         panelMotionController.cancel(resetVelocity = false)
         windowCoordination.beginOpening()
-        if (!panelRegistered || !panelWindowBinding.hasView || !panelComposeView.isAttachedToWindow) recoverPanelWindow()
+        val needsRecover = !panelRegistered || !panelWindowBinding.hasView || !panelComposeView.isAttachedToWindow
+        if (needsRecover) recoverPanelWindow()
         if (!panelRegistered || !panelWindowBinding.hasView) {
             openProgressState.floatValue = 0f
             repository.setPanelExpanded(false)
             return false
         }
+        if (needsRecover && forEdgeDrag) overlayLayerSyncCoordinator.deferTriggerSync()
         if (panelComposeView.visibility != View.VISIBLE) panelComposeView.visibility = View.VISIBLE
-        val flags = if (windowCoordination.authorizationPending) panelParams.flags
-            else panelParams.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        val flags = computePanelFlagsForPrepare(
+            currentFlags = panelParams.flags,
+            authorizationPending = windowCoordination.authorizationPending,
+            forEdgeDrag = forEdgeDrag
+        )
         val flagsChanged = panelParams.flags != flags
         panelParams.flags = flags
         val maxHz = resolveDisplayMaxRefreshRate(this)
@@ -1485,7 +1520,8 @@ class OverlayService : Service() {
         override fun getScreenSize(): Pair<Int, Int> = this@OverlayService.getScreenSize()
         override fun setOpenProgress(progress: Float) = panelMotionController.setDragProgress(progress)
         override fun setActiveSession(session: ActivePanelSession) = this@OverlayService.setActivePanelSession(session)
-        override fun preparePanelForDragging() = this@OverlayService.preparePanelForDragging()
+        override fun preparePanelForDragging() = this@OverlayService.preparePanelForDragging(forEdgeDrag = true)
+        override fun onEdgeDragFinished() = overlayLayerSyncCoordinator.onEdgeDragFinished()
         override fun animateOpenPanelSession(session: ActivePanelSession, initialVelocity: Float) =
             this@OverlayService.animateOpenPanelSession(session, initialVelocity)
         override fun animateClosePanel(initialVelocity: Float) = this@OverlayService.animateClosePanel(initialVelocity)

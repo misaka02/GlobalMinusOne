@@ -55,6 +55,7 @@ internal interface TriggerOverlayCoordinatorHost {
     fun setOpenProgress(progress: Float)
     fun setActiveSession(session: ActivePanelSession)
     fun preparePanelForDragging(): Boolean
+    fun onEdgeDragFinished() {}
     fun animateOpenPanelSession(session: ActivePanelSession, initialVelocity: Float = 0f)
     fun animateClosePanel(initialVelocity: Float = 0f)
     fun performTickHaptic(useSystemVibrate: Boolean = false)
@@ -85,6 +86,10 @@ internal class TriggerOverlayCoordinator(private val host: TriggerOverlayCoordin
         get() = ballSpotSlots.values.firstNotNullOfOrNull { it.view }
 
     fun hasActiveEdgeDrag(): Boolean = edgeSpotSlots.values.any { it.view?.isDraggingPanel == true }
+
+    fun lastAccessibilityLayerError(): String? =
+        edgeSpotSlots.values.firstNotNullOfOrNull { it.lastAccessibilityError }
+            ?: ballSpotSlots.values.firstNotNullOfOrNull { it.lastAccessibilityError }
 
     fun areTriggersReady(config: TriggerConfig): Boolean {
         val state = repository.state.value
@@ -392,6 +397,7 @@ private class SpotEdgeTriggerHost(
         host.setActiveSession(buildActivePanelSession(st, resolveSpotOrFallback(st, spotId), host.activeAnchor))
         return host.preparePanelForDragging()
     }
+    override fun onEdgeDragFinished() = host.onEdgeDragFinished()
     override fun animateOpenPanel(side: TriggerSide, initialVelocity: Float) = animateOpenPanelAnchor(
         resolveSpotOrFallback(repository.state.value, spotId)?.let { resolveSpotOpenAnchor(it, null, PanelAnchor.fromTriggerSide(side)) }
             ?: PanelAnchor.fromTriggerSide(side), initialVelocity

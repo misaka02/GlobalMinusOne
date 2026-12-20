@@ -1,0 +1,316 @@
+package com.example.globalminusone.service
+
+import android.view.WindowManager
+import com.example.globalminusone.data.GestureAction
+import com.example.globalminusone.data.TriggerPosition
+import com.example.globalminusone.service.overlay.GestureMode
+import com.example.globalminusone.service.overlay.OverlayLayerSyncCoordinator
+import com.example.globalminusone.service.overlay.computePanelFlagsForPrepare
+import com.example.globalminusone.service.overlay.isBadTokenOverlayError
+import com.example.globalminusone.service.overlay.isOverlayCoreWindowsReady
+import com.example.globalminusone.service.overlay.resolveEdgeDragTermination
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class OverlayLayerSyncCoordinatorTest {
+
+    private class FakeScheduler {
+        data class Task(val delayMs: Long, val block: () -> Unit, var cancelled: Boolean = false)
+
+        val tasks = mutableListOf<Task>()
+
+        fun schedule(delayMs: Long, block: () -> Unit): () -> Unit {
+            val task = Task(delayMs, block)
+            tasks += task
+            return { task.cancelled = true }
+        }
+
+        fun runNext(): Long? {
+            val next = tasks.firstOrNull { !it.cancelled } ?: return null
+            tasks.remove(next)
+            next.block()
+            return next.delayMs
+        }
+
+        fun pendingTasks(): List<Task> = tasks.filter { !it.cancelled }
+    }
+
+    private class Fixture {
+        val scheduler = FakeScheduler()
+        var active = true
+        var accConnected = false
+        var highestOverlay = true
+        var accLayerActive = false
+        var edgeDragging = false
+        var lastError: String? = null
+
+        val layerSyncs = mutableListOf<Boolean>()
+        var triggerSyncs = 0
+        val statusOnlySyncs = mutableListOf<Boolean>()
+
+        val coordinator = OverlayLayerSyncCoordinator(
+            schedule = scheduler::schedule,
+            isActive = { active },
+            isAccessibilityConnected = { accConnected },
+            isHighestOverlayRequested = { highestOverlay },
+            isAccessibilityLayerActive = { accLayerActive },
+            isEdgeDragging = { edgeDragging },
+            hasBadTokenAccessibilityFailure = { isBadTokenOverlayError(lastError) },
+            performLayerSync = { reset -> layerSyncs += reset },
+            performTriggerSync = { triggerSyncs += 1 },
+            onStatusOnlySync = { reset -> statusOnlySyncs += reset }
+        )
+    }
+
+    @Test
+    fun reconnectDebouncesRapidPulseRebindTransitions() {
+        val f = Fixture()
+        f.accConnected = true
+
+        f.coordinator.onAccessibilityConnectionChanged(true)
+        assertTrue(f.layerSyncs.isEmpty())
+        assertEquals(1, f.scheduler.pendingTasks().size)
+        assertEquals(OverlayLayerSyncCoordinator.RECONNECT_DEBOUNCE_MS, f.scheduler.pendingTasks().single().delayMs)
+
+        // Second rapid true cancels the first debounce task and schedules a fresh one.
+        f.coordinator.onAccessibilityConnectionChanged(true)
+        assertEquals(1, f.scheduler.pendingTasks().size)
+        assertTrue(f.layerSyncs.isEmpty())
+
+        assertEquals(OverlayLayerSyncCoordinator.RECONNECT_DEBOUNCE_MS, f.scheduler.runNext())
+        assertEquals(listOf(true), f.layerSyncs)
+        assertTrue(f.scheduler.pendingTasks().isEmpty())
+    }
+
+    @Test
+    fun disconnectCancelsPendingDebounceAndDowngradesImmediately() {
+        val f = Fixture()
+        f.accConnected = true
+        f.accLayerActive = true
+
+        f.coordinator.onAccessibilityConnectionChanged(true)
+        assertEquals(1, f.scheduler.pendingTasks().size)
+
+        f.accConnected = false
+        f.coordinator.onAccessibilityConnectionChanged(false)
+        assertTrue(f.scheduler.pendingTasks().isEmpty())
+        assertEquals(listOf(true), f.layerSyncs)
+        assertEquals(0, f.coordinator.currentRetryAttempts)
+    }
+
+    @Test
+    fun badTokenRetriesAreBoundedToMaxAttemptsAndStopOnSuccessOrNonBadToken() {
+        val f = Fixture()
+        f.accConnected = true
+        f.lastError = "BadTokenException: Unable to add window -- token BinderProxy is not valid"
+
+        f.coordinator.onAccessibilityConnectionChanged(true)
+        assertEquals(OverlayLayerSyncCoordinator.RECONNECT_DEBOUNCE_MS, f.scheduler.runNext())
+        assertEquals(1, f.layerSyncs.size)
+        assertEquals(1, f.coordinator.currentRetryAttempts)
+        assertEquals(OverlayLayerSyncCoordinator.BAD_TOKEN_RETRY_DELAY_MS, f.scheduler.pendingTasks().single().delayMs)
+
+        // Retry 1 still fails with BadTokenException -> schedules retry 2.
+        assertEquals(OverlayLayerSyncCoordinator.BAD_TOKEN_RETRY_DELAY_MS, f.scheduler.runNext())
+        assertEquals(2, f.layerSyncs.size)
+        assertEquals(2, f.coordinator.currentRetryAttempts)
+        assertEquals(1, f.scheduler.pendingTasks().size)
+
+        // Retry 2 still fails -> stops retrying.
+        assertEquals(OverlayLayerSyncCoordinator.BAD_TOKEN_RETRY_DELAY_MS, f.scheduler.runNext())
+        assertEquals(3, f.layerSyncs.size)
+        assertTrue(f.scheduler.pendingTasks().isEmpty())
+
+        // Fresh reconnect where retry 1 succeeds resets counter cleanly.
+        f.coordinator.onAccessibilityConnectionChanged(true)
+        assertEquals(0, f.coordinator.currentRetryAttempts)
+        f.scheduler.runNext() // initial sync fails -> schedules retry 1
+        assertEquals(1, f.coordinator.currentRetryAttempts)
+        f.lastError = null
+        f.scheduler.runNext() // retry 1 succeeds
+        assertEquals(0, f.coordinator.currentRetryAttempts)
+        assertTrue(f.scheduler.pendingTasks().isEmpty())
+
+        // Non-BadTokenException error does not schedule retries.
+        f.lastError = "SecurityException: denied"
+        f.coordinator.onAccessibilityConnectionChanged(true)
+        f.scheduler.runNext()
+        assertEquals(0, f.coordinator.currentRetryAttempts)
+        assertTrue(f.scheduler.pendingTasks().isEmpty())
+    }
+
+    @Test
+    fun retrySkipsWhenHighestOverlayDisabledOrServiceDestroyed() {
+        val f = Fixture()
+        f.accConnected = true
+        f.lastError = "BadTokenException: invalid token"
+        f.coordinator.onAccessibilityConnectionChanged(true)
+        f.scheduler.runNext()
+        assertEquals(1, f.layerSyncs.size)
+        assertEquals(1, f.scheduler.pendingTasks().size)
+
+        // Disabling highestOverlayLevel cancels effect of pending retry.
+        f.highestOverlay = false
+        f.scheduler.runNext()
+        assertEquals(1, f.layerSyncs.size)
+
+        // cancel() simulates onDestroy() and clears pending jobs & deferred flags.
+        f.highestOverlay = true
+        f.edgeDragging = true
+        f.coordinator.requestNarrowEdgeTriggerSync()
+        f.coordinator.onAccessibilityConnectionChanged(true)
+        assertTrue(f.coordinator.hasPendingSync)
+        assertEquals(1, f.scheduler.pendingTasks().size)
+
+        f.coordinator.cancel()
+        assertFalse(f.coordinator.hasPendingSync)
+        assertTrue(f.scheduler.pendingTasks().isEmpty())
+        f.active = false
+        f.edgeDragging = false
+        f.coordinator.onEdgeDragFinished()
+        assertEquals(0, f.triggerSyncs)
+    }
+
+    @Test
+    fun activeEdgeDragDefersLayerNarrowAndRetrySyncsUntilDragEnds() {
+        val f = Fixture()
+        f.accConnected = true
+        f.edgeDragging = true
+
+        // 1. Reconnect debounce fires mid-drag -> deferred, no layer/trigger sync yet.
+        f.coordinator.onAccessibilityConnectionChanged(true)
+        f.scheduler.runNext()
+        assertTrue(f.layerSyncs.isEmpty())
+        assertTrue(f.coordinator.pendingLayerSyncRequested)
+
+        // 2. Narrow edge width change mid-drag -> deferred.
+        assertFalse(f.coordinator.requestNarrowEdgeTriggerSync())
+        assertEquals(0, f.triggerSyncs)
+        assertTrue(f.coordinator.pendingTriggerSyncRequested)
+
+        // 3. Finishing one bar while another bar still drags keeps sync deferred.
+        f.coordinator.onEdgeDragFinished()
+        assertTrue(f.layerSyncs.isEmpty())
+        assertEquals(0, f.triggerSyncs)
+
+        // 4. All drags ended -> single consolidated layer sync flushes and clears redundant trigger sync.
+        f.edgeDragging = false
+        f.lastError = "BadTokenException: invalid token"
+        f.coordinator.onEdgeDragFinished()
+        assertEquals(listOf(true), f.layerSyncs)
+        assertEquals(0, f.triggerSyncs)
+        assertFalse(f.coordinator.hasPendingSync)
+        assertEquals(1, f.scheduler.pendingTasks().size)
+
+        // 5. Delayed retry firing mid-drag defers again and flushes after drag completes.
+        f.edgeDragging = true
+        f.scheduler.runNext()
+        assertEquals(1, f.layerSyncs.size)
+        assertTrue(f.coordinator.pendingLayerSyncRequested)
+
+        f.edgeDragging = false
+        f.lastError = null
+        f.coordinator.onEdgeDragFinished()
+        assertEquals(listOf(true, true), f.layerSyncs)
+        assertFalse(f.coordinator.hasPendingSync)
+    }
+
+    @Test
+    fun narrowEdgeTriggerSyncRunsImmediatelyWhenIdleAndDefersWhenDragging() {
+        val f = Fixture()
+        assertTrue(f.coordinator.requestNarrowEdgeTriggerSync())
+        assertEquals(1, f.triggerSyncs)
+
+        f.edgeDragging = true
+        assertFalse(f.coordinator.requestNarrowEdgeTriggerSync())
+        assertEquals(1, f.triggerSyncs)
+
+        f.edgeDragging = false
+        f.coordinator.onEdgeDragFinished()
+        assertEquals(2, f.triggerSyncs)
+        assertFalse(f.coordinator.hasPendingSync)
+    }
+
+    @Test
+    fun preparePanelFlagsKeepPanelUntouchableDuringEdgeDragOnly() {
+        val initial = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        val duringDrag = computePanelFlagsForPrepare(initial, authorizationPending = false, forEdgeDrag = true)
+        assertTrue(duringDrag and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE != 0)
+
+        val onReleaseOpen = computePanelFlagsForPrepare(duringDrag, authorizationPending = false, forEdgeDrag = false)
+        assertEquals(0, onReleaseOpen and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+
+        val duringAuth = computePanelFlagsForPrepare(initial, authorizationPending = true, forEdgeDrag = false)
+        assertEquals(initial, duringAuth)
+    }
+
+    @Test
+    fun edgeDragTerminationClearsStateWithoutResidualsAndLogsOnlyActiveDrag() {
+        val dragCancel = resolveEdgeDragTermination(
+            currentMode = GestureMode.FOLLOW_PANEL_DRAG,
+            position = TriggerPosition.RIGHT,
+            progress = 0.436f,
+            reason = "action_cancel"
+        )
+        assertTrue(dragCancel.wasDragging)
+        assertEquals(GestureMode.IDLE, dragCancel.nextMode)
+        assertFalse(dragCancel.nextTouched)
+        assertEquals(0f, dragCancel.nextProgress, 0.0001f)
+        assertEquals(GestureAction.NONE, dragCancel.nextPendingSwipeAction)
+        assertTrue(dragCancel.shouldAnimateClose)
+        assertTrue(dragCancel.shouldNotifyDragFinished)
+        assertNotNull(dragCancel.cancelLogMessage)
+        assertTrue(dragCancel.cancelLogMessage!!.contains("action_cancel"))
+        assertTrue(dragCancel.cancelLogMessage!!.contains("RIGHT"))
+        assertTrue(dragCancel.cancelLogMessage!!.contains("0.44"))
+
+        val nonDragCancel = resolveEdgeDragTermination(
+            currentMode = GestureMode.CLICK_WAITING,
+            position = TriggerPosition.LEFT,
+            progress = 0.7f,
+            reason = "action_cancel"
+        )
+        assertFalse(nonDragCancel.wasDragging)
+        assertEquals(GestureMode.IDLE, nonDragCancel.nextMode)
+        assertFalse(nonDragCancel.nextTouched)
+        assertEquals(0f, nonDragCancel.nextProgress, 0.0001f)
+        assertEquals(GestureAction.NONE, nonDragCancel.nextPendingSwipeAction)
+        assertFalse(nonDragCancel.shouldAnimateClose)
+        assertFalse(nonDragCancel.shouldNotifyDragFinished)
+        assertNull(nonDragCancel.cancelLogMessage)
+
+        val detachDrag = resolveEdgeDragTermination(
+            currentMode = GestureMode.FOLLOW_PANEL_DRAG,
+            position = TriggerPosition.LEFT,
+            progress = Float.NaN,
+            reason = "detach"
+        )
+        assertTrue(detachDrag.cancelLogMessage!!.contains("progress=0.00"))
+    }
+
+    @Test
+    fun ordinaryFallbackKeepsCoreWindowsReady() {
+        assertTrue(
+            isOverlayCoreWindowsReady(
+                windowHostReady = true,
+                panelRegistered = true,
+                serviceEnabled = true,
+                canDrawOverlays = true,
+                triggerReady = true
+            )
+        )
+        assertFalse(
+            isOverlayCoreWindowsReady(
+                windowHostReady = true,
+                panelRegistered = false,
+                serviceEnabled = true,
+                canDrawOverlays = true,
+                triggerReady = true
+            )
+        )
+    }
+}

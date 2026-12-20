@@ -41,6 +41,7 @@ internal interface EdgeTriggerHost {
         return (screenW.toFloat() * (panelWidthPercent / 100f).coerceIn(0.3f, 1f)) to (screenH.toFloat() * 0.7f)
     }
     fun preparePanelForDragging(): Boolean
+    fun onEdgeDragFinished() {}
     fun animateOpenPanel(side: TriggerSide, initialVelocity: Float = 0f)
     fun animateOpenPanelAnchor(anchor: PanelAnchor, initialVelocity: Float = 0f) =
         animateOpenPanel(anchor.toLegacyTriggerSide(activeSide), initialVelocity)
@@ -92,6 +93,7 @@ internal class EdgeTriggerView(
 
     private var gestureMode = GestureMode.IDLE; private var pendingSwipeAction = GestureAction.NONE
     private var followDirection = TriggerSwipeDirection.RIGHT; private var dragStartProjectedPx = 0f
+    private var lastFollowProgress = 0f
     private var dragStartDx = 0f; private var velocityTracker: VelocityTracker? = null
     private val secondSlideGuard = SecondSlideGuard()
     private var isSecondSlideHighlighted = false; private var secondSlideResetRunnable: Runnable? = null
@@ -170,9 +172,8 @@ internal class EdgeTriggerView(
     private fun updateSidePullProgress(dx: Float, dy: Float) {
         val (panelW, screenH) = TriggerGesturePolicy.resolveFollowDimensions(host)
         val inward = SidePullTriggerPolicy.inwardDeltaPx(physicalTriggerSide(), dx, dragStartDx)
-        host.setOpenProgress(
-            SidePullTriggerPolicy.followProgressWithInward(dy, dragStartProjectedPx, inward, screenH.toInt(), panelW)
-        )
+        lastFollowProgress = SidePullTriggerPolicy.followProgressWithInward(dy, dragStartProjectedPx, inward, screenH.toInt(), panelW)
+        host.setOpenProgress(lastFollowProgress)
     }
 
     private fun settleSidePullFollow(dx: Float, dy: Float, vx: Float, vy: Float, density: Float) {
@@ -197,12 +198,21 @@ internal class EdgeTriggerView(
         }
     }
 
+    private fun applyTermination(reason: String): EdgeDragTermination =
+        resolveEdgeDragTermination(gestureMode, position, lastFollowProgress, reason).also { term ->
+            isTouched = term.nextTouched; gestureMode = term.nextMode
+            lastFollowProgress = term.nextProgress; pendingSwipeAction = term.nextPendingSwipeAction
+        }
+
+    private fun finishActionUp(wasDragging: Boolean) {
+        gestureMode = GestureMode.IDLE; lastFollowProgress = 0f
+        if (wasDragging) host.onEdgeDragFinished()
+    }
+
     override fun onDetachedFromWindow() {
-        val wasDragging = gestureMode == GestureMode.FOLLOW_PANEL_DRAG
-        isTouched = false; gestureMode = GestureMode.IDLE
+        val term = applyTermination("detach")
         cancelGestureDetector(); secondSlideGuard.cancel(); clearSecondSlideHighlight(); recycleVelocityTracker()
-        super.onDetachedFromWindow()
-        if (wasDragging) host.animateClosePanel()
+        super.onDetachedFromWindow(); dispatchEdgeDragTermination(term, host)
     }
 
     override fun onAttachedToWindow() {
@@ -273,6 +283,7 @@ internal class EdgeTriggerView(
                 downRawY = event.rawY
                 dragStartProjectedPx = 0f
                 dragStartDx = 0f
+                lastFollowProgress = 0f
                 isTouched = true
                 hasVibrated = false
                 hasMoved = false
@@ -319,6 +330,7 @@ internal class EdgeTriggerView(
                                 return true
                             }
                             gestureMode = GestureMode.FOLLOW_PANEL_DRAG
+                            lastFollowProgress = 0f
                             host.setOpenProgress(0f)
                             if (config.vibrate && !hasVibrated) { host.performTickHaptic(config.useSystemVibrate); hasVibrated = true }
                         }
@@ -359,6 +371,7 @@ internal class EdgeTriggerView(
                             gestureMode = GestureMode.IGNORED
                         } else {
                             gestureMode = GestureMode.FOLLOW_PANEL_DRAG
+                            lastFollowProgress = 0f
                             host.setOpenProgress(0f)
                             if (config.vibrate && !hasVibrated) {
                                 host.performTickHaptic(config.useSystemVibrate)
@@ -381,6 +394,7 @@ internal class EdgeTriggerView(
                         val progress = TriggerGesturePolicy.followProgressFromOffset(
                             followDirection, dx, dy, dragStartProjectedPx, panelWidth, panelHeight, panelHeight
                         )
+                        lastFollowProgress = progress
                         host.setOpenProgress(progress)
                     }
                     GestureMode.SWIPE_ACTION_PENDING -> {
@@ -425,9 +439,10 @@ internal class EdgeTriggerView(
                 recycleVelocityTracker()
 
                 if (sidePull) {
+                    val wasDragging = gestureMode == GestureMode.FOLLOW_PANEL_DRAG
                     val dx = event.rawX - downRawX
                     val dy = event.rawY - downRawY
-                    if (gestureMode == GestureMode.FOLLOW_PANEL_DRAG) {
+                    if (wasDragging) {
                         settleSidePullFollow(dx, dy, vx, vy, density)
                     } else {
                         val shouldOpen = gestureMode != GestureMode.IGNORED && SidePullTriggerPolicy.supports(position) &&
@@ -439,11 +454,10 @@ internal class EdgeTriggerView(
                             host.animateOpenPanel(host.resolveTriggerOpenSide(position))
                         }
                     }
-                    cancelGestureDetector()
-                    gestureMode = GestureMode.IDLE
-                    return true
+                    cancelGestureDetector(); finishActionUp(wasDragging); return true
                 }
 
+                val wasDragging = gestureMode == GestureMode.FOLLOW_PANEL_DRAG
                 when (gestureMode) {
                     GestureMode.FOLLOW_PANEL_DRAG -> {
                         cancelGestureDetector()
@@ -469,23 +483,14 @@ internal class EdgeTriggerView(
                     else -> cancelGestureDetector()
                 }
 
-                gestureMode = GestureMode.IDLE
-                return true
+                finishActionUp(wasDragging); return true
             }
 
             MotionEvent.ACTION_CANCEL -> {
-                isTouched = false
                 gestureDetector.onTouchEvent(event)
-                if (gestureMode == GestureMode.SECOND_SLIDE_PRIMING) {
-                    secondSlideGuard.cancel()
-                    clearSecondSlideHighlight()
-                }
-                recycleVelocityTracker()
-                invalidate()
-                if (gestureMode == GestureMode.FOLLOW_PANEL_DRAG) {
-                    host.animateClosePanel()
-                }
-                gestureMode = GestureMode.IDLE
+                if (gestureMode == GestureMode.SECOND_SLIDE_PRIMING) { secondSlideGuard.cancel(); clearSecondSlideHighlight() }
+                val term = applyTermination("action_cancel")
+                recycleVelocityTracker(); invalidate(); dispatchEdgeDragTermination(term, host)
                 return true
             }
         }
