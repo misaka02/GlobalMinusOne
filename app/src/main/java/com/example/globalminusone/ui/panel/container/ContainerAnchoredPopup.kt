@@ -38,7 +38,8 @@ import com.example.globalminusone.data.policy.containerPopupBounds
 import com.example.globalminusone.data.policy.containerPopupHeightDp
 import com.example.globalminusone.data.policy.containerPopupPosition
 import com.example.globalminusone.data.policy.containerPopupWidthDp
-import com.example.globalminusone.data.policy.resolveContainerPopupBackgroundHex
+import com.example.globalminusone.data.policy.resolveContainerPopupBackground
+import com.example.globalminusone.data.policy.resolveFolderCornerRadiusDp
 import com.example.globalminusone.ui.motion.MotionTokens
 import com.example.globalminusone.ui.motion.blockClosingTouches
 import kotlin.math.roundToInt
@@ -276,7 +277,13 @@ private fun ContainerAnchoredPopupBody(
         }
     }
 
-    val folderShape = remember { RoundedCornerShape(18.dp) }
+    val panelTheme = LocalPanelPalette.current.themeConfig
+    val popupSurface = resolveContainerPopupBackground(item, panelTheme)
+    val popupBgColor = Color(popupSurface.opaqueRgbHex).copy(alpha = (popupSurface.alphaPercent / 100f).coerceIn(0f, 1f))
+    val popupHasSurface = popupBgColor.alpha >= 0.05f
+    val folderShape = remember(item.cornerRadiusDp, panelTheme.cardCornerRadiusDp) {
+        RoundedCornerShape(resolveFolderCornerRadiusDp(item, panelTheme).dp)
+    }
     val rootModifier = if (usePortalWindow) {
         Modifier.fillMaxSize().imePadding().onGloballyPositioned { coords ->
             val r = coords.boundsInWindow()
@@ -313,7 +320,7 @@ private fun ContainerAnchoredPopupBody(
                             alpha = popupAlpha
                             transformOrigin = TransformOrigin.Center
                             shape = folderShape
-                            shadowElevation = p * 8.dp.toPx()
+                            shadowElevation = if (popupHasSurface) p * 8.dp.toPx() else 0f
                             compositingStrategy = resolveTransitionCompositingStrategy(popupAlpha)
                         }
                         .observePanelReleaseVelocity(flingCalibration)
@@ -327,9 +334,8 @@ private fun ContainerAnchoredPopupBody(
                             }
                         },
                     shape = folderShape,
-                    color = resolveContainerPopupBackgroundHex(item)?.let { Color(it).copy(alpha = 1f) }
-                        ?: LocalPanelPalette.current.cardBackground.copy(alpha = 1f),
-                    tonalElevation = 6.dp,
+                    color = popupBgColor,
+                    tonalElevation = if (popupHasSurface) 6.dp else 0.dp,
                     shadowElevation = 0.dp
                 ) {
                     CompositionLocalProvider(

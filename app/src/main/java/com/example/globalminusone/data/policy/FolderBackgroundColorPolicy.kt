@@ -22,9 +22,32 @@ fun resolveFolderTileBackground(
 }
 
 /**
+ * Resolves the background color (`0xFFRRGGBB`) and alpha percentage (`0..100`) for an expanded
+ * container/folder popup, honoring per-card overrides (`bgColorHex`, `bgAlphaPercent`) and
+ * otherwise following global card theme settings (`defaultCardBgColorHex`, `cardBackground`,
+ * `cardBgAlphaPercent`).
+ */
+fun resolveContainerPopupBackground(
+    item: ComponentItem,
+    theme: ThemeConfig
+): ResolvedCardSurfaceColor = ResolvedCardSurfaceColor(
+    opaqueRgbHex = normalizeOpaqueRgbHex(item.bgColorHex ?: theme.defaultCardBgColorHex),
+    alphaPercent = resolveCardBackgroundAlphaPercent(item, theme)
+)
+
+/**
  * Resolves the opaque RGB background color (`0xFFRRGGBB`) for an expanded container/folder popup
- * when the container defines a per-card `bgColorHex`, or `null` to fall back to the opaque panel
- * card background.
+ * when the container defines a per-card `bgColorHex`, or `null` to fall back to the panel card
+ * background.
  */
 fun resolveContainerPopupBackgroundHex(item: ComponentItem): Long? =
     item.bgColorHex?.let(::normalizeOpaqueRgbHex)
+
+/**
+ * Resolves the corner radius (dp) for collapsed folder tiles and expanded container popups,
+ * honoring per-card `cornerRadiusDp` (`>= 0`) and otherwise following `theme.cardCornerRadiusDp`.
+ */
+fun resolveFolderCornerRadiusDp(
+    item: ComponentItem,
+    theme: ThemeConfig
+): Int = (if (item.cornerRadiusDp >= 0) item.cornerRadiusDp else theme.cardCornerRadiusDp).coerceAtLeast(0)

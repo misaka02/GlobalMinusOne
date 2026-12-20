@@ -25,8 +25,10 @@ import com.example.globalminusone.data.policy.isCardBgHexInputInvalid
 import com.example.globalminusone.data.policy.isDarkCardBgColor
 import com.example.globalminusone.data.policy.parseCardBgHexInput
 import com.example.globalminusone.data.policy.resolveCardBackgroundAlphaPercent
+import com.example.globalminusone.data.policy.resolveContainerPopupBackground
 import com.example.globalminusone.data.policy.resolveContainerPopupBackgroundHex
 import com.example.globalminusone.data.policy.resolveEffectiveThemeConfig
+import com.example.globalminusone.data.policy.resolveFolderCornerRadiusDp
 import com.example.globalminusone.data.policy.resolveFolderTileBackground
 import com.example.globalminusone.data.policy.resolvePerCardBgSelectionAlpha
 import com.example.globalminusone.ui.panel.cards.resolveCardPalette
@@ -278,10 +280,69 @@ class CardBackgroundColorRegressionTest {
         )
         assertEquals(0xFF162436L, resolveContainerPopupBackgroundHex(customFolder))
 
-        // 3. Neither per-card nor custom global color -> collapsed falls back to default iconBackground (null).
+        // 3. Neither per-card nor custom global color -> collapsed falls back to default iconBackground (null),
+        //    while expanded popup still resolves global color + alpha.
         assertNull(resolveFolderTileBackground(folder, ThemeConfig(defaultCardBgColorHex = SYSTEM_LIGHT_CARD_BG_HEX)))
         assertNull(resolveFolderTileBackground(folder, ThemeConfig(isDarkMode = true, defaultCardBgColorHex = SYSTEM_DARK_CARD_BG_HEX)))
         assertNull(resolveFolderTileBackground(folder, ThemeConfig(isDarkMode = true, defaultCardBgColorHex = PRESET_DARK_CARD_BG_HEX)))
         assertNull(resolveContainerPopupBackgroundHex(folder))
+    }
+
+    @Test
+    fun folderPopupAndCornerPolicy_supportsFollowGlobalAndPerCardOverrides() {
+        val globalTheme = ThemeConfig(
+            cardBackground = true,
+            cardBgAlphaPercent = 65,
+            defaultCardBgColorHex = SYSTEM_LIGHT_CARD_BG_HEX,
+            cardCornerRadiusDp = 12
+        )
+        val followGlobalFolder = ComponentItem(
+            type = ComponentType.FOLDER,
+            bgColorHex = null,
+            bgAlphaPercent = -1,
+            cornerRadiusDp = -1
+        )
+
+        // Follow global: popup uses global color + global alpha, corner follows global cardCornerRadiusDp.
+        assertEquals(
+            ResolvedCardSurfaceColor(opaqueRgbHex = SYSTEM_LIGHT_CARD_BG_HEX, alphaPercent = 65),
+            resolveContainerPopupBackground(followGlobalFolder, globalTheme)
+        )
+        assertEquals(65, resolveCardBackgroundAlphaPercent(followGlobalFolder, globalTheme))
+        assertEquals(12, resolveFolderCornerRadiusDp(followGlobalFolder, globalTheme))
+
+        // Global cardBackground disabled -> follow-global popup and tile alpha both resolve to 0%.
+        val transparentGlobal = globalTheme.copy(cardBackground = false)
+        assertEquals(
+            ResolvedCardSurfaceColor(opaqueRgbHex = SYSTEM_LIGHT_CARD_BG_HEX, alphaPercent = 0),
+            resolveContainerPopupBackground(followGlobalFolder, transparentGlobal)
+        )
+        assertEquals(0, resolveCardBackgroundAlphaPercent(followGlobalFolder, transparentGlobal))
+
+        // Independent per-card overrides: alpha, color, and corner radius each override global independently.
+        val independentAlphaOnly = followGlobalFolder.copy(bgAlphaPercent = 30)
+        assertEquals(
+            ResolvedCardSurfaceColor(opaqueRgbHex = SYSTEM_LIGHT_CARD_BG_HEX, alphaPercent = 30),
+            resolveContainerPopupBackground(independentAlphaOnly, globalTheme)
+        )
+        assertEquals(30, resolveCardBackgroundAlphaPercent(independentAlphaOnly, globalTheme))
+
+        val independentAll = followGlobalFolder.copy(
+            bgColorHex = 0x00162436L,
+            bgAlphaPercent = 82,
+            cornerRadiusDp = 24
+        )
+        assertEquals(
+            ResolvedCardSurfaceColor(opaqueRgbHex = 0xFF162436L, alphaPercent = 82),
+            resolveContainerPopupBackground(independentAll, globalTheme)
+        )
+        assertEquals(24, resolveFolderCornerRadiusDp(independentAll, globalTheme))
+
+        // Per-card color with inherited alpha when global cardBackground is off -> restores visible alpha (92%).
+        val independentColorWithGlobalOff = followGlobalFolder.copy(bgColorHex = 0x00162436L, bgAlphaPercent = -1)
+        assertEquals(
+            ResolvedCardSurfaceColor(opaqueRgbHex = 0xFF162436L, alphaPercent = DEFAULT_RESTORED_CARD_BG_ALPHA_PERCENT),
+            resolveContainerPopupBackground(independentColorWithGlobalOff, transparentGlobal)
+        )
     }
 }
