@@ -12,6 +12,8 @@ import com.example.globalminusone.data.policy.CARD_DARK_TEXT_HEX
 import com.example.globalminusone.data.policy.CARD_LIGHT_TEXT_HEX
 import com.example.globalminusone.data.policy.CARD_LIGHT_TITLE_HEX
 import com.example.globalminusone.data.policy.DEFAULT_RESTORED_CARD_BG_ALPHA_PERCENT
+import com.example.globalminusone.data.policy.PRESET_DARK_CARD_BG_HEX
+import com.example.globalminusone.data.policy.ResolvedCardSurfaceColor
 import com.example.globalminusone.data.policy.SYSTEM_DARK_CARD_BG_HEX
 import com.example.globalminusone.data.policy.SYSTEM_LIGHT_CARD_BG_HEX
 import com.example.globalminusone.data.policy.applyGlobalCardBgAlpha
@@ -23,7 +25,9 @@ import com.example.globalminusone.data.policy.isCardBgHexInputInvalid
 import com.example.globalminusone.data.policy.isDarkCardBgColor
 import com.example.globalminusone.data.policy.parseCardBgHexInput
 import com.example.globalminusone.data.policy.resolveCardBackgroundAlphaPercent
+import com.example.globalminusone.data.policy.resolveContainerPopupBackgroundHex
 import com.example.globalminusone.data.policy.resolveEffectiveThemeConfig
+import com.example.globalminusone.data.policy.resolveFolderTileBackground
 import com.example.globalminusone.data.policy.resolvePerCardBgSelectionAlpha
 import com.example.globalminusone.ui.panel.cards.resolveCardPalette
 import com.example.globalminusone.ui.panel.editor.ComponentEditDraft
@@ -236,5 +240,48 @@ class CardBackgroundColorRegressionTest {
         assertEquals(0xFF162436L, applied.bgColorHex)
         assertEquals(DEFAULT_RESTORED_CARD_BG_ALPHA_PERCENT, applied.bgAlphaPercent)
         assertEquals(original, draft.revertOn(applied))
+    }
+
+    @Test
+    fun folderBackgroundPolicy_appliesGlobalCustomColorPerCardOverrideAndDefaultFallback() {
+        val folder = ComponentItem(type = ComponentType.FOLDER, bgColorHex = null, bgAlphaPercent = -1)
+
+        // 1. No per-card color + custom global defaultCardBgColorHex -> collapsed uses global color & resolved alpha.
+        val customGlobalTheme = ThemeConfig(
+            cardBackground = true,
+            cardBgAlphaPercent = 76,
+            defaultCardBgColorHex = 0x00E8F0FAL
+        )
+        assertEquals(
+            ResolvedCardSurfaceColor(opaqueRgbHex = 0xFFE8F0FAL, alphaPercent = 76),
+            resolveFolderTileBackground(folder, customGlobalTheme)
+        )
+        assertEquals(
+            ResolvedCardSurfaceColor(opaqueRgbHex = 0xFFE8F0FAL, alphaPercent = 45),
+            resolveFolderTileBackground(folder.copy(bgAlphaPercent = 45), customGlobalTheme)
+        )
+        assertEquals(
+            ResolvedCardSurfaceColor(opaqueRgbHex = 0xFFE8F0FAL, alphaPercent = 0),
+            resolveFolderTileBackground(folder, customGlobalTheme.copy(cardBackground = false))
+        )
+        assertNull(resolveContainerPopupBackgroundHex(folder))
+
+        // 2. Per-card bgColorHex -> both collapsed tile and expanded popup prefer per-card color.
+        val customFolder = folder.copy(bgColorHex = 0x00162436L, bgAlphaPercent = -1)
+        assertEquals(
+            ResolvedCardSurfaceColor(opaqueRgbHex = 0xFF162436L, alphaPercent = 76),
+            resolveFolderTileBackground(customFolder, customGlobalTheme)
+        )
+        assertEquals(
+            ResolvedCardSurfaceColor(opaqueRgbHex = 0xFF162436L, alphaPercent = DEFAULT_RESTORED_CARD_BG_ALPHA_PERCENT),
+            resolveFolderTileBackground(customFolder, customGlobalTheme.copy(cardBackground = false))
+        )
+        assertEquals(0xFF162436L, resolveContainerPopupBackgroundHex(customFolder))
+
+        // 3. Neither per-card nor custom global color -> collapsed falls back to default iconBackground (null).
+        assertNull(resolveFolderTileBackground(folder, ThemeConfig(defaultCardBgColorHex = SYSTEM_LIGHT_CARD_BG_HEX)))
+        assertNull(resolveFolderTileBackground(folder, ThemeConfig(isDarkMode = true, defaultCardBgColorHex = SYSTEM_DARK_CARD_BG_HEX)))
+        assertNull(resolveFolderTileBackground(folder, ThemeConfig(isDarkMode = true, defaultCardBgColorHex = PRESET_DARK_CARD_BG_HEX)))
+        assertNull(resolveContainerPopupBackgroundHex(folder))
     }
 }

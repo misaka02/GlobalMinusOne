@@ -42,6 +42,7 @@ import com.example.globalminusone.data.policy.containerRowGapDp
 import com.example.globalminusone.data.operations.findComponent
 import com.example.globalminusone.data.policy.panelBounds
 import com.example.globalminusone.data.policy.resolveFolderPreviewMode
+import com.example.globalminusone.data.policy.resolveFolderTileBackground
 import com.example.globalminusone.ui.panel.editor.CardDestinationPicker
 import com.example.globalminusone.ui.panel.editor.CardDestructiveAction
 import com.example.globalminusone.ui.panel.editor.CardDestructiveConfirmationContent
@@ -202,16 +203,9 @@ internal fun FolderContainerContent(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = if (gridSpacing != null) Arrangement.Top else Arrangement.Center
         ) {
-            val folderTileBg = if (item.bgColorHex != null) {
-                val alphaPct = com.example.globalminusone.data.policy.resolveCardBackgroundAlphaPercent(
-                    item,
-                    panelPalette.themeConfig
-                )
-                Color(com.example.globalminusone.data.policy.normalizeOpaqueRgbHex(item.bgColorHex))
-                    .copy(alpha = (alphaPct / 100f).coerceIn(0f, 1f))
-            } else {
-                palette.iconBackground
-            }
+            val folderTileBg = resolveFolderTileBackground(item, panelPalette.themeConfig)?.let { surface ->
+                Color(surface.opaqueRgbHex).copy(alpha = (surface.alphaPercent / 100f).coerceIn(0f, 1f))
+            } ?: palette.iconBackground
             if (customImageBitmap != null) {
                 Image(customImageBitmap, null, Modifier.size(iconSize).clip(RoundedCornerShape(18.dp)))
             } else when (previewMode) {

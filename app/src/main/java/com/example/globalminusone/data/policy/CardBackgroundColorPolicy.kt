@@ -138,6 +138,14 @@ fun resolvePerCardBgSelectionAlpha(
 }
 
 /**
+ * Resolved opaque RGB hex (`0xFFRRGGBB`) and alpha percentage (`0..100`) for a card/folder surface.
+ */
+data class ResolvedCardSurfaceColor(
+    val opaqueRgbHex: Long,
+    val alphaPercent: Int
+)
+
+/**
  * Resolves the effective text color for a card. When a card overrides its background color
  * without overriding text color, automatically adapts inherited text if it would clash with the
  * opaque card surface polarity.

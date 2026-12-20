@@ -38,6 +38,7 @@ import com.example.globalminusone.data.policy.containerPopupBounds
 import com.example.globalminusone.data.policy.containerPopupHeightDp
 import com.example.globalminusone.data.policy.containerPopupPosition
 import com.example.globalminusone.data.policy.containerPopupWidthDp
+import com.example.globalminusone.data.policy.resolveContainerPopupBackgroundHex
 import com.example.globalminusone.ui.motion.MotionTokens
 import com.example.globalminusone.ui.motion.blockClosingTouches
 import kotlin.math.roundToInt
@@ -326,7 +327,8 @@ private fun ContainerAnchoredPopupBody(
                             }
                         },
                     shape = folderShape,
-                    color = LocalPanelPalette.current.cardBackground.copy(alpha = 1f),
+                    color = resolveContainerPopupBackgroundHex(item)?.let { Color(it).copy(alpha = 1f) }
+                        ?: LocalPanelPalette.current.cardBackground.copy(alpha = 1f),
                     tonalElevation = 6.dp,
                     shadowElevation = 0.dp
                 ) {
