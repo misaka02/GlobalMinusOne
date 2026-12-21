@@ -1,6 +1,8 @@
 package com.example.globalminusone.service
 
 import android.view.WindowManager
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.service.overlay.ManagedOverlaySlot
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -125,5 +127,69 @@ class OverlayWindowLayerSlotTest {
         slot.remove(removeImmediate = { mgr, _ -> assertEquals(accMgr, mgr) })
         assertNull(slot.view)
         assertNull(slot.registeredManager)
+    }
+
+    @Test
+    fun updateFailureOrDetachedViewLogsSlotReattachAndMarksBeforeRemove() {
+        AppRuntimeLogStore.clearLogs()
+        val defaultMgr = "default-wm"
+        val slot = ManagedOverlaySlot<FakeWindowView, String>(defaultMgr)
+        var attached = true
+        var failUpdate = false
+        val beforeRemoveViews = mutableListOf<FakeWindowView>()
+
+        val first = slot.sync(
+            highestOverlay = false,
+            accessibilityAvailable = false,
+            resolveAccessibilityManager = { null },
+            createView = { mgr -> FakeWindowView(mgr) },
+            add = { _, _, _ -> },
+            update = { _, _, _ -> if (failUpdate) throw IllegalArgumentException("not attached") },
+            removeImmediate = { _, _ -> },
+            isAttached = { attached },
+            onBeforeRemove = { beforeRemoveViews += it }
+        )!!
+
+        // Detach detected via isAttached -> logs SLOT_REATTACH and marks old view before removal.
+        attached = false
+        val second = slot.sync(
+            highestOverlay = false,
+            accessibilityAvailable = false,
+            resolveAccessibilityManager = { null },
+            createView = { mgr -> FakeWindowView(mgr) },
+            add = { _, _, _ -> attached = true },
+            update = { _, _, _ -> },
+            removeImmediate = { _, _ -> },
+            isAttached = { attached },
+            onBeforeRemove = { beforeRemoveViews += it }
+        )!!
+        assertNotSame(first, second)
+        assertEquals(listOf(first), beforeRemoveViews)
+        val firstReattachLog = AppRuntimeLogStore.query(category = RuntimeLogCategory.OVERLAY, limit = 10)
+            .firstOrNull { it.code == "SLOT_REATTACH" }
+        assertNotNull(firstReattachLog)
+        assertTrue(firstReattachLog!!.message.contains("detached", ignoreCase = true))
+
+        // Update exception fallback also logs SLOT_REATTACH with failure reason.
+        AppRuntimeLogStore.clearLogs()
+        failUpdate = true
+        val third = slot.sync(
+            highestOverlay = false,
+            accessibilityAvailable = false,
+            resolveAccessibilityManager = { null },
+            createView = { mgr -> FakeWindowView(mgr) },
+            add = { _, _, _ -> },
+            update = { _, _, _ -> if (failUpdate) throw IllegalArgumentException("not attached") },
+            removeImmediate = { _, _ -> },
+            isAttached = { true },
+            onBeforeRemove = { beforeRemoveViews += it }
+        )!!
+        assertNotSame(second, third)
+        assertEquals(listOf(first, second), beforeRemoveViews)
+        val secondReattachLog = AppRuntimeLogStore.query(category = RuntimeLogCategory.OVERLAY, limit = 10)
+            .firstOrNull { it.code == "SLOT_REATTACH" }
+        assertNotNull(secondReattachLog)
+        assertTrue(secondReattachLog!!.message.contains("IllegalArgumentException"))
+        AppRuntimeLogStore.clearLogs()
     }
 }

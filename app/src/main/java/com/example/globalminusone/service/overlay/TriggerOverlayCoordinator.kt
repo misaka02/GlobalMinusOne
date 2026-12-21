@@ -95,12 +95,11 @@ internal class TriggerOverlayCoordinator(private val host: TriggerOverlayCoordin
         val state = repository.state.value
         if (!config.serviceEnabled) return true
         val enabledSpots = resolveEffectiveTriggerSpots(state).filter { it.enabled }
-        return enabledSpots.all { spot ->
-            when (spot.spotType) {
-                TriggerSpotType.EDGE_BAR -> edgeSpotSlots[spot.id]?.view != null
-                TriggerSpotType.FLOATING_BALL -> ballSpotSlots[spot.id]?.view != null
-            }
-        }
+        return areTriggerSpotsAttached(
+            spots = enabledSpots,
+            isEdgeAttached = { id -> edgeSpotSlots[id]?.view?.isAttachedToWindow == true },
+            isBallAttached = { id -> ballSpotSlots[id]?.view?.isAttachedToWindow == true }
+        )
     }
 
     fun resetAccessibilityLayerFailures() {
@@ -373,6 +372,7 @@ private class SpotEdgeTriggerHost(
     override val panelWidthPercent: Int get() = repository.state.value.themeConfig.panelWidthPercent
     override val forceSecondSlide: Boolean get() = evaluateSpotForceSecondSlide(context, repository, spotId)
     override val foregroundPackage: String get() = repository.currentForegroundPackage.value
+    override val isDestroying: Boolean get() = host.destroying
     override var activeSide: TriggerSide
         get() = host.activeSide
         set(value) { host.activeSide = value }

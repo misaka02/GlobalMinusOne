@@ -3,6 +3,12 @@ package com.example.globalminusone.service.overlay
 import android.content.Context
 import android.view.View
 import android.view.WindowManager
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
+
+internal interface IntentionalDetachAware {
+    fun markIntentionalRemove()
+}
 
 internal class AndroidManagedOverlaySlot<V : View>(
     private val defaultContext: Context,
@@ -10,6 +16,10 @@ internal class AndroidManagedOverlaySlot<V : View>(
     private val onBeforeRemove: (V) -> Unit = {}
 ) {
     private val slot = ManagedOverlaySlot<V, WindowManager>(defaultManager)
+    private val markAndBeforeRemove: (V) -> Unit = { v ->
+        (v as? IntentionalDetachAware)?.markIntentionalRemove()
+        onBeforeRemove(v)
+    }
     val view: V? get() = slot.view
     val registeredType: Int? get() = slot.registeredType
     val lastAccessibilityError: String? get() = slot.lastAccessibilityError
@@ -44,7 +54,8 @@ internal class AndroidManagedOverlaySlot<V : View>(
             onAfterUpdate(v)
         },
         removeImmediate = { mgr, v -> mgr.removeViewImmediate(v) },
-        onBeforeRemove = onBeforeRemove,
+        isAttached = { v -> v.isAttachedToWindow },
+        onBeforeRemove = markAndBeforeRemove,
         onFailure = onFailure
     )
 
@@ -61,7 +72,7 @@ internal class AndroidManagedOverlaySlot<V : View>(
         }
     }
 
-    fun remove() = slot.remove(onBeforeRemove = onBeforeRemove) { mgr, v -> mgr.removeViewImmediate(v) }
+    fun remove() = slot.remove(onBeforeRemove = markAndBeforeRemove) { mgr, v -> mgr.removeViewImmediate(v) }
 }
 
 /**
@@ -95,6 +106,7 @@ internal class ManagedOverlaySlot<V : Any, M : Any>(
         add: (M, V, Int) -> Unit,
         update: (M, V, Int) -> Unit,
         removeImmediate: (M, V) -> Unit,
+        isAttached: (V) -> Boolean = { true },
         onBeforeRemove: (V) -> Unit = {},
         onFailure: (Throwable) -> Unit = {}
     ): V? {
@@ -117,11 +129,20 @@ internal class ManagedOverlaySlot<V : Any, M : Any>(
 
         val existingSameLayer = view
         if (existingSameLayer != null && registeredManager === desiredManager && registeredType == desiredType) {
-            val updated = runCatching { update(desiredManager, existingSameLayer, desiredType) }
+            val updated = runCatching {
+                check(isAttached(existingSameLayer)) { "View detached from window" }
+                update(desiredManager, existingSameLayer, desiredType)
+            }
             if (updated.isSuccess) {
                 if (useAccessibility) lastAccessibilityError = null
                 return existingSameLayer
             }
+            val updateErr = updated.exceptionOrNull()
+            AppRuntimeLogStore.warn(
+                RuntimeLogCategory.OVERLAY,
+                "SLOT_REATTACH",
+                "type=$desiredType reason=${updateErr?.let(::formatOverlayFailureReason) ?: "unknown"}"
+            )
             detachFromCurrentManager(existingSameLayer, onBeforeRemove, removeImmediate)
             view = null
         }

@@ -210,7 +210,7 @@ class V2350Wave9PanelEditOverlayTest {
         assertEquals(3, rollbackCount)
 
         val serviceSrc = readSource("src/main/java/com/example/globalminusone/service/OverlayService.kt")
-        assertTrue(serviceSrc.contains("private fun preparePanelForDragging(): Boolean"))
+        assertTrue(serviceSrc.contains("private fun preparePanelForDragging(forEdgeDrag: Boolean = false): Boolean"))
         assertTrue(serviceSrc.contains("if (!preparePanelForDragging())"))
     }
 

@@ -14,14 +14,21 @@ import java.security.ProviderException
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 
+/** Minimal encrypt/decrypt boundary so stores can share [AndroidKeyStoreSecretBox] and remain JVM-testable. */
+internal interface SecretBox {
+    fun encryptOrNull(raw: String): String?
+    fun decryptResult(stored: String): Result<String>
+}
+
 /**
- * Shared AndroidKeyStore AES-256-GCM secret helper used by cloud sync credential stores.
+ * Shared AndroidKeyStore AES-256-GCM secret helper used by credential and API key stores.
  * Each store supplies its own stable [alias] so existing encrypted fields stay readable.
  */
 internal class AndroidKeyStoreSecretBox(
-    private val alias: String,
-    private val logTag: String
-) {
+    internal val alias: String,
+    private val logTag: String,
+    private val logCategory: RuntimeLogCategory = RuntimeLogCategory.WEBDAV
+) : SecretBox {
     private val keyLock = Any()
 
     private fun generateFreshKeyLocked(): SecretKey {
@@ -50,7 +57,7 @@ internal class AndroidKeyStoreSecretBox(
         generateFreshKeyLocked()
     }
 
-    fun encryptOrNull(raw: String): String? {
+    override fun encryptOrNull(raw: String): String? {
         if (raw.isEmpty()) return ""
         val first = runSecretOp("encrypt") { SecretCipherEnvelope.encryptWithKey(raw, getOrCreateKey()) }
         if (first.isSuccess) return first.getOrNull()
@@ -61,11 +68,17 @@ internal class AndroidKeyStoreSecretBox(
         return runSecretOp("encrypt_recreate") { SecretCipherEnvelope.encryptWithKey(raw, recreateKey()) }.getOrNull()
     }
 
+    override fun decryptResult(stored: String): Result<String> {
+        if (stored.isBlank()) return Result.success("")
+        if (!SecretCipherEnvelope.isEncrypted(stored)) {
+            return Result.failure(IllegalArgumentException("Malformed encrypted envelope"))
+        }
+        return runSecretOp("decrypt") { SecretCipherEnvelope.decryptWithKey(stored, getOrCreateKey()) }
+    }
+
     fun decryptOrEmpty(stored: String): String {
         if (stored.isBlank() || !SecretCipherEnvelope.isEncrypted(stored)) return ""
-        return runSecretOp("decrypt") { SecretCipherEnvelope.decryptWithKey(stored, getOrCreateKey()) }
-            .getOrNull()
-            .orEmpty()
+        return decryptResult(stored).getOrNull().orEmpty()
     }
 
     private fun runSecretOp(op: String, block: () -> String): Result<String> = try {
@@ -83,9 +96,9 @@ internal class AndroidKeyStoreSecretBox(
     }
 
     private fun reportFailure(op: String, err: Throwable) {
-        Log.w(logTag, "Keystore $op failed for $alias", err)
+        runCatching { Log.w(logTag, "Keystore $op failed for $alias", err) }
         val detail = "$logTag $op ($alias): ${err.javaClass.simpleName}"
-        AppRuntimeLogStore.warn(RuntimeLogCategory.WEBDAV, "KEYSTORE_${op.uppercase()}_FAIL", detail)
+        AppRuntimeLogStore.warn(logCategory, "KEYSTORE_${op.uppercase()}_FAIL", detail)
     }
 
     companion object {

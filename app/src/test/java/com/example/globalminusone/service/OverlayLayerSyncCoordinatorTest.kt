@@ -3,8 +3,12 @@ package com.example.globalminusone.service
 import android.view.WindowManager
 import com.example.globalminusone.data.GestureAction
 import com.example.globalminusone.data.TriggerPosition
+import com.example.globalminusone.data.policy.TriggerSpotConfig
+import com.example.globalminusone.data.policy.TriggerSpotType
+import com.example.globalminusone.service.overlay.EdgeTriggerDetachRecovery
 import com.example.globalminusone.service.overlay.GestureMode
 import com.example.globalminusone.service.overlay.OverlayLayerSyncCoordinator
+import com.example.globalminusone.service.overlay.areTriggerSpotsAttached
 import com.example.globalminusone.service.overlay.computePanelFlagsForPrepare
 import com.example.globalminusone.service.overlay.isBadTokenOverlayError
 import com.example.globalminusone.service.overlay.isOverlayCoreWindowsReady
@@ -312,5 +316,106 @@ class OverlayLayerSyncCoordinatorTest {
                 triggerReady = true
             )
         )
+    }
+
+    @Test
+    fun scenarioConditionTriggerSyncDefersDuringEdgeDragAndFlushesAfterRelease() {
+        val f = Fixture()
+        assertTrue(f.coordinator.requestTriggerSync())
+        assertEquals(1, f.triggerSyncs)
+
+        f.edgeDragging = true
+        assertFalse(f.coordinator.requestTriggerSync())
+        assertEquals(1, f.triggerSyncs)
+        assertTrue(f.coordinator.pendingTriggerSyncRequested)
+
+        f.edgeDragging = false
+        f.coordinator.onEdgeDragFinished()
+        assertEquals(2, f.triggerSyncs)
+        assertFalse(f.coordinator.hasPendingSync)
+    }
+
+    @Test
+    fun areTriggerSpotsAttachedRequiresWindowAttachmentForBothEdgeAndBall() {
+        val edgeSpot = TriggerSpotConfig(id = "edge_left", spotType = TriggerSpotType.EDGE_BAR, enabled = true)
+        val ballSpot = TriggerSpotConfig(id = "ball_main", spotType = TriggerSpotType.FLOATING_BALL, enabled = true)
+        val spots = listOf(edgeSpot, ballSpot)
+
+        assertTrue(areTriggerSpotsAttached(spots, isEdgeAttached = { it == "edge_left" }, isBallAttached = { it == "ball_main" }))
+        assertFalse(areTriggerSpotsAttached(spots, isEdgeAttached = { false }, isBallAttached = { true }))
+        assertFalse(areTriggerSpotsAttached(spots, isEdgeAttached = { true }, isBallAttached = { false }))
+    }
+
+    @Test
+    fun unexpectedEdgeTriggerDetachLogsAndDebouncesWithoutTriggeringOnIntentionalOrDestroy() {
+        EdgeTriggerDetachRecovery.resetForTest()
+        val logs = mutableListOf<String>()
+        val requests = mutableListOf<String>()
+
+        // Intentional removal (layer switch / close) and destroying must never request reconcile.
+        assertFalse(
+            EdgeTriggerDetachRecovery.handleDetach(
+                position = TriggerPosition.LEFT,
+                intentionalRemove = true,
+                destroying = false,
+                nowElapsedMs = 1_000L,
+                onLog = { logs += it },
+                requestReconcile = { requests += it; true }
+            )
+        )
+        assertFalse(
+            EdgeTriggerDetachRecovery.handleDetach(
+                position = TriggerPosition.LEFT,
+                intentionalRemove = false,
+                destroying = true,
+                nowElapsedMs = 1_100L,
+                onLog = { logs += it },
+                requestReconcile = { requests += it; true }
+            )
+        )
+        assertTrue(logs.isEmpty())
+        assertTrue(requests.isEmpty())
+
+        // Genuine unexpected detach logs and requests a single debounced reconcile.
+        assertTrue(
+            EdgeTriggerDetachRecovery.handleDetach(
+                position = TriggerPosition.RIGHT,
+                intentionalRemove = false,
+                destroying = false,
+                nowElapsedMs = 2_000L,
+                onLog = { logs += it },
+                requestReconcile = { requests += it; true }
+            )
+        )
+        assertEquals(1, logs.size)
+        assertTrue(logs.single().contains("RIGHT"))
+        assertEquals(listOf("trigger_detach"), requests)
+
+        // Rapid follow-up detach inside cooldown is suppressed to prevent feedback loops.
+        assertFalse(
+            EdgeTriggerDetachRecovery.handleDetach(
+                position = TriggerPosition.LEFT,
+                intentionalRemove = false,
+                destroying = false,
+                nowElapsedMs = 2_500L,
+                onLog = { logs += it },
+                requestReconcile = { requests += it; true }
+            )
+        )
+        assertEquals(1, requests.size)
+
+        // After cooldown elapses, a subsequent unexpected detach can heal again.
+        assertTrue(
+            EdgeTriggerDetachRecovery.handleDetach(
+                position = TriggerPosition.LEFT,
+                intentionalRemove = false,
+                destroying = false,
+                nowElapsedMs = 4_500L,
+                onLog = { logs += it },
+                requestReconcile = { requests += it; true }
+            )
+        )
+        assertEquals(2, requests.size)
+        EdgeTriggerDetachRecovery.resetForTest()
     }
 }

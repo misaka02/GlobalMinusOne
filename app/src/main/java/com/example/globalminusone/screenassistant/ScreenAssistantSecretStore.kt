@@ -1,21 +1,16 @@
 package com.example.globalminusone.screenassistant
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.os.Handler
 import android.os.Looper
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
-import android.util.Log
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
+import com.example.globalminusone.data.security.AndroidKeyStoreSecretBox
+import com.example.globalminusone.data.security.SecretBox
 import com.example.globalminusone.data.storage.AppPrefs
-import java.io.IOException
-import java.security.GeneralSecurityException
-import java.security.KeyStore
-import java.security.ProviderException
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
 
 internal typealias SecretCipherEnvelope = com.example.globalminusone.data.security.SecretCipherEnvelope
 
@@ -26,85 +21,51 @@ internal typealias SecretCipherEnvelope = com.example.globalminusone.data.securi
  */
 internal object ScreenAssistantSecretStore {
     private const val TAG = "ScreenAssistantSecret"
-    private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
-    private const val KEY_ALIAS = "gmo_screen_assistant_secret_v1"
-    private const val KEY_LLM_API = "llm_api_key"
-    private const val KEY_VISION_API = "vision_llm_api_key"
-    private const val KEY_CUSTOM_OCR_KEY = "custom_ocr_api_key"
+    internal const val KEY_ALIAS = "gmo_screen_assistant_secret_v1"
+    internal const val KEY_LLM_API = "llm_api_key"
+    internal const val KEY_VISION_API = "vision_llm_api_key"
+    internal const val KEY_CUSTOM_OCR_KEY = "custom_ocr_api_key"
+
+    internal val defaultSecretBox = AndroidKeyStoreSecretBox(
+        alias = KEY_ALIAS,
+        logTag = TAG,
+        logCategory = RuntimeLogCategory.OCR
+    )
 
     private fun prefs(context: Context) = AppPrefs.open(context, AppPrefs.SCREEN_ASSISTANT_SECRETS)
 
-    @Synchronized
-    private fun getOrCreateKey(): SecretKey {
-        val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
-        val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
-        if (existing != null) return existing
-        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
-        val spec = KeyGenParameterSpec.Builder(
-            KEY_ALIAS,
-            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-        )
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .setKeySize(256)
-            .build()
-        generator.init(spec)
-        return generator.generateKey()
-    }
+    private fun getSecret(context: Context, keyName: String): String =
+        getSecretFromPrefs(prefs(context), keyName, defaultSecretBox)
 
-    private fun getSecret(context: Context, keyName: String): String {
-        val raw = prefs(context).getString(keyName, "").orEmpty()
+    internal fun getSecretFromPrefs(
+        prefs: SharedPreferences,
+        keyName: String,
+        secretBox: SecretBox = defaultSecretBox
+    ): String {
+        val raw = prefs.getString(keyName, "").orEmpty()
         if (raw.isBlank()) return ""
         if (!SecretCipherEnvelope.isEncrypted(raw)) {
-            setSecret(context, keyName, raw)
+            setSecretInPrefs(prefs, keyName, raw, secretBox)
             return raw.trim()
         }
-        return try {
-            SecretCipherEnvelope.decryptWithKey(raw, getOrCreateKey())
-        } catch (e: GeneralSecurityException) {
-            Log.w(TAG, "Failed to decrypt secret for $keyName", e)
-            ""
-        } catch (e: IllegalArgumentException) {
-            Log.w(TAG, "Malformed encrypted secret for $keyName", e)
-            ""
-        } catch (e: IllegalStateException) {
-            Log.w(TAG, "Keystore unavailable decrypting $keyName", e)
-            ""
-        } catch (e: IOException) {
-            Log.w(TAG, "Keystore I/O error decrypting $keyName", e)
-            ""
-        } catch (e: ProviderException) {
-            Log.w(TAG, "Keystore provider failure decrypting $keyName", e)
-            ""
-        }
+        return secretBox.decryptResult(raw).getOrNull().orEmpty()
     }
 
-    private fun setSecret(context: Context, keyName: String, rawKey: String): Boolean {
+    private fun setSecret(context: Context, keyName: String, rawKey: String): Boolean =
+        setSecretInPrefs(prefs(context), keyName, rawKey, defaultSecretBox)
+
+    internal fun setSecretInPrefs(
+        prefs: SharedPreferences,
+        keyName: String,
+        rawKey: String,
+        secretBox: SecretBox = defaultSecretBox
+    ): Boolean {
         val clean = rawKey.trim()
         if (clean.isEmpty()) {
-            prefs(context).edit().remove(keyName).apply()
-            return true
+            return prefs.edit().remove(keyName).commit()
         }
-        return try {
-            val encrypted = SecretCipherEnvelope.encryptWithKey(clean, getOrCreateKey())
-            prefs(context).edit().putString(keyName, encrypted).apply()
-            true
-        } catch (e: GeneralSecurityException) {
-            Log.w(TAG, "Failed to encrypt secret for $keyName", e)
-            false
-        } catch (e: IllegalArgumentException) {
-            Log.w(TAG, "Invalid secret payload for $keyName", e)
-            false
-        } catch (e: IllegalStateException) {
-            Log.w(TAG, "Keystore unavailable encrypting $keyName", e)
-            false
-        } catch (e: IOException) {
-            Log.w(TAG, "Keystore I/O error encrypting $keyName", e)
-            false
-        } catch (e: ProviderException) {
-            Log.w(TAG, "Keystore provider failure encrypting $keyName", e)
-            false
-        }
+        val encrypted = secretBox.encryptOrNull(clean) ?: return false
+        return prefs.edit().putString(keyName, encrypted).commit()
     }
 
     fun getLlmApiKey(context: Context): String = getSecret(context, KEY_LLM_API)

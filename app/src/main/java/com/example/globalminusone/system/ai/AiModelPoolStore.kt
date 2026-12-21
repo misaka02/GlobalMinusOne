@@ -1,32 +1,28 @@
 package com.example.globalminusone.system.ai
 
 import android.content.Context
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
+import android.content.SharedPreferences
 import android.util.Log
 import com.example.globalminusone.data.ScreenAssistantConfig
 import com.example.globalminusone.data.ai.AiGenerationParams
 import com.example.globalminusone.data.ai.AiModelOverride
 import com.example.globalminusone.data.ai.AiModelPoolConfig
-import com.example.globalminusone.data.ai.encodeGenerationParams
-import com.example.globalminusone.data.ai.encodeModelOverride
 import com.example.globalminusone.data.ai.AiModelPoolPolicy
 import com.example.globalminusone.data.ai.AiProviderProfile
 import com.example.globalminusone.data.ai.AiUsageSlot
 import com.example.globalminusone.data.ai.ResolvedAiTarget
-import com.example.globalminusone.data.security.SecretCipherEnvelope
+import com.example.globalminusone.data.ai.encodeGenerationParams
+import com.example.globalminusone.data.ai.encodeModelOverride
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
+import com.example.globalminusone.data.security.AndroidKeyStoreSecretBox
+import com.example.globalminusone.data.security.SecretBox
 import com.example.globalminusone.data.storage.AppPrefs
 import com.example.globalminusone.screenassistant.ScreenAssistantSecretStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.json.Json
-import java.io.IOException
-import java.security.GeneralSecurityException
-import java.security.KeyStore
-import java.security.ProviderException
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
 
 /**
  * Encrypted, state_json_v5-isolated store for shared AI provider profiles and API keys.
@@ -34,10 +30,15 @@ import javax.crypto.SecretKey
  */
 internal object AiModelPoolStore {
     private const val TAG = "AiModelPoolStore"
-    private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
-    private const val KEY_ALIAS = "gmo_ai_model_pool_secret_v1"
-    private const val KEY_CONFIG_JSON = "pool_config_json"
-    private const val KEY_API_PREFIX = "api_key_"
+    internal const val KEY_ALIAS = "gmo_ai_model_pool_secret_v1"
+    internal const val KEY_CONFIG_JSON = "pool_config_json"
+    internal const val KEY_API_PREFIX = "api_key_"
+
+    internal val defaultSecretBox = AndroidKeyStoreSecretBox(
+        alias = KEY_ALIAS,
+        logTag = TAG,
+        logCategory = RuntimeLogCategory.AI_AGENT
+    )
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val lock = Any()
@@ -55,47 +56,58 @@ internal object AiModelPoolStore {
         }
     }
 
+    internal fun resetForTest() {
+        synchronized(lock) {
+            _config.value = AiModelPoolConfig()
+            loadedOnce = false
+            lastFallbackSaConfig = null
+        }
+    }
+
     fun rememberFallbackSaConfig(fallbackSaConfig: ScreenAssistantConfig?) {
         if (fallbackSaConfig != null) lastFallbackSaConfig = fallbackSaConfig
     }
 
     private fun prefs(context: Context) = AppPrefs.open(context, AppPrefs.AI_MODEL_POOL)
 
-    @Synchronized
-    private fun getOrCreateKey(): SecretKey {
-        val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
-        val existing = ks.getKey(KEY_ALIAS, null) as? SecretKey
-        if (existing != null) return existing
-        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
-        val spec = KeyGenParameterSpec.Builder(
-            KEY_ALIAS,
-            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-        )
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .setKeySize(256)
-            .build()
-        gen.init(spec)
-        return gen.generateKey()
-    }
-
     fun load(context: Context, fallbackSaConfig: ScreenAssistantConfig? = null): AiModelPoolConfig {
         rememberFallbackSaConfig(fallbackSaConfig)
+        return loadFromPrefs(prefs(context), fallbackSaConfig) { sa ->
+            bootstrapFromScreenAssistant(context, sa)
+        }
+    }
+
+    internal fun loadFromPrefs(
+        prefs: SharedPreferences,
+        fallbackSaConfig: ScreenAssistantConfig? = null,
+        bootstrapProvider: (ScreenAssistantConfig) -> AiModelPoolConfig = { AiModelPoolConfig() }
+    ): AiModelPoolConfig {
+        rememberFallbackSaConfig(fallbackSaConfig)
         synchronized(lock) {
-            val raw = prefs(context).getString(KEY_CONFIG_JSON, "").orEmpty()
+            val raw = prefs.getString(KEY_CONFIG_JSON, "").orEmpty()
             if (raw.isNotBlank()) {
-                val parsed = runCatching { json.decodeFromString(AiModelPoolConfig.serializer(), raw) }.getOrNull()
+                val parsedResult = runCatching { json.decodeFromString(AiModelPoolConfig.serializer(), raw) }
+                val parsed = parsedResult.getOrNull()
                 if (parsed != null) {
                     _config.value = parsed
                     loadedOnce = true
                     return parsed
                 }
+                val errName = parsedResult.exceptionOrNull()?.javaClass?.simpleName ?: "DecodeError"
+                runCatching { Log.w(TAG, "Failed to parse $KEY_CONFIG_JSON ($errName); preserving raw disk config") }
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.AI_AGENT,
+                    "AI_POOL_PARSE_FAIL",
+                    "模型池配置解析失败($errName)，已保留磁盘原数据避免 API Key 孤立"
+                )
+                loadedOnce = true
+                return _config.value
             }
             val effectiveFallback = fallbackSaConfig ?: lastFallbackSaConfig
             if (!loadedOnce && effectiveFallback != null) {
-                val migrated = bootstrapFromScreenAssistant(context, effectiveFallback)
+                val migrated = bootstrapProvider(effectiveFallback)
                 if (migrated.profiles.isNotEmpty()) {
-                    persistConfigLocked(context, migrated)
+                    persistConfigLocked(prefs, migrated)
                     loadedOnce = true
                     return migrated
                 }
@@ -112,7 +124,7 @@ internal object AiModelPoolStore {
 
     fun saveConfig(context: Context, next: AiModelPoolConfig) {
         synchronized(lock) {
-            persistConfigLocked(context, next)
+            persistConfigLocked(prefs(context), next)
             loadedOnce = true
         }
     }
@@ -121,7 +133,7 @@ internal object AiModelPoolStore {
         synchronized(lock) {
             val cur = ensureLoaded(context)
             val next = transform(cur)
-            persistConfigLocked(context, next)
+            persistConfigLocked(prefs(context), next)
             return next
         }
     }
@@ -143,7 +155,7 @@ internal object AiModelPoolStore {
             if (nextCfg.activeAgentProfileId.isBlank() && clean.selectedModel.isNotBlank()) {
                 nextCfg = AiModelPoolPolicy.selectSlotModel(nextCfg, AiUsageSlot.AGENT, clean.id, clean.selectedModel)
             }
-            persistConfigLocked(context, nextCfg)
+            persistConfigLocked(prefs(context), nextCfg)
             return true
         }
     }
@@ -152,7 +164,7 @@ internal object AiModelPoolStore {
         synchronized(lock) {
             val cur = ensureLoaded(context)
             val remaining = cur.profiles.filterNot { it.id == profileId }
-            prefs(context).edit().remove(KEY_API_PREFIX + profileId).apply()
+            prefs(context).edit().remove(KEY_API_PREFIX + profileId).commit()
             val fallback = remaining.firstOrNull()
             val next = cur.copy(
                 profiles = remaining,
@@ -163,14 +175,14 @@ internal object AiModelPoolStore {
                 activeVisionProfileId = if (cur.activeVisionProfileId == profileId) "" else cur.activeVisionProfileId,
                 activeVisionModel = if (cur.activeVisionProfileId == profileId) "" else cur.activeVisionModel
             )
-            persistConfigLocked(context, next)
+            persistConfigLocked(prefs(context), next)
         }
     }
 
     fun selectActiveModel(context: Context, slot: AiUsageSlot, profileId: String, model: String) {
         synchronized(lock) {
             val cur = ensureLoaded(context)
-            persistConfigLocked(context, AiModelPoolPolicy.selectSlotModel(cur, slot, profileId, model))
+            persistConfigLocked(prefs(context), AiModelPoolPolicy.selectSlotModel(cur, slot, profileId, model))
         }
     }
 
@@ -185,47 +197,19 @@ internal object AiModelPoolStore {
         return target to key
     }
 
-    fun getApiKey(context: Context, profileId: String): String {
-        val raw = prefs(context).getString(KEY_API_PREFIX + profileId, "").orEmpty()
-        if (raw.isBlank() || !SecretCipherEnvelope.isEncrypted(raw)) return ""
-        return try {
-            SecretCipherEnvelope.decryptWithKey(raw, getOrCreateKey())
-        } catch (e: GeneralSecurityException) {
-            Log.w(TAG, "Decrypt key failed for $profileId", e); ""
-        } catch (e: IllegalArgumentException) {
-            Log.w(TAG, "Malformed key for $profileId", e); ""
-        } catch (e: IllegalStateException) {
-            Log.w(TAG, "Keystore state failed", e); ""
-        } catch (e: IOException) {
-            Log.w(TAG, "Keystore IO failed", e); ""
-        } catch (e: ProviderException) {
-            Log.w(TAG, "Keystore provider failed", e); ""
-        }
-    }
+    fun getApiKey(context: Context, profileId: String): String =
+        getAiPoolApiKeyFromPrefs(prefs(context), profileId, defaultSecretBox)
 
-    fun setApiKey(context: Context, profileId: String, rawKey: String): Boolean {
-        val clean = rawKey.trim()
-        if (clean.isEmpty()) {
-            prefs(context).edit().remove(KEY_API_PREFIX + profileId).apply()
-            return true
-        }
-        return try {
-            val enc = SecretCipherEnvelope.encryptWithKey(clean, getOrCreateKey())
-            prefs(context).edit().putString(KEY_API_PREFIX + profileId, enc).apply()
-            true
-        } catch (e: GeneralSecurityException) {
-            Log.w(TAG, "Encrypt key failed", e); false
-        } catch (e: IllegalStateException) {
-            Log.w(TAG, "Keystore unavailable", e); false
-        } catch (e: IOException) {
-            Log.w(TAG, "Keystore IO failed", e); false
-        } catch (e: ProviderException) {
-            Log.w(TAG, "Keystore provider failed", e); false
-        }
-    }
+    fun setApiKey(context: Context, profileId: String, rawKey: String): Boolean =
+        setAiPoolApiKeyInPrefs(prefs(context), profileId, rawKey, defaultSecretBox)
 
-    private fun persistConfigLocked(context: Context, next: AiModelPoolConfig) {
-        prefs(context).edit().putString(KEY_CONFIG_JSON, json.encodeToString(AiModelPoolConfig.serializer(), next)).apply()
+    internal fun persistConfigLocked(prefs: SharedPreferences, next: AiModelPoolConfig) {
+        val ok = prefs.edit()
+            .putString(KEY_CONFIG_JSON, json.encodeToString(AiModelPoolConfig.serializer(), next))
+            .commit()
+        if (!ok) {
+            AppRuntimeLogStore.warn(RuntimeLogCategory.AI_AGENT, "AI_POOL_COMMIT_FAIL", "模型池配置同步写盘失败")
+        }
         _config.value = next
     }
 
@@ -265,6 +249,38 @@ internal object AiModelPoolStore {
             activeVisionModel = vision?.selectedModel.orEmpty()
         )
     }
+}
+
+internal fun getAiPoolApiKeyFromPrefs(
+    prefs: SharedPreferences,
+    profileId: String,
+    secretBox: SecretBox = AiModelPoolStore.defaultSecretBox
+): String {
+    val raw = prefs.getString(AiModelPoolStore.KEY_API_PREFIX + profileId, "").orEmpty()
+    if (raw.isBlank()) return ""
+    val result = secretBox.decryptResult(raw)
+    if (result.isSuccess) return result.getOrNull().orEmpty()
+    val errName = result.exceptionOrNull()?.javaClass?.simpleName ?: "DecryptError"
+    AppRuntimeLogStore.warn(
+        RuntimeLogCategory.AI_AGENT,
+        "AI_KEY_DECRYPT_FAIL",
+        "profileId=$profileId error=$errName"
+    )
+    return ""
+}
+
+internal fun setAiPoolApiKeyInPrefs(
+    prefs: SharedPreferences,
+    profileId: String,
+    rawKey: String,
+    secretBox: SecretBox = AiModelPoolStore.defaultSecretBox
+): Boolean {
+    val clean = rawKey.trim()
+    if (clean.isEmpty()) {
+        return prefs.edit().remove(AiModelPoolStore.KEY_API_PREFIX + profileId).commit()
+    }
+    val enc = secretBox.encryptOrNull(clean) ?: return false
+    return prefs.edit().putString(AiModelPoolStore.KEY_API_PREFIX + profileId, enc).commit()
 }
 
 internal fun updateAiGenerationParams(context: Context, params: AiGenerationParams): AiModelPoolConfig =

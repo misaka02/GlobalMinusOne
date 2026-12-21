@@ -5,6 +5,8 @@ import com.example.globalminusone.data.GestureAction
 import com.example.globalminusone.data.TriggerPosition
 import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
 import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
+import com.example.globalminusone.data.policy.TriggerSpotConfig
+import com.example.globalminusone.data.policy.TriggerSpotType
 import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -51,6 +53,55 @@ internal fun dispatchEdgeDragTermination(term: EdgeDragTermination, host: EdgeTr
     }
     if (term.shouldAnimateClose) host.animateClosePanel()
     if (term.shouldNotifyDragFinished) host.onEdgeDragFinished()
+}
+
+internal fun areTriggerSpotsAttached(
+    spots: List<TriggerSpotConfig>,
+    isEdgeAttached: (String) -> Boolean,
+    isBallAttached: (String) -> Boolean
+): Boolean = spots.all { spot ->
+    when (spot.spotType) {
+        TriggerSpotType.EDGE_BAR -> isEdgeAttached(spot.id)
+        TriggerSpotType.FLOATING_BALL -> isBallAttached(spot.id)
+    }
+}
+
+/**
+ * Guards unexpected system-initiated detachments of [EdgeTriggerView] against feedback loops.
+ * Intentional removals (layer switches, teardown, spot edits) and service destruction are ignored;
+ * genuine unexpected detachments log a warning and request a debounced asynchronous reconcile.
+ */
+internal object EdgeTriggerDetachRecovery {
+    internal const val DEFAULT_COOLDOWN_MS = 2_000L
+    private var hasRequested = false
+    private var lastRequestElapsedMs = 0L
+
+    @Synchronized
+    internal fun resetForTest() {
+        hasRequested = false
+        lastRequestElapsedMs = 0L
+    }
+
+    @Synchronized
+    internal fun handleDetach(
+        position: TriggerPosition,
+        intentionalRemove: Boolean,
+        destroying: Boolean,
+        nowElapsedMs: Long = System.nanoTime() / 1_000_000L,
+        cooldownMs: Long = DEFAULT_COOLDOWN_MS,
+        onLog: (String) -> Unit = { msg ->
+            AppRuntimeLogStore.warn(RuntimeLogCategory.OVERLAY, "TRIGGER_UNEXPECTED_DETACH", msg)
+        },
+        requestReconcile: (String) -> Boolean = { OverlayReconcileSignal.request(it) }
+    ): Boolean {
+        if (intentionalRemove || destroying) return false
+        val inCooldown = hasRequested && (nowElapsedMs - lastRequestElapsedMs) in 0L until cooldownMs
+        if (inCooldown) return false
+        hasRequested = true
+        lastRequestElapsedMs = nowElapsedMs
+        onLog("position=$position unexpected detach; requesting reconcile")
+        return requestReconcile("trigger_detach")
+    }
 }
 
 internal fun isBadTokenOverlayError(error: String?): Boolean =
@@ -133,7 +184,7 @@ internal class OverlayLayerSyncCoordinator(
         }
     }
 
-    fun requestNarrowEdgeTriggerSync(): Boolean {
+    fun requestTriggerSync(): Boolean {
         if (!isActive()) return false
         if (isEdgeDragging()) {
             pendingTriggerSync = true
@@ -142,6 +193,8 @@ internal class OverlayLayerSyncCoordinator(
         performTriggerSync()
         return true
     }
+
+    fun requestNarrowEdgeTriggerSync(): Boolean = requestTriggerSync()
 
     fun deferTriggerSync() {
         if (isActive()) pendingTriggerSync = true

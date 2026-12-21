@@ -27,6 +27,7 @@ internal interface EdgeTriggerHost {
     val panelWidthPercent: Int
     val forceSecondSlide: Boolean get() = false
     val foregroundPackage: String get() = ""
+    val isDestroying: Boolean get() = false
     var activeSide: TriggerSide
     var activeAnchor: PanelAnchor
         get() = PanelAnchor.fromTriggerSide(activeSide)
@@ -81,24 +82,21 @@ internal class EdgeTriggerView(
     context: Context,
     val position: TriggerPosition,
     private val host: EdgeTriggerHost
-) : View(context) {
-
+) : View(context), IntentionalDetachAware {
+    @Volatile
+    private var intentionalRemove = false
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private var downRawX = 0f
-    private var downRawY = 0f
-    private var isTouched = false
-    private var hasVibrated = false
-    private var hasMoved = false
+    private var downRawX = 0f; private var downRawY = 0f
+    private var isTouched = false; private var hasVibrated = false; private var hasMoved = false
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
-
     private var gestureMode = GestureMode.IDLE; private var pendingSwipeAction = GestureAction.NONE
     private var followDirection = TriggerSwipeDirection.RIGHT; private var dragStartProjectedPx = 0f
     private var lastFollowProgress = 0f
     private var dragStartDx = 0f; private var velocityTracker: VelocityTracker? = null
     private val secondSlideGuard = SecondSlideGuard()
     private var isSecondSlideHighlighted = false; private var secondSlideResetRunnable: Runnable? = null
-
     val isDraggingPanel: Boolean get() = gestureMode == GestureMode.FOLLOW_PANEL_DRAG
+    override fun markIntentionalRemove() { intentionalRemove = true }
     private fun clearSecondSlideHighlight() {
         secondSlideResetRunnable?.let { removeCallbacks(it) }; secondSlideResetRunnable = null
         if (isSecondSlideHighlighted) { isSecondSlideHighlighted = false; invalidate() }
@@ -210,13 +208,15 @@ internal class EdgeTriggerView(
     }
 
     override fun onDetachedFromWindow() {
+        val wasIntentional = intentionalRemove; intentionalRemove = false
         val term = applyTermination("detach")
         cancelGestureDetector(); secondSlideGuard.cancel(); clearSecondSlideHighlight(); recycleVelocityTracker()
         super.onDetachedFromWindow(); dispatchEdgeDragTermination(term, host)
+        EdgeTriggerDetachRecovery.handleDetach(position, wasIntentional, host.isDestroying)
     }
 
     override fun onAttachedToWindow() {
-        super.onAttachedToWindow()
+        intentionalRemove = false; super.onAttachedToWindow()
         if (visibility == View.VISIBLE) updateGestureExclusion(true)
     }
 

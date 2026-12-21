@@ -205,6 +205,7 @@ class OverlayService : Service() {
     private var foregroundReady = false
     private val panelRegistered: Boolean get() = panelWindowHost.registered
     private var tempDisableJob: Job? = null
+    private var userPresentKeepAliveJob: Job? = null
     private var packageReceiverRegistered = false
     private val packageChangeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -276,7 +277,9 @@ class OverlayService : Service() {
         }
         if (scenarioConditionMonitor == null) {
             scenarioConditionMonitor = ScenarioConditionMonitor(this, serviceScope) {
-                if (initialized && !windowCoordination.destroying) updateTriggerViews()
+                if (initialized && !windowCoordination.destroying) {
+                    overlayLayerSyncCoordinator.requestTriggerSync()
+                }
             }
         }
         if (!::applicationWindows.isInitialized) applicationWindows = EmbeddedApplicationWindowHost(this, repository, serviceScope) { pending ->
@@ -433,15 +436,31 @@ class OverlayService : Service() {
     private fun reconcileOverlayHealth(reason: String, refreshWindows: Boolean) {
         if (!initialized || windowCoordination.destroying) return
         val clearedGhost = clearGhostPanelProgressIfNeeded(reason)
-        val canRun = repository.state.value.triggerConfig.serviceEnabled && Settings.canDrawOverlays(this)
+        val serviceEnabled = repository.state.value.triggerConfig.serviceEnabled
+        val canRun = serviceEnabled && Settings.canDrawOverlays(this)
         if (refreshWindows && canRun && !triggerCoordinator.hasActiveEdgeDrag()) {
             recoverPanelWindow()
             updateTriggerViews()
             updateSuspensionBallView()
             publishRunningState()
-        } else if (clearedGhost) {
-            updateTriggerViewsVisibility()
-            publishRunningState()
+        } else {
+            if (refreshWindows && canRun) overlayLayerSyncCoordinator.deferTriggerSync()
+            if (clearedGhost) {
+                updateTriggerViewsVisibility()
+                publishRunningState()
+            }
+        }
+        if (reason == "user_present" && serviceEnabled &&
+            GlobalAccessibilityService.instance == null && userPresentKeepAliveJob?.isActive != true
+        ) {
+            userPresentKeepAliveJob = serviceScope.launch(Dispatchers.IO) {
+                AccessibilityKeepAliveManager.ensureAccessibilityAliveIfOptedIn(
+                    context = this@OverlayService,
+                    serviceEnabled = repository.state.value.triggerConfig.serviceEnabled,
+                    isConnected = { GlobalAccessibilityService.instance != null },
+                    allowZombiePulse = true
+                )
+            }
         }
     }
 
@@ -1057,6 +1076,42 @@ class OverlayService : Service() {
         }
     }
 
+    private fun applyPreparedPanelWindowParams(forEdgeDrag: Boolean, maxHz: Float): Boolean {
+        if (panelComposeView.visibility != View.VISIBLE) panelComposeView.visibility = View.VISIBLE
+        val flags = computePanelFlagsForPrepare(
+            currentFlags = panelParams.flags,
+            authorizationPending = windowCoordination.authorizationPending,
+            forEdgeDrag = forEdgeDrag
+        )
+        val flagsChanged = panelParams.flags != flags
+        panelParams.flags = flags
+        val refreshChanged = applyPanelRefreshRateHint(panelParams, active = true, maxRefreshRate = maxHz)
+        val blurChanged = applyBlurSettings(updateLayout = false)
+        return flagsChanged || blurChanged || refreshChanged
+    }
+
+    private fun recoverAndReapplyPreparedPanel(forEdgeDrag: Boolean, maxHz: Float, failure: Exception): Boolean {
+        com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.warn(
+            com.example.globalminusone.data.diagnostics.RuntimeLogCategory.OVERLAY,
+            "PANEL_PREPARE_UPDATE_FAIL",
+            "forEdgeDrag=$forEdgeDrag ${failure.javaClass.simpleName}: ${failure.message.orEmpty().take(120)}"
+        )
+        recoverPanelWindow()
+        if (!panelRegistered || !panelWindowBinding.hasView) {
+            openProgressState.floatValue = 0f
+            repository.setPanelExpanded(false)
+            return false
+        }
+        if (forEdgeDrag) overlayLayerSyncCoordinator.deferTriggerSync()
+        applyPreparedPanelWindowParams(forEdgeDrag, maxHz)
+        if (runCatching { panelWindowBinding.updateLayout() }.isFailure) {
+            openProgressState.floatValue = 0f
+            repository.setPanelExpanded(false)
+            return false
+        }
+        return true
+    }
+
     private fun preparePanelForDragging(forEdgeDrag: Boolean = false): Boolean {
         openSessionTokenState.intValue += 1
         val st = repository.state.value
@@ -1075,19 +1130,14 @@ class OverlayService : Service() {
             return false
         }
         if (needsRecover && forEdgeDrag) overlayLayerSyncCoordinator.deferTriggerSync()
-        if (panelComposeView.visibility != View.VISIBLE) panelComposeView.visibility = View.VISIBLE
-        val flags = computePanelFlagsForPrepare(
-            currentFlags = panelParams.flags,
-            authorizationPending = windowCoordination.authorizationPending,
-            forEdgeDrag = forEdgeDrag
-        )
-        val flagsChanged = panelParams.flags != flags
-        panelParams.flags = flags
         val maxHz = resolveDisplayMaxRefreshRate(this)
-        val refreshChanged = applyPanelRefreshRateHint(panelParams, active = true, maxRefreshRate = maxHz)
-        val blurChanged = applyBlurSettings(updateLayout = false)
-        if (flagsChanged || blurChanged || refreshChanged) {
-            try { panelWindowBinding.updateLayout() } catch (_: Exception) {}
+        if (applyPreparedPanelWindowParams(forEdgeDrag, maxHz)) {
+            return try {
+                panelWindowBinding.updateLayout()
+                true
+            } catch (failure: Exception) {
+                recoverAndReapplyPreparedPanel(forEdgeDrag, maxHz, failure)
+            }
         }
         return true
     }
