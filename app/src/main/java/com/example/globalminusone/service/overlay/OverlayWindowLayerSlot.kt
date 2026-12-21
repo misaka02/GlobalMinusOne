@@ -10,6 +10,12 @@ internal interface IntentionalDetachAware {
     fun markIntentionalRemove()
 }
 
+internal fun isOverlayWindowAttachedState(isAttachedToWindow: Boolean, hasParent: Boolean): Boolean =
+    isAttachedToWindow || hasParent
+
+internal fun View.isOverlayWindowAttached(): Boolean =
+    isOverlayWindowAttachedState(isAttachedToWindow = isAttachedToWindow, hasParent = parent != null)
+
 internal class AndroidManagedOverlaySlot<V : View>(
     private val defaultContext: Context,
     private val defaultManager: WindowManager,
@@ -54,7 +60,7 @@ internal class AndroidManagedOverlaySlot<V : View>(
             onAfterUpdate(v)
         },
         removeImmediate = { mgr, v -> mgr.removeViewImmediate(v) },
-        isAttached = { v -> v.isAttachedToWindow },
+        isAttached = { v -> v.isOverlayWindowAttached() },
         onBeforeRemove = markAndBeforeRemove,
         onFailure = onFailure
     )

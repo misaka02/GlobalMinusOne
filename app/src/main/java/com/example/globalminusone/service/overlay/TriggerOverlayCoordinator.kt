@@ -97,8 +97,8 @@ internal class TriggerOverlayCoordinator(private val host: TriggerOverlayCoordin
         val enabledSpots = resolveEffectiveTriggerSpots(state).filter { it.enabled }
         return areTriggerSpotsAttached(
             spots = enabledSpots,
-            isEdgeAttached = { id -> edgeSpotSlots[id]?.view?.isAttachedToWindow == true },
-            isBallAttached = { id -> ballSpotSlots[id]?.view?.isAttachedToWindow == true }
+            isEdgeAttached = { id -> edgeSpotSlots[id]?.view?.isOverlayWindowAttached() == true },
+            isBallAttached = { id -> ballSpotSlots[id]?.view?.isOverlayWindowAttached() == true }
         )
     }
 

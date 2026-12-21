@@ -12,6 +12,7 @@ import com.example.globalminusone.service.overlay.areTriggerSpotsAttached
 import com.example.globalminusone.service.overlay.computePanelFlagsForPrepare
 import com.example.globalminusone.service.overlay.isBadTokenOverlayError
 import com.example.globalminusone.service.overlay.isOverlayCoreWindowsReady
+import com.example.globalminusone.service.overlay.isOverlayWindowAttachedState
 import com.example.globalminusone.service.overlay.resolveEdgeDragTermination
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -344,6 +345,34 @@ class OverlayLayerSyncCoordinatorTest {
         assertTrue(areTriggerSpotsAttached(spots, isEdgeAttached = { it == "edge_left" }, isBallAttached = { it == "ball_main" }))
         assertFalse(areTriggerSpotsAttached(spots, isEdgeAttached = { false }, isBallAttached = { true }))
         assertFalse(areTriggerSpotsAttached(spots, isEdgeAttached = { true }, isBallAttached = { false }))
+    }
+
+    @Test
+    fun preFirstFrameAddViewWithParentAssignedCountsAsAttachedForTriggerReadiness() {
+        val edgeSpot = TriggerSpotConfig(id = "edge_left", spotType = TriggerSpotType.EDGE_BAR, enabled = true)
+        val ballSpot = TriggerSpotConfig(id = "ball_main", spotType = TriggerSpotType.FLOATING_BALL, enabled = true)
+        val spots = listOf(edgeSpot, ballSpot)
+
+        // Immediately after WindowManager.addView(): parent(ViewRootImpl) is assigned synchronously,
+        // while isAttachedToWindow stays false until the first performTraversals() frame.
+        assertTrue(isOverlayWindowAttachedState(isAttachedToWindow = false, hasParent = true))
+        assertTrue(isOverlayWindowAttachedState(isAttachedToWindow = true, hasParent = true))
+        assertFalse(isOverlayWindowAttachedState(isAttachedToWindow = false, hasParent = false))
+
+        assertTrue(
+            areTriggerSpotsAttached(
+                spots = spots,
+                isEdgeAttached = { isOverlayWindowAttachedState(isAttachedToWindow = false, hasParent = true) },
+                isBallAttached = { isOverlayWindowAttachedState(isAttachedToWindow = false, hasParent = true) }
+            )
+        )
+        assertFalse(
+            areTriggerSpotsAttached(
+                spots = spots,
+                isEdgeAttached = { isOverlayWindowAttachedState(isAttachedToWindow = false, hasParent = false) },
+                isBallAttached = { isOverlayWindowAttachedState(isAttachedToWindow = false, hasParent = true) }
+            )
+        )
     }
 
     @Test

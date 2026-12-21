@@ -4,6 +4,7 @@ import android.view.WindowManager
 import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
 import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.service.overlay.ManagedOverlaySlot
+import com.example.globalminusone.service.overlay.isOverlayWindowAttachedState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNotSame
@@ -14,7 +15,11 @@ import org.junit.Test
 
 class OverlayWindowLayerSlotTest {
 
-    private class FakeWindowView(val owner: String)
+    private class FakeWindowView(
+        val owner: String,
+        var isAttachedToWindow: Boolean = false,
+        var hasParent: Boolean = false
+    )
 
     @Test
     fun syncRecreatesViewWithMatchingOwnerAcrossOverlayLevels() {
@@ -190,6 +195,61 @@ class OverlayWindowLayerSlotTest {
             .firstOrNull { it.code == "SLOT_REATTACH" }
         assertNotNull(secondReattachLog)
         assertTrue(secondReattachLog!!.message.contains("IllegalArgumentException"))
+        AppRuntimeLogStore.clearLogs()
+    }
+
+    @Test
+    fun preFirstFrameAddViewUpdatesInPlaceWithoutTriggeringSlotReattach() {
+        AppRuntimeLogStore.clearLogs()
+        val defaultMgr = "default-wm"
+        val slot = ManagedOverlaySlot<FakeWindowView, String>(defaultMgr)
+        val beforeRemoveViews = mutableListOf<FakeWindowView>()
+        var updateCount = 0
+
+        fun syncOnce(): FakeWindowView = slot.sync(
+            highestOverlay = false,
+            accessibilityAvailable = false,
+            resolveAccessibilityManager = { null },
+            createView = { mgr -> FakeWindowView(mgr) },
+            add = { _, v, _ ->
+                // Simulate WindowManager.addView(): parent is assigned synchronously,
+                // while isAttachedToWindow remains false until the next frame.
+                v.hasParent = true
+                v.isAttachedToWindow = false
+            },
+            update = { _, _, _ -> updateCount += 1 },
+            removeImmediate = { _, v ->
+                v.hasParent = false
+                v.isAttachedToWindow = false
+            },
+            isAttached = { v -> isOverlayWindowAttachedState(v.isAttachedToWindow, v.hasParent) },
+            onBeforeRemove = { beforeRemoveViews += it }
+        )!!
+
+        val first = syncOnce()
+        assertTrue(first.hasParent)
+        assertTrue(!first.isAttachedToWindow)
+
+        // Immediate follow-up sync before first frame must update in place without SLOT_REATTACH.
+        val second = syncOnce()
+        assertSame(first, second)
+        assertEquals(1, updateCount)
+        assertTrue(beforeRemoveViews.isEmpty())
+        assertNull(
+            AppRuntimeLogStore.query(category = RuntimeLogCategory.OVERLAY, limit = 10)
+                .firstOrNull { it.code == "SLOT_REATTACH" }
+        )
+
+        // Genuine detach (both isAttachedToWindow=false and parent=null) must still trigger reattach.
+        first.hasParent = false
+        first.isAttachedToWindow = false
+        val third = syncOnce()
+        assertNotSame(first, third)
+        assertEquals(listOf(first), beforeRemoveViews)
+        assertNotNull(
+            AppRuntimeLogStore.query(category = RuntimeLogCategory.OVERLAY, limit = 10)
+                .firstOrNull { it.code == "SLOT_REATTACH" }
+        )
         AppRuntimeLogStore.clearLogs()
     }
 }
