@@ -1,68 +1,97 @@
 package com.example.globalminusone.ui.panel.editor
 
 import android.widget.Toast
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.NonRestartableComposable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.globalminusone.WidgetBindingPolicy
-import com.example.globalminusone.WidgetPickerActivity
-import com.example.globalminusone.data.*
-import com.example.globalminusone.data.state.toPanelRenderSnapshot
-import com.example.globalminusone.system.file.PanelFileBrowser
-import com.example.globalminusone.ui.AppIcons as Icons
-import com.example.globalminusone.ui.collectStateSlice
+import com.example.globalminusone.core.back.OverlayBackRegistry
 import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.ComponentOrientation
 import com.example.globalminusone.data.ComponentType
 import com.example.globalminusone.data.ContainerLayoutType
-import com.example.globalminusone.data.policy.LauncherCardPresentationMode
 import com.example.globalminusone.data.LayoutMutationResult
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.PageLayoutType
 import com.example.globalminusone.data.operations.componentPath
-import com.example.globalminusone.data.policy.containerIconSizeDp
-import com.example.globalminusone.data.policy.containerPopupHeightDp
-import com.example.globalminusone.data.policy.containerPopupWidthDp
+import com.example.globalminusone.data.operations.findComponent
+import com.example.globalminusone.data.policy.LauncherCardPresentationMode
+import com.example.globalminusone.data.policy.WidgetBindingPolicy
 import com.example.globalminusone.data.policy.containerRowGapDp
 import com.example.globalminusone.data.policy.defaultGridSpanForOrientation
-import com.example.globalminusone.data.operations.findComponent
 import com.example.globalminusone.data.policy.isSliderBarType
 import com.example.globalminusone.data.policy.parseCardPresentationMode
 import com.example.globalminusone.data.policy.supportsVerticalOrientation
 import com.example.globalminusone.data.policy.withCardPresentationMode
-import com.example.globalminusone.ui.panel.container.LocalFolderReturnState
+import com.example.globalminusone.data.state.PanelComponentEditSlice
+import com.example.globalminusone.data.state.toPanelComponentEditSlice
+import com.example.globalminusone.data.style.GmoMetricsDp
+import com.example.globalminusone.system.file.PanelFileBrowser
+import com.example.globalminusone.theme.GmoColors
+import com.example.globalminusone.theme.GmoTheme
+import com.example.globalminusone.theme.GmoTypography
+import com.example.globalminusone.ui.AppIcons as Icons
+import com.example.globalminusone.ui.collectDistinctStateSlice
+import com.example.globalminusone.ui.panel.LocalFolderReturnState
 import com.example.globalminusone.ui.panel.LocalPanelActions
-import com.example.globalminusone.ui.panel.LocalPanelModalHost
+import com.example.globalminusone.ui.panel.LocalPanelModalHostOrNull
 import com.example.globalminusone.ui.panel.LocalPanelPalette
 import com.example.globalminusone.ui.panel.PanelAlertDialog
-import com.example.globalminusone.ui.panel.PanelModalBackHandler
+import com.example.globalminusone.ui.panel.PanelBackEffect
 import com.example.globalminusone.ui.panel.PanelPalette
-import com.example.globalminusone.ui.panel.panelOverlayTokens
 import com.example.globalminusone.ui.panel.cards.RadioControlSettings
+import com.example.globalminusone.ui.panel.currentPanelOverlayTokens
 import com.example.globalminusone.ui.panel.shell.InspectorSheetConfig
 import com.example.globalminusone.ui.panel.shell.InspectorSheetContainer
+import com.example.globalminusone.ui.panel.shell.LocalInspectorHintHandler
+import com.example.globalminusone.ui.shared.GmoCollapsibleSummaryCard
+import com.example.globalminusone.ui.shared.GmoCompactSwitch
+import com.example.globalminusone.ui.shared.GmoDestructivePill
+import com.example.globalminusone.ui.shared.GmoFooterBar
+import com.example.globalminusone.ui.shared.GmoHairlineDivider
+import com.example.globalminusone.ui.shared.GmoSectionCaption
+import com.example.globalminusone.ui.shared.GmoSectionCard
+import com.example.globalminusone.ui.shared.GmoTabItem
+import com.example.globalminusone.ui.shared.GmoUnderlineTabBar
+import com.example.globalminusone.ui.shared.activityEntryRequestsOrNull
+import com.example.globalminusone.ui.shared.clickableWithHint
+import com.example.globalminusone.ui.shared.gmoDragPeekChromeFade
 import kotlinx.coroutines.delay
-
 import kotlin.properties.ReadWriteProperty
 import kotlin.reflect.KProperty
 
@@ -131,6 +160,7 @@ internal class ComponentEditDraft(private val baseline: ComponentItem) {
     var containerCompact by tracked("containerCompact", baseline.containerCompact)
     var autoHeight by tracked("autoHeight", baseline.autoHeight)
     var titleText by tracked("titleText", baseline.title)
+    var iconUri by tracked("iconUri", baseline.iconUri)
     var textContent by tracked("textContent", baseline.textContent)
     var intentUri by tracked("intentUri", baseline.intentUri)
     var markdownUri by tracked("markdownUri", baseline.markdownUri)
@@ -145,6 +175,65 @@ internal class ComponentEditDraft(private val baseline: ComponentItem) {
     var bgAlphaPercent by trackedInt("bgAlphaPercent", baseline.bgAlphaPercent)
     var selectedTextColor by tracked("selectedTextColor", baseline.textColorHex)
     var textAlphaPercent by trackedInt("textAlphaPercent", baseline.textAlphaPercent)
+
+    internal data class DraftSnapshot(
+        val touchedKeys: Set<String>,
+        val item: ComponentItem,
+        val rowGapValue: Int
+    )
+
+    fun captureSnapshot(): DraftSnapshot = DraftSnapshot(
+        touchedKeys = touched.toSet(),
+        item = applyTo(baseline),
+        rowGapValue = rowGap
+    )
+
+    fun restoreSnapshot(snapshot: DraftSnapshot) {
+        val snap = snapshot.item
+        spacing = listOf(
+            snap.paddingTopDp, snap.paddingBottomDp, snap.paddingLeftDp, snap.paddingRightDp,
+            snap.marginTopDp, snap.marginBottomDp, snap.marginLeftDp, snap.marginRightDp
+        )
+        containerLayout = snap.containerLayout
+        containerColumns = snap.containerColumns
+        popupWidth = snap.containerPopupWidthDp
+        popupHeight = snap.containerPopupHeightDp
+        itemSize = snap.containerItemSizeDp
+        iconSize = snap.containerIconSizeDp
+        itemGap = snap.containerItemGapDp
+        rowGap = snapshot.rowGapValue
+        itemPaddingVertical = snap.containerItemPaddingVerticalDp
+        iconLabelGap = snap.containerIconLabelGapDp
+        x = snap.x
+        y = snap.y
+        w = snap.w
+        h = snap.h
+        gridSpanX = snap.gridSpanX
+        gridSpanY = snap.gridSpanY
+        cornerRadius = snap.cornerRadiusDp
+        rotation = snap.rotationDeg
+        showTitle = snap.showTitle
+        containerCompact = snap.containerCompact
+        autoHeight = snap.autoHeight
+        titleText = snap.title
+        iconUri = snap.iconUri
+        textContent = snap.textContent
+        intentUri = snap.intentUri
+        markdownUri = snap.markdownUri
+        markdownFileTemplate = snap.markdownFileTemplate
+        markdownEntryTemplate = snap.markdownEntryTemplate
+        subPanelId = snap.subPanelId
+        customCardId = snap.customCardId
+        customCardPropsJson = snap.customCardPropsJson
+        appLaunchMode = snap.appLaunchMode
+        orientation = snap.orientation
+        selectedBgColor = snap.bgColorHex
+        bgAlphaPercent = snap.bgAlphaPercent
+        selectedTextColor = snap.textColorHex
+        textAlphaPercent = snap.textAlphaPercent
+        touched.clear()
+        touched.addAll(snapshot.touchedKeys)
+    }
 
     private fun <T> pick(key: String, edited: T, current: T): T = if (key in touched) edited else current
 
@@ -176,7 +265,9 @@ internal class ComponentEditDraft(private val baseline: ComponentItem) {
         marginLeftDp = pick("spacing_6", spacing[6], comp.marginLeftDp),
         marginRightDp = pick("spacing_7", spacing[7], comp.marginRightDp),
         autoHeight = pick("autoHeight", autoHeight, comp.autoHeight),
-        title = pick("titleText", titleText, comp.title), textContent = pick("textContent", textContent, comp.textContent),
+        title = pick("titleText", titleText, comp.title),
+        iconUri = pick("iconUri", iconUri, comp.iconUri),
+        textContent = pick("textContent", textContent, comp.textContent),
         intentUri = pick("intentUri", intentUri, comp.intentUri), markdownUri = pick("markdownUri", markdownUri, comp.markdownUri),
         markdownFileTemplate = pick("markdownFileTemplate", markdownFileTemplate, comp.markdownFileTemplate),
         markdownEntryTemplate = pick("markdownEntryTemplate", markdownEntryTemplate, comp.markdownEntryTemplate),
@@ -222,6 +313,7 @@ internal class ComponentEditDraft(private val baseline: ComponentItem) {
         marginRightDp = pick("spacing_7", baseline.marginRightDp, comp.marginRightDp),
         autoHeight = pick("autoHeight", baseline.autoHeight, comp.autoHeight),
         title = pick("titleText", baseline.title, comp.title),
+        iconUri = pick("iconUri", baseline.iconUri, comp.iconUri),
         textContent = pick("textContent", baseline.textContent, comp.textContent),
         intentUri = pick("intentUri", baseline.intentUri, comp.intentUri),
         markdownUri = pick("markdownUri", baseline.markdownUri, comp.markdownUri),
@@ -241,6 +333,67 @@ internal class ComponentEditDraft(private val baseline: ComponentItem) {
     )
 }
 
+internal fun formatComponentSpacingSummary(spacing: List<Int>): String {
+    if (spacing.size < 8) return "默认 0dp"
+    val pad = spacing.take(4)
+    val mar = spacing.drop(4).take(4)
+    if (pad.all { it == 0 } && mar.all { it == 0 }) return "默认 0dp"
+    val padStr = if (pad.distinct().size == 1) "${pad[0]}dp" else pad.joinToString("/")
+    val marStr = if (mar.distinct().size == 1) "${mar[0]}dp" else mar.joinToString("/")
+    return "内 $padStr · 外 $marStr"
+}
+
+internal enum class ComponentEditExternalExitDecision {
+    PROCEED,
+    REQUIRE_CONFIRM
+}
+
+/**
+ * Flushes any pending debounced text draft before launching an external flow (picker / widget reconfigure).
+ * Returns [ComponentEditExternalExitDecision.REQUIRE_CONFIRM] if a draft remains unapplied after flushing.
+ */
+internal fun decideComponentEditExternalExit(
+    textDirty: Boolean,
+    pendingDraft: Boolean,
+    syncLive: () -> Boolean
+): ComponentEditExternalExitDecision {
+    val stillPending = if (textDirty) !syncLive() else pendingDraft
+    return if (stillPending) ComponentEditExternalExitDecision.REQUIRE_CONFIRM
+    else ComponentEditExternalExitDecision.PROCEED
+}
+
+/**
+ * Resolves the live bound AppWidget ID strictly fail-closed: returns `null` if the component
+ * was removed from [pageId] or has no valid live `widgetId > 0`, never falling back to a stale ID.
+ */
+internal fun resolveLiveWidgetIdForReconfigure(
+    pages: List<com.example.globalminusone.data.PageConfig>,
+    pageId: String,
+    componentId: String
+): Int? = pages.firstOrNull { it.id == pageId }
+    ?.components
+    ?.findComponent(componentId)
+    ?.widgetId
+    ?.takeIf { it > 0 }
+
+internal fun resolveComponentEditTargetPageId(
+    pages: List<com.example.globalminusone.data.PageConfig>,
+    pageIndex: Int,
+    componentId: String,
+    lockedPageId: String? = null
+): String {
+    if (!lockedPageId.isNullOrBlank()) {
+        return pages.firstOrNull { it.id == lockedPageId }
+            ?.takeIf { it.components.findComponent(componentId) != null }
+            ?.id
+            .orEmpty()
+    }
+    return com.example.globalminusone.ui.panel.cards.resolveSourcePageId(pages, pageIndex, componentId)
+        ?: pages.getOrNull(pageIndex)?.id.orEmpty()
+}
+
+internal fun formatComponentRotationSummary(rotationDeg: Int): String =
+    if (rotationDeg == 0) "0° · 默认" else "${rotationDeg}°"
 
 @Composable
 fun ComponentEditModal(
@@ -249,29 +402,44 @@ fun ComponentEditModal(
     repository: MinusOneRepository,
     systemController: com.example.globalminusone.system.SystemController? = null,
     initialSection: String = "",
+    lockedPageId: String? = null,
     onDismiss: () -> Unit
 ) {
     val palette = LocalPanelPalette.current
+    val colors = GmoTheme.colors
     val context = LocalContext.current
     val folderReturn = LocalFolderReturnState.current
     val panelActions = LocalPanelActions.current
-    val liveState by repository.collectStateSlice { it.toPanelRenderSnapshot() }
-    val originalPageId = remember(repository, item.id) { repository.state.value.pages.getOrNull(pageIndex)?.id.orEmpty() }
-    val resolvedPageIndex = liveState.pages.indexOfFirst { it.id == originalPageId }
+    val liveSlice by repository.collectDistinctStateSlice(
+        key = "component-edit-live",
+        areEquivalent = PanelComponentEditSlice::hasSameInputs
+    ) { it.toPanelComponentEditSlice() }
+    val originalPageId = remember(repository, item.id, lockedPageId) {
+        resolveComponentEditTargetPageId(
+            pages = repository.state.value.pages,
+            pageIndex = pageIndex,
+            componentId = item.id,
+            lockedPageId = lockedPageId
+        )
+    }
+    if (!lockedPageId.isNullOrBlank() && originalPageId.isEmpty()) {
+        val latestDismiss by rememberUpdatedState(onDismiss)
+        LaunchedEffect(lockedPageId, item.id) {
+            Toast.makeText(context, "目标页面或组件已不存在，已关闭属性设置", Toast.LENGTH_SHORT).show()
+            latestDismiss()
+        }
+        return
+    }
+    val resolvedPageIndex = liveSlice.pages.indexOfFirst { it.id == originalPageId }
     val propertyTarget = remember(originalPageId, item.id) { PropertyCardTarget(originalPageId, item.id) }
     var pendingDraft by remember(repository, item.id) { mutableStateOf(false) }
     var textDirty by remember(item.id) { mutableStateOf(false) }
     var exitConfirmation by remember(repository, item.id) { mutableStateOf(false) }
     var pendingExitAction by remember(repository, item.id) { mutableStateOf<(() -> Unit)?>(null) }
     var confirmDelete by remember(item.id) { mutableStateOf(false) }
-    val initialHasSpacing = remember(item.id) {
-        listOf(
-            item.paddingTopDp, item.paddingBottomDp, item.paddingLeftDp, item.paddingRightDp,
-            item.marginTopDp, item.marginBottomDp, item.marginLeftDp, item.marginRightDp
-        ).any { it != 0 }
-    }
-    var showSpacing by remember(item.id) { mutableStateOf(initialHasSpacing) }
+    var showSpacing by remember(item.id) { mutableStateOf(false) }
     var confirmResetKey by remember(item.id) { mutableStateOf("") }
+
     fun reportWriteResult(result: LayoutMutationResult) {
         if (result != LayoutMutationResult.APPLIED) {
             Toast.makeText(
@@ -281,7 +449,8 @@ fun ComponentEditModal(
             ).show()
         }
     }
-    val liveChildren = liveState.pages.getOrNull(resolvedPageIndex)?.components.orEmpty()
+
+    val liveChildren = liveSlice.pages.getOrNull(resolvedPageIndex)?.components.orEmpty()
     val liveItem = liveChildren.findComponent(item.id) ?: item
     val parentContainer = liveChildren.componentPath(item.id)?.dropLast(1)?.lastOrNull()
         ?.let { liveChildren.findComponent(it) }
@@ -289,13 +458,7 @@ fun ComponentEditModal(
     val initialSnapshot = remember(item.id) { item }
     val draft = remember(item.id) { ComponentEditDraft(item) }
     val hasChanges = draft.applyTo(initialSnapshot) != initialSnapshot
-
-    val tokens = panelOverlayTokens(palette)
-    val modalBg = tokens.elevatedSurface
-    val modalTextPrimary = tokens.textPrimary
-    val modalTextSecondary = tokens.textSecondary
-    val modalTrack = tokens.chipBg
-    val modalBorder = tokens.border
+    val tokens = currentPanelOverlayTokens(palette)
 
     fun syncLive(): Boolean {
         textDirty = false
@@ -304,57 +467,38 @@ fun ComponentEditModal(
         reportWriteResult(result)
         return !pendingDraft
     }
-    fun flushBeforeExit(): Boolean = if (!textDirty && !pendingDraft) true else syncLive()
+    val hasUnappliedDraft = pendingDraft && (textDirty || draft.applyTo(liveItem) != liveItem)
+    fun flushBeforeExit(): Boolean = if (!textDirty && !hasUnappliedDraft) true else syncLive()
     fun requestClose() {
         if (textDirty) syncLive()
-        if (pendingDraft) exitConfirmation = true else onDismiss()
+        if (pendingDraft && (textDirty || draft.applyTo(liveItem) != liveItem)) exitConfirmation = true else onDismiss()
     }
     PropertyModalBack {
-        if (exitConfirmation) exitConfirmation = false
-        else if (confirmDelete) confirmDelete = false
-        else requestClose()
+        when {
+            exitConfirmation -> Unit // Honors dismissOnBackPress = false; keep pendingExitAction intact until explicit choice
+            confirmDelete -> confirmDelete = false
+            else -> requestClose()
+        }
     }
-    LaunchedEffect(draft.titleText, draft.textContent, draft.intentUri, textDirty) {
+    LaunchedEffect(
+        draft.titleText,
+        draft.textContent,
+        draft.intentUri,
+        draft.markdownFileTemplate,
+        draft.markdownEntryTemplate,
+        textDirty
+    ) {
         if (textDirty) {
             delay(220L)
             if (textDirty) syncLive()
         }
     }
 
-    fun applyOrientationChoice(choice: ComponentOrientation) {
-        val activePage = liveState.pages.getOrNull(resolvedPageIndex)
-        val inGridPage = parentContainer == null && activePage?.layoutType == PageLayoutType.GRID
-        val inGridContainer = parentContainer?.containerLayout == ContainerLayoutType.GRID
-        draft.orientation = choice
-        if (choice == ComponentOrientation.VERTICAL) {
-            if (inGridPage || inGridContainer) {
-                val defSpan = defaultGridSpanForOrientation(item.type, choice)
-                if (defSpan != null && (draft.gridSpanX == 0 || draft.gridSpanY == 0 || draft.gridSpanX > draft.gridSpanY)) {
-                    draft.gridSpanX = defSpan.first
-                    draft.gridSpanY = defSpan.second
-                    draft.autoHeight = false
-                }
-            } else if (draft.w > draft.h || draft.h <= item.type.defaultH) {
-                draft.w = minOf(draft.w, 8).coerceAtLeast(5)
-                draft.h = maxOf(draft.h, if (isSliderBarType(item.type)) 16 else 14)
-                draft.autoHeight = false
-            }
-        } else if (choice == ComponentOrientation.HORIZONTAL) {
-            if (inGridPage || inGridContainer) {
-                if (draft.gridSpanX == 1 && draft.gridSpanY >= 2) {
-                    draft.gridSpanX = 0
-                    draft.gridSpanY = 0
-                }
-            } else if (draft.h > draft.w) {
-                draft.w = item.type.defaultW.coerceAtLeast(12)
-                draft.h = item.type.defaultH
-            }
-        }
+    val applyOrientationChoice: (ComponentOrientation) -> Unit = { choice ->
+        applyOrientationToDraft(item, draft, liveSlice.pages.getOrNull(resolvedPageIndex), parentContainer, choice)
         syncLive()
     }
-
-    fun applyPresentationModeChoice(mode: LauncherCardPresentationMode) {
-        val liveItem = liveChildren.findComponent(item.id) ?: item
+    val applyPresentationModeChoice: (LauncherCardPresentationMode) -> Unit = { mode ->
         val next = withCardPresentationMode(draft.applyTo(liveItem), mode)
         draft.w = next.w
         draft.h = next.h
@@ -366,9 +510,51 @@ fun ComponentEditModal(
         draft.markdownUri = next.markdownUri
         syncLive()
     }
-
-    val modalTitle = draft.titleText.ifBlank { item.type.label }
-    val modalSubtitle = if (draft.titleText.isNotBlank()) item.type.label else "卡片属性"
+    fun runGuardedExternalExit(action: () -> Unit) {
+        when (decideComponentEditExternalExit(textDirty, hasUnappliedDraft, ::syncLive)) {
+            ComponentEditExternalExitDecision.REQUIRE_CONFIRM -> {
+                pendingExitAction = action
+                exitConfirmation = true
+            }
+            ComponentEditExternalExitDecision.PROCEED -> action()
+        }
+    }
+    val requestComponentPicker: ((String) -> Unit) -> Unit = { launch ->
+        runGuardedExternalExit {
+            val latest = repository.state.value
+            val page = latest.pages.firstOrNull { it.id == originalPageId }
+            if (latest.advancedConfig.layoutLocked) {
+                Toast.makeText(context, "布局已锁定，请先解锁", Toast.LENGTH_SHORT).show()
+            } else if (page?.components?.findComponent(item.id) != null) {
+                folderReturn?.clear(); onDismiss(); launch(page.id)
+            }
+        }
+    }
+    val launchReconfigure: (Int) -> Unit = { _ ->
+        val latest = repository.state.value
+        val widgetId = resolveLiveWidgetIdForReconfigure(
+            pages = latest.pages,
+            pageId = originalPageId,
+            componentId = item.id
+        )
+        when {
+            latest.advancedConfig.layoutLocked -> {
+                Toast.makeText(context, "布局已锁定，请先解锁", Toast.LENGTH_SHORT).show()
+            }
+            widgetId == null -> {
+                Toast.makeText(context, "该小部件已不存在或未绑定，无法重新配置", Toast.LENGTH_SHORT).show()
+            }
+            else -> {
+                folderReturn?.clear(); onDismiss(); panelActions.closePanelForExternalApp?.invoke()
+                if (context.activityEntryRequestsOrNull()?.openWidgetReconfigure(widgetId) != true) {
+                    Toast.makeText(context, "无法打开小部件配置页面", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+    val requestWidgetReconfigure: (Int) -> Unit = { widgetId ->
+        runGuardedExternalExit { launchReconfigure(widgetId) }
+    }
     val onInlinePropertyReset: (CardPropertyAction) -> Unit = { action ->
         if (flushBeforeExit()) {
             val result = executeCardPropertyAction(repository, propertyTarget, action)
@@ -380,163 +566,109 @@ fun ComponentEditModal(
         }
     }
 
+    val modalTitle = draft.titleText.ifBlank { item.type.label }
+    val modalSubtitle = if (draft.titleText.isNotBlank()) item.type.label else "卡片属性"
+
     InspectorSheetContainer(
         config = InspectorSheetConfig(
-            modalTitle, modalSubtitle,
+            title = modalTitle,
+            subtitle = modalSubtitle,
             peekLabel = "正在预览画布 · 点击恢复编辑",
             showPeekToggle = true,
             compactFit = true
         ),
-        accent = palette.accent, tokens = tokens, onDismiss = ::requestClose
+        accent = tokens.accent,
+        tokens = tokens,
+        onDismiss = ::requestClose
     ) {
+        val onShowHint = LocalInspectorHintHandler.current
         Column(modifier = Modifier.weight(1f, fill = false)) {
-                ComponentEditQuickTabs(
-                    item.type, section, palette.accent, modalTrack, modalTextSecondary, tokens.danger,
-                    onSelectSection = { confirmResetKey = ""; section = it },
-                    onArmDelete = { confirmDelete = !confirmDelete }
+            ComponentEditQuickTabs(
+                itemType = item.type,
+                section = section,
+                colors = colors,
+                onShowHint = onShowHint,
+                onSelectSection = { confirmResetKey = ""; confirmDelete = false; section = it },
+                onArmDelete = { confirmDelete = !confirmDelete }
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Column(
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .verticalScroll(key(section) { rememberScrollState() }),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                ComponentEditTabBody(
+                    section = section,
+                    item = item,
+                    liveItem = liveItem,
+                    draft = draft,
+                    liveSlice = liveSlice,
+                    originalPageId = originalPageId,
+                    resolvedPageIndex = resolvedPageIndex,
+                    liveChildren = liveChildren,
+                    parentContainer = parentContainer,
+                    pendingDraft = hasUnappliedDraft,
+                    showSpacing = showSpacing,
+                    confirmResetKey = confirmResetKey,
+                    repository = repository,
+                    systemController = systemController,
+                    palette = palette,
+                    colors = colors,
+                    onShowHint = onShowHint,
+                    onToggleSpacing = { showSpacing = !showSpacing },
+                    onArmResetKey = { confirmResetKey = it },
+                    onInlinePropertyReset = onInlinePropertyReset,
+                    onSelectPresentationMode = applyPresentationModeChoice,
+                    onSelectOrientation = applyOrientationChoice,
+                    onSyncLive = ::syncLive,
+                    onTextEdit = { textDirty = true },
+                    onRestoreIcon = if (draft.iconUri.isNotBlank() || liveItem.iconUri.isNotBlank()) {
+                        { draft.iconUri = ""; syncLive() }
+                    } else null,
+                    onPickIcon = { requestComponentPicker { pageId -> PanelFileBrowser.requestComponentIcon(context, pageId, item.id) } },
+                    onPickFileOrImage = { isImage ->
+                        requestComponentPicker { pageId ->
+                            if (isImage) PanelFileBrowser.requestImage(context, pageId, item.id)
+                            else PanelFileBrowser.requestFile(context, pageId, item.id)
+                        }
+                    },
+                    onRequestWidgetReconfigure = requestWidgetReconfigure
                 )
+            }
+            if (hasUnappliedDraft) {
                 Spacer(modifier = Modifier.height(6.dp))
-                Column(
-                    modifier = Modifier.weight(1f, fill = false).verticalScroll(key(section) { rememberScrollState() }),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    when (section) {
-                        "内容" -> {
-                            ComponentEditQuickFormatBlock(
-                                item, draft, palette.accent, modalTrack, modalTextPrimary,
-                                ::applyPresentationModeChoice, ::applyOrientationChoice
-                            )
-                            val restoreIconAction: (() -> Unit)? = if (liveItem.iconUri.isNotBlank()) {
-                                { reportWriteResult(repository.tryUpdateComponent(originalPageId, item.id) { it.copy(iconUri = "") }) }
-                            } else null
-                            fun requestComponentPicker(launch: (String) -> Unit) {
-                                val open = {
-                                    val latest = repository.state.value
-                                    val page = latest.pages.firstOrNull { it.id == originalPageId }
-                                    if (latest.advancedConfig.layoutLocked) {
-                                        Toast.makeText(context, "布局已锁定，请先解锁", Toast.LENGTH_SHORT).show()
-                                    } else if (page?.components?.findComponent(item.id) != null) {
-                                        folderReturn?.clear(); onDismiss(); launch(page.id)
-                                    }
-                                }
-                                if (textDirty) syncLive()
-                                if (pendingDraft) { pendingExitAction = open; exitConfirmation = true } else open()
-                            }
-                            ComponentEditContentSection(
-                                item, draft, originalPageId, pendingDraft, repository, palette, modalTrack,
-                                modalTextPrimary, modalTextSecondary, ::syncLive,
-                                onTextEdit = { textDirty = true },
-                                onPickIcon = {
-                                    requestComponentPicker { pageId -> PanelFileBrowser.requestComponentIcon(context, pageId, item.id) }
-                                },
-                                onRestoreIcon = restoreIconAction
-                            ) { isImage ->
-                                requestComponentPicker { pageId ->
-                                    if (isImage) PanelFileBrowser.requestImage(context, pageId, item.id)
-                                    else PanelFileBrowser.requestFile(context, pageId, item.id)
-                                }
-                            }
-                            fun launchReconfigure(widgetId: Int) {
-                                folderReturn?.clear(); onDismiss(); panelActions.closePanelForExternalApp?.invoke()
-                                runCatching { context.startActivity(WidgetPickerActivity.createReconfigureIntent(context, widgetId)) }
-                                    .onFailure { Toast.makeText(context, "无法打开小部件配置页面", Toast.LENGTH_SHORT).show() }
-                            }
-                            WidgetReconfigureRow(item, pendingDraft, {
-                                pendingExitAction = { launchReconfigure(item.widgetId) }; exitConfirmation = true
-                            }, ::launchReconfigure)
-                        }
-                        "位置与尺寸" -> {
-                            ComponentEditGeometrySection(
-                                item, draft, liveState, resolvedPageIndex, parentContainer,
-                                repository, palette, modalTrack, modalTextPrimary, ::syncLive
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp)).background(modalTrack)
-                                    .clickable { showSpacing = !showSpacing }.padding(horizontal = 10.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text("内边距与外边距（高级）", color = modalTextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
-                                Icon(
-                                    if (showSpacing) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
-                                    contentDescription = null, tint = modalTextSecondary, modifier = Modifier.size(16.dp)
-                                )
-                            }
-                            if (showSpacing) {
-                                PropertySectionCard(title = "内边距 (dp)") {
-                                    PropertySpacingFields(draft.spacing.take(4)) { index, value ->
-                                        draft.spacing = draft.spacing.toMutableList().also { it[index] = value }; syncLive()
-                                    }
-                                }
-                                PropertySectionCard(title = "外边距 (dp)") {
-                                    PropertySpacingFields(draft.spacing.drop(4)) { index, value ->
-                                        draft.spacing = draft.spacing.toMutableList().also { it[index + 4] = value }; syncLive()
-                                    }
-                                }
-                            }
-                            InlineTwoTapResetPill(
-                                "恢复默认大小", "再次点击确认恢复默认大小", confirmResetKey == "size", tokens
-                            ) {
-                                if (confirmResetKey == "size") onInlinePropertyReset(CardPropertyAction.RESTORE_SIZE)
-                                else confirmResetKey = "size"
-                            }
-                        }
-                        "外观" -> {
-                            ComponentEditAppearanceSection(draft, palette, modalTrack, modalTextPrimary, ::syncLive)
-                            InlineTwoTapResetPill(
-                                "恢复默认外观", "再次点击确认恢复默认外观", confirmResetKey == "style", tokens
-                            ) {
-                                if (confirmResetKey == "style") onInlinePropertyReset(CardPropertyAction.RESET_STYLE)
-                                else confirmResetKey = "style"
-                            }
-                        }
-                        "无线控制方式" -> {
-                            if (systemController != null) RadioControlSettings(systemController)
-                            else Text("无线控制器暂不可用，请重新打开卡片属性。", color = modalTextSecondary, fontSize = 12.sp)
-                        }
-                        "容器与行为", "内部排列", "内部尺寸与间距", "图标与文字留白", "文件夹窗口" -> {
-                            ComponentEditContainerSection(
-                                item, draft, liveState, resolvedPageIndex, liveChildren, repository, palette,
-                                modalTrack, modalTextPrimary, modalTextSecondary, ::syncLive
-                            )
+                Text("更改尚未应用，输入已保留。", color = colors.destructive, fontSize = 11.5.sp)
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            ComponentEditBottomBar(
+                isContainer = item.type in setOf(ComponentType.CONTAINER_BOX, ComponentType.FOLDER),
+                confirmDelete = confirmDelete,
+                hasChanges = hasChanges,
+                pendingDraft = pendingDraft,
+                colors = colors,
+                onShowHint = onShowHint,
+                onCancelDelete = { confirmDelete = false },
+                onConfirmDelete = {
+                    if (flushBeforeExit()) {
+                        val result = executeCardPropertyAction(repository, propertyTarget, CardPropertyAction.DELETE)
+                        reportWriteResult(result)
+                        if (result == LayoutMutationResult.APPLIED) {
+                            confirmDelete = false
+                            onDismiss()
                         }
                     }
-                }
-
-                if (pendingDraft) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text("更改尚未应用，输入已保留。", color = MaterialTheme.colorScheme.error, fontSize = 11.5.sp)
-                }
-                if (hasChanges || pendingDraft || confirmDelete) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    ComponentEditBottomBar(
-                        isContainer = item.type in setOf(ComponentType.CONTAINER_BOX, ComponentType.FOLDER),
-                        confirmDelete = confirmDelete,
-                        hasChanges = hasChanges,
-                        pendingDraft = pendingDraft,
-                        accent = palette.accent,
-                        tokens = tokens,
-                        onCancelDelete = { confirmDelete = false },
-                        onConfirmDelete = {
-                            if (flushBeforeExit()) {
-                                val result = executeCardPropertyAction(repository, propertyTarget, CardPropertyAction.DELETE)
-                                reportWriteResult(result)
-                                if (result == LayoutMutationResult.APPLIED) {
-                                    confirmDelete = false
-                                    onDismiss()
-                                }
-                            }
-                        },
-                        onRevert = {
-                            val res = repository.tryUpdateComponent(originalPageId, item.id, draft::revertOn)
-                            reportWriteResult(res)
-                            if (res == LayoutMutationResult.APPLIED) {
-                                textDirty = false
-                                onDismiss()
-                            }
-                        },
-                        onDone = { if (flushBeforeExit()) onDismiss() }
-                    )
-                }
+                },
+                onRevert = {
+                    val res = repository.tryUpdateComponent(originalPageId, item.id, draft::revertOn)
+                    reportWriteResult(res)
+                    if (res == LayoutMutationResult.APPLIED) {
+                        textDirty = false
+                        onDismiss()
+                    }
+                },
+                onDone = { if (flushBeforeExit()) onDismiss() }
+            )
         }
     }
 
@@ -549,6 +681,8 @@ fun ComponentEditModal(
         }
         PanelAlertDialog(
             onDismissRequest = { pendingExitAction = null; exitConfirmation = false },
+            dismissOnClickOutside = false,
+            dismissOnBackPress = false,
             title = { Text("仍有未应用的更改") },
             text = { Text("输入已保留。可以重试保存，或放弃尚未应用的输入。此前已应用的更改会保留。") },
             confirmButton = { TextButton(onClick = { if (syncLive()) finishExit() }) { Text("重试并继续") } },
@@ -557,76 +691,266 @@ fun ComponentEditModal(
     }
 }
 
-@Suppress("LongParameterList")
-@NonRestartableComposable @Composable
+private fun applyOrientationToDraft(
+    item: ComponentItem,
+    draft: ComponentEditDraft,
+    activePage: com.example.globalminusone.data.PageConfig?,
+    parentContainer: ComponentItem?,
+    choice: ComponentOrientation
+) {
+    val inGrid = (parentContainer == null && activePage?.layoutType == PageLayoutType.GRID) ||
+        parentContainer?.containerLayout == ContainerLayoutType.GRID
+    draft.orientation = choice
+    when (choice) {
+        ComponentOrientation.VERTICAL -> applyVerticalOrientationToDraft(item, draft, inGrid)
+        ComponentOrientation.HORIZONTAL -> applyHorizontalOrientationToDraft(item, draft, inGrid)
+        ComponentOrientation.AUTO -> Unit
+    }
+}
+
+private fun applyVerticalOrientationToDraft(
+    item: ComponentItem,
+    draft: ComponentEditDraft,
+    inGrid: Boolean
+) {
+    if (inGrid) {
+        val defSpan = defaultGridSpanForOrientation(item.type, ComponentOrientation.VERTICAL) ?: return
+        if (draft.gridSpanX == 0 || draft.gridSpanY == 0 || draft.gridSpanX > draft.gridSpanY) {
+            draft.gridSpanX = defSpan.first
+            draft.gridSpanY = defSpan.second
+            draft.autoHeight = false
+        }
+        return
+    }
+    if (draft.w > draft.h || draft.h <= item.type.defaultH) {
+        draft.w = minOf(draft.w, 8).coerceAtLeast(5)
+        draft.h = maxOf(draft.h, if (isSliderBarType(item.type)) 16 else 14)
+        draft.autoHeight = false
+    }
+}
+
+private fun applyHorizontalOrientationToDraft(
+    item: ComponentItem,
+    draft: ComponentEditDraft,
+    inGrid: Boolean
+) {
+    if (inGrid) {
+        if (draft.gridSpanX == 1 && draft.gridSpanY >= 2) {
+            draft.gridSpanX = 0
+            draft.gridSpanY = 0
+        }
+    } else if (draft.h > draft.w) {
+        draft.w = item.type.defaultW.coerceAtLeast(12)
+        draft.h = item.type.defaultH
+    }
+}
+
+@Composable
+private fun ComponentEditTabBody(
+    section: String,
+    item: ComponentItem,
+    liveItem: ComponentItem,
+    draft: ComponentEditDraft,
+    liveSlice: PanelComponentEditSlice,
+    originalPageId: String,
+    resolvedPageIndex: Int,
+    liveChildren: List<ComponentItem>,
+    parentContainer: ComponentItem?,
+    pendingDraft: Boolean,
+    showSpacing: Boolean,
+    confirmResetKey: String,
+    repository: MinusOneRepository,
+    systemController: com.example.globalminusone.system.SystemController?,
+    palette: PanelPalette,
+    colors: GmoColors,
+    onShowHint: ((String) -> Unit)?,
+    onToggleSpacing: () -> Unit,
+    onArmResetKey: (String) -> Unit,
+    onInlinePropertyReset: (CardPropertyAction) -> Unit,
+    onSelectPresentationMode: (LauncherCardPresentationMode) -> Unit,
+    onSelectOrientation: (ComponentOrientation) -> Unit,
+    onSyncLive: () -> Boolean,
+    onTextEdit: () -> Unit,
+    onRestoreIcon: (() -> Unit)?,
+    onPickIcon: () -> Unit,
+    onPickFileOrImage: (Boolean) -> Unit,
+    onRequestWidgetReconfigure: (Int) -> Unit
+) {
+    when (section) {
+        "内容" -> {
+            ComponentEditQuickFormatBlock(
+                item = item,
+                draft = draft,
+                onSelectPresentationMode = onSelectPresentationMode,
+                onSelectOrientation = onSelectOrientation
+            )
+            ComponentEditContentSection(
+                item = item,
+                draft = draft,
+                originalPageId = originalPageId,
+                pendingDraft = pendingDraft,
+                repository = repository,
+                syncLive = onSyncLive,
+                onTextEdit = onTextEdit,
+                onPickIcon = onPickIcon,
+                onRestoreIcon = onRestoreIcon,
+                onPickFileOrImage = onPickFileOrImage
+            )
+            WidgetReconfigureRow(
+                item = liveItem,
+                onRequestReconfigure = onRequestWidgetReconfigure
+            )
+        }
+        "位置与尺寸" -> {
+            ComponentEditGeometrySection(
+                item = item,
+                draft = draft,
+                liveSlice = liveSlice,
+                resolvedPageIndex = resolvedPageIndex,
+                parentContainer = parentContainer,
+                repository = repository,
+                syncLive = onSyncLive
+            )
+            GmoCollapsibleSummaryCard(
+                title = "内外边距",
+                summary = formatComponentSpacingSummary(draft.spacing),
+                expanded = showSpacing,
+                onToggleExpanded = onToggleSpacing,
+                hint = "展开微调卡片四向内边距与外边距 (dp)",
+                onShowHint = onShowHint,
+                colors = colors
+            ) {
+                Text("内边距 (dp)", style = GmoTypography.hint, color = colors.textSecondary, fontWeight = FontWeight.SemiBold)
+                PropertySpacingFields(draft.spacing.take(4)) { index, value ->
+                    draft.spacing = draft.spacing.toMutableList().also { it[index] = value }; onSyncLive()
+                }
+                GmoHairlineDivider(colors = colors)
+                Text("外边距 (dp)", style = GmoTypography.hint, color = colors.textSecondary, fontWeight = FontWeight.SemiBold)
+                PropertySpacingFields(draft.spacing.drop(4)) { index, value ->
+                    draft.spacing = draft.spacing.toMutableList().also { it[index + 4] = value }; onSyncLive()
+                }
+            }
+            InlineTwoTapResetPill(
+                idleLabel = "恢复默认大小",
+                confirmLabel = "再次点击确认恢复默认大小",
+                armed = confirmResetKey == "size",
+                colors = colors
+            ) {
+                if (confirmResetKey == "size") onInlinePropertyReset(CardPropertyAction.RESTORE_SIZE)
+                else onArmResetKey("size")
+            }
+        }
+        "外观" -> {
+            ComponentEditAppearanceSection(
+                draft = draft,
+                palette = palette,
+                syncLive = onSyncLive
+            )
+            InlineTwoTapResetPill(
+                idleLabel = "恢复默认外观",
+                confirmLabel = "再次点击确认恢复默认外观",
+                armed = confirmResetKey == "style",
+                colors = colors
+            ) {
+                if (confirmResetKey == "style") onInlinePropertyReset(CardPropertyAction.RESET_STYLE)
+                else onArmResetKey("style")
+            }
+        }
+        "无线控制方式" -> {
+            if (systemController != null) {
+                RadioControlSettings(systemController)
+            } else {
+                GmoSectionCard {
+                    Text("无线控制器暂不可用，请重新打开卡片属性。", color = colors.textSecondary, fontSize = 12.sp)
+                }
+            }
+        }
+        "容器与行为", "内部排列", "内部尺寸与间距", "图标与文字留白", "文件夹窗口" -> {
+            ComponentEditContainerSection(
+                item = item,
+                draft = draft,
+                liveSlice = liveSlice,
+                resolvedPageIndex = resolvedPageIndex,
+                liveChildren = liveChildren,
+                repository = repository,
+                syncLive = onSyncLive
+            )
+        }
+    }
+}
+
+@NonRestartableComposable
+@Composable
 private fun ComponentEditQuickTabs(
     itemType: ComponentType,
     section: String,
-    accent: Color,
-    modalTrack: Color,
-    modalTextSecondary: Color,
-    dangerColor: Color,
+    colors: GmoColors,
+    onShowHint: ((String) -> Unit)?,
     onSelectSection: (String) -> Unit,
     onArmDelete: () -> Unit
 ) {
     val containerActive = section in setOf("容器与行为", "内部排列", "内部尺寸与间距", "图标与文字留白", "文件夹窗口")
     val quickTabs = buildList {
-        add("基础" to "内容")
-        add("尺寸" to "位置与尺寸")
-        add("外观" to "外观")
-        if (itemType in setOf(ComponentType.SWITCH_WIFI, ComponentType.SWITCH_BLUETOOTH)) add("控制" to "无线控制方式")
-        if (itemType in setOf(ComponentType.CONTAINER_BOX, ComponentType.FOLDER)) add("容器" to "内部排列")
-    }
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        Row(
-            modifier = Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
-                .background(modalTrack).horizontalScroll(rememberScrollState()).padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(3.dp)
-        ) {
-            quickTabs.forEach { (tabLabel, targetSection) ->
-                val selectedTab = if (targetSection == "内部排列") containerActive else section == targetSection
-                QuickTabChip(tabLabel, selectedTab, accent, modalTextSecondary) { onSelectSection(targetSection) }
-            }
+        add(Triple("基础", "内容", "编辑名称、图标、内容与目标动作"))
+        add(Triple("尺寸", "位置与尺寸", "调整占格、坐标宽高与内外边距"))
+        add(Triple("外观", "外观", "调节单卡底色、不透明度、文字色、圆角与旋转"))
+        if (itemType in setOf(ComponentType.SWITCH_WIFI, ComponentType.SWITCH_BLUETOOTH)) {
+            add(Triple("控制", "无线控制方式", "切换 Wi-Fi 或蓝牙的底层执行通道"))
         }
+        if (itemType in setOf(ComponentType.CONTAINER_BOX, ComponentType.FOLDER)) {
+            add(Triple("容器", "内部排列", "调整容器网格排列、间距与弹窗尺寸"))
+        }
+    }
+    val selectedIndex = quickTabs.indexOfFirst { (_, target, _) ->
+        if (target == "内部排列") containerActive else section == target
+    }.coerceAtLeast(0)
+    val deleteMod = if (onShowHint != null) {
+        Modifier.clickableWithHint(
+            hint = "删除当前卡片（底部将出现二次确认）",
+            onShowHint = onShowHint,
+            onClick = onArmDelete
+        )
+    } else {
+        Modifier.clickable(onClick = onArmDelete)
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth().gmoDragPeekChromeFade(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        GmoUnderlineTabBar(
+            tabs = quickTabs.map { GmoTabItem(it.first, it.third) },
+            selectedIndex = selectedIndex,
+            onSelect = { idx -> onSelectSection(quickTabs[idx].second) },
+            scrollable = quickTabs.size > 4,
+            onShowHint = onShowHint,
+            colors = colors,
+            modifier = Modifier.weight(1f)
+        )
         Box(
             contentAlignment = Alignment.Center,
-            modifier = Modifier.size(30.dp).clip(RoundedCornerShape(9.dp))
-                .background(dangerColor.copy(alpha = 0.12f)).clickable(onClick = onArmDelete)
+            modifier = Modifier
+                .size(32.dp)
+                .clip(RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp))
+                .background(colors.destructiveSoft)
+                .then(deleteMod)
         ) {
-            Icon(Icons.Rounded.DeleteOutline, "删除卡片", tint = dangerColor, modifier = Modifier.size(16.dp))
+            Icon(
+                imageVector = Icons.Rounded.DeleteOutline,
+                contentDescription = "删除卡片",
+                tint = colors.destructive,
+                modifier = Modifier.size(16.dp)
+            )
         }
     }
 }
 
-@NonRestartableComposable @Composable
-private fun QuickTabChip(
-    label: String,
-    selected: Boolean,
-    accent: Color,
-    unselectedColor: Color,
-    onClick: () -> Unit
-) {
-    val bg = if (selected) accent else Color.Transparent
-    val fg = if (selected) Color.White else unselectedColor
-    val fw = if (selected) FontWeight.SemiBold else FontWeight.Medium
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = Modifier.clip(RoundedCornerShape(7.dp)).background(bg)
-            .clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 5.dp)
-    ) { Text(text = label, fontSize = 11.5.sp, fontWeight = fw, color = fg, maxLines = 1) }
-}
-
-@NonRestartableComposable @Composable
+@NonRestartableComposable
+@Composable
 private fun ComponentEditQuickFormatBlock(
     item: ComponentItem,
     draft: ComponentEditDraft,
-    accent: Color,
-    modalTrack: Color,
-    modalTextPrimary: Color,
     onSelectPresentationMode: (LauncherCardPresentationMode) -> Unit,
     onSelectOrientation: (ComponentOrientation) -> Unit
 ) {
@@ -635,103 +959,116 @@ private fun ComponentEditQuickFormatBlock(
     }
     if (presentationMode != null) {
         PropertySectionCard(title = "展现方式") {
-            PresentationModeSelectorRow(
-                selected = presentationMode,
-                accent = accent,
-                track = modalTrack,
-                textPrimary = modalTextPrimary,
-                modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
-                onSelect = onSelectPresentationMode
-            )
+            PresentationModeSelectorRow(selected = presentationMode, onSelect = onSelectPresentationMode)
         }
     }
     if (supportsVerticalOrientation(item.type)) {
         PropertySectionCard(title = "排布方向") {
-            OrientationSelectorRow(
-                selected = draft.orientation,
-                accent = accent,
-                track = modalTrack,
-                textPrimary = modalTextPrimary,
-                modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
-                onSelect = onSelectOrientation
-            )
+            OrientationSelectorRow(selected = draft.orientation, onSelect = onSelectOrientation)
         }
     }
 }
 
-@Suppress("LongParameterList")
-@NonRestartableComposable @Composable
+@NonRestartableComposable
+@Composable
 private fun ComponentEditBottomBar(
     isContainer: Boolean,
     confirmDelete: Boolean,
     hasChanges: Boolean,
     pendingDraft: Boolean,
-    accent: Color,
-    tokens: com.example.globalminusone.ui.panel.PanelOverlayTokens,
+    colors: GmoColors,
+    onShowHint: ((String) -> Unit)?,
     onCancelDelete: () -> Unit,
     onConfirmDelete: () -> Unit,
     onRevert: () -> Unit,
     onDone: () -> Unit
 ) {
-    val btnShape = RoundedCornerShape(9.dp)
     if (confirmDelete) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                if (isContainer) "删除容器及全部子卡？" else "删除此卡片？",
-                color = tokens.danger,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.weight(1f)
-            )
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier.height(34.dp).clip(btnShape).background(tokens.chipBg)
-                    .clickable(onClick = onCancelDelete).padding(horizontal = 12.dp)
-            ) { Text("取消", color = tokens.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium) }
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier.height(34.dp).clip(btnShape).background(tokens.danger)
-                    .clickable(onClick = onConfirmDelete).padding(horizontal = 12.dp)
-            ) { Text("确认删除", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
-        }
-    } else {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (hasChanges) {
+        Column(modifier = Modifier.fillMaxWidth().gmoDragPeekChromeFade()) {
+            GmoHairlineDivider(colors = colors)
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (isContainer) "删除容器及全部子卡？" else "删除此卡片？",
+                    color = colors.destructive,
+                    style = GmoTypography.rowLabel,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
                 Box(
                     contentAlignment = Alignment.Center,
-                    modifier = Modifier.height(34.dp).clip(btnShape).background(tokens.chipBg)
-                        .border(0.7.dp, tokens.border, btnShape).clickable(onClick = onRevert).padding(horizontal = 12.dp)
-                ) { Text("还原改动", color = tokens.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium) }
+                    modifier = Modifier
+                        .heightIn(min = 38.dp)
+                        .clip(RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp))
+                        .background(colors.surfaceControl)
+                        .clickable(onClick = onCancelDelete)
+                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                ) {
+                    Text("取消", color = colors.textPrimary, style = GmoTypography.rowLabel)
+                }
+                GmoDestructivePill(
+                    label = "确认删除",
+                    onClick = onConfirmDelete,
+                    colors = colors
+                )
             }
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier.weight(1f).height(34.dp).clip(btnShape).background(accent).clickable(onClick = onDone)
-            ) { Text(if (pendingDraft) "重试并完成" else "完成", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold) }
         }
+    } else {
+        GmoFooterBar(
+            primaryLabel = if (pendingDraft) "重试并完成" else "完成",
+            onPrimaryClick = onDone,
+            secondaryLabel = if (hasChanges) "还原改动" else null,
+            onSecondaryClick = if (hasChanges) onRevert else null,
+            secondaryHint = "撤销本次弹窗中的所有属性修改并关闭",
+            onShowHint = onShowHint,
+            colors = colors
+        )
     }
 }
 
-@NonRestartableComposable @Composable
+@NonRestartableComposable
+@Composable
 private fun InlineTwoTapResetPill(
     idleLabel: String,
     confirmLabel: String,
     armed: Boolean,
-    tokens: com.example.globalminusone.ui.panel.PanelOverlayTokens,
+    colors: GmoColors,
     onClick: () -> Unit
 ) {
-    val bg = if (armed) tokens.danger.copy(alpha = 0.14f) else tokens.cardBg
-    val border = if (armed) tokens.danger.copy(alpha = 0.35f) else tokens.border
-    val fg = if (armed) tokens.danger else tokens.textSecondary
-    val shape = RoundedCornerShape(10.dp)
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = Modifier.fillMaxWidth().clip(shape).background(bg).border(0.7.dp, border, shape)
-            .clickable(onClick = onClick).padding(vertical = 8.dp)
-    ) { Text(if (armed) confirmLabel else idleLabel, color = fg, fontSize = 11.5.sp, fontWeight = FontWeight.Medium) }
+    if (armed) {
+        GmoDestructivePill(
+            label = confirmLabel,
+            onClick = onClick,
+            modifier = Modifier.fillMaxWidth(),
+            colors = colors
+        )
+    } else {
+        val shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp)
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .gmoDragPeekChromeFade()
+                .heightIn(min = 38.dp)
+                .clip(shape)
+                .background(colors.surfaceControl)
+                .clickable(onClick = onClick)
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+        ) {
+            Text(
+                text = idleLabel,
+                color = colors.textSecondary,
+                style = GmoTypography.rowLabel,
+                fontWeight = FontWeight.Medium
+            )
+        }
+    }
 }
 
 internal fun resolveInitialComponentEditTab(initialSection: String): String = when (initialSection) {
@@ -740,47 +1077,40 @@ internal fun resolveInitialComponentEditTab(initialSection: String): String = wh
     else -> initialSection
 }
 
-
 /** Restore the service modal handler when the property menu leaves composition. */
 @Composable
 internal fun PropertyModalBack(onBack: () -> Unit) {
     val latestBack by rememberUpdatedState(onBack)
-    val host = LocalPanelModalHost.current
-    val owner = remember { Any() }
-    DisposableEffect(host, owner) {
-        PanelModalBackHandler.register(owner, PanelModalBackHandler.PRIORITY_PROPERTY_MODAL) {
-            if (!host.dismiss()) latestBack()
-            true
-        }
-        onDispose { PanelModalBackHandler.unregister(owner) }
+    val host = LocalPanelModalHostOrNull.current
+    PanelBackEffect(
+        priority = OverlayBackRegistry.PRIORITY_PROPERTY_MODAL,
+        ownerKeyPrefix = "panel.property_modal"
+    ) {
+        if (host?.dismiss() != true) latestBack()
+        true
     }
 }
 
 @Composable
 internal fun PropertySectionCard(title: String? = null, content: @Composable ColumnScope.() -> Unit) {
-    val tokens = panelOverlayTokens(LocalPanelPalette.current)
-    val shape = RoundedCornerShape(11.dp)
-    Column(
-        modifier = Modifier.fillMaxWidth().clip(shape).background(tokens.cardBg)
-            .border(0.75.dp, tokens.border, shape).padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        if (!title.isNullOrBlank()) {
-            Text(title, color = tokens.textSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+    if (!title.isNullOrBlank()) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            GmoSectionCaption(title = title)
+            GmoSectionCard(content = content)
         }
-        content()
+    } else {
+        GmoSectionCard(content = content)
     }
 }
 
 @Composable
 private fun WidgetReconfigureRow(
     item: ComponentItem,
-    pendingDraft: Boolean,
-    onRequireConfirmExit: () -> Unit,
-    onLaunchReconfigure: (Int) -> Unit
+    onRequestReconfigure: (Int) -> Unit
 ) {
     if (item.type != ComponentType.APP_WIDGET || item.widgetId <= 0) return
     val context = LocalContext.current
+    val colors = GmoTheme.colors
     val canReconfigure by produceState(false, context, item.widgetId) {
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             val info = runCatching {
@@ -790,11 +1120,22 @@ private fun WidgetReconfigureRow(
         }
     }
     if (!canReconfigure) return
-    OutlinedButton(
-        onClick = { if (pendingDraft) onRequireConfirmExit() else onLaunchReconfigure(item.widgetId) },
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(10.dp)
-    ) { Text("重新配置小部件…", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+    val shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .gmoDragPeekChromeFade()
+            .heightIn(min = 42.dp)
+            .clip(shape)
+            .background(colors.surfaceCard)
+            .clickable { onRequestReconfigure(item.widgetId) }
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text("重新配置小部件…", style = GmoTypography.rowLabel, color = colors.textPrimary, fontWeight = FontWeight.SemiBold)
+        Icon(Icons.Rounded.KeyboardArrowRight, contentDescription = null, tint = colors.textSecondary, modifier = Modifier.size(16.dp))
+    }
 }
 
 @Composable
@@ -811,15 +1152,42 @@ internal fun PropertySpacingFields(values: List<Int>, onChange: (Int, Int) -> Un
 
 @Composable
 internal fun PropertySwitch(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    val tokens = panelOverlayTokens(LocalPanelPalette.current)
-    val shape = RoundedCornerShape(10.dp)
+    GmoSectionCard(contentPadding = PaddingValues(horizontal = GmoMetricsDp.CARD_PADDING.dp, vertical = 5.dp)) {
+        InlinePropertySwitchRow(label = label, checked = checked, onChange = onChange)
+    }
+}
+
+@Composable
+internal fun InlinePropertySwitchRow(
+    label: String,
+    checked: Boolean,
+    enabled: Boolean = true,
+    hint: String? = null,
+    onChange: (Boolean) -> Unit
+) {
+    val colors = GmoTheme.colors
+    val onShowHint = LocalInspectorHintHandler.current
     Row(
-        modifier = Modifier.fillMaxWidth().clip(shape).background(tokens.cardBg)
-            .border(0.75.dp, tokens.border, shape).padding(horizontal = 10.dp, vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Text(label, modifier = Modifier.weight(1f), color = tokens.textPrimary, fontSize = 12.sp)
-        Switch(checked = checked, onCheckedChange = onChange)
+        Text(
+            text = label,
+            modifier = Modifier.weight(1f).gmoDragPeekChromeFade(),
+            color = if (enabled) colors.textPrimary else colors.textMuted,
+            style = GmoTypography.rowLabel,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+        GmoCompactSwitch(
+            checked = checked,
+            onCheckedChange = onChange,
+            enabled = enabled,
+            hint = hint,
+            onShowHint = onShowHint,
+            colors = colors
+        )
     }
 }
 

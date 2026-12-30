@@ -1,7 +1,7 @@
 package com.example.globalminusone.data
 
 import android.content.SharedPreferences
-import com.example.globalminusone.MemoryPreferences
+import com.example.globalminusone.testsupport.MemoryPreferences
 import java.io.File
 import java.time.Instant
 import kotlin.system.measureNanoTime

@@ -18,10 +18,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.NonRestartableComposable
@@ -50,10 +47,13 @@ import com.example.globalminusone.data.customcard.DeclarativeAction
 import com.example.globalminusone.data.customcard.DeclarativeEvalContext
 import com.example.globalminusone.data.customcard.DeclarativeNode
 import com.example.globalminusone.data.customcard.DeclarativeTemplateEvaluator
+import com.example.globalminusone.theme.GmoTheme
 import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.panel.cards.CardColorPalette
 import com.example.globalminusone.ui.panel.gesture.PanelGestureAxis
 import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
+import com.example.globalminusone.ui.shared.GmoCompactSwitch
+import com.example.globalminusone.ui.shared.GmoSlimSliderRow
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -70,17 +70,21 @@ internal fun RenderDeclarativeInteractiveLeaf(
     colors: CardColorPalette,
     isEditMode: Boolean,
     onAction: (DeclarativeAction, DeclarativeEvalContext) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onActionChain: ((List<DeclarativeAction>, String, DeclarativeEvalContext) -> Unit)? = null
 ) {
     when (kind) {
         "icon" -> RenderDeclarativeIconNode(node, ctx, colors, modifier)
-        "input" -> RenderDeclarativeInputNode(node, ctx, colors, isEditMode, false, onAction, modifier)
-        "textarea" -> RenderDeclarativeInputNode(node, ctx, colors, isEditMode, true, onAction, modifier)
-        "toggle", "switch" -> RenderDeclarativeToggleNode(node, ctx, colors, isEditMode, false, onAction, modifier)
-        "checkbox" -> RenderDeclarativeToggleNode(node, ctx, colors, isEditMode, true, onAction, modifier)
-        "slider" -> RenderDeclarativeSliderNode(node, ctx, colors, isEditMode, onAction, modifier)
+        "input" -> RenderDeclarativeInputNode(node, ctx, colors, isEditMode, false, onAction, modifier, onActionChain)
+        "textarea" -> RenderDeclarativeInputNode(node, ctx, colors, isEditMode, true, onAction, modifier, onActionChain)
+        "toggle", "switch" -> RenderDeclarativeToggleNode(node, ctx, colors, isEditMode, false, onAction, modifier, onActionChain)
+        "checkbox" -> RenderDeclarativeToggleNode(node, ctx, colors, isEditMode, true, onAction, modifier, onActionChain)
+        "slider" -> RenderDeclarativeSliderNode(node, ctx, colors, isEditMode, onAction, modifier, onActionChain)
     }
 }
+
+private fun resolveDeclarativeInputExpr(node: DeclarativeNode): String =
+    node.value.ifBlank { if (node.key.isNotBlank()) "{{storage.${node.key}}}" else "" }
 
 @Composable
 internal fun RenderDeclarativeInputNode(
@@ -90,10 +94,10 @@ internal fun RenderDeclarativeInputNode(
     isEditMode: Boolean,
     multiline: Boolean,
     onAction: (DeclarativeAction, DeclarativeEvalContext) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onActionChain: ((List<DeclarativeAction>, String, DeclarativeEvalContext) -> Unit)? = null
 ) {
-    val expr = node.value.ifBlank { if (node.key.isNotBlank()) "{{storage.${node.key}}}" else "" }
-    val committed = DeclarativeTemplateEvaluator.renderText(expr, ctx)
+    val committed = DeclarativeTemplateEvaluator.renderText(resolveDeclarativeInputExpr(node), ctx)
     var draft by remember(node.key, node.label, multiline) {
         mutableStateOf(TextFieldValue(committed, TextRange(committed.length)))
     }
@@ -104,22 +108,34 @@ internal fun RenderDeclarativeInputNode(
             if (committed != draft.text) draft = TextFieldValue(committed, TextRange(committed.length))
         }
     }
-    val submitAction = remember(node.action, node.key) { resolveDeclarativeInputAction(node) }
-    val requiresExplicitSubmit = requiresExplicitInputSubmit(node.action, multiline)
+    val submitActions = remember(node.action, node.actions, node.key) { resolveDeclarativeInputActions(node) }
+    val confirmMsg = remember(node.confirm, submitActions) { resolveDeclarativeNodeConfirm(node, submitActions) }
+    val requiresExplicitSubmit = requiresExplicitInputSubmit(submitActions.firstOrNull(), multiline) || confirmMsg.isNotBlank()
     val latestOnAction by rememberUpdatedState(onAction)
+    val latestOnActionChain by rememberUpdatedState(onActionChain)
     val latestCtx by rememberUpdatedState(ctx)
     BindDeclarativeInputAutoCommit(
         draftText = draft.text,
         syncedText = syncedText,
-        enabled = !isEditMode && !requiresExplicitSubmit && submitAction != null,
+        enabled = !isEditMode && !requiresExplicitSubmit && submitActions.isNotEmpty(),
         onCommit = { text ->
             syncedText = text
-            submitAction?.let { latestOnAction(it, latestCtx.copy(inputValue = text)) }
+            dispatchNodeActions(submitActions, "", latestCtx.copy(inputValue = text), latestOnAction, latestOnActionChain)
         }
     )
 
     val label = DeclarativeTemplateEvaluator.renderText(node.label, ctx)
     val placeholder = DeclarativeTemplateEvaluator.renderText(node.placeholder, ctx).ifBlank { "点击输入..." }
+    val handleSubmit: () -> Unit = {
+        submitDeclarativeInputValue(
+            draft.text, isEditMode, submitActions, confirmMsg, latestCtx, latestOnAction, latestOnActionChain
+        ) { cleared ->
+            if (confirmMsg.isBlank()) {
+                syncedText = draft.text
+                if (cleared) draft = TextFieldValue("")
+            }
+        }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(3.dp), modifier = modifier) {
         if (label.isNotEmpty()) {
             Text(label, color = colors.textSecondary, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -128,12 +144,7 @@ internal fun RenderDeclarativeInputNode(
             draft = draft, placeholder = placeholder, colors = colors, isEditMode = isEditMode,
             multiline = multiline, maxLinesCfg = node.maxLines, showSubmitButton = requiresExplicitSubmit,
             onDraftChange = { draft = it },
-            onSubmit = {
-                submitDeclarativeInputValue(draft.text, isEditMode, submitAction, latestCtx, latestOnAction) { cleared ->
-                    syncedText = draft.text
-                    if (cleared) draft = TextFieldValue("")
-                }
-            }
+            onSubmit = handleSubmit
         )
     }
 }
@@ -146,10 +157,62 @@ private val EXPLICIT_SUBMIT_ACTION_TYPES = setOf(
 internal fun requiresExplicitInputSubmit(action: DeclarativeAction?, multiline: Boolean): Boolean =
     action != null && (!multiline || action.type.trim().lowercase(Locale.ROOT) in EXPLICIT_SUBMIT_ACTION_TYPES)
 
-private fun resolveDeclarativeInputAction(node: DeclarativeNode): DeclarativeAction? =
-    node.action ?: node.key.takeIf { it.isNotBlank() }?.let {
-        DeclarativeAction(type = "storage_set", key = it, value = "{{input}}")
-    }
+internal fun resolveDeclarativeNodeConfirm(node: DeclarativeNode, actions: List<DeclarativeAction>): String =
+    node.confirm.ifBlank { actions.firstOrNull { it.confirm.isNotBlank() }?.confirm.orEmpty() }
+
+internal fun resolveDeclarativeInputActions(node: DeclarativeNode): List<DeclarativeAction> {
+    val explicit = collectNodeActions(node)
+    if (explicit.isNotEmpty()) return explicit
+    return node.key.takeIf { it.isNotBlank() }?.let {
+        listOf(DeclarativeAction(type = "storage_set", key = it, value = "{{input}}"))
+    }.orEmpty()
+}
+
+internal fun resolveDeclarativeToggleActions(node: DeclarativeNode): List<DeclarativeAction> {
+    val explicit = collectNodeActions(node)
+    if (explicit.isNotEmpty()) return explicit
+    return node.key.takeIf { it.isNotBlank() }?.let {
+        listOf(DeclarativeAction(type = "storage_toggle", key = it))
+    }.orEmpty()
+}
+
+internal fun resolveDeclarativeSliderActions(node: DeclarativeNode): List<DeclarativeAction> {
+    val explicit = collectNodeActions(node)
+    if (explicit.isNotEmpty()) return explicit
+    return node.key.takeIf { it.isNotBlank() }?.let {
+        listOf(DeclarativeAction(type = "storage_set", key = it, value = "{{input}}"))
+    }.orEmpty()
+}
+
+internal fun isDeclarativeSliderInteractive(node: DeclarativeNode, isEditMode: Boolean): Boolean {
+    if (isEditMode) return false
+    val minF = node.min.toFloat()
+    val maxF = node.max.toFloat()
+    val rangeValid = node.min.isFinite() && node.max.isFinite() && minF.isFinite() && maxF.isFinite() && maxF > minF
+    val stepValid = node.step.isFinite() && node.step >= 0.0 && node.step.toFloat().isFinite()
+    return rangeValid && stepValid && resolveDeclarativeSliderActions(node).isNotEmpty()
+}
+
+internal fun commitDeclarativeSliderValue(
+    node: DeclarativeNode,
+    snappedValue: Float,
+    isEditMode: Boolean,
+    ctx: DeclarativeEvalContext,
+    onAction: (DeclarativeAction, DeclarativeEvalContext) -> Unit,
+    onActionChain: ((List<DeclarativeAction>, String, DeclarativeEvalContext) -> Unit)?
+): Boolean {
+    if (!isDeclarativeSliderInteractive(node, isEditMode)) return false
+    val actions = resolveDeclarativeSliderActions(node)
+    val confirm = resolveDeclarativeNodeConfirm(node, actions)
+    dispatchNodeActions(
+        actions = actions,
+        confirm = confirm,
+        ctx = ctx.copy(inputValue = formatSliderNumber(snappedValue, node.step)),
+        onAction = onAction,
+        onActionChain = onActionChain
+    )
+    return confirm.isNotBlank()
+}
 
 @Composable
 private fun BindDeclarativeInputAutoCommit(
@@ -169,18 +232,19 @@ private fun BindDeclarativeInputAutoCommit(
 private fun submitDeclarativeInputValue(
     text: String,
     isEditMode: Boolean,
-    submitAction: DeclarativeAction?,
+    submitActions: List<DeclarativeAction>,
+    confirm: String,
     ctx: DeclarativeEvalContext,
     onAction: (DeclarativeAction, DeclarativeEvalContext) -> Unit,
+    onActionChain: ((List<DeclarativeAction>, String, DeclarativeEvalContext) -> Unit)?,
     onAfterSubmit: (clearDraft: Boolean) -> Unit
 ) {
-    if (isEditMode || submitAction == null) return
-    onAction(submitAction, ctx.copy(inputValue = text))
-    val actType = submitAction.type.trim().lowercase(Locale.ROOT)
+    if (isEditMode || submitActions.isEmpty()) return
+    dispatchNodeActions(submitActions, confirm, ctx.copy(inputValue = text), onAction, onActionChain)
+    val actType = submitActions.first().type.trim().lowercase(Locale.ROOT)
     onAfterSubmit(actType == "todo_add" || actType == "storage_list_add")
 }
 
-@Suppress("LongParameterList")
 @Composable
 private fun DeclarativeInputFieldBox(
     draft: TextFieldValue,
@@ -201,7 +265,6 @@ private fun DeclarativeInputFieldBox(
     Surface(
         shape = RoundedCornerShape(8.dp),
         color = colors.iconBackground.copy(alpha = 0.72f),
-        border = BorderStroke(0.6.dp, colors.trackColor.copy(alpha = 0.8f)),
         modifier = Modifier.fillMaxWidth().clickable(
             enabled = !isEditMode,
             interactionSource = interaction,
@@ -256,30 +319,31 @@ internal fun RenderDeclarativeToggleNode(
     isEditMode: Boolean,
     isCheckbox: Boolean,
     onAction: (DeclarativeAction, DeclarativeEvalContext) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onActionChain: ((List<DeclarativeAction>, String, DeclarativeEvalContext) -> Unit)? = null
 ) {
     val expr = node.checked.ifBlank { if (node.key.isNotBlank()) "{{storage.${node.key}}}" else "" }
     val checked = DeclarativeTemplateEvaluator.evaluateCondition(expr, ctx)
     val label = DeclarativeTemplateEvaluator.renderText(node.label.ifBlank { node.text }, ctx)
-    val targetAction = node.action ?: node.key.takeIf { it.isNotBlank() }?.let {
-        DeclarativeAction(type = "storage_toggle", key = it)
-    }
+    val targetActions = resolveDeclarativeToggleActions(node)
+    val confirmMsg = resolveDeclarativeNodeConfirm(node, targetActions)
     val trigger = { next: Boolean ->
-        if (!isEditMode && targetAction != null) {
-            onAction(targetAction, ctx.copy(inputValue = next.toString()))
+        if (!isEditMode && targetActions.isNotEmpty()) {
+            dispatchNodeActions(targetActions, confirmMsg, ctx.copy(inputValue = next.toString()), onAction, onActionChain)
         }
     }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = modifier.clickable(enabled = !isEditMode && targetAction != null) { trigger(!checked) }
+        modifier = modifier.clickable(enabled = !isEditMode && targetActions.isNotEmpty()) { trigger(!checked) }
     ) {
         if (isCheckbox) {
-            Checkbox(
+            val cbColors = GmoTheme.colors.copy(accent = colors.accent)
+            com.example.globalminusone.ui.shared.GmoCheckbox(
                 checked = checked,
                 onCheckedChange = { trigger(it) },
-                enabled = !isEditMode && targetAction != null,
-                modifier = Modifier.size(20.dp)
+                enabled = !isEditMode && targetActions.isNotEmpty(),
+                colors = cbColors
             )
         }
         Text(
@@ -291,10 +355,12 @@ internal fun RenderDeclarativeToggleNode(
             modifier = Modifier.weight(1f)
         )
         if (!isCheckbox) {
-            Switch(
+            val switchColors = GmoTheme.colors.copy(accent = colors.accent)
+            GmoCompactSwitch(
                 checked = checked,
                 onCheckedChange = { trigger(it) },
-                enabled = !isEditMode && targetAction != null
+                enabled = !isEditMode && targetActions.isNotEmpty(),
+                colors = switchColors
             )
         }
     }
@@ -307,62 +373,58 @@ internal fun RenderDeclarativeSliderNode(
     colors: CardColorPalette,
     isEditMode: Boolean,
     onAction: (DeclarativeAction, DeclarativeEvalContext) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onActionChain: ((List<DeclarativeAction>, String, DeclarativeEvalContext) -> Unit)? = null
 ) {
-    val hasValidRange = node.max > node.min
-    val minVal = node.min.toFloat()
-    val maxVal = if (hasValidRange) node.max.toFloat() else minVal + 1f
     val expr = node.value.ifBlank { if (node.key.isNotBlank()) "{{storage.${node.key}}}" else "" }
-    val remoteVal = DeclarativeTemplateEvaluator.renderText(expr, ctx).trim().toFloatOrNull()
-        ?.let { snapToSliderStep(it, minVal, maxVal, node.step) } ?: minVal
-    var sliderVal by remember(node.key, node.label, minVal, maxVal) { mutableFloatStateOf(remoteVal) }
-    LaunchedEffect(remoteVal) { sliderVal = remoteVal }
-    val steps = if (hasValidRange) computeSliderStepCount(minVal, maxVal, node.step) else 0
+    val rawText = DeclarativeTemplateEvaluator.renderText(expr, ctx)
+    val spec = resolveDeclarativeSliderSpec(node, rawText)
+    var sliderVal by remember(node.key, node.label, spec.min, spec.max) { mutableFloatStateOf(spec.value) }
+    LaunchedEffect(spec.value) { sliderVal = spec.value }
     val label = DeclarativeTemplateEvaluator.renderText(node.label, ctx)
     val unit = DeclarativeTemplateEvaluator.renderText(node.unit, ctx)
-    val formatted = formatSliderNumber(sliderVal, node.step)
-    val targetAction = node.action ?: node.key.takeIf { it.isNotBlank() }?.let {
-        DeclarativeAction(type = "storage_set", key = it, value = "{{input}}")
-    }
-    Column(modifier = modifier) {
-        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                label, color = colors.textSecondary, fontSize = 10.sp,
-                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
-            )
-            Text(
-                text = if (unit.isNotEmpty()) "$formatted $unit" else formatted,
-                color = colors.textPrimary, style = TextStyle(fontSize = 11.sp, fontFeatureSettings = "tnum")
-            )
-        }
-        Slider(
-            value = sliderVal,
-            onValueChange = { sliderVal = snapToSliderStep(it, minVal, maxVal, node.step) },
-            onValueChangeFinished = {
-                val snapped = snapToSliderStep(sliderVal, minVal, maxVal, node.step)
-                sliderVal = snapped
-                if (!isEditMode && hasValidRange && targetAction != null) {
-                    onAction(targetAction, ctx.copy(inputValue = formatSliderNumber(snapped, node.step)))
-                }
-            },
-            valueRange = minVal..maxVal, steps = steps, enabled = !isEditMode && hasValidRange,
-            colors = SliderDefaults.colors(thumbColor = colors.accent, activeTrackColor = colors.accent),
-            modifier = Modifier.fillMaxWidth()
-                .ownPanelScrollGestures(
-                    enabled = !isEditMode && hasValidRange,
-                    lockFromDown = true,
-                    axis = PanelGestureAxis.Horizontal
+    val formatted = formatSliderNumber(sliderVal, spec.step)
+    val canInteract = spec.valid && isDeclarativeSliderInteractive(node, isEditMode)
+    val sliderColors = GmoTheme.colors.copy(
+        accent = colors.accent,
+        textPrimary = colors.textPrimary,
+        textSecondary = colors.textSecondary
+    )
+    GmoSlimSliderRow(
+        label = label,
+        value = sliderVal,
+        valueRange = spec.min..spec.max,
+        valueText = if (unit.isNotEmpty()) "$formatted $unit" else formatted,
+        step = if (spec.step > 0.0) spec.step.toFloat() else 0f,
+        showNudgeButtons = false,
+        dragPeekEnabled = false,
+        enabled = canInteract,
+        onValueChange = { if (canInteract) sliderVal = snapToSliderStep(it, spec.min, spec.max, spec.step) },
+        onValueChangeFinished = {
+            if (canInteract) {
+                val snapped = snapToSliderStep(sliderVal, spec.min, spec.max, spec.step)
+                val awaitedConfirm = commitDeclarativeSliderValue(
+                    node = node,
+                    snappedValue = snapped,
+                    isEditMode = isEditMode,
+                    ctx = ctx,
+                    onAction = onAction,
+                    onActionChain = onActionChain
                 )
-        )
-    }
-}
-
-private fun computeSliderStepCount(minVal: Float, maxVal: Float, step: Double): Int {
-    if (step <= 0.0 || maxVal <= minVal) return 0
-    val intervals = (maxVal - minVal) / step.toFloat()
-    return if (intervals in 1f..100f && abs(intervals - intervals.roundToInt()) < 1e-3f) {
-        intervals.roundToInt() - 1
-    } else 0
+                // If awaiting confirmation, restore committed value so cancelling confirm leaves no stale drift.
+                sliderVal = if (awaitedConfirm) spec.value else snapped
+            }
+        },
+        onValueChangeCancelled = { sliderVal = spec.value },
+        colors = sliderColors,
+        modifier = modifier
+            .fillMaxWidth()
+            .ownPanelScrollGestures(
+                enabled = canInteract,
+                lockFromDown = true,
+                axis = PanelGestureAxis.Horizontal
+            )
+    )
 }
 
 @NonRestartableComposable
@@ -415,19 +477,57 @@ internal fun RenderDeclarativeIconNode(
     )
 }
 
+internal data class ResolvedDeclarativeSliderSpec(
+    val min: Float,
+    val max: Float,
+    val step: Double,
+    val value: Float,
+    val valid: Boolean
+)
+
+internal fun resolveDeclarativeSliderSpec(
+    node: DeclarativeNode,
+    rawValueText: String
+): ResolvedDeclarativeSliderSpec {
+    val minVal = node.min.toFloat()
+    val maxVal = node.max.toFloat()
+    val stepVal = node.step
+    val rangeValid = node.min.isFinite() && node.max.isFinite() &&
+        minVal.isFinite() && maxVal.isFinite() && maxVal > minVal
+    val stepValid = stepVal.isFinite() && stepVal >= 0.0 && stepVal.toFloat().isFinite()
+    if (!rangeValid || !stepValid) {
+        return ResolvedDeclarativeSliderSpec(min = 0f, max = 1f, step = 0.0, value = 0f, valid = false)
+    }
+    val parsed = rawValueText.trim().toFloatOrNull()?.takeIf { it.isFinite() }
+    val resolvedValue = parsed?.let { snapToSliderStep(it, minVal, maxVal, stepVal) } ?: minVal
+    return ResolvedDeclarativeSliderSpec(
+        min = minVal,
+        max = maxVal,
+        step = stepVal,
+        value = resolvedValue,
+        valid = true
+    )
+}
+
 internal fun snapToSliderStep(value: Float, min: Float, max: Float, step: Double): Float {
-    if (step <= 0.0 || max <= min) return value.coerceIn(min, max)
+    if (!min.isFinite() || !max.isFinite() || max < min) return 0f
+    if (!value.isFinite()) return min
+    if (!step.isFinite() || step <= 0.0 || max <= min) return value.coerceIn(min, max)
     val snapped = min + (kotlin.math.round((value - min) / step) * step).toFloat()
-    return snapped.coerceIn(min, max)
+    return if (snapped.isFinite()) snapped.coerceIn(min, max) else value.coerceIn(min, max)
 }
 
 internal fun formatSliderNumber(value: Float, step: Double): String {
-    val rounded = value.roundToInt()
-    if (step >= 1.0 && abs(value - rounded) < 1e-3f) return rounded.toString()
+    if (!value.isFinite()) return "0"
+    val safeStep = if (step.isFinite() && step >= 0.0) step else 0.0
+    if (safeStep >= 1.0 && abs(value) < 1e9f) {
+        val rounded = value.roundToInt()
+        if (abs(value - rounded) < 1e-3f) return rounded.toString()
+    }
     val decimals = when {
-        step <= 0.0 -> 2
-        step >= 0.1 -> 1
-        step >= 0.01 -> 2
+        safeStep <= 0.0 -> 2
+        safeStep >= 0.1 -> 1
+        safeStep >= 0.01 -> 2
         else -> 3
     }
     val raw = String.format(Locale.US, "%.${decimals}f", value)

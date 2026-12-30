@@ -1,6 +1,7 @@
 package com.example.globalminusone.system.agent
 
 import android.content.Context
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.AdvancedConfig
 import com.example.globalminusone.data.AppearanceConfig
 import com.example.globalminusone.data.LandscapeTriggerBehavior
@@ -123,7 +124,7 @@ internal fun parsePureColorLong(raw: String): Long {
 internal fun optColorLong(key: String, el: JsonElement): Long? {
     val str = (el as? JsonPrimitive)?.contentOrNull?.trim() ?: return null
     if (str.isEmpty()) return null
-    return runCatching { parsePureColorLong(str) }.getOrElse { error("$key ${it.message}") }
+    return runCatchingCancellable { parsePureColorLong(str) }.getOrElse { error("$key ${it.message}") }
 }
 
 private fun <T> applyRulePatch(
@@ -164,7 +165,7 @@ private fun coerceRuleValue(
     }
     'C', 'H' -> {
         val raw = (el as? JsonPrimitive)?.contentOrNull?.trim() ?: error("$key 需为颜色字符串如 #FF2196F3")
-        val parsed = runCatching { parsePureColorLong(raw) }.getOrElse { error("$key ${it.message}") }
+        val parsed = runCatchingCancellable { parsePureColorLong(raw) }.getOrElse { error("$key ${it.message}") }
         if (rule.kind == 'H') {
             JsonPrimitive("#" + java.lang.Long.toHexString(parsed).uppercase(Locale.ROOT).padStart(8, '0'))
         } else {

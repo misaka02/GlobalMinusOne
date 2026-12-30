@@ -197,9 +197,15 @@ private fun buildChainFromParents(
     return chain
 }
 
-fun buildPanelOpenPageChoices(state: GlobalMinusOneState): List<PanelOpenPageChoice> {
-    val choices = ArrayList<PanelOpenPageChoice>(state.pages.size)
-    val rootPages = state.pages.filter { it.subPanelId.isEmpty() }
+fun buildPanelOpenPageChoices(state: GlobalMinusOneState): List<PanelOpenPageChoice> =
+    buildPanelOpenPageChoices(state.pages, state.subPanels)
+
+fun buildPanelOpenPageChoices(
+    pages: List<PageConfig>,
+    subPanels: List<com.example.globalminusone.data.operations.SubPanelConfig>
+): List<PanelOpenPageChoice> {
+    val choices = ArrayList<PanelOpenPageChoice>(pages.size)
+    val rootPages = pages.filter { it.subPanelId.isEmpty() }
     rootPages.forEachIndexed { idx, page ->
         choices += PanelOpenPageChoice(
             pageId = page.id,
@@ -208,8 +214,8 @@ fun buildPanelOpenPageChoices(state: GlobalMinusOneState): List<PanelOpenPageCho
             isSubPanel = false
         )
     }
-    state.subPanels.forEach { sub ->
-        val subPages = state.pages.filter { it.subPanelId == sub.id }
+    subPanels.forEach { sub ->
+        val subPages = pages.filter { it.subPanelId == sub.id }
         val subName = sub.name.ifBlank { "未命名子面板" }
         subPages.forEachIndexed { idx, page ->
             val suffix = page.name.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
@@ -224,12 +230,25 @@ fun buildPanelOpenPageChoices(state: GlobalMinusOneState): List<PanelOpenPageCho
     return choices
 }
 
-fun describePanelOpenPageSetting(state: GlobalMinusOneState): String {
-    if (state.advancedConfig.panelOpenPageMode != PanelOpenPageMode.LOCKED_PAGE) {
+fun describePanelOpenPageSetting(state: GlobalMinusOneState): String =
+    describePanelOpenPageSetting(
+        pages = state.pages,
+        subPanels = state.subPanels,
+        mode = state.advancedConfig.panelOpenPageMode,
+        lockedOpenPageId = state.advancedConfig.lockedOpenPageId
+    )
+
+fun describePanelOpenPageSetting(
+    pages: List<PageConfig>,
+    subPanels: List<com.example.globalminusone.data.operations.SubPanelConfig>,
+    mode: PanelOpenPageMode,
+    lockedOpenPageId: String
+): String {
+    if (mode != PanelOpenPageMode.LOCKED_PAGE) {
         return "${PanelOpenPageMode.LAST_VISITED.label}（记住页码与子面板）"
     }
-    val match = buildPanelOpenPageChoices(state).firstOrNull {
-        it.pageId == state.advancedConfig.lockedOpenPageId
+    val match = buildPanelOpenPageChoices(pages, subPanels).firstOrNull {
+        it.pageId == lockedOpenPageId
     }
     return if (match != null) {
         "固定打开：${match.label}"

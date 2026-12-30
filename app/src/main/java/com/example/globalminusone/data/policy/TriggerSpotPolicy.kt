@@ -60,6 +60,9 @@ data class TriggerSpotConfig(
     val touchVisible: Boolean = true,
     val touchAlpha: Float = 0.45f,
     val touchColorHex: Long = 0xFFDFDFDD,
+    val vibrate: Boolean? = null,
+    val useSystemVibrate: Boolean? = null,
+    val minimumSwipeDistanceDp: Int? = null,
     val singleTapAction: GestureAction = GestureAction.NONE,
     val doubleTapAction: GestureAction = GestureAction.NONE,
     val longPressAction: GestureAction = GestureAction.NONE,
@@ -112,32 +115,83 @@ internal fun buildPrimaryTriggerSpots(
     }
 }
 
-fun resolveEffectiveTriggerSpots(state: GlobalMinusOneState): List<TriggerSpotConfig> {
-    if (state.triggerSpots.isNotEmpty()) return state.triggerSpots.take(MAX_TRIGGER_SPOTS)
-    return buildPrimaryTriggerSpots(state.triggerConfig, state.suspensionBallConfig)
+fun resolveEffectiveTriggerSpots(state: GlobalMinusOneState): List<TriggerSpotConfig> =
+    resolveEffectiveTriggerSpots(state.triggerConfig, state.suspensionBallConfig, state.triggerSpots)
+
+fun resolveEffectiveTriggerSpots(
+    triggerConfig: TriggerConfig,
+    suspensionBallConfig: SuspensionBallConfig,
+    triggerSpots: List<TriggerSpotConfig>
+): List<TriggerSpotConfig> {
+    if (triggerSpots.isNotEmpty()) return triggerSpots.take(MAX_TRIGGER_SPOTS)
+    return buildPrimaryTriggerSpots(triggerConfig, suspensionBallConfig)
 }
 
 fun materializeTriggerSpots(state: GlobalMinusOneState): List<TriggerSpotConfig> =
     if (state.triggerSpots.isNotEmpty()) state.triggerSpots.take(MAX_TRIGGER_SPOTS)
     else resolveEffectiveTriggerSpots(state)
 
-fun spotToTriggerConfig(spot: TriggerSpotConfig, base: TriggerConfig): TriggerConfig {
-    val safeEdge = if (spot.edge == TriggerPosition.BOTH) TriggerPosition.LEFT else spot.edge
+/**
+ * Expands an enabled [TriggerSpotType.EDGE_BAR] spot into physical window edges so
+ * `TriggerPosition.BOTH` renders both LEFT and RIGHT edge windows at runtime.
+ */
+fun expandEdgeSpotPositions(spot: TriggerSpotConfig): List<TriggerPosition> {
+    if (spot.spotType != TriggerSpotType.EDGE_BAR) return emptyList()
+    return when {
+        spot.edge == TriggerPosition.BOTH -> listOf(TriggerPosition.LEFT, TriggerPosition.RIGHT)
+        spot.triggerWay == TriggerWay.SIDE_PULLDOWN &&
+            spot.edge !in setOf(TriggerPosition.LEFT, TriggerPosition.RIGHT) -> listOf(TriggerPosition.LEFT)
+        else -> listOf(spot.edge)
+    }
+}
+
+internal fun edgeSpotSlotKey(spotId: String, position: TriggerPosition): String = "$spotId::${position.name}"
+
+internal fun parseSpotIdFromEdgeSlotKey(slotKey: String): String =
+    slotKey.substringBeforeLast("::")
+
+fun canDisableTriggerSpot(spots: List<TriggerSpotConfig>, spotId: String): Boolean =
+    spots.any { it.enabled && it.id != spotId }
+
+fun canRemoveTriggerSpot(spots: List<TriggerSpotConfig>, spotId: String): Boolean {
+    val target = spots.firstOrNull { it.id == spotId } ?: return false
+    val remaining = spots.filterNot { it.id == spotId }
+    if (remaining.isEmpty()) return true
+    return !target.enabled || remaining.any { it.enabled }
+}
+
+fun spotToTriggerConfig(
+    spot: TriggerSpotConfig,
+    base: TriggerConfig,
+    edgeOverride: TriggerPosition? = null
+): TriggerConfig {
     val safeWay = when (spot.triggerWay) {
         TriggerWay.NONE, TriggerWay.SUSPENSION_BALL -> TriggerWay.SLIDE
         else -> spot.triggerWay
+    }
+    val rawEdge = edgeOverride ?: spot.edge
+    val safeEdge = if (safeWay == TriggerWay.SIDE_PULLDOWN &&
+        rawEdge !in setOf(TriggerPosition.LEFT, TriggerPosition.RIGHT, TriggerPosition.BOTH)
+    ) {
+        TriggerPosition.LEFT
+    } else {
+        rawEdge
     }
     return base.copy(
         triggerWay = safeWay,
         triggerPosition = safeEdge,
         defaultShowSide = spot.openAnchorMode,
-        touchWidthPercent = spot.touchWidthPercent.coerceIn(1, 20),
-        touchHeightPercent = spot.touchHeightPercent.coerceIn(5, 100),
-        touchOffsetPercent = spot.touchOffsetPercent.coerceIn(0, 100),
-        sidePullHorizontalOffsetDp = spot.sidePullHorizontalOffsetDp.coerceIn(-1, 160),
+        touchWidthPercent = spot.touchWidthPercent.coerceIn(MIN_TOUCH_WIDTH_PERCENT, MAX_TOUCH_WIDTH_PERCENT),
+        touchHeightPercent = spot.touchHeightPercent.coerceIn(MIN_TOUCH_HEIGHT_PERCENT, MAX_TOUCH_HEIGHT_PERCENT),
+        touchOffsetPercent = spot.touchOffsetPercent.coerceIn(MIN_TOUCH_OFFSET_PERCENT, MAX_TOUCH_OFFSET_PERCENT),
+        sidePullHorizontalOffsetDp = spot.sidePullHorizontalOffsetDp.coerceIn(MIN_SIDE_PULL_OFFSET_DP, MAX_SIDE_PULL_OFFSET_DP),
         touchVisible = spot.touchVisible,
-        touchAlpha = spot.touchAlpha.coerceIn(0.05f, 1f),
+        touchAlpha = spot.touchAlpha.sanitizeFiniteIn(MIN_TOUCH_ALPHA, MAX_TOUCH_ALPHA, DEFAULT_TOUCH_ALPHA),
         touchColorHex = spot.touchColorHex,
+        vibrate = spot.vibrate ?: base.vibrate,
+        useSystemVibrate = spot.useSystemVibrate ?: base.useSystemVibrate,
+        minimumSwipeDistanceDp = (spot.minimumSwipeDistanceDp ?: base.minimumSwipeDistanceDp)
+            .coerceIn(MIN_TRIGGER_SWIPE_DP, MAX_TRIGGER_SWIPE_DP),
         singleTapAction = spot.singleTapAction,
         doubleTapAction = spot.doubleTapAction,
         longPressAction = spot.longPressAction,
@@ -151,13 +205,15 @@ fun spotToTriggerConfig(spot: TriggerSpotConfig, base: TriggerConfig): TriggerCo
 
 fun spotToSuspensionBallConfig(spot: TriggerSpotConfig, base: SuspensionBallConfig): SuspensionBallConfig =
     base.copy(
-        radiusDp = spot.ballRadiusDp.coerceIn(12, 44),
-        alpha = spot.ballAlpha.coerceIn(0.15f, 1f),
+        radiusDp = spot.ballRadiusDp.coerceIn(MIN_BALL_RADIUS_DP, MAX_BALL_RADIUS_DP),
+        alpha = spot.ballAlpha.sanitizeFiniteIn(MIN_BALL_ALPHA, MAX_BALL_ALPHA, DEFAULT_BALL_ALPHA),
         breatheMode = spot.ballBreatheMode,
-        posXPercent = spot.ballPosXPercent.coerceIn(0.02f, 0.98f),
-        posYPercent = spot.ballPosYPercent.coerceIn(0.02f, 0.98f),
+        posXPercent = sanitizeBallPosPercent(spot.ballPosXPercent, DEFAULT_BALL_POS_X_PERCENT),
+        posYPercent = sanitizeBallPosPercent(spot.ballPosYPercent, DEFAULT_BALL_POS_Y_PERCENT),
         snapToEdge = spot.ballAutoSnap,
         defaultShowSide = spot.openAnchorMode,
+        vibrate = spot.vibrate ?: base.vibrate,
+        useSystemVibrate = spot.useSystemVibrate ?: base.useSystemVibrate,
         singleTapAction = spot.singleTapAction,
         doubleTapAction = spot.doubleTapAction,
         longPressAction = spot.longPressAction,
@@ -170,22 +226,42 @@ fun spotToSuspensionBallConfig(spot: TriggerSpotConfig, base: SuspensionBallConf
 fun resolveSpotOpenAnchor(
     spot: TriggerSpotConfig,
     action: GestureAction? = null,
-    currentAnchor: PanelAnchor = PanelAnchor.LEFT
+    currentAnchor: PanelAnchor = PanelAnchor.LEFT,
+    triggeredEdge: TriggerPosition = spot.edge
 ): PanelAnchor = when (spot.openAnchorMode) {
     ShowSideMode.LEFT -> PanelAnchor.LEFT
     ShowSideMode.RIGHT -> PanelAnchor.RIGHT
     ShowSideMode.BOTTOM -> PanelAnchor.BOTTOM
-    ShowSideMode.FOLLOW_TRIGGER -> when {
-        action == GestureAction.BOTTOM_OPEN_NOS -> PanelAnchor.BOTTOM
-        action == GestureAction.RIGHT_OPEN_NOS -> PanelAnchor.RIGHT
-        action == GestureAction.LEFT_OPEN_NOS -> PanelAnchor.LEFT
-        spot.spotType == TriggerSpotType.FLOATING_BALL ->
-            if (spot.ballPosXPercent >= 0.5f) PanelAnchor.RIGHT else PanelAnchor.LEFT
-        spot.edge == TriggerPosition.BOTTOM -> PanelAnchor.BOTTOM
-        spot.edge == TriggerPosition.RIGHT -> PanelAnchor.RIGHT
-        spot.edge == TriggerPosition.LEFT -> PanelAnchor.LEFT
-        else -> currentAnchor
+    ShowSideMode.FOLLOW_TRIGGER -> resolveFollowTriggerSpotAnchor(spot, action, currentAnchor, triggeredEdge)
+}
+
+private fun resolveFollowTriggerSpotAnchor(
+    spot: TriggerSpotConfig,
+    action: GestureAction?,
+    currentAnchor: PanelAnchor,
+    triggeredEdge: TriggerPosition
+): PanelAnchor {
+    when (action) {
+        GestureAction.BOTTOM_OPEN_NOS -> return PanelAnchor.BOTTOM
+        GestureAction.RIGHT_OPEN_NOS -> return PanelAnchor.RIGHT
+        GestureAction.LEFT_OPEN_NOS -> return PanelAnchor.LEFT
+        else -> Unit
     }
+    if (spot.spotType == TriggerSpotType.FLOATING_BALL) {
+        return if (sanitizeBallPosPercent(spot.ballPosXPercent, DEFAULT_BALL_POS_X_PERCENT) >= 0.5f) {
+            PanelAnchor.RIGHT
+        } else {
+            PanelAnchor.LEFT
+        }
+    }
+    return anchorForEdgeOrNull(triggeredEdge) ?: anchorForEdgeOrNull(spot.edge) ?: currentAnchor
+}
+
+private fun anchorForEdgeOrNull(edge: TriggerPosition): PanelAnchor? = when (edge) {
+    TriggerPosition.BOTTOM -> PanelAnchor.BOTTOM
+    TriggerPosition.RIGHT -> PanelAnchor.RIGHT
+    TriggerPosition.LEFT -> PanelAnchor.LEFT
+    else -> null
 }
 
 fun buildActivePanelSession(
@@ -356,8 +432,11 @@ internal object TriggerSpotOperations {
         val idx = baseList.indexOfFirst { it.id == spotId }
         if (idx < 0) return null
         val nextSpot = transform(baseList[idx]).copy(id = spotId)
+        if (baseList[idx].enabled && !nextSpot.enabled && !canDisableTriggerSpot(baseList, spotId)) {
+            return null
+        }
         val updated = baseList.toMutableList().apply { this[idx] = nextSpot }
-        return if (current.triggerSpots.isEmpty() && updated.size == 1 && isPlainPrimarySpot(nextSpot)) {
+        return if (current.triggerSpots.isEmpty() && updated.size == 1 && isPlainPrimaryTriggerSpot(nextSpot)) {
             syncSingleSpotBackIfEligible(current, updated)
         } else {
             current.copy(triggerSpots = updated)
@@ -367,16 +446,10 @@ internal object TriggerSpotOperations {
     fun removeSpot(current: GlobalMinusOneState, spotId: String): GlobalMinusOneState? {
         if (current.advancedConfig.layoutLocked) return null
         val baseList = materializeTriggerSpots(current)
-        if (baseList.none { it.id == spotId }) return null
+        if (!canRemoveTriggerSpot(baseList, spotId)) return null
         val remaining = baseList.filterNot { it.id == spotId }
         return syncSingleSpotBackIfEligible(current, remaining)
     }
-
-    private fun isPlainPrimarySpot(spot: TriggerSpotConfig): Boolean =
-        spot.bindingMode == TriggerSpotBindingMode.SHARED_MAIN &&
-            spot.geometryOverride == null &&
-            spot.landscapeGeometryOverride == null &&
-            spot.enabled
 
     private fun syncSingleSpotBackIfEligible(
         current: GlobalMinusOneState,
@@ -388,7 +461,7 @@ internal object TriggerSpotOperations {
                 triggerSpots = emptyList()
             )
         }
-        if (remaining.size != 1 || !isPlainPrimarySpot(remaining.first())) {
+        if (remaining.size != 1 || !isPlainPrimaryTriggerSpot(remaining.first())) {
             return current.copy(triggerSpots = remaining)
         }
         val only = remaining.first()

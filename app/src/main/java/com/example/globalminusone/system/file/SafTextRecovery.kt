@@ -1,5 +1,6 @@
 package com.example.globalminusone.system.file
 
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
 import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import java.io.File
@@ -42,7 +43,7 @@ internal class SafTextRecoveryStore(private val directory: File,
             AppRuntimeLogStore.warn(RuntimeLogCategory.STORAGE, "SAF_RECOVERY_CORRUPT", "跳过超大原文备份记录: ${file.name}")
             return null
         }
-        return runCatching {
+        return runCatchingCancellable {
             val p = Properties().apply { file.inputStream().use { load(it) } }
             val target = p.getProperty("target")?.takeIf { it.isNotBlank() }
                 ?: error("缺少 target")

@@ -42,7 +42,7 @@ import com.example.globalminusone.data.customcard.LoadedCustomCard
 import com.example.globalminusone.system.ai.ScreenCaptureAiBridge
 import com.example.globalminusone.system.customcard.CustomCardHostGateway
 import com.example.globalminusone.system.customcard.DeclarativeHostCallbacks
-import com.example.globalminusone.system.customcard.runCatchingCancellable
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.panel.cards.CardColorPalette
 import java.util.concurrent.ConcurrentHashMap
@@ -144,7 +144,6 @@ internal object DeclarativeLifecycleCoordinator {
         }
     }
 
-    @Suppress("LongParameterList")
     suspend fun runOrderedLifecycleStepChecked(
         panelActive: Boolean,
         initialDataReady: Boolean,
@@ -266,7 +265,6 @@ internal fun buildDeclarativeHostCallbacks(repository: MinusOneRepository?): Dec
         }
     }
 
-@Suppress("LongParameterList")
 internal suspend fun handleDeclarativeCardActionChain(
     context: Context,
     store: CustomCardPackageStore,
@@ -335,7 +333,6 @@ private suspend fun resolveLiveCardForRevision(
     live
 }
 
-@Suppress("LongParameterList")
 private fun applyDeclarativeActionOutcome(
     context: Context,
     out: com.example.globalminusone.system.customcard.CustomCardActionOutcome,
@@ -360,26 +357,6 @@ private fun applyDeclarativeActionOutcome(
     if (out.requestRefresh) onRequestRefresh()
     if (out.requestExpandPod) onRequestExpandPod()
     if (out.requestClosePanel) onRequestClosePanel()
-}
-
-@Suppress("LongParameterList")
-internal suspend fun handleDeclarativeCardAction(
-    context: Context,
-    store: CustomCardPackageStore,
-    repository: MinusOneRepository?,
-    card: LoadedCustomCard,
-    action: DeclarativeAction,
-    evalCtx: DeclarativeEvalContext,
-    cardId: String,
-    cardRevision: Long,
-    slotState: CustomCardSlotState,
-    onRequestRefresh: () -> Unit,
-    onRequestExpandPod: () -> Unit
-) {
-    handleDeclarativeCardActionChain(
-        context, store, repository, card, listOf(action), evalCtx, cardId,
-        cardRevision, slotState, onRequestRefresh, onRequestExpandPod, onRequestHaptic = {}
-    )
 }
 
 @NonRestartableComposable
@@ -435,7 +412,9 @@ internal fun CustomCardFallbackBox(
             Text(title, color = colors.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
             Text(message, color = colors.textSecondary, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Spacer(modifier = Modifier.height(2.dp))
-            TextButton(onClick = onReload) { Text("重试", color = colors.accent, fontSize = 11.sp) }
+            com.example.globalminusone.ui.shared.GmoTextButton(onClick = onReload, contentColor = colors.accent) {
+                Text("重试", fontSize = 11.sp)
+            }
         }
     }
 }

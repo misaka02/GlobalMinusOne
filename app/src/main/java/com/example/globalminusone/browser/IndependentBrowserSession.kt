@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.storage.AppPrefs
 import java.util.UUID
 
@@ -53,7 +54,7 @@ internal class IndependentBrowserSession(
     private fun readPersistedFloat(key: String, fallback: Float): Float {
         val p = prefs ?: return fallback
         if (!p.contains(key)) return fallback
-        val v = runCatching { p.getFloat(key, fallback) }.getOrDefault(fallback)
+        val v = runCatchingCancellable { p.getFloat(key, fallback) }.getOrDefault(fallback)
         return if (v.isFinite()) v else fallback
     }
 
@@ -252,7 +253,6 @@ internal data class BrowserDataClearReceipt(
 )
 
 internal object BrowserDataCleaner {
-    @Suppress("LongParameterList")
     fun clearBrowserWebData(
         hasWebView: Boolean,
         clearCacheAction: () -> Unit,
@@ -267,25 +267,25 @@ internal object BrowserDataCleaner {
         var webStorageOk = false
         var webViewError: String? = null
         if (hasWebView) {
-            runCatching { clearCacheAction(); cacheOk = true }.onFailure { err ->
+            runCatchingCancellable { clearCacheAction(); cacheOk = true }.onFailure { err ->
                 webViewError = err.message?.takeIf { it.isNotBlank() } ?: "缓存清理异常"
             }
-            runCatching { clearFormDataAction(); formOk = true }.onFailure { err ->
+            runCatchingCancellable { clearFormDataAction(); formOk = true }.onFailure { err ->
                 if (webViewError == null) {
                     webViewError = err.message?.takeIf { it.isNotBlank() } ?: "表单清理异常"
                 }
             }
         }
         if (clearWebStorageAction != null) {
-            runCatching { clearWebStorageAction(); webStorageOk = true }.onFailure { err ->
+            runCatchingCancellable { clearWebStorageAction(); webStorageOk = true }.onFailure { err ->
                 if (webViewError == null) {
                     webViewError = err.message?.takeIf { it.isNotBlank() } ?: "本地存储清理异常"
                 }
             }
         }
-        val started = runCatching {
+        val started = runCatchingCancellable {
             removeCookiesAsync { removed ->
-                val flushErr = runCatching { flushCookies() }.exceptionOrNull()?.let { err ->
+                val flushErr = runCatchingCancellable { flushCookies() }.exceptionOrNull()?.let { err ->
                     err.message?.takeIf { it.isNotBlank() } ?: "Cookie 持久化失败"
                 }
                 onResult(buildReceipt(hasWebView, cacheOk, formOk, webStorageOk, removed, webViewError ?: flushErr))
@@ -307,7 +307,6 @@ internal object BrowserDataCleaner {
         }
     }
 
-    @Suppress("LongParameterList")
     private fun buildReceipt(
         hasWebView: Boolean,
         cacheOk: Boolean,

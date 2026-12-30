@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.service.overlay.isTrackableForegroundPackage
 import com.example.globalminusone.system.AppAndIntentLauncher
@@ -86,7 +87,7 @@ internal suspend fun loadUsageDataSnapshot(
 
 internal suspend fun queryLatestResumedActivity(context: Context): Pair<String, String>? = withContext(Dispatchers.IO) {
     if (!usageAccessAllowed(context)) return@withContext null
-    runCatching {
+    runCatchingCancellable {
         val now = System.currentTimeMillis()
         val manager = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
         val query = manager.queryEvents(now - 10L * 60_000L, now)

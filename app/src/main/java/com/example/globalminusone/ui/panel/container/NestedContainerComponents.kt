@@ -37,10 +37,8 @@ import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.ComponentType
 import com.example.globalminusone.data.policy.ContainerGridChildBounds
 import com.example.globalminusone.data.ContainerLayoutType
-import com.example.globalminusone.data.GlobalMinusOneState
 import com.example.globalminusone.data.MAX_GRID_GAP_DP
 import com.example.globalminusone.data.MIN_GRID_GAP_DP
-import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.policy.containerEditingMode
 import com.example.globalminusone.data.policy.containerGridChildBounds
 import com.example.globalminusone.data.policy.containerGridContentWidthDp
@@ -66,40 +64,33 @@ import com.example.globalminusone.ui.panel.cards.CardInlineSubViewRequest
 import com.example.globalminusone.ui.panel.cards.CardLayoutActions
 import com.example.globalminusone.ui.panel.cards.CardLayoutSnapshot
 import com.example.globalminusone.ui.panel.cards.buildCardInlineSubViewModel
+import com.example.globalminusone.ui.panel.cards.isLiveContainerAccessible
+import com.example.globalminusone.ui.panel.cards.resolveLiveEffectivePageIndex
+import com.example.globalminusone.ui.panel.cards.resolveSourcePageId
+import com.example.globalminusone.ui.panel.cards.resolveTargetPageIndex
+import com.example.globalminusone.ui.panel.cards.updateComponentByPageId
 import com.example.globalminusone.ui.panel.layout.FreeLayoutComponentSlot
+import com.example.globalminusone.ui.panel.layout.InteractionScrollFloorLatch
 import com.example.globalminusone.ui.panel.cards.LocalCardColors
 import com.example.globalminusone.ui.panel.cards.LocalContainerGridIconCell
 import com.example.globalminusone.ui.panel.editor.LocalEditDragViewport
-import com.example.globalminusone.ui.panel.gesture.LocalPanelGestureOwnership
 import com.example.globalminusone.ui.panel.LocalPanelPalette
 import com.example.globalminusone.ui.panel.gesture.LocalPanelScrollTarget
 import com.example.globalminusone.ui.panel.gesture.PanelGestureAxis
 import com.example.globalminusone.ui.panel.gesture.canCommitLayout
-import com.example.globalminusone.ui.panel.cards.cardLayoutSnapshot
 import com.example.globalminusone.ui.panel.editor.cardLongPressToEdit
 import com.example.globalminusone.ui.panel.gesture.commitCardGeometry
 import com.example.globalminusone.ui.panel.gesture.commitContainerGridChildResize
 import com.example.globalminusone.ui.panel.gesture.containerPanelScroll
 import com.example.globalminusone.ui.panel.cards.isAppContextMenuCardType
 import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
-import com.example.globalminusone.ui.panel.cards.rememberCardLayoutActions
 import com.example.globalminusone.ui.panel.gesture.rememberContainerScrollRoute
 import com.example.globalminusone.ui.panel.editor.rememberEditDragViewport
 import com.example.globalminusone.ui.panel.gesture.shouldEnableChildHorizontalScroll
 import com.example.globalminusone.ui.panel.gesture.stableContentExtent
-
-@Composable
-internal fun NestedContainerComponents(
-    container: ComponentItem,
-    pageIndex: Int,
-    state: GlobalMinusOneState,
-    repository: MinusOneRepository,
-    onOpenEditDialog: (ComponentItem) -> Unit,
-    content: @Composable (ComponentItem) -> Unit
-) {
-    NestedContainerContent(container, pageIndex, state.cardLayoutSnapshot(), rememberCardLayoutActions(repository),
-        onOpenEditDialog, content)
-}
+import com.example.globalminusone.ui.panel.LocalFolderReturnState
+import com.example.globalminusone.ui.panel.LocalContainerPopupChain
+import com.example.globalminusone.ui.panel.LocalContainerPopupId
 
 @Composable
 internal fun NestedContainerContent(
@@ -109,35 +100,55 @@ internal fun NestedContainerContent(
 ) {
     val density = LocalDensity.current
     val folderEditing = LocalFolderEditing.current
+    val latestFolderEditing by rememberUpdatedState(folderEditing)
     val folderEditAction = LocalFolderEditAction.current
     val openFolderProperties = LocalFolderOpenProperties.current
     val folderReturn = LocalFolderReturnState.current
+    val popupFolderId = LocalContainerPopupId.current
+    val popupFolderChain = LocalContainerPopupChain.current
     val openProperties: (ComponentItem) -> Unit = openFolderProperties ?: onOpenEditDialog
     val editing = containerEditingMode(state.editMode, if (folderEditAction != null) folderEditing else null,
         state.layoutLocked)
-    val expansion = compactCurtainFractions(container.containerComponents)
+    val uniqueChildren = remember(container.containerComponents) {
+        container.containerComponents.distinctBy { it.id }
+    }
+    val expansion = compactCurtainFractions(uniqueChildren)
     val scroll = rememberScrollState()
     val horizontalScroll = rememberScrollState()
     val scrollRoute = rememberContainerScrollRoute(scroll)
     val context = LocalContext.current
     var activeId by remember(container.id) { mutableStateOf<String?>(null) }
+    val scrollFloorLatch = remember(container.id) { InteractionScrollFloorLatch() }
     var previewDropCell by remember(container.id) { mutableStateOf<Pair<Int, Int>?>(null) }
     val dropCellRef = remember(container.id) { arrayOfNulls<Pair<Int, Int>>(1) }
     var quickMenuChildId by remember(container.id) { mutableStateOf<String?>(null) }
     var quickMenuSubView by remember(container.id) { mutableStateOf("") }
     val childAnchorBounds = remember(container.id) { mutableMapOf<String, Rect>() }
-    val currentPageId = state.pages.getOrNull(pageIndex)?.id.orEmpty()
-    LaunchedEffect(state.layoutLocked, quickMenuChildId) {
-        if (state.layoutLocked) {
+    val liveSourcePageId = resolveSourcePageId(state.pages, pageIndex, container.id)
+    val livePageIndex = resolveLiveEffectivePageIndex(state.pages, liveSourcePageId, pageIndex, container.id)
+    val containerAccessible = isLiveContainerAccessible(hasLayoutActions = true, effectivePageIndex = livePageIndex)
+    val currentPageId = liveSourcePageId.orEmpty()
+    val latestPageId by rememberUpdatedState(currentPageId)
+    val childIds = remember(uniqueChildren) {
+        uniqueChildren.mapTo(HashSet()) { it.id }
+    }
+    LaunchedEffect(state.layoutLocked, containerAccessible, quickMenuChildId, activeId, childIds) {
+        val staleActive = activeId != null && activeId !in childIds
+        val staleMenu = quickMenuChildId != null && quickMenuChildId !in childIds
+        if (state.layoutLocked || !containerAccessible || staleActive) {
             activeId = null
+            scrollFloorLatch.reset()
             previewDropCell = null
             dropCellRef[0] = null
+        }
+        if (state.layoutLocked || !containerAccessible || staleMenu) {
             quickMenuChildId = null
             quickMenuSubView = ""
         } else if (quickMenuChildId == null) {
             quickMenuSubView = ""
         }
     }
+    if (!containerAccessible) return
     val grid = container.containerLayout == ContainerLayoutType.GRID
     val iconColumns = if (LocalContainerPopupId.current == container.id && !editing && activeId == null) {
         containerPopupColumns(container, gridColumns = state.gridColumns)
@@ -173,7 +184,7 @@ internal fun NestedContainerContent(
         )
         val resolvedRowGap = containerRowGapDp(container)
         val ordered = remember(
-            container.containerComponents,
+            uniqueChildren,
             grid,
             activeId,
             previewDropCell,
@@ -195,7 +206,7 @@ internal fun NestedContainerContent(
             val cell = previewDropCell
             if (grid && dragId != null && cell != null) {
                 resolveContainerGridDropPlacements(
-                    children = container.containerComponents,
+                    children = uniqueChildren,
                     columns = columns,
                     widthDp = pageWidthDp,
                     stepYDp = stepYDpValue,
@@ -214,11 +225,11 @@ internal fun NestedContainerContent(
                     targetRow = cell.second
                 )
             } else {
-                container.containerComponents
+                uniqueChildren
             }
         }
         val baseGridBounds = remember(
-            container.containerComponents,
+            uniqueChildren,
             grid,
             columns,
             pageWidthDp,
@@ -237,7 +248,7 @@ internal fun NestedContainerContent(
         ) {
             if (grid) {
                 containerGridChildBounds(
-                    container.containerComponents, columns, pageWidthDp, stepYDpValue, state.heightUnitDp,
+                    uniqueChildren, columns, pageWidthDp, stepYDpValue, state.heightUnitDp,
                     density.fontScale, iconColumns, expansion, container.containerItemGapDp,
                     container.containerItemSizeDp, container.containerIconSizeDp, resolvedRowGap,
                     container.containerItemPaddingVerticalDp, container.containerIconLabelGapDp,
@@ -286,7 +297,7 @@ internal fun NestedContainerContent(
         val positionedChildren = remember(
             grid,
             arranged,
-            container.containerComponents,
+            uniqueChildren,
             columns,
             pageWidthPx,
             stepYDpValue,
@@ -295,7 +306,7 @@ internal fun NestedContainerContent(
             expansion
         ) {
             if (grid) arranged else measureFreeContainerChildren(
-                container.containerComponents,
+                uniqueChildren,
                 columns,
                 with(density) { pageWidthPx.toDp().value },
                 stepYDpValue,
@@ -306,39 +317,38 @@ internal fun NestedContainerContent(
         }
         val childRows = remember(positionedChildren) { positionedChildren.mapValues { it.value.h } }
         val rows = (positionedChildren.values.maxOfOrNull { it.y + it.h } ?: 1).coerceAtLeast(1)
-        var dragCanvasEnd by remember(container.id) { mutableFloatStateOf(0f) }
         val dragViewport = rememberEditDragViewport(scrollBy = { scroll.scrollBy(it) }, growDown = { delta ->
-            if (scroll.value >= scroll.maxValue - 2) dragCanvasEnd = maxOf(dragCanvasEnd, scroll.value + viewportHeightPx + delta + stepY * 3)
+            if (scroll.value >= scroll.maxValue - 2) {
+                scrollFloorLatch.growDragEnd(scroll.value + viewportHeightPx + delta + stepY * 3)
+            }
         })
-        LaunchedEffect(dragViewport.pointer == null) { if (dragViewport.pointer == null) dragCanvasEnd = 0f }
-        // Preserve a scrolled drag canvas without inflating every short folder to the 480dp limit.
-        val extraEditGridPx = if (grid && (editing || activeId != null)) with(density) { 84.dp.toPx() } else 0f
+        // Never subscribe canvas height to scroll.value continuously (prevents 120Hz full-container
+        // recomposition and canvas stretch/snap-back); capture a one-shot floor only during active drag/resize.
+        val isInteracting = activeId != null
+        val extraEditGridPx = if (grid && (editing || isInteracting)) with(density) { 84.dp.toPx() } else 0f
         val contentHeightPx = if (grid) ((gridBounds.values.maxOfOrNull { it.y + it.height } ?: 1f) * density.density + extraEditGridPx) else rows * stepY
         val effectiveViewportPx = minOf(contentHeightPx, viewportHeightPx)
-        val canvasHeightPx by remember(scroll, dragCanvasEnd, contentHeightPx, effectiveViewportPx) {
-            derivedStateOf {
-                maxOf(dragCanvasEnd, stableContentExtent(contentHeightPx, scroll.value, effectiveViewportPx))
-            }
-        }
+        val canvasHeightPx = maxOf(
+            scrollFloorLatch.effectiveDragEnd(isInteracting),
+            scrollFloorLatch.effectiveFloor(isInteracting),
+            stableContentExtent(contentHeightPx, 0, effectiveViewportPx)
+        )
         val canvasHeightDp = with(density) { canvasHeightPx.toDp() }
         val viewportMaxHeight = with(density) { viewportHeightPx.toDp() }
         // Hold confirmation changes ownership before the release/menu or drag callback.
         // Keep the scroll/pointer nodes mounted across that transition; the confirmed
         // child detector consumes movement, so native scrolling yields without a restart.
-        val viewport = Modifier.heightIn(max = viewportMaxHeight).containerPanelScroll(scrollRoute, enabled = true)
-        Box(Modifier.fillMaxWidth().onGloballyPositioned { dragViewport.bounds = it.boundsInRoot() }.then(viewport).ownPanelScrollGestures(true, canScrollVertically = { dy -> if (dy < 0f) scroll.canScrollForward else scroll.canScrollBackward })) {
+        val viewport = Modifier
+            .heightIn(max = viewportMaxHeight)
+            .ownPanelScrollGestures(true, canScrollVertically = { dy -> if (dy < 0f) scroll.canScrollForward else scroll.canScrollBackward })
+            .containerPanelScroll(scrollRoute, enabled = true)
+        Box(Modifier.fillMaxWidth().onGloballyPositioned { dragViewport.bounds = it.boundsInRoot() }.then(viewport)) {
             val canScrollHorizontally = shouldEnableChildHorizontalScroll(grid, horizontalScroll.maxValue)
-            val horizontalScrollEnabled = shouldEnableChildHorizontalScroll(
-                allowed = grid,
-                maxValue = horizontalScroll.maxValue,
-                exclusiveBlocked = LocalPanelGestureOwnership.current.exclusiveHorizontalActive
-            )
             Box(Modifier.fillMaxWidth().ownPanelScrollGestures(canScrollHorizontally,
-                axis = PanelGestureAxis.Horizontal).horizontalScroll(horizontalScroll, enabled = horizontalScrollEnabled)) {
+                axis = PanelGestureAxis.Horizontal).horizontalScroll(horizontalScroll, enabled = canScrollHorizontally)) {
             Box(Modifier.width(pageWidthDp.dp).height(canvasHeightDp)) {
                 if (grid && (editing || activeId != null)) {
                     val cellColor = LocalPanelPalette.current.textSecondary.copy(alpha = 0.16f)
-                    val dropHighlight = LocalPanelPalette.current.accent
                     Canvas(Modifier.fillMaxSize()) {
                         val slots = iconColumns.coerceIn(1, 8)
                         val gapPx = container.containerItemGapDp.coerceIn(MIN_GRID_GAP_DP, MAX_GRID_GAP_DP).dp.toPx()
@@ -373,7 +383,7 @@ internal fun NestedContainerContent(
                 }
                 CompositionLocalProvider(LocalEditDragViewport provides dragViewport,
                     LocalPanelScrollTarget provides scrollRoute.target) {
-                container.containerComponents.forEachIndexed { index, child -> key(child.id) {
+                uniqueChildren.forEachIndexed { index, child -> key(child.id) {
                     val appTarget = isAppContextMenuCardType(child.type) ||
                         com.example.globalminusone.data.policy.isSingleIconLauncherItem(child)
                     val canDirectDragChild = !editing && !state.layoutLocked &&
@@ -385,7 +395,7 @@ internal fun NestedContainerContent(
                     val currentSlotBounds = gridBounds[child.id]
                     CompositionLocalProvider(LocalContainerGridIconCell provides (grid && isContainerGridIconItem(child))) {
                     FreeLayoutComponentSlot(
-                        item = displayed, itemIndex = index, pageIndex = pageIndex, gridCols = columns,
+                        item = displayed, itemIndex = index, pageIndex = livePageIndex, gridCols = columns,
                         stepX = stepX, stepY = stepY, pageWidthPx = pageWidthPx,
                         displayBoundsPx = currentSlotBounds?.let { Rect(it.x * density.density, it.y * density.density,
                             (it.x + it.width) * density.density, (it.y + it.height) * density.density) },
@@ -401,6 +411,9 @@ internal fun NestedContainerContent(
                         onInteracting = { interacting ->
                             if (interacting) {
                                 activeId = child.id
+                                scrollFloorLatch.onInteractionChanged(true) {
+                                    stableContentExtent(contentHeightPx, scroll.value, effectiveViewportPx)
+                                }
                                 if (grid) {
                                     val initCell = (currentSlotBounds?.col ?: 0) to (currentSlotBounds?.row ?: 0)
                                     dropCellRef[0] = initCell
@@ -408,16 +421,31 @@ internal fun NestedContainerContent(
                                 }
                             } else if (activeId == child.id) {
                                 activeId = null
+                                scrollFloorLatch.onInteractionChanged(false)
                                 previewDropCell = null
                                 dropCellRef[0] = null
                             }
                         },
                         onCommitLayout = { x, y, w, h, resizeWidth, resizeHeight ->
                             val latest = layoutActions.current
-                            val targetPage = latest.pages.indexOfFirst { it.id == state.pages.getOrNull(pageIndex)?.id }
-                            val allowDirectChild = !latest.editMode && !resizeWidth && !resizeHeight &&
-                                (appTarget || child.type == ComponentType.FOLDER)
-                            if (targetPage >= 0 && canCommitLayout(latest.editMode || allowDirectChild, latest.layoutLocked)) {
+                            val sourcePageId = latestPageId.takeIf { it.isNotBlank() }
+                            val targetPage = resolveTargetPageIndex(latest.pages, sourcePageId)
+                            val targetValid = targetPage >= 0 && canCommitContainerChildMutation(
+                                pages = latest.pages,
+                                pageId = sourcePageId,
+                                containerId = container.id,
+                                childId = child.id,
+                                layoutLocked = latest.layoutLocked
+                            )
+                            val canCommit = canCommitContainerChildLayout(
+                                globalEditMode = latest.editMode,
+                                folderEditing = if (folderEditAction != null) latestFolderEditing else null,
+                                layoutLocked = latest.layoutLocked,
+                                isDirectDragEligible = appTarget || child.type == ComponentType.FOLDER,
+                                resizeWidth = resizeWidth,
+                                resizeHeight = resizeHeight
+                            )
+                            if (targetValid && canCommit) {
                                 if (grid && !resizeWidth && !resizeHeight) {
                                     val cellToCommit = dropCellRef[0] ?: previewDropCell
                                     dropCellRef[0] = null
@@ -462,15 +490,19 @@ internal fun NestedContainerContent(
                         },
                         dragReorders = grid, allowResize = !grid || !isContainerGridIconItem(child), animatePlacement = grid,
                         onDragPreviewPx = if (!grid) null else ({ xPx, yPx ->
-                            val slots = iconColumns.coerceIn(1, 8)
                             val gapPx = with(density) { container.containerItemGapDp.coerceIn(MIN_GRID_GAP_DP, MAX_GRID_GAP_DP).dp.toPx() }
                             val rowGapPx = with(density) { resolvedRowGap.dp.toPx() }
-                            val cellWidthPx = ((pageWidthPx - gapPx * (slots - 1)) / slots).coerceAtLeast(1f)
-                            val pitchXPx = (cellWidthPx + gapPx).coerceAtLeast(8f)
-                            val spanCols = currentSlotBounds?.spanCols ?: 1
-                            val targetCol = (xPx / pitchXPx).roundToInt().coerceIn(0, (slots - spanCols).coerceAtLeast(0))
-                            val targetRow = snapContainerGridRow(yPx, baseGridBounds, density.density, rowGapPx)
-                            val nextCell = targetCol to targetRow
+                            val nextCell = computeContainerGridDropCell(
+                                xPx = xPx,
+                                yPx = yPx,
+                                iconColumns = iconColumns,
+                                spanCols = currentSlotBounds?.spanCols ?: 1,
+                                pageWidthPx = pageWidthPx,
+                                gapPx = gapPx,
+                                rowGapPx = rowGapPx,
+                                density = density.density,
+                                gridBounds = baseGridBounds
+                            )
                             dropCellRef[0] = nextCell
                             if (previewDropCell != nextCell) previewDropCell = nextCell
                         })
@@ -516,10 +548,10 @@ internal fun NestedContainerContent(
             }
             }
         }
-        val menuChild = container.containerComponents.firstOrNull { it.id == quickMenuChildId }
+        val menuChild = uniqueChildren.firstOrNull { it.id == quickMenuChildId }
         val inlineChildSubModel = menuChild?.let { target ->
             fun runChildDestructive(action: CardDestructiveAction) {
-                val req = CardDestructiveRequest(currentPageId, target.id, target.title.ifBlank { "卡片" }, action)
+                val req = CardDestructiveRequest(latestPageId, target.id, target.title.ifBlank { "卡片" }, action)
                 when (confirmCardDestructiveAction(layoutActions, req)) {
                     ConfirmationWriteResult.APPLIED -> { quickMenuSubView = ""; quickMenuChildId = null }
                     ConfirmationWriteResult.TARGET_CHANGED -> Toast.makeText(context, "目标已变化或布局已锁定，请重新操作", Toast.LENGTH_SHORT).show()
@@ -533,12 +565,16 @@ internal fun NestedContainerContent(
                     pages = state.pages,
                     layoutLocked = state.layoutLocked,
                     onSaveRename = { nextName ->
-                        layoutActions.updateComponent(pageIndex, target.id) { it.copy(title = nextName) }
+                        layoutActions.updateComponentByPageId(
+                            sourcePageId = latestPageId.takeIf { it.isNotBlank() },
+                            fallbackPageIndex = livePageIndex,
+                            componentId = target.id
+                        ) { it.copy(title = nextName) }
                         quickMenuSubView = ""; quickMenuChildId = null
                     },
                     onConfirmTransfer = { targetPageId, targetContainerId ->
                         val saved = layoutActions.transferComponent(
-                            currentPageId, target.id, targetPageId, targetContainerId, copy = quickMenuSubView != "move"
+                            latestPageId, target.id, targetPageId, targetContainerId, copy = quickMenuSubView != "move"
                         )
                         Toast.makeText(context, if (saved) "已保存到所选位置" else "布局已锁定或目标已失效", Toast.LENGTH_SHORT).show()
                         quickMenuSubView = ""; quickMenuChildId = null
@@ -565,12 +601,31 @@ internal fun NestedContainerContent(
                         "edit" -> {
                             quickMenuChildId = null
                             val nextEditing = !editing
-                            when {
-                                folderEditAction == null -> layoutActions.setEditMode(nextEditing)
-                                nextEditing -> folderEditAction()
-                                else -> folderReturn?.setFolderEditing(container.id, false)
+                            val exited = when {
+                                folderEditAction == null -> {
+                                    layoutActions.setEditMode(nextEditing)
+                                    true
+                                }
+                                nextEditing -> {
+                                    folderEditAction()
+                                    true
+                                }
+                                else -> {
+                                    val updated = folderReturn?.setFoldersEditing(
+                                        resolveEnclosingFolderIdsForEditToggle(
+                                            popupFolderChain = popupFolderChain,
+                                            popupFolderId = popupFolderId,
+                                            containerId = container.id
+                                        ),
+                                        false
+                                    ) ?: 0
+                                    if (updated == 0) layoutActions.setEditMode(false)
+                                    updated > 0 || folderReturn == null
+                                }
                             }
-                            layoutActions.selectComponent(if (nextEditing) target.id else null)
+                            if (nextEditing || exited) {
+                                layoutActions.selectComponent(if (nextEditing) target.id else null)
+                            }
                         }
                         "rename", "copy", "move", "clear", "delete" -> quickMenuSubView = key
                     }
@@ -581,6 +636,37 @@ internal fun NestedContainerContent(
         )
     }
 }
+
+internal fun appendContainerPopupChain(
+    parentChain: List<String>,
+    folderId: String
+): List<String> {
+    val clean = folderId.trim()
+    if (clean.isEmpty()) return parentChain
+    return if (clean in parentChain) parentChain else parentChain + clean
+}
+
+internal fun resolveEnclosingFolderIdsForEditToggle(
+    popupFolderChain: List<String>,
+    popupFolderId: String?,
+    containerId: String
+): List<String> {
+    val ordered = LinkedHashSet<String>()
+    popupFolderId?.takeIf { it.isNotBlank() }?.let { ordered += it }
+    for (i in popupFolderChain.lastIndex downTo 0) {
+        val id = popupFolderChain[i]
+        if (id.isNotBlank()) ordered += id
+    }
+    if (ordered.isEmpty() && containerId.isNotBlank()) {
+        ordered += containerId
+    }
+    return ordered.toList()
+}
+
+internal fun resolveEnclosingFolderIdForEditToggle(
+    popupFolderId: String?,
+    containerId: String
+): String = resolveEnclosingFolderIdsForEditToggle(emptyList(), popupFolderId, containerId).firstOrNull() ?: containerId
 
 private fun buildNestedChildSheetModel(
     child: ComponentItem,
@@ -620,46 +706,4 @@ private fun buildNestedChildSheetModel(
         secondaryActions = secondary,
         destructiveActions = destructive
     )
-}
-
-private fun snapContainerGridRow(
-    yPx: Float,
-    gridBounds: Map<String, ContainerGridChildBounds>,
-    density: Float,
-    rowGapPx: Float
-): Int {
-    val defaultPitchPx = (74f * density + rowGapPx).coerceAtLeast(24f)
-    if (gridBounds.isEmpty()) {
-        return (yPx / defaultPitchPx).roundToInt().coerceIn(0, 64)
-    }
-    data class RowSpan(val row: Int, val topPx: Float, val heightPx: Float)
-    val rows = gridBounds.values
-        .groupBy { it.row }
-        .map { (row, entries) ->
-            RowSpan(
-                row = row,
-                topPx = entries.minOf { it.y * density },
-                heightPx = entries.maxOf { it.height * density }
-            )
-        }
-        .sortedBy { it.row }
-    val last = rows.last()
-    val lastBottomThreshold = last.topPx + last.heightPx * 0.65f
-    if (yPx > lastBottomThreshold) {
-        val pitchPx = (last.heightPx + rowGapPx).coerceAtLeast(defaultPitchPx)
-        val extraRows = ((yPx - last.topPx) / pitchPx).roundToInt().coerceAtLeast(1)
-        return (last.row + extraRows).coerceIn(0, 64)
-    }
-    for (i in 0 until rows.size - 1) {
-        val prev = rows[i]
-        val next = rows[i + 1]
-        if (next.row > prev.row + 1 &&
-            yPx > prev.topPx + prev.heightPx * 0.65f &&
-            yPx < next.topPx - defaultPitchPx * 0.35f
-        ) {
-            val step = ((yPx - prev.topPx) / defaultPitchPx).roundToInt()
-            return (prev.row + step).coerceIn(prev.row + 1, next.row - 1)
-        }
-    }
-    return rows.minByOrNull { kotlin.math.abs(yPx - it.topPx) }?.row?.coerceIn(0, 64) ?: 0
 }

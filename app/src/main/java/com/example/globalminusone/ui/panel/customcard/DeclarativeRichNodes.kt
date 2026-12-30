@@ -52,6 +52,11 @@ import com.example.globalminusone.system.customcard.CustomCardImageLoader
 import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.panel.cards.CardColorPalette
 import com.example.globalminusone.ui.panel.cards.LocalPanelOpen
+import com.example.globalminusone.ui.panel.gesture.PanelGestureAxis
+import androidx.compose.foundation.gestures.Orientation
+import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
+import com.example.globalminusone.ui.panel.gesture.rememberPanelFlingBehavior
+import com.example.globalminusone.ui.panel.gesture.shouldEnableChildHorizontalScroll
 import java.io.File
 import java.util.Locale
 import kotlinx.coroutines.delay
@@ -177,9 +182,17 @@ internal fun RenderTabsOrChipsNode(
         node.value.ifBlank { if (node.key.isNotBlank()) "{{storage.${node.key}}}" else "" },
         ctx
     ).ifBlank { node.options.firstOrNull()?.value.orEmpty() }
+    val chipScroll = rememberScrollState()
+    val canScrollHorizontally = shouldEnableChildHorizontalScroll(!isEditMode, chipScroll.maxValue)
     Row(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+        modifier = modifier.fillMaxWidth()
+            .ownPanelScrollGestures(enabled = canScrollHorizontally, axis = PanelGestureAxis.Horizontal)
+            .horizontalScroll(
+                chipScroll,
+                enabled = canScrollHorizontally,
+                flingBehavior = rememberPanelFlingBehavior(Orientation.Horizontal)
+            )
     ) {
         node.options.forEach { opt ->
             TabsOrChipsPill(
@@ -212,14 +225,12 @@ private fun TabsOrChipsPill(
     onClick: () -> Unit
 ) {
     val bg = if (selected) colors.accent else colors.iconBackground.copy(alpha = 0.72f)
-    val fg = if (selected) Color.White else colors.textPrimary
-    val border = if (selected) colors.accent else colors.trackColor.copy(alpha = 0.7f)
+    val fg = if (selected) com.example.globalminusone.ui.panel.contrastForegroundColor(colors.accent) else colors.textPrimary
     Surface(
         onClick = onClick,
         enabled = enabled,
         shape = RoundedCornerShape(999.dp),
-        color = bg,
-        border = BorderStroke(0.6.dp, border)
+        color = bg
     ) {
         Text(
             text = label,

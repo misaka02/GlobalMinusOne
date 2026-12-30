@@ -26,7 +26,7 @@ fun resolveComponentVertical(
         ComponentOrientation.VERTICAL -> true
         ComponentOrientation.HORIZONTAL -> false
         ComponentOrientation.AUTO -> when {
-            widthDp > 0f && heightDp > 0f -> heightDp > widthDp * 1.15f
+            widthDp.isFinite() && heightDp.isFinite() && widthDp > 0f && heightDp > 0f -> heightDp > widthDp * 1.15f
             item.gridSpanX > 0 && item.gridSpanY > 0 -> item.gridSpanY > item.gridSpanX
             else -> item.h > item.w
         }

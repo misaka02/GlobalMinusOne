@@ -14,11 +14,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -33,7 +28,25 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.MinusOneRepository
+import com.example.globalminusone.data.style.GmoMetricsDp
+import com.example.globalminusone.theme.GmoTheme
 import com.example.globalminusone.ui.AppIcons
+import com.example.globalminusone.ui.collectStateSlice
+import com.example.globalminusone.ui.shared.GmoSectionCard
+import com.example.globalminusone.ui.shared.WorkspaceDialogFrame
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+internal const val CURRENT_PRIVACY_POLICY_VERSION = 2
+
+internal fun formatPrivacyConsentSummary(version: Int, acceptedAtMs: Long): String {
+    if (version < CURRENT_PRIVACY_POLICY_VERSION || acceptedAtMs <= 0L) {
+        return "待阅读并确认（v$CURRENT_PRIVACY_POLICY_VERSION · 本地优先与可选联网边界说明）"
+    }
+    val dateStr = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(acceptedAtMs))
+    return "已确认 v$version（$dateStr）· 点击随时复阅"
+}
 
 // ======================================================================================
 // 矢量图标定义
@@ -77,30 +90,6 @@ internal val IconProhibited: ImageVector
         "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.42 0-8-3.58-8-8 0-1.85.63-3.55 1.69-4.9L16.9 18.31C15.55 19.37 13.85 20 12 20zm6.31-3.1L7.1 5.69C8.45 4.63 10.15 4 12 4c4.42 0 8 3.58 8 8 0 1.85-.63 3.55-1.69 4.9z"
     )
 
-internal val IconAndroid: ImageVector
-    get() = customIcon(
-        "IconAndroid",
-        "M6 18c0 .55.45 1 1 1h1v3.5c0 .83.67 1.5 1.5 1.5s1.5-.67 1.5-1.5V19h4v3.5c0 .83.67 1.5 1.5 1.5s1.5-.67 1.5-1.5V19h1c.55 0 1-.45 1-1V8H6v10zM3.5 8C2.67 8 2 8.67 2 9.5v7c0 .83.67 1.5 1.5 1.5S5 17.33 5 16.5v-7C5 8.67 4.33 8 3.5 8zm17 0c-.83 0-1.5.67-1.5 1.5v7c0 .83.67 1.5 1.5 1.5s1.5-.67 1.5-1.5v-7c0-.83-.67-1.5-1.5-1.5zm-4.97-4.84l1.3-1.3c.2-.2.2-.51 0-.71-.2-.2-.51-.2-.71 0l-1.48 1.48C13.85 2.23 12.95 2 12 2c-.96 0-1.86.23-2.66.63L7.85 1.15c-.2-.2-.51-.2-.71 0-.2.2-.2.51 0 .71l1.31 1.31C6.97 4.26 6 6.01 6 8h12c0-1.99-.97-3.75-2.47-4.84zM10 5H9V4h1v1zm5 0h-1V4h1v1z"
-    )
-
-internal val IconPuzzle: ImageVector
-    get() = customIcon(
-        "IconPuzzle",
-        "M20.5 11H19V7c0-1.1-.9-2-2-2h-4V3.5C13 2.12 11.88 1 10.5 1S8 2.12 8 3.5V5H4c-1.1 0-1.99.9-1.99 2v3.8H3.5c1.49 0 2.7 1.21 2.7 2.7s-1.21 2.7-2.7 2.7H2V20c0 1.1.9 2 2 2h3.8v-1.5c0-1.49 1.21-2.7 2.7-2.7 1.49 0 2.7 1.21 2.7 2.7V22H17c1.1 0 2-.9 2-2v-4h1.5c1.38 0 2.5-1.12 2.5-2.5s-1.12-2.5-2.5-2.5z"
-    )
-
-internal val IconHelp: ImageVector
-    get() = customIcon(
-        "IconHelp",
-        "M11 18h2v-2h-2v2zm1-16C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8zm0-14c-2.21 0-4 1.79-4 4h2c0-1.1.9-2 2-2s2 .9 2 2c0 2-3 1.75-3 5h2c0-2.25 3-2.5 3-5 0-2.21-1.79-4-4-4z"
-    )
-
-internal val IconInfo: ImageVector
-    get() = customIcon(
-        "IconInfo",
-        "M11 17h2v-6h-2v6zm1-15C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8zm-1-13h2v2h-2v-2z"
-    )
-
 // ======================================================================================
 // 关于页面 ("ABOUT") 与使用教程弹窗
 // ======================================================================================
@@ -122,7 +111,8 @@ private fun openProjectWebUrl(context: Context, url: String) {
 @Composable
 internal fun AboutSettingsScreen(
     repository: MinusOneRepository,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onOpenDiagnostics: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val versionLabel = remember(context) {
@@ -142,54 +132,48 @@ internal fun AboutSettingsScreen(
     var showResetConfirmDialog by remember { mutableStateOf(false) }
     var showPrivacyDialog by remember { mutableStateOf(false) }
     var showLicensesDialog by remember { mutableStateOf(false) }
+    val (privacyVersion, privacyAcceptedAt) = repository.collectStateSlice {
+        it.advancedConfig.privacyPolicyAcceptedVersion to it.advancedConfig.privacyPolicyAcceptedAtMs
+    }.value
 
+    val colors = GmoTheme.colors
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .background(colors.sheetBg)
     ) {
         SubPageTopBar(title = "关于", onBack = onBack)
 
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background),
+                .background(colors.sheetBg),
             contentPadding = PaddingValues(bottom = 36.dp)
         ) {
             item {
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                    )
+                GmoSectionCard(
+                    modifier = Modifier.padding(horizontal = GmoMetricsDp.SHEET_HORIZONTAL_PADDING.dp, vertical = 10.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                    contentSpacing = 6.dp,
+                    colors = colors
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 18.dp, vertical = 16.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = "全局负一屏 · GlobalMinusOne $versionLabel",
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = "项目来源：本开源项目灵感与设计延续自已停更的原 Android 应用《全局负一屏》，由 $PROJECT_DEVELOPER 发起并主要由 AI 辅助与主导完成架构重构、代码实现与测试（AI-Developed / AI-Assisted），基于 Kotlin + Jetpack Compose 独立实现并遵循 Apache License 2.0 协议开源；与原闭源版本及原作者无隶属或官方延续关系。",
-                            fontSize = 13.sp,
-                            lineHeight = 19.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            text = "开发者：$PROJECT_DEVELOPER · 仓库：$PROJECT_REPO_URL",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
+                    Text(
+                        text = "全局负一屏 · GlobalMinusOne $versionLabel",
+                        fontSize = 16.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.textPrimary
+                    )
+                    Text(
+                        text = "项目来源：本开源项目灵感与设计延续自已停更的原 Android 应用《全局负一屏》，由 $PROJECT_DEVELOPER 发起并主要由 AI 辅助与主导完成架构重构、代码实现与测试（AI-Developed / AI-Assisted），基于 Kotlin + Jetpack Compose 独立实现并遵循 Apache License 2.0 协议开源；与原闭源版本及原作者无隶属或官方延续关系。",
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.5.sp,
+                        color = colors.textSecondary
+                    )
+                    Text(
+                        text = "开发者：$PROJECT_DEVELOPER · 仓库：$PROJECT_REPO_URL",
+                        fontSize = 12.sp,
+                        color = colors.accentText
+                    )
                 }
             }
 
@@ -227,6 +211,14 @@ internal fun AboutSettingsScreen(
 
             item {
                 PreferenceItem(
+                    title = "运行诊断与离线日志",
+                    summary = "无需配置 AI，随时查看运行体检、筛选、复制或导出脱敏日志",
+                    onClick = onOpenDiagnostics
+                )
+            }
+
+            item {
+                PreferenceItem(
                     title = "开源许可与第三方声明",
                     summary = "Apache-2.0 · 包含 AI 开发说明及 RE2/J、Shizuku API、libsu 归属",
                     onClick = { showLicensesDialog = true }
@@ -235,8 +227,8 @@ internal fun AboutSettingsScreen(
 
             item {
                 PreferenceItem(
-                    title = "隐私政策",
-                    summary = "点击查看软件隐私合规与数据安全声明",
+                    title = "隐私政策与联网边界",
+                    summary = formatPrivacyConsentSummary(privacyVersion, privacyAcceptedAt),
                     onClick = { showPrivacyDialog = true }
                 )
             }
@@ -273,10 +265,10 @@ internal fun AboutSettingsScreen(
                         }
                         showResetConfirmDialog = false
                     }
-                ) { Text("确认重置", color = MaterialTheme.colorScheme.error) }
+                ) { Text("确认重置", color = colors.destructive) }
             },
             dismissButton = {
-                TextButton(onClick = { showResetConfirmDialog = false }) { Text("取消") }
+                TextButton(onClick = { showResetConfirmDialog = false }) { Text("取消", color = colors.textSecondary) }
             }
         ) {
             Text("此操作将清除所有自定义卡片与排版，恢复为默认的线性卡片流（应用、快捷方式、支付、网站与操作栏），是否确认重置？")
@@ -284,46 +276,83 @@ internal fun AboutSettingsScreen(
     }
 
     if (showPrivacyDialog) {
-        WorkspaceDialogFrame(
-            title = "隐私政策与合规声明",
-            onDismiss = { showPrivacyDialog = false },
-            confirmButton = { TextButton(onClick = { showPrivacyDialog = false }) { Text("同意并关闭") } }
-        ) {
-            Text(
-                text = "《全局负一屏》严格保护您的隐私数据：\n\n" +
-                    "1. 本软件为纯本地离线效率工具，无需任何网络服务器，不收集、不出售任何个人隐私或设备信息；\n" +
-                    "2. 悬浮窗与无障碍服务权限仅用于在屏幕边缘识别滑动或触摸以呼出负一屏面板，不监听任何按键或文本输入；\n" +
-                    "3. 存储权限仅用于读取与备份用户自定义的配置文件；\n" +
-                    "4. 所有应用列表、快捷方式与配置数据仅保存在您手机本地的私有存储空间中。"
-            )
-        }
+        PrivacyPolicyConsentDialog(
+            repository = repository,
+            onDismiss = { showPrivacyDialog = false }
+        )
     }
 
     if (showLicensesDialog) {
-        WorkspaceDialogFrame(
-            title = "开源许可与第三方声明",
-            onDismiss = { showLicensesDialog = false },
-            confirmButton = { TextButton(onClick = { showLicensesDialog = false }) { Text("关闭") } }
-        ) {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                item {
-                    Text(
-                        text = "本应用以 Apache License 2.0 协议开源，灵感与设计延续自已停更的原《全局负一屏》，由 AI 辅助与主导独立重构并由 $PROJECT_DEVELOPER 维护发布（项目地址：$PROJECT_REPO_URL）。感谢并声明所使用第三方开源组件：",
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurface
+        AboutLicensesDialog(onDismiss = { showLicensesDialog = false })
+    }
+}
+
+@Composable
+private fun PrivacyPolicyConsentDialog(
+    repository: MinusOneRepository,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val colors = GmoTheme.colors
+    WorkspaceDialogFrame(
+        title = "隐私政策与联网边界说明（v$CURRENT_PRIVACY_POLICY_VERSION）",
+        onDismiss = onDismiss,
+        scrollableContent = true,
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("暂不确认", color = colors.textSecondary) }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val saved = repository.updateAdvancedConfig {
+                    it.copy(
+                        privacyPolicyAcceptedVersion = CURRENT_PRIVACY_POLICY_VERSION,
+                        privacyPolicyAcceptedAtMs = System.currentTimeMillis()
                     )
                 }
-                item {
-                    Text(
-                        text = "• AndroidX / Jetpack Compose / Kotlin / Kotlinx Serialization (Apache-2.0)\n" +
-                            "• Google RE2/J 1.8 (Go / BSD-3-Clause, Copyright 2009 The Go Authors)\n" +
-                            "• RikkaApps Shizuku API 13.1.5 (MIT License, Copyright 2021 RikkaW)\n" +
-                            "• topjohnwu libsu 6.0.0 (Apache-2.0，包含本地 root-session-retry 补丁；完整许可原文打包于应用 assets/licenses 及 assets/third_party/)",
-                        fontSize = 12.sp,
-                        lineHeight = 18.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                if (!saved) {
+                    Toast.makeText(context, "保存确认记录失败，请重试", Toast.LENGTH_SHORT).show()
+                } else {
+                    onDismiss()
                 }
+            }) { Text("同意并保存确认", color = colors.accentText) }
+        }
+    ) {
+        Text(
+            text = "《全局负一屏》坚持本地优先与最小必要原则，严格保护您的隐私数据：\n\n" +
+                "1. 核心功能默认本地离线运行，应用不包含任何广告 SDK、行为统计或第三方数据上报，不收集、不出售个人隐私信息；\n" +
+                "2. 悬浮窗与无障碍服务权限仅用于在屏幕边缘识别手势、展示侧边面板及按您配置执行快捷动作，不会上传按键或剪贴板内容；\n" +
+                "3. 存储/目录权限仅用于文件浏览、内置预览及本地配置备份与恢复；\n" +
+                "4. 可选联网能力完全由您主动开启与控制：包括 GitHub Releases 在线检查更新（可关闭每日静默检查）、您自行配置的 GitHub / Google Drive / WebDAV 端到端 AES-256-GCM 加密同步、您主动下载的外置 OCR 引擎/模型包/词库，以及您自行配置的翻译或 AI 接口；本机密钥均经 AndroidKeyStore 加密存储，永不随配置导出。"
+        )
+    }
+}
+
+@Composable
+private fun AboutLicensesDialog(onDismiss: () -> Unit) {
+    val colors = GmoTheme.colors
+    WorkspaceDialogFrame(
+        title = "开源许可与第三方声明",
+        onDismiss = onDismiss,
+        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } }
+    ) {
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            item {
+                Text(
+                    text = "本应用以 Apache License 2.0 协议开源，灵感与设计延续自已停更的原《全局负一屏》，由 AI 辅助与主导独立重构并由 $PROJECT_DEVELOPER 维护发布（项目地址：$PROJECT_REPO_URL）。感谢并声明所使用第三方开源组件：",
+                    fontSize = 13.sp,
+                    color = colors.textPrimary
+                )
+            }
+            item {
+                Text(
+                    text = "• AndroidX / Jetpack Compose / Kotlin / Kotlinx Serialization (Apache-2.0)\n" +
+                        "• Google RE2/J 1.8 (Go / BSD-3-Clause, Copyright 2009 The Go Authors)\n" +
+                        "• RikkaApps Shizuku API 13.1.5 (MIT License, Copyright 2021 RikkaW)\n" +
+                        "• topjohnwu libsu 6.0.0 (Apache-2.0，包含本地 root-session-retry 补丁；完整许可原文打包于应用 assets/licenses 及 assets/third_party/)",
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                    color = colors.textSecondary
+                )
             }
         }
     }
@@ -331,38 +360,39 @@ internal fun AboutSettingsScreen(
 
 @Composable
 internal fun TutorialDialog(onDismiss: () -> Unit) {
+    val colors = GmoTheme.colors
     WorkspaceDialogFrame(
         title = "全局负一屏 · 使用教程",
         onDismiss = onDismiss,
-        confirmButton = { TextButton(onClick = onDismiss) { Text("我知道了") } }
+        confirmButton = { TextButton(onClick = onDismiss) { Text("我知道了", color = colors.accentText) } }
     ) {
         LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             item {
                 Text(
                     text = "1. 侧边滑出：\n在任意界面从屏幕预设边缘（默认左侧70%高度处）向内滑动，即可呼出沉浸式负一屏面板。",
                     fontSize = 13.5.sp,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = colors.textPrimary
                 )
             }
             item {
                 Text(
                     text = "2. 底部工具栏：\n在负一屏底部操作栏可一键打开添加组件、编辑布局、文件浏览或控制中心操作台！",
                     fontSize = 13.5.sp,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = colors.textPrimary
                 )
             }
             item {
                 Text(
                     text = "3. 编辑与组件添加：\n点击底部「编辑」，可拖动组件或调节坐标、尺寸与外观；点击「添加」可选用丰富系统功能组件。",
                     fontSize = 13.5.sp,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = colors.textPrimary
                 )
             }
             item {
                 Text(
                     text = "4. 自由布局网格：\n支持网格与自由布局分页，支持 32 等分网格坐标系中拖动移动、拉伸 4 个边缘缩放。",
                     fontSize = 13.5.sp,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = colors.textPrimary
                 )
             }
         }

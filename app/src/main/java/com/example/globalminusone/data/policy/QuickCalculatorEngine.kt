@@ -4,8 +4,6 @@ import java.math.BigDecimal
 import java.math.MathContext
 import java.math.RoundingMode
 
-internal data class CalcHistoryEntry(val expression: String, val result: String)
-
 /** Pure-Kotlin arithmetic expression evaluator (zero Android framework dependencies). */
 internal object QuickCalculatorEngine {
 

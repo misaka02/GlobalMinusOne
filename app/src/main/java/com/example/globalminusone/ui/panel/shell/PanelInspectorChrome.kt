@@ -1,12 +1,8 @@
 package com.example.globalminusone.ui.panel.shell
 
-import android.content.Context
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,14 +24,12 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,6 +40,8 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -56,44 +52,54 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.policy.TabletAdaptiveUiPolicy
 import com.example.globalminusone.data.resolvedModalMenuMs
+import com.example.globalminusone.theme.GmoTypography
 import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.motion.AnimatedOverlayPresence
+import com.example.globalminusone.ui.motion.MotionTokens
 import com.example.globalminusone.ui.motion.overlayScrim
 import com.example.globalminusone.ui.motion.overlaySheetMotion
+import com.example.globalminusone.core.back.OverlayBackRegistry
 import com.example.globalminusone.ui.panel.LocalPanelOverlayPortal
 import com.example.globalminusone.ui.panel.LocalPanelPalette
-import com.example.globalminusone.ui.panel.PanelModalBackHandler
+import com.example.globalminusone.ui.panel.PanelBackEffect
 import com.example.globalminusone.ui.panel.PanelOverlayRadii
 import com.example.globalminusone.ui.panel.PanelOverlayTokens
 import com.example.globalminusone.ui.panel.PeekCanvasOverlayBar
+import com.example.globalminusone.ui.shared.GMO_DRAG_PEEK_DIM_ALPHA
+import com.example.globalminusone.ui.shared.GmoDragPeekState
+import com.example.globalminusone.ui.shared.LocalGmoDragPeek
+import com.example.globalminusone.ui.shared.LongPressHintHostState
+import com.example.globalminusone.ui.shared.MicroHintBanner
+import com.example.globalminusone.ui.shared.clickableWithHint
+import com.example.globalminusone.ui.shared.rememberLongPressHintState
 import kotlin.math.abs
 
 @Composable
 internal fun InspectorSheetPortalHost(
     visible: Boolean,
     onDismiss: () -> Unit,
-    backPriority: Int = PanelModalBackHandler.PRIORITY_PROPERTY_MODAL,
+    backPriority: Int = OverlayBackRegistry.PRIORITY_PROPERTY_MODAL,
     content: @Composable () -> Unit
 ) {
     val portal = LocalPanelOverlayPortal.current
     val portalKey = remember { Any() }
     val latestDismiss by rememberUpdatedState(onDismiss)
     val latestContent by rememberUpdatedState(content)
-    DisposableEffect(visible, portalKey, backPriority) {
-        if (visible) {
-            PanelModalBackHandler.register(portalKey, backPriority) { latestDismiss(); true }
-        } else {
-            PanelModalBackHandler.unregister(portalKey)
-        }
-        onDispose { PanelModalBackHandler.unregister(portalKey) }
-    }
+    PanelBackEffect(
+        priority = backPriority,
+        ownerKeyPrefix = "panel.inspector_sheet",
+        enabled = visible
+    ) { latestDismiss(); true }
     val animMs = LocalPanelPalette.current.themeConfig.resolvedModalMenuMs()
     if (portal != null) {
         DisposableEffect(portal, portalKey, visible) {
@@ -112,14 +118,52 @@ internal fun InspectorSheetPortalHost(
     }
 }
 
-@Suppress("CompositionLocalAllowlist")
 internal val LocalInspectorPeekTrigger = staticCompositionLocalOf<((Boolean) -> Unit)?> { null }
+internal val LocalInspectorHintHandler = staticCompositionLocalOf<((String) -> Unit)?> { null }
 
 internal data class InspectorViewportMetrics(
     val maxHeightDp: Float,
     val scrimAlpha: Float,
     val sheetAlpha: Float
 )
+
+internal data class InspectorRowPeekChromeMetrics(
+    val scrimAlpha: Float,
+    val sheetContainerAlpha: Float,
+    val sheetBackgroundAlpha: Float,
+    val chromeAlpha: Float
+)
+
+internal fun resolveInspectorRowPeekChromeMetrics(
+    manualPeek: Boolean,
+    legacyAutoPeeking: Boolean,
+    rowDragPeeking: Boolean
+): InspectorRowPeekChromeMetrics = when {
+    manualPeek -> InspectorRowPeekChromeMetrics(
+        scrimAlpha = 0f,
+        sheetContainerAlpha = 0f,
+        sheetBackgroundAlpha = 0f,
+        chromeAlpha = 0f
+    )
+    rowDragPeeking -> InspectorRowPeekChromeMetrics(
+        scrimAlpha = 0f,
+        sheetContainerAlpha = 1f,
+        sheetBackgroundAlpha = GMO_DRAG_PEEK_DIM_ALPHA,
+        chromeAlpha = GMO_DRAG_PEEK_DIM_ALPHA
+    )
+    legacyAutoPeeking -> InspectorRowPeekChromeMetrics(
+        scrimAlpha = 0f,
+        sheetContainerAlpha = 0.20f,
+        sheetBackgroundAlpha = 1f,
+        chromeAlpha = 1f
+    )
+    else -> InspectorRowPeekChromeMetrics(
+        scrimAlpha = 0.04f,
+        sheetContainerAlpha = 0.98f,
+        sheetBackgroundAlpha = 1f,
+        chromeAlpha = 1f
+    )
+}
 
 internal class InspectorSheetConfig(
     val title: String,
@@ -181,83 +225,113 @@ internal fun InspectorSheetContainer(
     var expanded by remember(config.initialExpanded) { mutableStateOf(config.initialExpanded) }
     var manualPeek by remember { mutableStateOf(false) }
     var autoPeeking by remember { mutableStateOf(false) }
-    val scrimAlpha = if (manualPeek || autoPeeking) 0f else 0.04f
+    val dragPeekState = remember(config.allowAutoPeek) { if (config.allowAutoPeek) GmoDragPeekState() else null }
+    DisposableEffect(dragPeekState) {
+        onDispose { dragPeekState?.clear() }
+    }
+    val rowPeeking = dragPeekState?.isPeeking == true
+    val peekChrome = resolveInspectorRowPeekChromeMetrics(
+        manualPeek = manualPeek,
+        legacyAutoPeeking = autoPeeking,
+        rowDragPeeking = rowPeeking
+    )
     val onToggleDock: () -> Unit = { dockTop = !dockTop; prefs.edit().putBoolean("inspector_dock_top", dockTop).apply() }
     val onScrimClick: () -> Unit = { if (manualPeek) manualPeek = false else onDismiss() }
-    val peekTrigger: ((Boolean) -> Unit)? = if (config.allowAutoPeek) ({ autoPeeking = it }) else null
+    val peekTrigger: ((Boolean) -> Unit)? = if (config.allowAutoPeek) ({ active ->
+        autoPeeking = active
+        if (!active) dragPeekState?.clear()
+    }) else null
     val alignment = if (dockTop) Alignment.TopCenter else Alignment.BottomCenter
     val peekTopPad = if (dockTop) 12.dp else 0.dp
+    val effectiveAccent = tokens.accent
 
     BoxWithConstraints(
         modifier = Modifier.fillMaxSize().imePadding().statusBarsPadding().navigationBarsPadding()
-            .overlayScrim(Color.Black, scrimAlpha)
+            .overlayScrim(Color.Black, peekChrome.scrimAlpha)
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onScrimClick),
         contentAlignment = alignment
     ) {
         val animMs = LocalPanelPalette.current.themeConfig.resolvedModalMenuMs()
-        val alphaSpec = if (animMs <= 0) snap<Float>() else tween(minOf(140, animMs))
+        val hintState = rememberLongPressHintState()
         val metrics = resolveInspectorViewportMetrics(maxHeight.value, expanded, manualPeek, autoPeeking)
-        val animatedAlpha by animateFloatAsState(metrics.sheetAlpha, alphaSpec, label = "inspector-sheet-alpha")
+        val containerAlphaState = animateFloatAsState(
+            peekChrome.sheetContainerAlpha,
+            MotionTokens.quickFadeSpec(animMs),
+            label = "inspector-sheet-alpha"
+        )
+        val bgAlphaState = animateFloatAsState(
+            peekChrome.sheetBackgroundAlpha,
+            MotionTokens.quickFadeSpec(animMs),
+            label = "inspector-sheet-bg-alpha"
+        )
+        val chromeAlphaState = animateFloatAsState(
+            peekChrome.chromeAlpha,
+            MotionTokens.quickFadeSpec(animMs),
+            label = "inspector-chrome-alpha"
+        )
+        BindSharedDragPeekDimAlpha(dragPeekState = dragPeekState, rowPeeking = rowPeeking, animMs = animMs)
         if (manualPeek) {
             PeekCanvasOverlayBar(
-                label = config.peekLabel, accent = accent, tokens = tokens,
+                label = config.peekLabel, accent = effectiveAccent, tokens = tokens,
                 onRestore = { manualPeek = false }, modifier = Modifier.padding(top = peekTopPad)
             )
             return@BoxWithConstraints
         }
-        CompositionLocalProvider(LocalInspectorPeekTrigger provides peekTrigger) {
+        CompositionLocalProvider(
+            LocalInspectorPeekTrigger provides peekTrigger,
+            LocalGmoDragPeek provides dragPeekState,
+            LocalInspectorHintHandler provides hintState::show
+        ) {
             InspectorSheetBodyCard(
-                config = config, dockTop = dockTop, expanded = expanded,
+                config = config, dockTop = dockTop, expanded = expanded, animMs = animMs,
                 maxWidthLimit = TabletAdaptiveUiPolicy.resolveInspectorSheetMaxWidthDp(maxWidth.value).dp,
                 maxHeightLimit = resolveInspectorMaxHeightDp(maxHeight.value, config.compactFit, metrics.maxHeightDp),
-                animatedAlpha = animatedAlpha, tokens = tokens, onToggleDock = onToggleDock,
-                onToggleExpand = { expanded = !expanded }, onTogglePeek = { manualPeek = true },
-                onAutoPeekChange = { autoPeeking = it }, onDismiss = onDismiss, content = content
+                readContainerAlpha = { containerAlphaState.value },
+                readBgAlpha = { bgAlphaState.value },
+                readChromeAlpha = { chromeAlphaState.value },
+                rowPeeking = rowPeeking,
+                accent = effectiveAccent, tokens = tokens, hintState = hintState,
+                onToggleDock = onToggleDock, onToggleExpand = { expanded = !expanded },
+                onTogglePeek = { dragPeekState?.clear(); manualPeek = true }, onAutoPeekChange = { autoPeeking = it },
+                onDismiss = onDismiss, content = content
             )
         }
     }
 }
 
 @Composable
-internal fun InspectorCompactSlider(
-    value: Float,
-    onValueChange: (Float) -> Unit,
-    valueRange: ClosedFloatingPointRange<Float>,
-    accent: Color,
-    modifier: Modifier = Modifier
+private fun BindSharedDragPeekDimAlpha(
+    dragPeekState: GmoDragPeekState?,
+    rowPeeking: Boolean,
+    animMs: Int
 ) {
-    val peekTrigger = LocalInspectorPeekTrigger.current
-    val interactionSource = remember { MutableInteractionSource() }
-    LaunchedEffect(interactionSource, peekTrigger) {
-        if (peekTrigger == null) return@LaunchedEffect
-        interactionSource.interactions.collect { interaction ->
-            when (interaction) {
-                is DragInteraction.Start -> peekTrigger(true)
-                is DragInteraction.Stop, is DragInteraction.Cancel -> peekTrigger(false)
-            }
-        }
-    }
-    DisposableEffect(peekTrigger) { onDispose { peekTrigger?.invoke(false) } }
-    Slider(
-        value = value,
-        onValueChange = onValueChange,
-        valueRange = valueRange,
-        interactionSource = interactionSource,
-        colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent),
-        modifier = modifier.height(34.dp)
+    if (dragPeekState == null) return
+    val sharedRowDimAlphaState = animateFloatAsState(
+        targetValue = if (rowPeeking) GMO_DRAG_PEEK_DIM_ALPHA else 1f,
+        animationSpec = MotionTokens.quickFadeSpec(animMs),
+        label = "gmo-drag-peek-dim"
     )
+    DisposableEffect(dragPeekState, sharedRowDimAlphaState) {
+        dragPeekState.bindAnimatedDimAlpha { sharedRowDimAlphaState.value }
+        onDispose { dragPeekState.bindAnimatedDimAlpha(null) }
+    }
 }
 
-@Suppress("LongParameterList")
 @NonRestartableComposable @Composable
 private fun InspectorSheetBodyCard(
     config: InspectorSheetConfig,
     dockTop: Boolean,
     expanded: Boolean,
+    animMs: Int,
     maxWidthLimit: Dp,
     maxHeightLimit: Dp,
-    animatedAlpha: Float,
+    readContainerAlpha: () -> Float,
+    readBgAlpha: () -> Float,
+    readChromeAlpha: () -> Float,
+    rowPeeking: Boolean,
+    accent: Color,
     tokens: PanelOverlayTokens,
+    hintState: LongPressHintHostState,
     onToggleDock: () -> Unit,
     onToggleExpand: () -> Unit,
     onTogglePeek: () -> Unit,
@@ -276,27 +350,61 @@ private fun InspectorSheetBodyCard(
             .fillMaxWidth(0.95f)
             .heightIn(max = maxHeightLimit)
             .then(cardPad)
-            .graphicsLayer { alpha = animatedAlpha }
+            .graphicsLayer { alpha = readContainerAlpha() }
             .overlaySheetMotion(fromTop = dockTop)
             .clip(RoundedCornerShape(PanelOverlayRadii.Sheet))
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
-        color = tokens.elevatedSurface,
+        color = Color.Transparent,
+        contentColor = tokens.textPrimary,
         shape = RoundedCornerShape(PanelOverlayRadii.Sheet),
-        border = BorderStroke(1.dp, tokens.border),
+        border = null,
         tonalElevation = 0.dp,
-        shadowElevation = 10.dp
+        shadowElevation = if (rowPeeking) 0.dp else 12.dp
     ) {
-        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = contentPadH, vertical = contentPadV)) {
-            Box(Modifier.fillMaxWidth().then(dragPeekMod)) {
-                InspectorHeaderBar(config, dockTop, expanded, tokens, onToggleDock, onToggleExpand, onTogglePeek, onDismiss)
+        CompositionLocalProvider(LocalContentColor provides tokens.textPrimary) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .drawBehind {
+                        val bgAlpha = readBgAlpha()
+                        val radiusPx = PanelOverlayRadii.Sheet.toPx()
+                        drawRoundRect(
+                            color = tokens.sheetBg.copy(alpha = tokens.sheetBg.alpha * bgAlpha),
+                            cornerRadius = CornerRadius(radiusPx, radiusPx)
+                        )
+                    }
+                    .padding(horizontal = contentPadH, vertical = contentPadV)
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer { alpha = readChromeAlpha() }
+                        .then(dragPeekMod)
+                ) {
+                    InspectorHeaderBar(
+                        config, dockTop, expanded, tokens,
+                        onToggleDock, onToggleExpand, onTogglePeek, onDismiss, hintState::show
+                    )
+                }
+                MicroHintBanner(
+                    activeHint = hintState.active,
+                    animMs = animMs,
+                    containerColor = tokens.surfaceCard,
+                    borderColor = tokens.accentRing,
+                    iconTint = accent,
+                    textColor = tokens.textPrimary,
+                    onDismiss = hintState::dismiss,
+                    modifier = Modifier
+                        .graphicsLayer { alpha = readChromeAlpha() }
+                        .padding(top = 6.dp)
+                )
+                Spacer(Modifier.height(headerGap))
+                content()
             }
-            Spacer(Modifier.height(headerGap))
-            content()
         }
     }
 }
 
-@Suppress("LongParameterList")
 @NonRestartableComposable @Composable
 private fun InspectorHeaderBar(
     config: InspectorSheetConfig,
@@ -306,10 +414,9 @@ private fun InspectorHeaderBar(
     onToggleDock: () -> Unit,
     onToggleExpand: () -> Unit,
     onTogglePeek: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onShowHint: (String) -> Unit
 ) {
-    val expandIcon = if (dockTop != expanded) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowUp
-    val expandDesc = if (expanded) "收窄视窗" else "展开更多"
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -317,32 +424,95 @@ private fun InspectorHeaderBar(
     ) {
         Column(Modifier.weight(1f)) {
             Text(
-                config.title, color = tokens.textPrimary, fontSize = 14.5.sp,
-                fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis
+                config.title,
+                color = tokens.textPrimary,
+                style = GmoTypography.sheetTitle,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
             if (config.subtitle.isNotBlank()) {
                 Text(
-                    config.subtitle, color = tokens.textSecondary, fontSize = 11.sp,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                    config.subtitle,
+                    color = tokens.textSecondary,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
-        InspectorIconButton(Icons.Rounded.SwapVert, if (dockTop) "移至底部" else "移至顶部", tokens, onToggleDock)
-        if (config.showExpandToggle && !config.compactFit) {
-            InspectorIconButton(expandIcon, expandDesc, tokens, onToggleExpand)
-        }
-        if (config.showPeekToggle) {
-            InspectorIconButton(Icons.Rounded.VisibilityOff, "透视画布", tokens, onTogglePeek)
-        }
-        InspectorIconButton(Icons.Rounded.Close, "关闭", tokens, onDismiss)
+        InspectorHeaderActionButtons(
+            config = config,
+            dockTop = dockTop,
+            expanded = expanded,
+            tokens = tokens,
+            onToggleDock = onToggleDock,
+            onToggleExpand = onToggleExpand,
+            onTogglePeek = onTogglePeek,
+            onDismiss = onDismiss,
+            onShowHint = onShowHint
+        )
     }
 }
 
 @NonRestartableComposable @Composable
-private fun InspectorIconButton(icon: ImageVector, desc: String, tokens: PanelOverlayTokens, onClick: () -> Unit) {
-    Surface(onClick = onClick, shape = CircleShape, color = tokens.chipBg, modifier = Modifier.size(30.dp)) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(icon, desc, tint = tokens.textSecondary, modifier = Modifier.size(16.dp))
+private fun InspectorHeaderActionButtons(
+    config: InspectorSheetConfig,
+    dockTop: Boolean,
+    expanded: Boolean,
+    tokens: PanelOverlayTokens,
+    onToggleDock: () -> Unit,
+    onToggleExpand: () -> Unit,
+    onTogglePeek: () -> Unit,
+    onDismiss: () -> Unit,
+    onShowHint: (String) -> Unit
+) {
+    val expandIcon = if (dockTop != expanded) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowUp
+    val expandDesc = if (expanded) "收窄视窗" else "展开更多"
+    val expandHint = if (expanded) "收窄视窗高度以露出更多面板内容" else "展开更高视窗一次查看更多设置项"
+    InspectorIconButton(
+        Icons.Rounded.SwapVert, if (dockTop) "移至底部" else "移至顶部",
+        "把当前属性弹窗切换停靠在屏幕顶部或底部", tokens, onToggleDock, onShowHint
+    )
+    if (config.showExpandToggle && !config.compactFit) {
+        InspectorIconButton(expandIcon, expandDesc, expandHint, tokens, onToggleExpand, onShowHint)
+    }
+    if (config.showPeekToggle) {
+        InspectorIconButton(
+            Icons.Rounded.VisibilityOff, "透视画布",
+            "暂时收起弹窗透视下方面板效果，点击顶部胶囊恢复", tokens, onTogglePeek, onShowHint
+        )
+    }
+    InspectorIconButton(Icons.Rounded.Close, "关闭", "关闭当前属性设置面板", tokens, onDismiss, onShowHint)
+}
+
+@NonRestartableComposable @Composable
+private fun InspectorIconButton(
+    icon: ImageVector,
+    desc: String,
+    hint: String,
+    tokens: PanelOverlayTokens,
+    onClick: () -> Unit,
+    onShowHint: (String) -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(36.dp)
+            .clip(CircleShape)
+            .clickableWithHint(hint = hint, onShowHint = onShowHint, onClick = onClick)
+            .semantics(mergeDescendants = true) {
+                contentDescription = desc
+                role = Role.Button
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .size(30.dp)
+                .clip(CircleShape)
+                .background(tokens.surfaceCard),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, contentDescription = null, tint = tokens.textSecondary, modifier = Modifier.size(16.dp))
         }
     }
 }

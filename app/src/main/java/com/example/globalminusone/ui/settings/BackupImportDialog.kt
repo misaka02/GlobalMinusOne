@@ -1,6 +1,5 @@
 package com.example.globalminusone.ui.settings
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -16,24 +15,35 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.globalminusone.data.GlobalMinusOneState
 import com.example.globalminusone.data.PageConfig
 import com.example.globalminusone.data.backup.*
 import com.example.globalminusone.data.policy.ScreenFormFactorPolicy
+import com.example.globalminusone.data.state.BackupExportPagesSlice
+import com.example.globalminusone.data.style.GmoAccentPreset
+import com.example.globalminusone.data.style.GmoMetricsDp
+import com.example.globalminusone.data.style.resolveGmoAccentTokens
+import com.example.globalminusone.theme.GmoTheme
+import com.example.globalminusone.ui.shared.GmoConfirmSpec
+import com.example.globalminusone.ui.shared.GmoHairlineDivider
+import com.example.globalminusone.ui.shared.GmoSegmentOption
+import com.example.globalminusone.ui.shared.GmoSegmentedControl
+import com.example.globalminusone.ui.shared.WorkspaceConfirmDialog
+import com.example.globalminusone.ui.shared.WorkspaceDialogChoiceRow
+import com.example.globalminusone.ui.shared.WorkspaceDialogFrame
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 @Composable
 internal fun BackupExportOptionsDialog(
-    state: GlobalMinusOneState,
+    exportSlice: BackupExportPagesSlice,
     onDismiss: () -> Unit,
     installedCustomCardCount: Int = 0,
     onConfirm: (BackupExportMode, Set<String>, Boolean, Boolean) -> Unit
 ) {
     var mode by remember { mutableStateOf(BackupExportMode.FULL) }
-    var selectedPages by remember(state.pages) {
+    var selectedPages by remember(exportSlice.pages) {
         mutableStateOf(
-            setOfNotNull(state.pages.getOrNull(state.currentPageIndex)?.id ?: state.pages.firstOrNull()?.id)
+            setOfNotNull(exportSlice.pages.getOrNull(exportSlice.currentPageIndex)?.id ?: exportSlice.pages.firstOrNull()?.id)
         )
     }
     var includeCustomCards by remember { mutableStateOf(true) }
@@ -68,7 +78,7 @@ internal fun BackupExportOptionsDialog(
                 )
             }
             if (mode != BackupExportMode.SETTINGS_ONLY && installedCustomCardCount > 0) {
-                HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                GmoHairlineDivider(modifier = Modifier.padding(vertical = 2.dp))
                 ModuleCheckbox("包含自定义卡片包（$installedCustomCardCount 张）", includeCustomCards) {
                     includeCustomCards = it
                 }
@@ -79,13 +89,13 @@ internal fun BackupExportOptionsDialog(
                 }
             }
             if (mode == BackupExportMode.SELECTED_PAGES) {
-                HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                GmoHairlineDivider(modifier = Modifier.padding(vertical = 2.dp))
                 Text(
                     "勾选要导出的页面（含关联子面板与图片资源）",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary
                 )
-                state.pages.forEach { page ->
+                exportSlice.pages.forEach { page ->
                     val checked = page.id in selectedPages
                     val scopeTag = if (page.subPanelId.isEmpty()) "主面板" else "子面板"
                     Row(
@@ -94,7 +104,7 @@ internal fun BackupExportOptionsDialog(
                         }.padding(vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Checkbox(
+                        com.example.globalminusone.ui.shared.GmoCheckbox(
                             checked = checked,
                             onCheckedChange = { on -> selectedPages = if (on) selectedPages + page.id else selectedPages - page.id }
                         )
@@ -116,7 +126,7 @@ internal fun BackupExportOptionsDialog(
 @Composable
 internal fun BackupRestoreOptionsDialog(
     backup: DecodedNativeBackup,
-    currentState: GlobalMinusOneState,
+    hostDimensions: BackupHostDimensions,
     busy: Boolean,
     restoreAllowed: Boolean,
     defaultPageAppendOnly: Boolean = false,
@@ -157,12 +167,15 @@ internal fun BackupRestoreOptionsDialog(
         mutableStateOf(
             when {
                 isSettingsOnly || defaultPageAppendOnly -> PageImportMode.APPEND
-                incoming.pages.size == 1 && currentState.pages.size > 1 -> PageImportMode.APPEND
+                incoming.pages.size == 1 && hostDimensions.pageCount > 1 -> PageImportMode.APPEND
                 else -> PageImportMode.REPLACE_ALL
             }
         )
     }
-    var applySourceGeometry by remember(backup, defaultPageAppendOnly) { mutableStateOf(!defaultPageAppendOnly) }
+    var applySourceGeometry by remember(backup, defaultPageAppendOnly) {
+        mutableStateOf(resolveInitialBackupGeometryFlag(defaultPageAppendOnly))
+    }
+    var userOverrodeGeometry by remember(backup, defaultPageAppendOnly) { mutableStateOf(false) }
     val context = LocalContext.current
     val config = LocalConfiguration.current
     val hostProfile = remember(config.screenWidthDp, config.screenHeightDp, config.smallestScreenWidthDp) {
@@ -181,8 +194,7 @@ internal fun BackupRestoreOptionsDialog(
     val missingApps = remember(incoming, installedPackages, assessment.isCrossFormFactor) {
         CrossFormFactorBackupAdapter.inspectMissingApps(incoming, installedPackages, crossDevice = true)
     }
-    val showCrossFormFactorCard = assessment.isCrossFormFactor ||
-        (hostProfile.isLargeScreen && !assessment.hasExplicitSourceMetrics)
+    val showCrossFormFactorCard = assessment.isCrossFormFactor
     var crossMode by remember(backup, assessment.isCrossFormFactor) {
         mutableStateOf(
             if (assessment.isCrossFormFactor) BackupCrossFormFactorMode.SMART_ADAPT
@@ -192,22 +204,26 @@ internal fun BackupRestoreOptionsDialog(
     var skipMissingApps by remember(backup) { mutableStateOf(false) }
     var skipInvalidWidgets by remember(backup) { mutableStateOf(false) }
 
-    val compatibilityIssues = remember(incoming, currentState, selectedPages, fullReplace, isSettingsOnly) {
+    val compatibilityIssues = remember(incoming, hostDimensions, selectedPages, fullReplace, isSettingsOnly) {
         val checkedPages = when {
             isSettingsOnly -> incoming.pages.take(0).map { it.id }.toSet()
             fullReplace -> incoming.pages.map { it.id }.toSet()
             else -> selectedPages
         }
-        if (isSettingsOnly && checkedPages.isEmpty()) analyzeBackupCompatibility(incoming, currentState, setOf("__settings_only__"))
-        else analyzeBackupCompatibility(incoming, currentState, checkedPages)
+        if (isSettingsOnly && checkedPages.isEmpty()) analyzeBackupCompatibility(incoming, hostDimensions, setOf("__settings_only__"))
+        else analyzeBackupCompatibility(incoming, hostDimensions, checkedPages)
     }
-    LaunchedEffect(compatibilityIssues) {
-        if (compatibilityIssues.isNotEmpty()) applySourceGeometry = false
-    }
+
+    val dialogCopy = resolveBackupRestoreDialogCopy(
+        isSettingsOnly = isSettingsOnly,
+        isFullBackup = backup.payload.isFullBackupExport(),
+        fullReplace = fullReplace
+    )
+    var pendingFullReplaceSelection by remember(backup) { mutableStateOf<BackupImportSelection?>(null) }
 
     WorkspaceDialogFrame(
         title = "确认导入备份",
-        subtitle = "支持一键完整导入或按模块/页面选取",
+        subtitle = dialogCopy.subtitle,
         onDismiss = { if (!busy) onDismiss() },
         dismissOnClickOutside = !busy,
         confirmButton = {
@@ -237,6 +253,7 @@ internal fun BackupRestoreOptionsDialog(
                             skipInvalidWidgets = skipInvalidWidgets && missingApps.invalidWidgetCount > 0
                         )
                     } else {
+                        val effectivePageIds = if (isSettingsOnly) emptySet() else selectedPages
                         BackupImportSelection(
                             importThemeAndPanel = importTheme,
                             importTriggersAndBall = importTriggers,
@@ -244,8 +261,8 @@ internal fun BackupRestoreOptionsDialog(
                             importProfiles = hasProfilesModule && importProfiles,
                             importCustomCards = hasCustomCards && importCustomCards,
                             includeCustomCardStorage = hasCustomCards && importCustomCards && includeCustomCardStorage,
-                            selectedPageIds = if (isSettingsOnly) emptySet() else selectedPages,
-                            pageImportMode = if (isSettingsOnly) PageImportMode.APPEND else pageImportMode,
+                            selectedPageIds = effectivePageIds,
+                            pageImportMode = resolveEffectiveCustomPageImportMode(isSettingsOnly, effectivePageIds, pageImportMode),
                             applySourcePanelGeometry = applySourceGeometry,
                             restoreFullUserData = false,
                             importCompanionSettings = hasCompanionModule && importCompanion,
@@ -255,9 +272,9 @@ internal fun BackupRestoreOptionsDialog(
                             skipInvalidWidgets = skipInvalidWidgets && missingApps.invalidWidgetCount > 0
                         )
                     }
-                    onConfirm(sel)
+                    if (isDestructiveBackupPageReplace(isSettingsOnly, sel)) pendingFullReplaceSelection = sel else onConfirm(sel)
                 }
-            ) { Text(if (fullReplace) "一键替换" else "导入所选项") }
+            ) { Text(if (busy) "导入中…" else dialogCopy.confirmButtonLabel) }
         },
         dismissButton = { TextButton(enabled = !busy, onClick = onDismiss) { Text("取消") } }
     ) {
@@ -265,16 +282,25 @@ internal fun BackupRestoreOptionsDialog(
             Modifier.heightIn(max = 390.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(true to "一键完整导入", false to "自定义部分/单页导入").forEach { (isFull, label) ->
-                        FilterChip(
-                            selected = fullReplace == isFull,
-                            onClick = { fullReplace = isFull },
-                            label = { Text(label, fontSize = 12.sp) },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
+                val colors = GmoTheme.colors
+                GmoSegmentedControl(
+                    options = listOf(
+                        GmoSegmentOption(true, dialogCopy.fullModeChipLabel, enabled = !busy),
+                        GmoSegmentOption(false, dialogCopy.customModeChipLabel, enabled = !busy)
+                    ),
+                    selected = fullReplace,
+                    onSelect = { isFull ->
+                        if (!busy && fullReplace != isFull) {
+                            fullReplace = isFull
+                            applySourceGeometry = resolveModeSwitchGeometryFlag(
+                                switchingToFullReplace = isFull,
+                                current = applySourceGeometry,
+                                userOverrodeGeometry = userOverrodeGeometry
+                            )
+                        }
+                    },
+                    colors = colors
+                )
 
                 val customCardSummary = if (hasCustomCards) "、${backup.payload.customCardPackages.size} 张自定义卡片" else ""
                 Text(
@@ -301,6 +327,7 @@ internal fun BackupRestoreOptionsDialog(
                         selectedMode = crossMode,
                         skipMissingApps = skipMissingApps,
                         skipInvalidWidgets = skipInvalidWidgets,
+                        enabled = !busy,
                         onSelectMode = { crossMode = it },
                         onToggleSkipMissingApps = { skipMissingApps = it },
                         onToggleSkipInvalidWidgets = { skipInvalidWidgets = it }
@@ -308,52 +335,72 @@ internal fun BackupRestoreOptionsDialog(
                 }
 
                 if (compatibilityIssues.isNotEmpty() && !showCrossFormFactorCard) {
+                    val amber = resolveGmoAccentTokens(GmoAccentPreset.AMBER, isDark = colors.isDark)
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = Color(0xFFFFF4E5),
-                        border = BorderStroke(1.dp, Color(0xFFE6A23C))
+                        shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp),
+                        color = Color(amber.softArgb)
                     ) {
                         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("面板尺寸/网格不适配提醒", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF8A5300))
+                            Text("面板尺寸/网格不适配提醒", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(amber.textArgb))
                             compatibilityIssues.forEach { issue ->
-                                Text("• ${issue.title}：${issue.detail}", fontSize = 11.sp, color = Color(0xFF6E4700))
+                                Text("• ${issue.title}：${issue.detail}", fontSize = 11.sp, color = colors.textSecondary)
                             }
                         }
                     }
                     Column {
                         Row(
-                            Modifier.fillMaxWidth().clickable { applySourceGeometry = false },
+                            Modifier.fillMaxWidth().clickable(enabled = !busy) {
+                                applySourceGeometry = false
+                                userOverrodeGeometry = true
+                            },
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            RadioButton(selected = !applySourceGeometry, onClick = { applySourceGeometry = false })
+                            com.example.globalminusone.ui.shared.GmoRadioButton(
+                                selected = !applySourceGeometry,
+                                enabled = !busy,
+                                onClick = {
+                                    applySourceGeometry = false
+                                    userOverrodeGeometry = true
+                                }
+                            )
                             Text("保留当前设备的面板尺寸与位置", fontSize = 12.sp)
                         }
                         Row(
-                            Modifier.fillMaxWidth().clickable { applySourceGeometry = true },
+                            Modifier.fillMaxWidth().clickable(enabled = !busy) {
+                                applySourceGeometry = true
+                                userOverrodeGeometry = true
+                            },
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            RadioButton(selected = applySourceGeometry, onClick = { applySourceGeometry = true })
+                            com.example.globalminusone.ui.shared.GmoRadioButton(
+                                selected = applySourceGeometry,
+                                enabled = !busy,
+                                onClick = {
+                                    applySourceGeometry = true
+                                    userOverrodeGeometry = true
+                                }
+                            )
                             Text("同步采用备份中的面板尺寸与位置", fontSize = 12.sp)
                         }
                     }
                 }
 
                 if (!fullReplace) {
-                    HorizontalDivider()
-                    Text("导入模块", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                    ModuleCheckbox("主题外观与面板风格", importTheme) { importTheme = it }
-                    ModuleCheckbox("边缘手势区与悬浮球配置", importTriggers) { importTriggers = it }
+                    GmoHairlineDivider(colors = colors)
+                    Text("导入模块", style = MaterialTheme.typography.labelMedium, color = colors.accentText)
+                    ModuleCheckbox("主题外观与面板风格", importTheme, enabled = !busy) { importTheme = it }
+                    ModuleCheckbox("边缘手势区与悬浮球配置", importTriggers, enabled = !busy) { importTriggers = it }
                     if (hasBrowserModule) {
-                        ModuleCheckbox("浏览器书签 / 历史 / 设置", importBrowser) { importBrowser = it }
+                        ModuleCheckbox("浏览器书签 / 历史 / 设置", importBrowser, enabled = !busy) { importBrowser = it }
                     }
                     if (hasProfilesModule) {
-                        ModuleCheckbox("配置方案库", importProfiles) { importProfiles = it }
+                        ModuleCheckbox("配置方案库", importProfiles, enabled = !busy) { importProfiles = it }
                     }
                     if (hasCompanionModule) {
-                        ModuleCheckbox("AI 接口池/隐私及小窗辅助设置（不含密钥）", importCompanion) { importCompanion = it }
+                        ModuleCheckbox("AI 接口池/隐私及小窗辅助设置（不含密钥）", importCompanion, enabled = !busy) { importCompanion = it }
                     }
                     if (hasAiSessionsModule) {
-                        ModuleCheckbox("AI 历史对话记录", importAiSessions) { importAiSessions = it }
+                        ModuleCheckbox("AI 历史对话记录", importAiSessions, enabled = !busy) { importAiSessions = it }
                     }
                     if (!hasBrowserModule || !hasProfilesModule) {
                         Text(
@@ -363,18 +410,18 @@ internal fun BackupRestoreOptionsDialog(
                         )
                     }
                     if (hasCustomCards) {
-                        ModuleCheckbox("自定义卡片包（${backup.payload.customCardPackages.size} 张）", importCustomCards) {
+                        ModuleCheckbox("自定义卡片包（${backup.payload.customCardPackages.size} 张）", importCustomCards, enabled = !busy) {
                             importCustomCards = it
                         }
                         if (importCustomCards && hasCustomCardStorage) {
-                            ModuleCheckbox("恢复自定义卡片私有存储数据", includeCustomCardStorage) {
+                            ModuleCheckbox("恢复自定义卡片私有存储数据", includeCustomCardStorage, enabled = !busy) {
                                 includeCustomCardStorage = it
                             }
                         }
                     }
 
                     if (!isSettingsOnly) {
-                        HorizontalDivider()
+                        GmoHairlineDivider(colors = colors)
                         Row(
                             Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -383,60 +430,139 @@ internal fun BackupRestoreOptionsDialog(
                             Text(
                                 "选择导入页面（${selectedPages.size}/${incoming.pages.size}）",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary
+                                color = colors.accentText
                             )
                             Row {
                                 TextButton(
+                                    enabled = !busy,
                                     onClick = { selectedPages = incoming.pages.map { it.id }.toSet() }
                                 ) { Text("全选", fontSize = 11.sp) }
-                                TextButton(onClick = { selectedPages = emptySet() }) { Text("全不选", fontSize = 11.sp) }
+                                TextButton(enabled = !busy, onClick = { selectedPages = emptySet() }) { Text("全不选", fontSize = 11.sp) }
                             }
                         }
                         if (selectedPages.isNotEmpty()) {
                             PageImportMode.values().forEach { m ->
                                 Row(
-                                    Modifier.fillMaxWidth().clickable { pageImportMode = m },
+                                    Modifier.fillMaxWidth().clickable(enabled = !busy) { pageImportMode = m },
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    RadioButton(selected = pageImportMode == m, onClick = { pageImportMode = m })
+                                    com.example.globalminusone.ui.shared.GmoRadioButton(
+                                        selected = pageImportMode == m,
+                                        enabled = !busy,
+                                        onClick = { pageImportMode = m }
+                                    )
                                     Text(m.label, fontSize = 12.sp)
                                 }
                             }
                         }
                         incoming.pages.forEach { page ->
-                            PageSelectRow(page, page.id in selectedPages) { checked ->
+                            PageSelectRow(page, page.id in selectedPages, enabled = !busy) { checked ->
                                 selectedPages = if (checked) selectedPages + page.id else selectedPages - page.id
                             }
                         }
                     }
                 }
 
+                if (!restoreAllowed) {
+                    Text(
+                        "当前布局已锁定或处于面板编辑模式，请先解除后再执行导入。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+
                 backup.payload.warnings.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
         }
     }
+    pendingFullReplaceSelection?.let { sel ->
+        WorkspaceConfirmDialog(
+            spec = GmoConfirmSpec(
+                title = "确认全量替换当前页面与配置？",
+                message = "此操作将用备份中的 ${sel.selectedPageIds.size} 个页面替换您当前面板的现有页面布局，建议提前备份当前配置。",
+                confirmLabel = "确认替换导入",
+                destructive = true,
+                onConfirm = { onConfirm(sel) }
+            ),
+            busy = busy,
+            onDismiss = { pendingFullReplaceSelection = null }
+        )
+    }
 }
+
+internal data class BackupRestoreDialogCopy(
+    val subtitle: String,
+    val fullModeChipLabel: String,
+    val customModeChipLabel: String,
+    val confirmButtonLabel: String
+)
+
+internal fun resolveBackupRestoreDialogCopy(
+    isSettingsOnly: Boolean,
+    isFullBackup: Boolean,
+    fullReplace: Boolean
+): BackupRestoreDialogCopy = when {
+    isSettingsOnly -> BackupRestoreDialogCopy(
+        subtitle = "仅设置备份 · 保留现有页面、子面板与数据",
+        fullModeChipLabel = "导入全部设置",
+        customModeChipLabel = "按模块自选",
+        confirmButtonLabel = if (fullReplace) "导入全部设置" else "导入所选设置"
+    )
+    !isFullBackup -> BackupRestoreDialogCopy(
+        subtitle = "选页备份 · 可一键导入或按页面/模块自选",
+        fullModeChipLabel = "导入备份全部内容",
+        customModeChipLabel = "自定义部分/单页导入",
+        confirmButtonLabel = if (fullReplace) "导入全部页面与设置" else "导入所选项"
+    )
+    else -> BackupRestoreDialogCopy(
+        subtitle = "支持一键完整导入或按模块/页面选取",
+        fullModeChipLabel = "一键完整导入",
+        customModeChipLabel = "自定义部分/单页导入",
+        confirmButtonLabel = if (fullReplace) "一键替换" else "导入所选项"
+    )
+}
+
+internal fun resolveEffectiveCustomPageImportMode(
+    isSettingsOnly: Boolean,
+    selectedPageIds: Set<String>,
+    selectedMode: PageImportMode
+): PageImportMode = if (isSettingsOnly || selectedPageIds.isEmpty()) PageImportMode.APPEND else selectedMode
+
+internal fun isDestructiveBackupPageReplace(
+    isSettingsOnly: Boolean,
+    selection: BackupImportSelection
+): Boolean = !isSettingsOnly &&
+    selection.selectedPageIds.isNotEmpty() &&
+    selection.pageImportMode == PageImportMode.REPLACE_ALL
+
+internal fun resolveInitialBackupGeometryFlag(defaultPageAppendOnly: Boolean): Boolean = !defaultPageAppendOnly
+
+internal fun resolveModeSwitchGeometryFlag(
+    switchingToFullReplace: Boolean,
+    current: Boolean,
+    userOverrodeGeometry: Boolean = false
+): Boolean = if (switchingToFullReplace && !userOverrodeGeometry) true else current
 
 @NonRestartableComposable
 @Composable
-private fun ModuleCheckbox(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+private fun ModuleCheckbox(label: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
     Row(
-        Modifier.fillMaxWidth().clickable { onChange(!checked) }.padding(vertical = 1.dp),
+        Modifier.fillMaxWidth().clickable(enabled = enabled) { onChange(!checked) }.padding(vertical = 1.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Checkbox(checked = checked, onCheckedChange = onChange)
+        com.example.globalminusone.ui.shared.GmoCheckbox(checked = checked, enabled = enabled, onCheckedChange = onChange)
         Text(label, fontSize = 12.sp, modifier = Modifier.padding(start = 4.dp))
     }
 }
 
 @NonRestartableComposable
 @Composable
-private fun PageSelectRow(page: PageConfig, checked: Boolean, onChange: (Boolean) -> Unit) {
+private fun PageSelectRow(page: PageConfig, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
     val scope = if (page.subPanelId.isEmpty()) "主面板" else "子面板"
     Row(
-        Modifier.fillMaxWidth().clickable { onChange(!checked) }.padding(vertical = 1.dp),
+        Modifier.fillMaxWidth().clickable(enabled = enabled) { onChange(!checked) }.padding(vertical = 1.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Checkbox(checked = checked, onCheckedChange = onChange)
+        com.example.globalminusone.ui.shared.GmoCheckbox(checked = checked, enabled = enabled, onCheckedChange = onChange)
         Column(Modifier.padding(start = 4.dp)) {
             Text(page.name, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             Text("$scope · ${page.layoutType.label} · ${page.components.size} 卡片", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)

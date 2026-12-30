@@ -9,7 +9,7 @@ import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
 import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 
 /**
- * Receives the system browser OAuth 2.0 PKCE redirect (`com.example.globalminusone:/oauth2redirect`),
+ * Receives the system browser OAuth 2.0 PKCE redirect (`<applicationId>:/oauth2redirect`),
  * validates CSRF `state` inside [GoogleDriveAuthStore.deliverCallbackUri] (including encrypted-disk
  * recovery after process death), and routes back to [MainActivity] on the Backup/Config screen.
  */

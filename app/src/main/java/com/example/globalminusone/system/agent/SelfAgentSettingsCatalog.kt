@@ -1,6 +1,7 @@
 package com.example.globalminusone.system.agent
 
 import android.content.Context
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.ComponentType
 import com.example.globalminusone.data.GestureAction
 import com.example.globalminusone.data.GlobalMinusOneState
@@ -8,6 +9,7 @@ import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.agent.AppSettingsDictionary
 import com.example.globalminusone.data.ai.AiUsageSlot
 import com.example.globalminusone.data.backup.WebDavSyncCredentialsStore
+import com.example.globalminusone.data.policy.EndpointUrlPolicy
 import com.example.globalminusone.data.storage.AppPrefs
 import com.example.globalminusone.data.customcard.CustomCardPackageStore
 import com.example.globalminusone.data.diagnostics.AgentLogRedactor
@@ -196,7 +198,6 @@ private fun buildTriggerObject(state: GlobalMinusOneState) = encodeSectionFromSe
     value = state.triggerConfig,
     serializer = com.example.globalminusone.data.TriggerConfig.serializer()
 ) {
-    put("blacklistCount", state.triggerConfig.blacklistPackages.size)
     put("modeProfilesCount", state.triggerConfig.modeProfiles.size)
 }
 
@@ -276,8 +277,8 @@ private fun buildSubPanelsArray(state: GlobalMinusOneState) = buildJsonArray {
 }
 
 private fun buildWebDavObject(context: Context) = buildJsonObject {
-    val cfg = runCatching { WebDavSyncCredentialsStore.load(context) }.getOrNull()
-    put("serverUrl", AgentLogRedactor.redact(cfg?.serverUrl.orEmpty(), 120))
+    val cfg = runCatchingCancellable { WebDavSyncCredentialsStore.load(context) }.getOrNull()
+    put("serverUrl", AgentLogRedactor.redact(EndpointUrlPolicy.formatForSafeDisplay(cfg?.serverUrl.orEmpty()), 120))
     put("remotePath", cfg?.remotePath.orEmpty())
     put("autoSyncWifiEnabled", cfg?.autoSyncWifiEnabled ?: false)
     put("historyRetentionCount", cfg?.historyRetentionCount ?: 0)
@@ -320,7 +321,7 @@ private fun JsonObjectBuilder.putCustomCardDetails(
     rawPropsJson: String
 ) {
     val secretKeys = rec.manifest.propsSchema.filter { it.secret }.map { it.key }.toSet()
-    val parsedProps = runCatching { catalogJson.parseToJsonElement(rawPropsJson).jsonObject }.getOrNull()
+    val parsedProps = runCatchingCancellable { catalogJson.parseToJsonElement(rawPropsJson).jsonObject }.getOrNull()
     put("props", buildJsonObject {
         rec.manifest.propsSchema.forEach { f ->
             val raw = parsedProps?.get(f.key)?.jsonPrimitive?.contentOrNull ?: f.defaultValue

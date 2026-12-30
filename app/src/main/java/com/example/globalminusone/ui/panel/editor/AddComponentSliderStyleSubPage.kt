@@ -2,33 +2,34 @@
 
 package com.example.globalminusone.ui.panel.editor
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.ComponentOrientation
 import com.example.globalminusone.data.ComponentType
 import com.example.globalminusone.data.policy.LauncherCardPresentationMode
 import com.example.globalminusone.data.policy.withCardPresentationMode
+import com.example.globalminusone.data.style.GmoMetricsDp
+import com.example.globalminusone.theme.GmoTheme
+import com.example.globalminusone.theme.GmoTypography
 import com.example.globalminusone.ui.AppIcons as Icons
-import com.example.globalminusone.ui.panel.PanelOverlayRadii
+import com.example.globalminusone.ui.shared.GmoSectionCard
 
 internal enum class SliderCardStyle {
     HORIZONTAL,
@@ -70,13 +71,9 @@ internal fun buildSliderComponentItem(isVolume: Boolean, style: SliderCardStyle)
 @Composable
 internal fun AddComponentSliderStyleSubPage(
     isVolume: Boolean,
-    accent: Color,
-    primaryText: Color,
-    secondaryText: Color,
-    itemBg: Color,
-    itemBorderColor: Color,
     onAdd: (ComponentItem, String) -> Boolean
 ) {
+    val colors = GmoTheme.colors
     val icon = if (isVolume) Icons.Rounded.VolumeUp else Icons.Rounded.BrightnessMedium
     val subject = if (isVolume) "音量" else "亮度"
     val options = listOf(
@@ -87,35 +84,35 @@ internal fun AddComponentSliderStyleSubPage(
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
             text = "选择${subject}组件形态（添加后也可在属性页随时切换）：",
-            color = secondaryText,
-            fontSize = 12.sp
+            color = colors.textSecondary,
+            style = GmoTypography.hint
         )
         options.forEach { (style, title, desc) ->
-            Surface(
-                onClick = { onAdd(buildSliderComponentItem(isVolume, style), "已添加$title") },
-                shape = RoundedCornerShape(PanelOverlayRadii.Control),
-                color = itemBg,
-                border = BorderStroke(0.8.dp, itemBorderColor),
-                modifier = Modifier.fillMaxWidth()
+            GmoSectionCard(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(GmoMetricsDp.CARD_RADIUS.dp))
+                    .clickable { onAdd(buildSliderComponentItem(isVolume, style), "已添加$title") },
+                contentPadding = PaddingValues(12.dp),
+                colors = colors
             ) {
                 Row(
-                    modifier = Modifier.padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Box(
                         modifier = Modifier
                             .size(40.dp)
-                            .background(accent.copy(alpha = 0.14f), RoundedCornerShape(10.dp)),
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(colors.accentSoft),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(20.dp))
+                        Icon(icon, contentDescription = null, tint = colors.accent, modifier = Modifier.size(20.dp))
                     }
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(title, color = primaryText, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
-                        Text(desc, color = secondaryText, fontSize = 11.sp)
+                        Text(title, color = colors.textPrimary, style = GmoTypography.rowLabel, fontWeight = FontWeight.SemiBold)
+                        Text(desc, color = colors.textSecondary, style = GmoTypography.hint)
                     }
-                    Icon(Icons.Rounded.Add, contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.Add, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
                 }
             }
         }

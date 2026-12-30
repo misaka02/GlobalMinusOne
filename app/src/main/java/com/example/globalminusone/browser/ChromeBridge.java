@@ -4,6 +4,7 @@ import android.os.Binder;
 import android.os.IBinder;
 import android.os.Parcel;
 import android.os.RemoteException;
+import android.util.Log;
 import android.view.MotionEvent;
 import android.view.Surface;
 
@@ -102,7 +103,10 @@ public final class ChromeBridge {
             for (Server child : children) child.destroyEngine();
             if (parent != null) parent.sessions.remove(this);
             if (oldLifetime != null && oldDeath != null) {
-                try { oldLifetime.unlinkToDeath(oldDeath, 0); } catch (java.util.NoSuchElementException ignored) { }
+                try { oldLifetime.unlinkToDeath(oldDeath, 0); }
+                catch (java.util.NoSuchElementException alreadyUnlinked) {
+                    Log.d("GmoChromeBridge", "Lifetime binder already unlinked");
+                }
             }
         }
         private Server newSession(IBinder life) throws RemoteException {
@@ -134,13 +138,11 @@ public final class ChromeBridge {
                 switch (code) {
                     case OUTPUT_SURFACE: {
                         Surface output = data.readTypedObject(Surface.CREATOR);
-                        try (EmbeddedSurfaceInput<Surface> input = new EmbeddedSurfaceInput<>(output, Surface::release)) {
-                            int width = data.readInt(), height = data.readInt(), density = data.readInt();
+                        final int[] dims = new int[3];
+                        result = transferSurfaceAfterRead(output, Surface::release, () -> {
+                            dims[0] = requireInt(data); dims[1] = requireInt(data); dims[2] = requireInt(data);
                             noExtraData(data);
-                            // Parse failures remain ours; the engine consumes a
-                            // transferred input even if a later display step fails.
-                            result = engine.outputSurface(input.transfer(), width, height, density);
-                        }
+                        }, transferred -> engine.outputSurface(transferred, dims[0], dims[1], dims[2]));
                         break;
                     }
                     case NEW_SESSION: {
@@ -151,38 +153,46 @@ public final class ChromeBridge {
                     }
                     case OPEN_APP: {
                         Surface surface = data.readTypedObject(Surface.CREATOR);
-                        int width = data.readInt(), height = data.readInt(), density = data.readInt();
-                        android.content.ComponentName component = data.readTypedObject(android.content.ComponentName.CREATOR);
-                        noExtraData(data);
-                        try { result = engine.openApp(surface, width, height, density, component); }
-                        catch (Exception failure) { if (surface != null) surface.release(); throw failure; }
+                        final int[] dims = new int[3];
+                        final android.content.ComponentName[] comp = new android.content.ComponentName[1];
+                        result = transferSurfaceAfterRead(surface, Surface::release, () -> {
+                            dims[0] = requireInt(data); dims[1] = requireInt(data); dims[2] = requireInt(data);
+                            comp[0] = data.readTypedObject(android.content.ComponentName.CREATOR);
+                            noExtraData(data);
+                        }, transferred -> engine.openApp(transferred, dims[0], dims[1], dims[2], comp[0]));
                         break;
                     }
                     case OPEN: {
                         Surface surface = data.readTypedObject(Surface.CREATOR);
-                        int width = data.readInt(), height = data.readInt(), density = data.readInt();
-                        String pkg = data.readString(), url = data.readString();
-                        noExtraData(data);
-                        try { result = engine.open(surface, width, height, density, pkg, url); }
-                        catch (Exception failure) { if (surface != null) surface.release(); throw failure; }
+                        final int[] dims = new int[3];
+                        final String[] args = new String[2];
+                        result = transferSurfaceAfterRead(surface, Surface::release, () -> {
+                            dims[0] = requireInt(data); dims[1] = requireInt(data); dims[2] = requireInt(data);
+                            args[0] = data.readString(); args[1] = data.readString();
+                            noExtraData(data);
+                        }, transferred -> engine.open(transferred, dims[0], dims[1], dims[2], args[0], args[1]));
                         break;
                     }
                     case RESIZE: {
-                        int width = data.readInt(), height = data.readInt(), density = data.readInt();
+                        int width = requireInt(data), height = requireInt(data), density = requireInt(data);
                         noExtraData(data); result = engine.resize(width, height, density); break;
                     }
                     case TOUCH: {
                         MotionEvent event = data.readTypedObject(MotionEvent.CREATOR);
-                        noExtraData(data);
-                        if (event == null) throw new IllegalArgumentException("Missing touch event");
-                        try { result = engine.touch(event); } finally { event.recycle(); }
+                        try {
+                            noExtraData(data);
+                            if (event == null) throw new IllegalArgumentException("Missing touch event");
+                            result = engine.touch(event);
+                        } finally {
+                            if (event != null) event.recycle();
+                        }
                         break;
                     }
                     case BACK: noExtraData(data); result = engine.back(); break;
                     case NAVIGATE: { String url = data.readString(); noExtraData(data); result = engine.navigate(url); break; }
                     case CLOSE: noExtraData(data); destroyEngine(); result = engine.status(); break;
                     case STATUS: noExtraData(data); result = engine.heartbeatStatus(); break;
-                    case COMMAND: { ChromeCommand command = ChromeCommand.fromWire(data.readInt()); noExtraData(data); result = engine.command(command); break; }
+                    case COMMAND: { ChromeCommand command = ChromeCommand.fromWire(requireInt(data)); noExtraData(data); result = engine.command(command); break; }
                     default: return super.onTransact(code, data, reply, flags);
                 }
                 reply.writeNoException(); reply.writeString(result);
@@ -191,6 +201,29 @@ public final class ChromeBridge {
                 reply.writeException(new IllegalStateException(PrivilegedChromeEngine.failureMessage(failure)));
             } finally { Binder.restoreCallingIdentity(identity); }
             return true;
+        }
+        @FunctionalInterface
+        interface BridgeArgReader {
+            void read() throws Exception;
+        }
+        @FunctionalInterface
+        interface BridgeSurfaceCall<S> {
+            String call(S transferred) throws Exception;
+        }
+        /** Parse failures remain ours; once parsed, single ownership transfers to the engine. */
+        static <S> String transferSurfaceAfterRead(
+                S surface,
+                java.util.function.Consumer<S> release,
+                BridgeArgReader readRemaining,
+                BridgeSurfaceCall<S> engineCall) throws Exception {
+            try (EmbeddedSurfaceInput<S> input = new EmbeddedSurfaceInput<>(surface, release)) {
+                readRemaining.read();
+                return engineCall.call(input.transfer());
+            }
+        }
+        static int requireInt(Parcel data) {
+            if (data.dataAvail() < 4) throw new IllegalArgumentException("Truncated Chrome bridge arguments");
+            return data.readInt();
         }
         private static void noExtraData(Parcel data) {
             if (data.dataAvail() != 0) throw new IllegalArgumentException("Unexpected Chrome bridge arguments");

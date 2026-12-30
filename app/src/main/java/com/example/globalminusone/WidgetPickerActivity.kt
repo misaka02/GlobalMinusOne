@@ -74,6 +74,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.example.globalminusone.data.BoundWidgetInfo
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.policy.TabletAdaptiveUiPolicy
+import com.example.globalminusone.data.policy.WidgetBindingPolicy
 import com.example.globalminusone.service.WidgetHostManager
 import com.example.globalminusone.service.overlay.WidgetAuthorizationGuard
 import com.example.globalminusone.theme.GlobalMinusOneTheme
@@ -289,7 +290,19 @@ class WidgetPickerActivity : ComponentActivity() {
 
         val bindSuccess = try {
             appWidgetManager.bindAppWidgetIdIfAllowed(appWidgetId, providerInfo.provider)
-        } catch (e: Exception) {
+        } catch (failure: SecurityException) {
+            com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.warn(
+                com.example.globalminusone.data.diagnostics.RuntimeLogCategory.OVERLAY,
+                "WIDGET_BIND_CHECK_FAIL",
+                "${providerInfo.provider.flattenToShortString()}: ${failure.message.orEmpty().take(100)}"
+            )
+            false
+        } catch (failure: IllegalArgumentException) {
+            com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.warn(
+                com.example.globalminusone.data.diagnostics.RuntimeLogCategory.OVERLAY,
+                "WIDGET_BIND_CHECK_FAIL",
+                "${providerInfo.provider.flattenToShortString()}: ${failure.message.orEmpty().take(100)}"
+            )
             false
         }
 
@@ -415,7 +428,22 @@ class WidgetPickerActivity : ComponentActivity() {
         }
         try {
             systemPickerLauncher.launch(pickIntent)
-        } catch (e: Exception) {
+        } catch (failure: android.content.ActivityNotFoundException) {
+            com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.warn(
+                com.example.globalminusone.data.diagnostics.RuntimeLogCategory.OVERLAY,
+                "WIDGET_SYSTEM_PICKER_UNAVAILABLE",
+                failure.message ?: "ActivityNotFoundException"
+            )
+            widgetHostManager.deleteWidgetId(allocatedId)
+            WidgetAuthorizationGuard.unmarkAuthorizing(this, allocatedId)
+            systemPickerAllocatedId = null
+            Toast.makeText(this, "系统不支持原生小部件选择器，请在列表直接选择", Toast.LENGTH_SHORT).show()
+        } catch (failure: SecurityException) {
+            com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.warn(
+                com.example.globalminusone.data.diagnostics.RuntimeLogCategory.OVERLAY,
+                "WIDGET_SYSTEM_PICKER_DENIED",
+                failure.message ?: "SecurityException"
+            )
             widgetHostManager.deleteWidgetId(allocatedId)
             WidgetAuthorizationGuard.unmarkAuthorizing(this, allocatedId)
             systemPickerAllocatedId = null
@@ -476,8 +504,10 @@ class WidgetPickerActivity : ComponentActivity() {
                     }
                 }
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-                    OutlinedTextField(
-                        value = searchQuery, onValueChange = { searchQuery = it }, modifier = Modifier.fillMaxWidth(),
+                    com.example.globalminusone.ui.shared.GmoTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        modifier = Modifier.fillMaxWidth(),
                         placeholder = { Text("搜索小部件...") },
                         leadingIcon = { Icon(Icons.Default.Search, contentDescription = "搜索") },
                         trailingIcon = {
@@ -485,10 +515,15 @@ class WidgetPickerActivity : ComponentActivity() {
                                 IconButton(onClick = { searchQuery = "" }) { Icon(Icons.Default.Clear, "清空") }
                             }
                         },
-                        singleLine = true, shape = RoundedCornerShape(12.dp)
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp)
                     )
                     Spacer(Modifier.height(8.dp))
-                    OutlinedButton(onClick = onUseSystemPicker, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp)) {
+                    com.example.globalminusone.ui.shared.GmoTonalButton(
+                        onClick = onUseSystemPicker,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
                         Icon(Icons.Default.Widgets, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Text("系统原生选择器")

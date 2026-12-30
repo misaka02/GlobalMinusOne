@@ -4,7 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Rect
-import com.example.globalminusone.system.customcard.runCatchingCancellable
+import com.example.globalminusone.core.async.runCatchingCancellable
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
@@ -238,6 +238,7 @@ internal object ScreenImageExtractor {
                         onPreliminaryResults(prelim)
                     }
                 }
+                coroutineContext.ensureActive()
 
                 val capturedSingles = ArrayList<SubImageResult>()
                 var captureNote = ""
@@ -463,7 +464,7 @@ internal object ScreenImageExtractor {
         val t = c.topPx.coerceIn(0, (bitmap.height - 2).coerceAtLeast(0))
         val r = c.rightPx.coerceIn(min(l + 2, bitmap.width), bitmap.width)
         val b = c.bottomPx.coerceIn(min(t + 2, bitmap.height), bitmap.height)
-        val crop = runCatching { Bitmap.createBitmap(bitmap, l, t, r - l, b - t) }.getOrNull() ?: return@mapNotNull null
+        val crop = runCatchingCancellable { Bitmap.createBitmap(bitmap, l, t, r - l, b - t) }.getOrNull() ?: return@mapNotNull null
         synchronized(allocated) { allocated += crop }
         SubImageResult(c.copy(leftPx = l, topPx = t, rightPx = r, bottomPx = b), crop)
     }

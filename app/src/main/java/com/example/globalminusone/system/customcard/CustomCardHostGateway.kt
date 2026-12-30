@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import com.example.globalminusone.core.async.CancellableHttpDisconnect
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.customcard.CustomCardManifest
 import com.example.globalminusone.data.customcard.CustomCardPackageStore
 import com.example.globalminusone.data.customcard.CustomCardPermission
@@ -20,14 +22,22 @@ import com.example.globalminusone.system.copyTextWithToast
 import com.example.globalminusone.system.readPrimaryClipTextSafely
 import com.example.globalminusone.system.startActivitySafely
 import java.net.InetAddress
+import java.net.URI
 import java.net.URL
 import java.util.Calendar
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
+import javax.net.ssl.HttpsURLConnection
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -43,7 +53,8 @@ internal class CustomCardActionOutcome(
 
 internal data class CustomCardHttpResponse(
     val statusCode: Int,
-    val body: String
+    val body: String,
+    val contentType: String = ""
 )
 
 internal object CustomCardHostGateway {
@@ -67,8 +78,16 @@ internal object CustomCardHostGateway {
         manifest: CustomCardManifest,
         resolvedUrl: String,
         ioDispatcher: CoroutineDispatcher = Dispatchers.IO
-    ): Result<JsonElement> = fetchHttpsText(source, manifest, resolvedUrl, ioDispatcher)
-        .mapCatching { resp -> json.parseToJsonElement(resp.body) }
+    ): Result<JsonElement> {
+        val textRes = fetchHttpsText(source, manifest, resolvedUrl, ioDispatcher)
+        val resp = textRes.getOrElse { return Result.failure(it) }
+        return runCatchingCancellable {
+            require(!isHtmlHttpResponse(resp.body, resp.contentType)) {
+                "远端接口返回了 HTML 网页而非 JSON 数据"
+            }
+            json.parseToJsonElement(resp.body)
+        }
+    }
 
     suspend fun fetchHttpsText(
         source: DeclarativeHttpSource,
@@ -76,38 +95,83 @@ internal object CustomCardHostGateway {
         resolvedUrl: String,
         ioDispatcher: CoroutineDispatcher = Dispatchers.IO
     ): Result<CustomCardHttpResponse> = withContext(ioDispatcher) {
-        runCatchingCancellable {
-            val cleanMethod = source.method.trim().uppercase(Locale.ROOT).ifEmpty { "GET" }
-            require(cleanMethod == "GET" || cleanMethod == "POST") {
-                "当前仅支持 GET / POST 请求"
+        val connRef = AtomicReference<HttpsURLConnection?>(null)
+        suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation {
+                val activeConn = connRef.getAndSet(null) ?: return@invokeOnCancellation
+                CancellableHttpDisconnect.disconnectAsync(activeConn)
             }
-            var currentSource = source.copy(method = cleanMethod)
-            var currentUrl = validateHttpsUrlForCard(resolvedUrl, manifest).getOrThrow()
-            var hops = 0
-            while (true) {
-                val addresses = CustomCardNetworkSecurity.verifyAndListPublicAddresses(currentUrl.host)
-                val conn = CustomCardNetworkSecurity.openPinnedRequestWithFallback(currentUrl, addresses, currentSource)
-                try {
-                    val code = conn.responseCode
-                    if (code in setOf(301, 302, 303, 307, 308)) {
-                        hops++
-                        require(hops <= CustomCardNetworkSecurity.MAX_REDIRECT_HOPS) { "重定向次数过多" }
-                        val (nextUrl, nextSource) = CustomCardNetworkSecurity.resolveRedirectStep(
-                            currentUrl, code, conn.getHeaderField("Location").orEmpty(), currentSource, manifest
-                        )
-                        currentUrl = nextUrl
-                        currentSource = nextSource
-                        continue
-                    }
-                    require(code in 200..299) { "HTTP 请求失败 ($code)" }
-                    val raw = CustomCardNetworkSecurity.readCappedUtf8(conn.inputStream)
-                    return@runCatchingCancellable CustomCardHttpResponse(statusCode = code, body = raw)
-                } finally {
-                    conn.disconnect()
-                }
+            val fetchTask = Runnable {
+                deliverCancellableCardFetch(cont, connRef, source, manifest, resolvedUrl)
             }
-            error("HTTP 请求未返回响应")
+            if (ioDispatcher.isDispatchNeeded(EmptyCoroutineContext)) {
+                ioDispatcher.dispatch(EmptyCoroutineContext, fetchTask)
+            } else {
+                fetchTask.run()
+            }
         }
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    private fun deliverCancellableCardFetch(
+        cont: CancellableContinuation<Result<CustomCardHttpResponse>>,
+        connRef: AtomicReference<HttpsURLConnection?>,
+        source: DeclarativeHttpSource,
+        manifest: CustomCardManifest,
+        resolvedUrl: String
+    ) {
+        try {
+            val result = executeBlockingHttpsText(source, manifest, resolvedUrl, connRef) { cont.isActive }
+            if (cont.isActive) cont.resume(result)
+        } catch (c: CancellationException) {
+            if (cont.isActive) cont.cancel(c)
+        } catch (err: Throwable) {
+            if (cont.isActive) cont.resumeWithException(err)
+        }
+    }
+
+    private fun executeBlockingHttpsText(
+        source: DeclarativeHttpSource,
+        manifest: CustomCardManifest,
+        resolvedUrl: String,
+        connRef: AtomicReference<HttpsURLConnection?>,
+        isStillActive: () -> Boolean
+    ): Result<CustomCardHttpResponse> = runCatchingCancellable {
+        val cleanMethod = source.method.trim().uppercase(Locale.ROOT).ifEmpty { "GET" }
+        require(cleanMethod == "GET" || cleanMethod == "POST") { "当前仅支持 GET / POST 请求" }
+        var currentSource = source.copy(method = cleanMethod)
+        var currentUrl = validateHttpsUrlForCard(resolvedUrl, manifest).getOrThrow()
+        var hops = 0
+        while (true) {
+            if (!isStillActive()) throw CancellationException("Custom card HTTP cancelled")
+            val addresses = CustomCardNetworkSecurity.verifyAndListPublicAddresses(currentUrl.host)
+            val conn = CustomCardNetworkSecurity.openPinnedRequestWithFallback(currentUrl, addresses, currentSource)
+            connRef.set(conn)
+            try {
+                if (!isStillActive()) throw CancellationException("Custom card HTTP cancelled")
+                val code = conn.responseCode
+                if (code in setOf(301, 302, 303, 307, 308)) {
+                    hops++
+                    require(hops <= CustomCardNetworkSecurity.MAX_REDIRECT_HOPS) { "重定向次数过多" }
+                    val (nextUrl, nextSource) = CustomCardNetworkSecurity.resolveRedirectStep(
+                        currentUrl, code, conn.getHeaderField("Location").orEmpty(), currentSource, manifest
+                    )
+                    currentUrl = nextUrl
+                    currentSource = nextSource
+                    continue
+                }
+                require(code in 200..299) { "HTTP 请求失败 ($code)" }
+                val raw = CustomCardNetworkSecurity.readCappedUtf8(conn.inputStream)
+                return@runCatchingCancellable CustomCardHttpResponse(
+                    statusCode = code,
+                    body = raw,
+                    contentType = conn.contentType.orEmpty()
+                )
+            } finally {
+                if (connRef.compareAndSet(conn, null)) conn.disconnect() else runCatchingCancellable { conn.disconnect() }
+            }
+        }
+        error("HTTP 请求未返回响应")
     }
 
     fun readHostMetrics(
@@ -161,7 +225,7 @@ internal object CustomCardHostGateway {
     private fun readCachedSystemSnapshot(
         context: Context
     ): Pair<com.example.globalminusone.system.HardwareStatus, Map<String, String>> = synchronized(metricsLock) {
-        val nowMs = runCatching { android.os.SystemClock.elapsedRealtime() }.getOrDefault(System.currentTimeMillis())
+        val nowMs = runCatchingCancellable { android.os.SystemClock.elapsedRealtime() }.getOrDefault(System.currentTimeMillis())
         val cached = cachedSnapshot
         if (cached != null && cachedSnapshotAtMs >= 0L && nowMs - cachedSnapshotAtMs in 0L..METRICS_CACHE_TTL_MS) {
             return@synchronized cached to cachedExtras
@@ -174,7 +238,6 @@ internal object CustomCardHostGateway {
         fresh to extras
     }
 
-    @Suppress("LongParameterList")
     suspend fun executeActionChain(
         context: Context,
         store: CustomCardPackageStore,
@@ -221,7 +284,6 @@ internal object CustomCardHostGateway {
         )
     }
 
-    @Suppress("LongParameterList")
     suspend fun executeActionAsync(
         context: Context,
         store: CustomCardPackageStore,
@@ -259,7 +321,6 @@ internal object CustomCardHostGateway {
         return executeAction(context, store, manifest, action, evalCtx, hostCallbacks)
     }
 
-    @Suppress("LongParameterList")
     private suspend fun executeHttpRequestAction(
         store: CustomCardPackageStore,
         manifest: CustomCardManifest,
@@ -284,28 +345,42 @@ internal object CustomCardHostGateway {
         val resp = guard.withFetchSlot { fetchHttpsText(src, manifest, resolvedUrl, ioDispatcher).getOrThrow() }
         val postManifest = manifestGuard?.invoke() ?: manifest
         val nextStorage = persistHttpResponseStorageIfAllowed(
-            store, postManifest.id, postManifest.parsedPermissions(), action, resp.body, ioDispatcher
+            store, postManifest.id, postManifest.parsedPermissions(), action, resp.body, ioDispatcher, resp.contentType
         )
         val msg = DeclarativeTemplateEvaluator.renderText(action.message, evalCtx)
         CustomCardActionOutcome(message = msg, requestRefresh = true, updatedStorage = nextStorage)
-    }.recoverCatching { err ->
-        if (err is CancellationException) throw err
-        val customMsg = action.failMessage.takeIf { it.isNotBlank() }
-        throw IllegalStateException(customMsg ?: err.message ?: "请求失败", err)
-    }
+    }.fold(
+        onSuccess = { Result.success(it) },
+        onFailure = { err ->
+            if (err is CancellationException) throw err
+            val customMsg = action.failMessage.takeIf { it.isNotBlank() }
+            Result.failure(IllegalStateException(customMsg ?: err.message ?: "请求失败", err))
+        }
+    )
 
-    private suspend fun persistHttpResponseStorageIfAllowed(
+    internal suspend fun persistHttpResponseStorageIfAllowed(
         store: CustomCardPackageStore,
         cardId: String,
         perms: Set<CustomCardPermission>,
         action: DeclarativeAction,
         body: String,
-        ioDispatcher: CoroutineDispatcher
+        ioDispatcher: CoroutineDispatcher,
+        contentType: String = ""
     ): Map<String, String>? {
         val shouldPersist = CustomCardPermission.STORAGE in perms &&
             (action.saveToKey.isNotBlank() || action.responseMap.isNotEmpty())
         if (!shouldPersist) return null
-        val parsedJson = if (action.responseMap.isNotEmpty()) runCatching { json.parseToJsonElement(body) }.getOrNull() else null
+        require(!isHtmlHttpResponse(body, contentType)) {
+            "远端接口返回了 HTML 网页，已拒绝写入卡片存储"
+        }
+        val parsedJson = if (action.responseMap.isNotEmpty()) {
+            runCatchingCancellable { json.parseToJsonElement(body) }.getOrElse { err ->
+                throw IllegalStateException(
+                    "远端接口返回非 JSON 响应，无法按 responseMap 映射写入存储：${err.message ?: err.javaClass.simpleName}",
+                    err
+                )
+            }
+        } else null
         return withContext(ioDispatcher) {
             store.mutateStorage(cardId) { cur ->
                 if (action.saveToKey.isNotBlank()) cur[action.saveToKey.trim()] = body
@@ -325,7 +400,7 @@ internal object CustomCardHostGateway {
         action: DeclarativeAction,
         evalCtx: DeclarativeEvalContext,
         hostCallbacks: DeclarativeHostCallbacks? = null
-    ): Result<CustomCardActionOutcome> = runCatching {
+    ): Result<CustomCardActionOutcome> = runCatchingCancellable {
         val perms = manifest.parsedPermissions()
         val safeCtx = if (CustomCardPermission.STORAGE in perms) evalCtx else evalCtx.copy(storage = emptyMap())
         when (action.type.trim().lowercase(Locale.ROOT)) {
@@ -435,6 +510,27 @@ private fun executeStashAction(
     return CustomCardActionOutcome(message = "已存入中转站")
 }
 
+internal fun isHtmlHttpResponse(body: String, contentType: String = ""): Boolean {
+    if (contentType.contains("text/html", ignoreCase = true)) return true
+    val trimmed = body.trimStart().lowercase(Locale.ROOT)
+    return trimmed.startsWith("<!doctype html") ||
+        trimmed.startsWith("<html") ||
+        trimmed.startsWith("<head") ||
+        trimmed.startsWith("<body")
+}
+
+internal fun validateExternalHttpUri(rawUrl: String): URI {
+    val clean = rawUrl.trim()
+    val uri = runCatchingCancellable { URI(clean) }.getOrElse {
+        throw IllegalArgumentException("目标链接格式无效")
+    }
+    val scheme = uri.scheme?.lowercase(Locale.ROOT)
+    require(scheme == "https" || scheme == "http") { "仅允许打开 http/https 链接" }
+    require(uri.rawUserInfo.isNullOrBlank()) { "禁止打开包含凭据信息的链接" }
+    require(!uri.host.isNullOrBlank()) { "链接缺少有效域名" }
+    return uri
+}
+
 private fun executeOpenUriAction(
     context: Context,
     perms: Set<CustomCardPermission>,
@@ -443,9 +539,8 @@ private fun executeOpenUriAction(
 ): CustomCardActionOutcome {
     require(CustomCardPermission.OPEN_URI in perms) { "缺少 open.uri 权限" }
     val target = DeclarativeTemplateEvaluator.renderText(action.url, evalCtx).trim()
-    val parsed = runCatching { Uri.parse(target) }.getOrNull()
-    val scheme = parsed?.scheme?.lowercase(Locale.ROOT)
-    require(scheme == "https" || scheme == "http") { "仅允许打开 http/https 链接" }
+    validateExternalHttpUri(target)
+    val parsed = Uri.parse(target)
     val ok = startActivitySafely(context, Intent(Intent.ACTION_VIEW, parsed))
     require(ok) { "无法打开目标链接" }
     return CustomCardActionOutcome(requestClosePanel = true)

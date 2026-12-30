@@ -21,12 +21,9 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.TextView
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.toArgb
-import com.example.globalminusone.ui.panel.FLOATING_WINDOW_CORNER_DP
-import com.example.globalminusone.ui.panel.PanelOverlayTokens
-import com.example.globalminusone.ui.panel.PanelPalette
-import com.example.globalminusone.ui.panel.panelOverlayTokens
+import com.example.globalminusone.data.style.LightOverlayChromeTokens
+import com.example.globalminusone.data.style.OverlayChromeTokens
+import com.example.globalminusone.data.style.ResolvedPanelStyle
 import kotlin.math.roundToInt
 
 internal enum class FloatingChromeIcon {
@@ -73,18 +70,14 @@ internal class FloatingMenuState(
     val aspectRatioLocked: Boolean
 )
 
-internal fun resolveEmbeddedOverlayTokens(palette: PanelPalette?): Pair<PanelOverlayTokens, Int> {
-    val effectivePalette = palette ?: PanelPalette(
-        panelBackgroundBrush = SolidColor(androidx.compose.ui.graphics.Color.White),
-        cardBackground = androidx.compose.ui.graphics.Color(0xFFF6F7F5),
-        cardBorder = androidx.compose.ui.graphics.Color(0xFFE1E4DC),
-        textPrimary = androidx.compose.ui.graphics.Color(0xFF141619),
-        textSecondary = androidx.compose.ui.graphics.Color(0xFF5A626D),
-        accent = androidx.compose.ui.graphics.Color(0xFF3B82F6),
-        isDark = false
-    )
-    return panelOverlayTokens(effectivePalette) to effectivePalette.accent.toArgb()
-}
+private const val DEFAULT_EMBEDDED_ACCENT_ARGB: Int = 0xFF3B82F6.toInt()
+
+internal fun resolveEmbeddedOverlayTokens(panelStyle: ResolvedPanelStyle?): Pair<OverlayChromeTokens, Int> =
+    if (panelStyle != null) {
+        panelStyle.overlayTokens to panelStyle.accentArgb.toInt()
+    } else {
+        LightOverlayChromeTokens to DEFAULT_EMBEDDED_ACCENT_ARGB
+    }
 
 internal fun createFloatingChromeButton(
     themed: Context,
@@ -128,50 +121,132 @@ internal fun createFloatingHeaderHandle(themed: Context, density: Float): View {
 
 internal fun applyFloatingWindowChromeStyle(
     refs: FloatingChromeViewRefs,
-    palette: PanelPalette?,
+    panelStyle: ResolvedPanelStyle?,
     focused: Boolean,
     hidden: Boolean,
     appLabel: String,
     density: Float
 ) {
-    val (tokens, accentArgb) = resolveEmbeddedOverlayTokens(palette)
-    val chromeBg = tokens.elevatedSurface.toArgb()
-    val dividerColor = tokens.divider.toArgb()
-    val fgColor = if (focused) tokens.textPrimary.toArgb() else tokens.textSecondary.toArgb()
+    val (tokens, accentArgb) = resolveEmbeddedOverlayTokens(panelStyle)
+    val chromeBg = tokens.elevatedSurfaceArgb.toInt()
+    val dividerColor = tokens.dividerArgb.toInt()
+    val fgColor = if (focused) tokens.textPrimaryArgb.toInt() else tokens.textSecondaryArgb.toInt()
     val strokePx = ((if (focused) 1.8f else 1f) * density).roundToInt().coerceAtLeast(1)
 
-    refs.frameDrawable.setColor(tokens.sheetBg.toArgb())
-    refs.borderDrawable.setStroke(strokePx, if (focused) accentArgb else tokens.border.toArgb())
-    refs.columnLayout.setBackgroundColor(tokens.sheetBg.toArgb())
+    refs.frameDrawable.setColor(tokens.sheetBgArgb.toInt())
+    refs.borderDrawable.setStroke(strokePx, if (focused) accentArgb else tokens.borderArgb.toInt())
+    refs.columnLayout.setBackgroundColor(tokens.sheetBgArgb.toInt())
     refs.headerLayout.setBackgroundColor(chromeBg)
     refs.footerBar.setBackgroundColor(chromeBg)
     refs.headerDivider.setBackgroundColor(dividerColor)
     refs.footerDivider.setBackgroundColor(dividerColor)
-    (refs.headerHandleView.background as? GradientDrawable)?.setColor(if (focused) accentArgb else tokens.handle.toArgb())
+    (refs.headerHandleView.background as? GradientDrawable)?.setColor(if (focused) accentArgb else tokens.handleArgb.toInt())
     refs.titleLabel.text = appLabel
     refs.titleLabel.setTextColor(fgColor)
-    refs.contentHintLabel.setTextColor(tokens.textSecondary.toArgb())
+    refs.contentHintLabel.setTextColor(tokens.textSecondaryArgb.toInt())
     styleChromeActionButtons(refs, tokens, focused, fgColor, accentArgb)
     refs.root.elevation = if (hidden) 0f else ((if (focused) 12 else 4) * density)
 }
 
 private fun styleChromeActionButtons(
     refs: FloatingChromeViewRefs,
-    tokens: PanelOverlayTokens,
+    tokens: OverlayChromeTokens,
     focused: Boolean,
     fgColor: Int,
     accentArgb: Int
 ) {
-    val dangerArgb = tokens.danger.toArgb()
-    val rippleList = ColorStateList.valueOf(tokens.chipBg.toArgb())
+    val dangerArgb = tokens.dangerArgb.toInt()
+    val rippleList = ColorStateList.valueOf(tokens.chipBgArgb.toInt())
     refs.headerButtons.forEach { btn ->
         val isClose = btn.contentDescription?.toString()?.startsWith("关闭") == true
         (btn.drawable as? FloatingChromeIconDrawable)?.setTintColor(if (isClose && focused) dangerArgb else fgColor)
         (btn.background as? RippleDrawable)?.setColor(rippleList)
     }
     (refs.resizeHandleView.drawable as? FloatingChromeIconDrawable)?.setTintColor(
-        if (focused) accentArgb else tokens.textSecondary.toArgb()
+        if (focused) accentArgb else tokens.textSecondaryArgb.toInt()
     )
+}
+
+internal class FloatingAppIconDrawer {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val outerRect = RectF()
+    private val innerRect = RectF()
+    private val outerPath = Path()
+    private val edgeRadii = FloatArray(8)
+
+    fun draw(
+        canvas: Canvas,
+        width: Int,
+        height: Int,
+        density: Float,
+        mode: ApplicationWindowMode,
+        panelStyle: ResolvedPanelStyle?,
+        appIcon: Drawable?,
+        label: String,
+        pressed: Boolean
+    ) {
+        val tokens = panelStyle?.overlayTokens ?: LightOverlayChromeTokens
+        val accentArgb = panelStyle?.accentArgb?.toInt() ?: DEFAULT_EMBEDDED_ACCENT_ARGB
+        val bg = tokens.elevatedSurfaceArgb.toInt()
+        val border = tokens.borderArgb.toInt()
+        val fg = tokens.textPrimaryArgb.toInt()
+        val scale = if (pressed) 0.93f else 1f
+        val saveCount = canvas.save()
+        canvas.scale(scale, scale, width / 2f, height / 2f)
+
+        val inset = 1.2f * density
+        outerRect.set(inset, inset, width - inset, height - inset)
+        val edge = mode == ApplicationWindowMode.LEFT_EDGE || mode == ApplicationWindowMode.RIGHT_EDGE
+        populateBubblePath(outerRect, edge, mode == ApplicationWindowMode.LEFT_EDGE, density)
+
+        paint.style = Paint.Style.FILL
+        paint.color = bg
+        canvas.drawPath(outerPath, paint)
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = (1.2f * density).coerceAtLeast(1.5f)
+        paint.color = border
+        canvas.drawPath(outerPath, paint)
+
+        if (!edge) {
+            paint.color = accentArgb
+            paint.alpha = 180
+            paint.strokeWidth = (1.5f * density).coerceAtLeast(1.5f)
+            val innerInset = inset + 2.2f * density
+            innerRect.set(innerInset, innerInset, width - innerInset, height - innerInset)
+            canvas.drawOval(innerRect, paint)
+            paint.alpha = 255
+        } else {
+            paint.style = Paint.Style.FILL
+            paint.color = accentArgb
+            val barW = 3f * density
+            val barH = (height * 0.34f).coerceAtLeast(12f * density)
+            val barTop = (height - barH) / 2f
+            val barLeft = if (mode == ApplicationWindowMode.LEFT_EDGE) width - barW - 3.5f * density else 3.5f * density
+            innerRect.set(barLeft, barTop, barLeft + barW, barTop + barH)
+            canvas.drawRoundRect(innerRect, barW, barW, paint)
+        }
+
+        drawAppIconInside(canvas, width, height, density, edge, mode, appIcon, label, fg, paint)
+        canvas.restoreToCount(saveCount)
+    }
+
+    private fun populateBubblePath(rect: RectF, edge: Boolean, isLeftEdge: Boolean, density: Float) {
+        outerPath.reset()
+        if (!edge) {
+            val r = minOf(rect.width(), rect.height()) / 2f
+            outerPath.addRoundRect(rect, r, r, Path.Direction.CW)
+            return
+        }
+        val r = 16f * density
+        if (isLeftEdge) {
+            edgeRadii[0] = 0f; edgeRadii[1] = 0f; edgeRadii[2] = r; edgeRadii[3] = r
+            edgeRadii[4] = r; edgeRadii[5] = r; edgeRadii[6] = 0f; edgeRadii[7] = 0f
+        } else {
+            edgeRadii[0] = r; edgeRadii[1] = r; edgeRadii[2] = 0f; edgeRadii[3] = 0f
+            edgeRadii[4] = 0f; edgeRadii[5] = 0f; edgeRadii[6] = r; edgeRadii[7] = r
+        }
+        outerPath.addRoundRect(rect, edgeRadii, Path.Direction.CW)
+    }
 }
 
 internal fun drawThemedFloatingAppIcon(
@@ -180,69 +255,12 @@ internal fun drawThemedFloatingAppIcon(
     height: Int,
     density: Float,
     mode: ApplicationWindowMode,
-    palette: PanelPalette?,
+    panelStyle: ResolvedPanelStyle?,
     appIcon: Drawable?,
     label: String,
     pressed: Boolean
 ) {
-    val (tokens, accentArgb) = resolveEmbeddedOverlayTokens(palette)
-    val bg = tokens.elevatedSurface.toArgb()
-    val border = tokens.border.toArgb()
-    val fg = tokens.textPrimary.toArgb()
-    val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    val scale = if (pressed) 0.93f else 1f
-    val saveCount = canvas.save()
-    canvas.scale(scale, scale, width / 2f, height / 2f)
-
-    val inset = (1.2f * density)
-    val rect = RectF(inset, inset, width - inset, height - inset)
-    val edge = mode == ApplicationWindowMode.LEFT_EDGE || mode == ApplicationWindowMode.RIGHT_EDGE
-    val outerPath = buildBubblePath(rect, edge, mode == ApplicationWindowMode.LEFT_EDGE, density)
-
-    paint.style = Paint.Style.FILL
-    paint.color = bg
-    canvas.drawPath(outerPath, paint)
-    paint.style = Paint.Style.STROKE
-    paint.strokeWidth = (1.2f * density).coerceAtLeast(1.5f)
-    paint.color = border
-    canvas.drawPath(outerPath, paint)
-
-    if (!edge) {
-        paint.color = accentArgb
-        paint.alpha = 180
-        paint.strokeWidth = (1.5f * density).coerceAtLeast(1.5f)
-        val innerInset = inset + 2.2f * density
-        canvas.drawOval(RectF(innerInset, innerInset, width - innerInset, height - innerInset), paint)
-        paint.alpha = 255
-    } else {
-        paint.style = Paint.Style.FILL
-        paint.color = accentArgb
-        val barW = 3f * density
-        val barH = (height * 0.34f).coerceAtLeast(12f * density)
-        val barTop = (height - barH) / 2f
-        val barLeft = if (mode == ApplicationWindowMode.LEFT_EDGE) width - barW - 3.5f * density else 3.5f * density
-        canvas.drawRoundRect(RectF(barLeft, barTop, barLeft + barW, barTop + barH), barW, barW, paint)
-    }
-
-    drawAppIconInside(canvas, width, height, density, edge, mode, appIcon, label, fg, paint)
-    canvas.restoreToCount(saveCount)
-}
-
-private fun buildBubblePath(rect: RectF, edge: Boolean, isLeftEdge: Boolean, density: Float): Path {
-    val path = Path()
-    if (!edge) {
-        val r = minOf(rect.width(), rect.height()) / 2f
-        path.addRoundRect(rect, r, r, Path.Direction.CW)
-        return path
-    }
-    val r = 16f * density
-    val radii = if (isLeftEdge) {
-        floatArrayOf(0f, 0f, r, r, r, r, 0f, 0f)
-    } else {
-        floatArrayOf(r, r, 0f, 0f, 0f, 0f, r, r)
-    }
-    path.addRoundRect(rect, radii, Path.Direction.CW)
-    return path
+    FloatingAppIconDrawer().draw(canvas, width, height, density, mode, panelStyle, appIcon, label, pressed)
 }
 
 private fun drawAppIconInside(
@@ -271,14 +289,14 @@ private fun drawAppIconInside(
 }
 
 internal fun showFloatingWindowActionMenu(
-    themed: Context, anchor: View, density: Float, palette: PanelPalette?,
+    themed: Context, anchor: View, density: Float, panelStyle: ResolvedPanelStyle?,
     state: FloatingMenuState, handler: FloatingMenuHandler
 ): PopupWindow {
-    val (tokens, accentArgb) = resolveEmbeddedOverlayTokens(palette)
+    val (tokens, accentArgb) = resolveEmbeddedOverlayTokens(panelStyle)
     val card = buildMenuCardContainer(themed, density, tokens)
     val holder = arrayOfNulls<PopupWindow>(1)
     val dispatch: (Int, Float) -> Unit = { action, zoom -> holder[0]?.dismiss(); handler.onAction(action, zoom) }
-    val fg = tokens.textPrimary.toArgb()
+    val fg = tokens.textPrimaryArgb.toInt()
 
     card.addView(buildMenuHeaderLabel(themed, density, state.appLabel, tokens))
     if (!state.minimized) {
@@ -322,7 +340,7 @@ internal fun showFloatingWindowActionMenu(
     ))
     card.addView(buildMenuDivider(themed, density, tokens))
     card.addView(buildMenuActionRow(
-        themed, density, tokens, FloatingChromeIcon.CLOSE, "关闭小窗", tokens.danger.toArgb(), MENU_ACTION_CLOSE_WINDOW, dispatch
+        themed, density, tokens, FloatingChromeIcon.CLOSE, "关闭小窗", tokens.dangerArgb.toInt(), MENU_ACTION_CLOSE_WINDOW, dispatch
     ))
 
     val popupWidth = (224 * density).roundToInt()
@@ -333,31 +351,30 @@ internal fun showFloatingWindowActionMenu(
     }
 }
 
-private fun buildMenuCardContainer(themed: Context, density: Float, tokens: PanelOverlayTokens) =
+private fun buildMenuCardContainer(themed: Context, density: Float, tokens: OverlayChromeTokens) =
     LinearLayout(themed).apply {
         orientation = LinearLayout.VERTICAL
         background = GradientDrawable().apply {
-            cornerRadius = 16f * density; setColor(tokens.sheetBg.toArgb())
-            setStroke((1f * density).roundToInt().coerceAtLeast(1), tokens.border.toArgb())
+            cornerRadius = 16f * density; setColor(tokens.sheetBgArgb.toInt())
+            setStroke((1f * density).roundToInt().coerceAtLeast(1), tokens.borderArgb.toInt())
         }
         outlineProvider = ViewOutlineProvider.BACKGROUND; clipToOutline = true
         val p = (8 * density).roundToInt(); setPadding(p, p, p, p)
     }
 
-private fun buildMenuHeaderLabel(themed: Context, density: Float, label: String, tokens: PanelOverlayTokens) =
+private fun buildMenuHeaderLabel(themed: Context, density: Float, label: String, tokens: OverlayChromeTokens) =
     TextView(themed).apply {
         text = label; textSize = 11.5f; maxLines = 1
         ellipsize = android.text.TextUtils.TruncateAt.END
-        setTextColor(tokens.textSecondary.toArgb())
+        setTextColor(tokens.textSecondaryArgb.toInt())
         val ph = (8 * density).roundToInt()
         setPadding(ph, (4 * density).roundToInt(), ph, (6 * density).roundToInt())
     }
 
-@Suppress("LongParameterList")
 private fun buildChipRow(
     themed: Context, density: Float, topDp: Int, bottomDp: Int,
     labels: Array<String>, active: BooleanArray, actions: IntArray, zooms: FloatArray,
-    tokens: PanelOverlayTokens, accentArgb: Int, dispatch: (Int, Float) -> Unit
+    tokens: OverlayChromeTokens, accentArgb: Int, dispatch: (Int, Float) -> Unit
 ): LinearLayout = LinearLayout(themed).apply {
     orientation = LinearLayout.HORIZONTAL
     val pH = (2 * density).roundToInt()
@@ -368,10 +385,10 @@ private fun buildChipRow(
         val zm = zooms[idx]
         addView(TextView(themed).apply {
             text = labels[idx]; textSize = 11f; gravity = Gravity.CENTER
-            setTextColor(if (isActive) Color.WHITE else tokens.textPrimary.toArgb())
+            setTextColor(if (isActive) Color.WHITE else tokens.textPrimaryArgb.toInt())
             background = GradientDrawable().apply {
                 cornerRadius = 10f * density
-                setColor(if (isActive) accentArgb else tokens.chipBg.toArgb())
+                setColor(if (isActive) accentArgb else tokens.chipBgArgb.toInt())
             }
             setPadding(0, (6 * density).roundToInt(), 0, (6 * density).roundToInt())
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
@@ -382,15 +399,14 @@ private fun buildChipRow(
     }
 }
 
-@Suppress("LongParameterList")
 private fun buildMenuActionRow(
-    themed: Context, density: Float, tokens: PanelOverlayTokens,
+    themed: Context, density: Float, tokens: OverlayChromeTokens,
     icon: FloatingChromeIcon, label: String, tintColor: Int,
     actionId: Int, dispatch: (Int, Float) -> Unit
 ): LinearLayout = LinearLayout(themed).apply {
     val mask = GradientDrawable().apply { cornerRadius = 10f * density; setColor(Color.WHITE) }
     orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-    background = RippleDrawable(ColorStateList.valueOf(tokens.chipBg.toArgb()), null, mask)
+    background = RippleDrawable(ColorStateList.valueOf(tokens.chipBgArgb.toInt()), null, mask)
     val ph = (8 * density).roundToInt(); val pv = (9 * density).roundToInt(); setPadding(ph, pv, ph, pv)
     setOnClickListener { dispatch(actionId, 0f) }
     addView(ImageView(themed).apply {
@@ -401,8 +417,8 @@ private fun buildMenuActionRow(
     addView(TextView(themed).apply { text = label; textSize = 13f; setTextColor(tintColor) })
 }
 
-private fun buildMenuDivider(themed: Context, density: Float, tokens: PanelOverlayTokens) = View(themed).apply {
-    setBackgroundColor(tokens.divider.toArgb())
+private fun buildMenuDivider(themed: Context, density: Float, tokens: OverlayChromeTokens) = View(themed).apply {
+    setBackgroundColor(tokens.dividerArgb.toInt())
     layoutParams = LinearLayout.LayoutParams(
         LinearLayout.LayoutParams.MATCH_PARENT, (1f * density).roundToInt().coerceAtLeast(1)
     ).apply { topMargin = (3 * density).roundToInt(); bottomMargin = (3 * density).roundToInt() }
@@ -483,5 +499,3 @@ internal class FloatingChromeIconDrawable(
     @Deprecated("Deprecated in Android API")
     override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
 }
-
-internal val EMBEDDED_WINDOW_RADIUS_DP = FLOATING_WINDOW_CORNER_DP

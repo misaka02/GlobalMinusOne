@@ -7,9 +7,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -19,6 +19,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.policy.TabletAdaptiveUiPolicy
+import com.example.globalminusone.ui.panel.gesture.ListScrollResetTracker
+import com.example.globalminusone.ui.panel.gesture.buildUniqueGroupedLazyKeys
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -45,11 +47,17 @@ internal fun <T> IndexedSelectionList(
             groupAppsByLetter(entries, label) { index.getBucket(index.getBucketIndex(it))?.label.orEmpty() }
         }
     }
-    val visible = remember(groups, query) { filterAppGroups(groups) { searchText(it).contains(query.trim(), true) } }
+    val normalizedQuery = remember(query) { query.trim() }
+    val visible = remember(groups, normalizedQuery) {
+        filterAppGroups(groups) { searchText(it).contains(normalizedQuery, true) }
+    }
     Column(modifier) {
         if (queryOverride == null) {
-            OutlinedTextField(
-                query, { inputQuery = it }, Modifier.fillMaxWidth(), singleLine = true,
+            com.example.globalminusone.ui.shared.GmoTextField(
+                value = query,
+                onValueChange = { inputQuery = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
                 label = { Text("搜索名称或包名") }
             )
             Spacer(Modifier.height(8.dp))
@@ -57,7 +65,7 @@ internal fun <T> IndexedSelectionList(
         if (visible.isEmpty()) Text(if (entries.isEmpty()) "暂无可选项" else "没有匹配项")
         BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
             val columns = TabletAdaptiveUiPolicy.resolveSelectionGridColumns(maxWidth.value, minColumnWidthDp, maxColumns)
-            IndexedSelectionBody(visible = visible, query = query, columns = columns, key = key, row = row)
+            IndexedSelectionBody(visible = visible, normalizedQuery = normalizedQuery, columns = columns, key = key, row = row)
         }
     }
 }
@@ -65,7 +73,7 @@ internal fun <T> IndexedSelectionList(
 @Composable
 private fun <T> IndexedSelectionBody(
     visible: List<AppLetterGroup<T>>,
-    query: String,
+    normalizedQuery: String,
     columns: Int,
     key: (T) -> String,
     row: @Composable (T) -> Unit
@@ -73,23 +81,37 @@ private fun <T> IndexedSelectionBody(
     val list = rememberLazyListState()
     val grid = rememberLazyGridState()
     val scope = rememberCoroutineScope()
-    LaunchedEffect(query, columns) {
-        if (columns > 1) grid.scrollToItem(0) else list.scrollToItem(0)
+    val latestColumns by rememberUpdatedState(columns)
+    val queryResetTracker = remember { ListScrollResetTracker(normalizedQuery) }
+    LaunchedEffect(normalizedQuery) {
+        if (queryResetTracker.shouldReset(normalizedQuery)) {
+            list.scrollToItem(0)
+            grid.scrollToItem(0)
+        }
     }
+    val groupItemKeys = remember(visible, key) {
+        buildUniqueGroupedLazyKeys(visible.map { it.apps }, prefix = "item:", keyOf = key)
+    }
+    val groupOffsets = remember(visible) { appGroupOffsets(visible.map { it.apps.size }) }
     Row(Modifier.fillMaxSize()) {
         if (columns <= 1) {
-            IndexedSelectionColumn(visible = visible, list = list, key = key, row = row, modifier = Modifier.weight(1f).fillMaxHeight())
+            IndexedSelectionColumn(
+                visible = visible, groupItemKeys = groupItemKeys, list = list, row = row,
+                modifier = Modifier.weight(1f).fillMaxHeight()
+            )
         } else {
             IndexedSelectionGrid(
-                visible = visible, grid = grid, columns = columns, key = key, row = row,
+                visible = visible, groupItemKeys = groupItemKeys, grid = grid, columns = columns, row = row,
                 modifier = Modifier.weight(1f).fillMaxHeight()
             )
         }
         Column(Modifier.width(32.dp).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
             visible.forEachIndexed { groupIndex, group ->
-                Box(Modifier.fillMaxWidth().weight(1f).clickable {
-                    val target = visible.take(groupIndex).sumOf { 1 + it.apps.size }
-                    scope.launch { if (columns > 1) grid.scrollToItem(target) else list.scrollToItem(target) }
+                val target = groupOffsets.getOrNull(groupIndex)
+                Box(Modifier.fillMaxWidth().weight(1f).clickable(enabled = target != null) {
+                    if (target != null) {
+                        scope.launch { if (latestColumns > 1) grid.scrollToItem(target) else list.scrollToItem(target) }
+                    }
                 }, contentAlignment = Alignment.Center) { Text(group.letter, fontSize = 10.sp) }
             }
         }
@@ -99,15 +121,17 @@ private fun <T> IndexedSelectionBody(
 @Composable
 private fun <T> IndexedSelectionColumn(
     visible: List<AppLetterGroup<T>>,
+    groupItemKeys: List<List<String>>,
     list: androidx.compose.foundation.lazy.LazyListState,
-    key: (T) -> String,
     row: @Composable (T) -> Unit,
     modifier: Modifier = Modifier
 ) {
     LazyColumn(modifier, state = list, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        visible.forEach { group ->
+        visible.forEachIndexed { groupIndex, group ->
             item("section-${group.letter}") { Text(group.letter, color = MaterialTheme.colorScheme.primary) }
-            items(group.apps, key = key) { row(it) }
+            itemsIndexed(group.apps, key = { itemIndex, _ -> groupItemKeys[groupIndex][itemIndex] }) { _, item ->
+                row(item)
+            }
         }
     }
 }
@@ -115,9 +139,9 @@ private fun <T> IndexedSelectionColumn(
 @Composable
 private fun <T> IndexedSelectionGrid(
     visible: List<AppLetterGroup<T>>,
+    groupItemKeys: List<List<String>>,
     grid: androidx.compose.foundation.lazy.grid.LazyGridState,
     columns: Int,
-    key: (T) -> String,
     row: @Composable (T) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -128,11 +152,13 @@ private fun <T> IndexedSelectionGrid(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        visible.forEach { group ->
+        visible.forEachIndexed { groupIndex, group ->
             item("section-${group.letter}", span = { GridItemSpan(maxLineSpan) }) {
                 Text(group.letter, color = MaterialTheme.colorScheme.primary)
             }
-            items(group.apps, key = key) { row(it) }
+            itemsIndexed(group.apps, key = { itemIndex, _ -> groupItemKeys[groupIndex][itemIndex] }) { _, item ->
+                row(item)
+            }
         }
     }
 }

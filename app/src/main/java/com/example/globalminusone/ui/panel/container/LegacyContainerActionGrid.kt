@@ -35,6 +35,7 @@ import com.example.globalminusone.data.MAX_GRID_GAP_DP
 import com.example.globalminusone.data.MIN_GRID_GAP_DP
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.QuickActionItem
+import com.example.globalminusone.data.policy.ContainerActionGeometry
 import com.example.globalminusone.data.policy.commitContainerActionGeometry
 import com.example.globalminusone.data.policy.commitContainerActionGridPlacement
 import com.example.globalminusone.data.policy.containerActionGeometry
@@ -49,6 +50,8 @@ import com.example.globalminusone.data.policy.legacyContainerActionTileHeightDp
 import com.example.globalminusone.ui.panel.cards.CardLayoutActions
 import com.example.globalminusone.ui.panel.cards.ContainerChildTile
 import com.example.globalminusone.ui.panel.cards.LegacyContainerActions
+import com.example.globalminusone.ui.panel.cards.resolveSourcePageId
+import com.example.globalminusone.ui.panel.cards.resolveTargetPageIndex
 import com.example.globalminusone.ui.panel.gesture.LocalPanelGestureOwnership
 import com.example.globalminusone.ui.panel.LocalPanelPalette
 import com.example.globalminusone.ui.panel.gesture.PanelGestureAxis
@@ -61,6 +64,45 @@ import com.example.globalminusone.ui.panel.editor.rememberEditDragViewport
 import com.example.globalminusone.ui.panel.cards.rememberLegacyContainerActions
 import com.example.globalminusone.ui.panel.gesture.shouldEnableChildHorizontalScroll
 import com.example.globalminusone.ui.panel.editor.stableScreenPositionFactory
+import com.example.globalminusone.ui.panel.LocalContainerPopupId
+
+/**
+ * Deduplicates legacy [QuickActionItem] entries by ID (preserving first-seen order) so dirty
+ * persisted data with duplicate action IDs cannot overwrite geometry entries or collide on
+ * Compose `key(action.id)`.
+ */
+internal fun deduplicateLegacyContainerActions(actions: List<QuickActionItem>): List<QuickActionItem> {
+    if (actions.size <= 1) return actions
+    val distinct = actions.distinctBy { it.id }
+    return if (distinct.size == actions.size) actions else distinct
+}
+
+/**
+ * Computes collision-free per-action geometries after deduplicating [previewItem.containerActions] by ID.
+ */
+internal fun buildLegacyActionGeometries(
+    previewItem: ComponentItem,
+    free: Boolean,
+    cols: Int,
+    widthDp: Float,
+    tileDp: Float,
+    gapDp: Int,
+    fontScale: Float
+): Map<String, ContainerActionGeometry> {
+    val uniqueActions = deduplicateLegacyContainerActions(previewItem.containerActions)
+    val sanitized = if (uniqueActions === previewItem.containerActions) {
+        previewItem
+    } else {
+        previewItem.copy(containerActions = uniqueActions)
+    }
+    return uniqueActions.mapIndexed { index, action ->
+        action.id to if (free) {
+            containerActionGeometry(action, index, cols, widthDp, tileDp.toInt(), gapDp)
+        } else {
+            containerActionGridGeometry(sanitized, index, cols, widthDp, fontScale)
+        }
+    }.toMap()
+}
 
 @Composable
 internal fun LegacyContainerGridContent(item: ComponentItem, pageIndex: Int, layoutLocked: Boolean, eyeProtectionEnabled: Boolean,
@@ -76,40 +118,68 @@ internal fun LegacyContainerGridContent(item: ComponentItem, pageIndex: Int, lay
     val horizontalScroll = rememberScrollState()
     val scrollRoute = rememberContainerScrollRoute(scroll)
     val viewport = rememberEditDragViewport(scrollBy = { scroll.scrollBy(it) })
+    val uniqueActions = remember(item.containerActions) {
+        deduplicateLegacyContainerActions(item.containerActions)
+    }
+    val sanitizedItem = remember(item, uniqueActions) {
+        if (uniqueActions === item.containerActions) item else item.copy(containerActions = uniqueActions)
+    }
     var preview by remember(item.id) { mutableStateOf<List<String>?>(null) }
     var moving by remember(item.id) { mutableStateOf<String?>(null) }
-    var dragOrder by remember(item.id) { mutableStateOf<FolderDragOrder?>(null) }
     var origin by remember { mutableStateOf(Offset.Zero) }
     var delta by remember { mutableStateOf(Offset.Zero) }
     var scrollStart by remember { mutableFloatStateOf(0f) }
-    val order = preview?.takeIf { it.toSet() == item.containerActions.map { a -> a.id }.toSet() } ?: item.containerActions.map { it.id }
+    val order = preview?.takeIf { it.toSet() == uniqueActions.map { a -> a.id }.toSet() } ?: uniqueActions.map { it.id }
     val latestOrder by rememberUpdatedState(order)
-    val free = item.containerLayout == ContainerLayoutType.FREE
+    val free = sanitizedItem.containerLayout == ContainerLayoutType.FREE
     var previewDropCell by remember(item.id) { mutableStateOf<Pair<Int, Int>?>(null) }
     val dropCellRef = remember(item.id) { arrayOfNulls<Pair<Int, Int>>(1) }
+    val sourcePageId = resolveSourcePageId(layoutActions.current.pages, pageIndex, item.id)
+    val latestSourcePageId by rememberUpdatedState(sourcePageId)
+    val actionIds = remember(uniqueActions) { uniqueActions.mapTo(HashSet()) { it.id } }
+    val pageInvalid = pageIndex < 0
+    LaunchedEffect(layoutLocked, pageInvalid, moving, actionIds) {
+        val staleMoving = moving != null && moving !in actionIds
+        if (layoutLocked || pageInvalid || staleMoving) {
+            moving = null
+            preview = null
+            previewDropCell = null
+            dropCellRef[0] = null
+            viewport.end()
+        }
+    }
+    if (pageInvalid) return
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val cols = if (LocalContainerPopupId.current == item.id && !editing && moving == null) containerPopupColumns(item)
-            else item.containerColumns.coerceIn(1, 8)
+        val cols = if (LocalContainerPopupId.current == item.id && !editing && moving == null) containerPopupColumns(sanitizedItem)
+            else sanitizedItem.containerColumns.coerceIn(1, 8)
         val viewportWidthDp = with(density) { constraints.maxWidth.toDp().value }
-        val widthDp = if (free) viewportWidthDp else containerGridContentWidthDp(item, viewportWidthDp, cols)
+        val widthDp = if (free) viewportWidthDp else containerGridContentWidthDp(sanitizedItem, viewportWidthDp, cols)
         val availableWidthPx = with(density) { widthDp.dp.toPx() }
-        val tileDp = legacyContainerActionTileHeightDp(item, density.fontScale).let { if (free) it.toInt().toFloat() else it }
-        val gapDp = item.containerItemGapDp.coerceIn(MIN_GRID_GAP_DP, MAX_GRID_GAP_DP)
-        val rowGapDp = containerRowGapDp(item)
-        val previewItem = if (!free && moving != null && previewDropCell != null) {
-            item.copy(
+        val tileDp = legacyContainerActionTileHeightDp(sanitizedItem, density.fontScale).let { if (free) it.toInt().toFloat() else it }
+        val gapDp = sanitizedItem.containerItemGapDp.coerceIn(MIN_GRID_GAP_DP, MAX_GRID_GAP_DP)
+        val rowGapDp = containerRowGapDp(sanitizedItem)
+        val activeMovingId = moving
+        val activeDropCell = previewDropCell
+        val previewItem = if (!free && activeMovingId != null && activeDropCell != null) {
+            sanitizedItem.copy(
                 containerActions = commitContainerActionGridPlacement(
-                    actions = item.containerActions,
-                    movedId = moving!!,
+                    actions = uniqueActions,
+                    movedId = activeMovingId,
                     columns = cols,
-                    targetCol = previewDropCell!!.first,
-                    targetRow = previewDropCell!!.second
+                    targetCol = activeDropCell.first,
+                    targetRow = activeDropCell.second
                 )
             )
-        } else item
-        val geometries = previewItem.containerActions.mapIndexed { index, action -> action.id to
-            if (free) containerActionGeometry(action, index, cols, widthDp, tileDp.toInt(), gapDp)
-            else containerActionGridGeometry(previewItem, index, cols, widthDp, density.fontScale) }.toMap()
+        } else sanitizedItem
+        val geometries = buildLegacyActionGeometries(
+            previewItem = previewItem,
+            free = free,
+            cols = cols,
+            widthDp = widthDp,
+            tileDp = tileDp,
+            gapDp = gapDp,
+            fontScale = density.fontScale
+        )
         val raw = origin + delta + Offset(0f, viewport.consumedScroll - scrollStart)
         Box(Modifier.fillMaxWidth().heightIn(max = LEGACY_ACTION_VIEWPORT_MAX_DP.dp).onGloballyPositioned { viewport.bounds = it.boundsInRoot() }
             .containerPanelScroll(scrollRoute, enabled = true)) {
@@ -124,7 +194,7 @@ internal fun LegacyContainerGridContent(item: ComponentItem, pageIndex: Int, lay
             Box(Modifier.fillMaxWidth().ownPanelScrollGestures(actionScrollEnabled,
                 axis = PanelGestureAxis.Horizontal).horizontalScroll(horizontalScroll, enabled = actionScrollEnabled)) {
             Box(Modifier.width(widthDp.dp).height(height.dp)) {
-                item.containerActions.forEach { action -> key(action.id) {
+                uniqueActions.forEach { action -> key(action.id) {
                     val interaction = remember(action.id) { FolderItemInteraction() }
                     val inputCoordinates = remember(action.id) { arrayOfNulls<LayoutCoordinates>(1) }
                     val dragging = moving == action.id
@@ -166,10 +236,16 @@ internal fun LegacyContainerGridContent(item: ComponentItem, pageIndex: Int, lay
                                     if (editing) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                     origin = latestPosition; delta = Offset.Zero
                                     scrollStart = viewport.consumedScroll; moving = action.id; preview = latestOrder
-                                    val pitchX = with(density) { (latestGeometry.width + gapDp).dp.toPx() }.coerceAtLeast(8f)
-                                    val pitchY = with(density) { (tileDp + rowGapDp).dp.toPx() }.coerceAtLeast(12f)
-                                    val initCell = (latestPosition.x / pitchX).roundToInt().coerceIn(0, cols - 1) to
-                                        (latestPosition.y / pitchY).roundToInt().coerceAtLeast(0)
+                                    val initCell = computeLegacyActionGridDropCell(
+                                        xPx = latestPosition.x,
+                                        yPx = latestPosition.y,
+                                        columns = cols,
+                                        tileWidthDp = latestGeometry.width,
+                                        tileHeightDp = tileDp,
+                                        gapDp = gapDp,
+                                        rowGapDp = rowGapDp,
+                                        density = density.density
+                                    )
                                     dropCellRef[0] = initCell
                                     previewDropCell = initCell
                                     viewport.begin(Offset(viewport.bounds.left + origin.x + point.x, viewport.bounds.top + origin.y - scroll.value + point.y))
@@ -178,26 +254,42 @@ internal fun LegacyContainerGridContent(item: ComponentItem, pageIndex: Int, lay
                                     change.consume(); delta += amount; viewport.moveBy(amount)
                                     if (!free) {
                                         val cur = origin + delta + Offset(0f, viewport.consumedScroll - scrollStart)
-                                        val pitchX = with(density) { (latestGeometry.width + gapDp).dp.toPx() }.coerceAtLeast(8f)
-                                        val pitchY = with(density) { (tileDp + rowGapDp).dp.toPx() }.coerceAtLeast(12f)
-                                        val cell = (cur.x / pitchX).roundToInt().coerceIn(0, cols - 1) to
-                                            (cur.y / pitchY).roundToInt().coerceIn(0, 64)
+                                        val cell = computeLegacyActionGridDropCell(
+                                            xPx = cur.x,
+                                            yPx = cur.y,
+                                            columns = cols,
+                                            tileWidthDp = latestGeometry.width,
+                                            tileHeightDp = tileDp,
+                                            gapDp = gapDp,
+                                            rowGapDp = rowGapDp,
+                                            density = density.density
+                                        )
                                         dropCellRef[0] = cell
                                         if (previewDropCell != cell) previewDropCell = cell
                                     }
                                 },
                                 onDragEnd = {
                                     val released = origin + delta + Offset(0f, viewport.consumedScroll - scrollStart)
-                                    val releasedX = with(density) { released.x.toDp().value }.coerceIn(0f, (widthDp - latestGeometry.width).coerceAtLeast(0f))
-                                    val releasedY = with(density) { released.y.toDp().value }
+                                    val rawReleasedX = if (released.x.isFinite()) with(density) { released.x.toDp().value } else 0f
+                                    val rawReleasedY = if (released.y.isFinite()) with(density) { released.y.toDp().value } else 0f
+                                    val releasedX = rawReleasedX.coerceIn(0f, (widthDp - latestGeometry.width).coerceAtLeast(0f))
+                                    val releasedY = rawReleasedY
                                         .coerceIn(0f, (LEGACY_ACTION_VIEWPORT_MAX_DP - latestGeometry.height).coerceAtLeast(0f))
                                     val cell = dropCellRef[0] ?: previewDropCell
-                                    if (!free && cell != null) {
-                                        if (!layoutActions.current.layoutLocked) {
-                                            layoutActions.placeActionInContainerGrid(pageIndex, item.id, action.id, cell.first, cell.second, cols)
-                                        }
-                                    } else {
-                                        layoutActions.updateComponent(pageIndex, item.id) { parent ->
+                                    val latestState = layoutActions.current
+                                    val targetPageId = latestSourcePageId
+                                    val targetPageIndex = resolveTargetPageIndex(latestState.pages, targetPageId)
+                                    val canCommit = targetPageIndex >= 0 && canCommitLegacyActionMutation(
+                                        pages = latestState.pages,
+                                        pageId = targetPageId,
+                                        containerId = item.id,
+                                        actionId = action.id,
+                                        layoutLocked = latestState.layoutLocked
+                                    )
+                                    if (canCommit && !free && cell != null) {
+                                        layoutActions.placeActionInContainerGrid(targetPageIndex, item.id, action.id, cell.first, cell.second, cols)
+                                    } else if (canCommit) {
+                                        layoutActions.updateComponent(targetPageIndex, item.id) { parent ->
                                             if (layoutActions.current.layoutLocked) parent
                                             else parent.copy(containerActions = parent.containerActions.map { current ->
                                                 if (current.id == action.id) commitContainerActionGeometry(current,
@@ -206,10 +298,10 @@ internal fun LegacyContainerGridContent(item: ComponentItem, pageIndex: Int, lay
                                             })
                                         }
                                     }
-                                    moving = null; preview = null; dragOrder = null; previewDropCell = null; dropCellRef[0] = null; viewport.end()
+                                    moving = null; preview = null; previewDropCell = null; dropCellRef[0] = null; viewport.end()
                                 },
                                 onDragCancel = {
-                                    moving = null; preview = null; dragOrder = null; previewDropCell = null; dropCellRef[0] = null; viewport.end()
+                                    moving = null; preview = null; previewDropCell = null; dropCellRef[0] = null; viewport.end()
                                 })
                         } else Modifier
                     Box(Modifier.offset { val p = if (dragging) goal else animated; IntOffset(p.x.roundToInt(), p.y.roundToInt()) }

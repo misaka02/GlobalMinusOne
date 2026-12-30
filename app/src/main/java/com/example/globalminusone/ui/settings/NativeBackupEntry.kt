@@ -21,7 +21,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import com.example.globalminusone.data.GlobalMinusOneState
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.backup.BackupExportMode
 import com.example.globalminusone.data.backup.DecodedNativeBackup
@@ -36,7 +36,11 @@ import com.example.globalminusone.data.customcard.CustomCardStoreRegistry
 import com.example.globalminusone.data.panels.PanelsBackupImporter
 import com.example.globalminusone.data.panels.PanelsImportArchive
 import com.example.globalminusone.data.panels.SafeZipReader
+import com.example.globalminusone.data.state.BackupExportPagesSlice
 import com.example.globalminusone.data.state.RestoreGuardSlice
+import com.example.globalminusone.data.state.toBackupExportPagesSlice
+import com.example.globalminusone.data.state.toBackupHostDimensions
+import com.example.globalminusone.ui.collectDistinctStateSlice
 import com.example.globalminusone.ui.collectStateSlice
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -44,6 +48,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
 import java.io.File
+import com.example.globalminusone.ui.shared.WorkspaceDialogFrame
 
 @Composable
 fun NativeBackupEntry(
@@ -90,11 +95,11 @@ fun NativeBackupEntry(
         val source = pendingSaveArchive ?: recovery
         pendingSaveArchive = null
         if (uri != null) work {
-            message = runCatching { withContext(Dispatchers.IO) {
+            message = runCatchingCancellable { withContext(Dispatchers.IO) {
                 val file = requireNotNull(source) { "没有恢复前备份" }
                 requireNotNull(context.contentResolver.openOutputStream(uri, "wt")) { "不能写入所选文件" }.use { output -> file.inputStream().use { it.copyTo(output) } }
                 "恢复前备份已保存。"
-            } }.getOrElse { if (it is CancellationException) throw it; "保存失败：${it.message}" }
+            } }.getOrElse { "保存失败：${it.message}" }
         }
     }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
@@ -104,7 +109,7 @@ fun NativeBackupEntry(
             if (spec == null) {
                 message = "导出选项已失效，请重新选择导出范围。"
             } else work {
-                message = runCatching { withContext(Dispatchers.IO) {
+                message = runCatchingCancellable { withContext(Dispatchers.IO) {
                     val payload = requireNotNull(context.contentResolver.openOutputStream(uri, "wt")) { "不能写入所选文件" }
                         .use { out ->
                             store.exportScoped(
@@ -118,13 +123,13 @@ fun NativeBackupEntry(
                     val cardPart = if (payload.customCardPackages.isNotEmpty()) "、${payload.customCardPackages.size} 张自定义卡片" else ""
                     "备份已写入：${payload.state.pages.size} 页、${payload.state.profiles.size} 个方案、${payload.assets.size} 个图片引用$cardPart。\n" +
                         payload.warnings.joinToString("\n")
-                } }.getOrElse { if (it is CancellationException) throw it; "备份失败：${it.message}" }
+                } }.getOrElse { "备份失败：${it.message}" }
             }
         }
     }
     val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) work {
-            runCatching {
+            runCatchingCancellable {
                 withContext(Dispatchers.IO) {
                     val bytes = requireNotNull(context.contentResolver.openInputStream(uri)) { "不能读取所选文件" }
                         .use { NativeBackupCodec.readBounded(it, NativeBackupCodec.MAX_ARCHIVE_BYTES) }
@@ -140,7 +145,10 @@ fun NativeBackupEntry(
                 } else {
                     pending = nativeBackup
                 }
-            }.onFailure { if (it is CancellationException) throw it; message = "备份检查失败：${it.message}" }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                message = "备份检查失败：${err.message}"
+            }
         }
     }
     Column(
@@ -211,11 +219,12 @@ fun NativeBackupEntry(
         }
     }
     if (showExportDialog) {
-        val exportState by repository.collectStateSlice {
-            GlobalMinusOneState(pages = it.pages, currentPageIndex = it.currentPageIndex)
-        }
+        val exportSlice by repository.collectDistinctStateSlice(
+            key = "backup-export-pages",
+            areEquivalent = BackupExportPagesSlice::hasSameInputs
+        ) { it.toBackupExportPagesSlice() }
         BackupExportOptionsDialog(
-            state = exportState,
+            exportSlice = exportSlice,
             onDismiss = { showExportDialog = false },
             installedCustomCardCount = installedCustomCardCount,
             onConfirm = { mode, pageIds, includeCards, includeStorage ->
@@ -233,16 +242,10 @@ fun NativeBackupEntry(
         )
     }
     pending?.let { backup ->
-        val compareState by repository.collectStateSlice {
-            GlobalMinusOneState(
-                pages = it.pages,
-                themeConfig = it.themeConfig,
-                advancedConfig = it.advancedConfig
-            )
-        }
+        val hostDimensions by repository.collectStateSlice { it.toBackupHostDimensions() }
         BackupRestoreOptionsDialog(
             backup = backup,
-            currentState = compareState,
+            hostDimensions = hostDimensions,
             busy = busy,
             restoreAllowed = restoreAllowed,
             defaultPageAppendOnly = preferPageAppendMode,
@@ -251,7 +254,7 @@ fun NativeBackupEntry(
                 if (repository.state.value.editMode || repository.state.value.advancedConfig.layoutLocked) {
                     message = "恢复前请先结束面板编辑并解锁布局。"
                 } else work {
-                    runCatching { withContext(Dispatchers.IO) { store.restoreSelective(backup, selection) } }
+                    runCatchingCancellable { withContext(Dispatchers.IO) { store.restoreSelective(backup, selection) } }
                         .onSuccess {
                             recovery = it
                             unresolvedTxs = withContext(Dispatchers.IO) { RestoreTransactionJournal.listUnresolved(context.filesDir) }
@@ -259,7 +262,6 @@ fun NativeBackupEntry(
                             message = "导入已完成。恢复前备份已保留，可点击“另存恢复前备份”保存。若包含小部件或 SAF 目录卡片，请检查对应系统授权。"
                         }
                         .onFailure {
-                            if (it is CancellationException) throw it
                             withContext(Dispatchers.IO) {
                                 recovery = store.latestRecoveryFile()
                                 unresolvedTxs = RestoreTransactionJournal.listUnresolved(context.filesDir)

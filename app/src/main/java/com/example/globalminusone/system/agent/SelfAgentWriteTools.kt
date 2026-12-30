@@ -1,6 +1,7 @@
 package com.example.globalminusone.system.agent
 
 import android.content.Context
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.ComponentType
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.agent.AgentSafetyTier
@@ -198,7 +199,7 @@ internal object SelfAgentWriteTools {
         val feature = str(args, "feature")
         if (feature == "webdav_upload") return stageWebDavUploadFeature(args, tier, context)
         val errMsg = if (feature == "open_browser") {
-            runCatching { SelfAgentLayoutExtraExecutors.resolveBrowserPodTarget(args) }.exceptionOrNull()?.message
+            runCatchingCancellable { SelfAgentLayoutExtraExecutors.resolveBrowserPodTarget(args) }.exceptionOrNull()?.message
         } else null
         if (errMsg != null) return err(errMsg)
         val desc = when (feature) {
@@ -323,7 +324,7 @@ private fun boolArg(obj: JsonObject, key: String): Boolean? = (obj[key] as? Json
 
 private fun loadWebDavMetaSafe(context: Context?): com.example.globalminusone.data.backup.WebDavTargetMetadata? =
     context?.let {
-        runCatching {
+        runCatchingCancellable {
             com.example.globalminusone.data.backup.WebDavSyncCredentialsStore.loadTargetMetadataFast(it)
         }.getOrNull()
     }

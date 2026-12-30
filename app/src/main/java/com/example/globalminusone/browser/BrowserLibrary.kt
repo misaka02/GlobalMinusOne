@@ -2,6 +2,7 @@ package com.example.globalminusone.browser
 
 import android.content.Context
 import androidx.compose.runtime.mutableStateListOf
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.storage.AppPrefs
 import org.json.JSONArray
 import org.json.JSONObject
@@ -19,7 +20,7 @@ internal class BrowserLibrary(context: Context) {
         bookmarks.clear(); bookmarks.addAll(savedBookmarks)
         history.clear(); history.addAll(savedHistory)
     }
-    private fun read(key: String): List<BrowserLink> = runCatching {
+    private fun read(key: String): List<BrowserLink> = runCatchingCancellable {
         val array = JSONArray(preferences.getString(key, "[]"))
         (0 until minOf(array.length(), 100)).mapNotNull { index ->
             val item = array.optJSONObject(index) ?: return@mapNotNull null

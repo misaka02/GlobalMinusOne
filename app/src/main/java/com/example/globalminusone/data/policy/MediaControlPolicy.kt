@@ -1,7 +1,5 @@
 package com.example.globalminusone.data.policy
 
-internal object MediaControlPolicy
-
 internal enum class MediaOutputRoute(val label: String) {
     BLUETOOTH("蓝牙音频"),
     USB("USB 音频"),

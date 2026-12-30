@@ -11,6 +11,8 @@ import com.example.globalminusone.ui.panel.FloatingPanelWindow
 fun FloatingFileBrowser(
     repository: MinusOneRepository,
     initialFile: ComponentItem? = null,
+    visible: Boolean = true,
+    openGeneration: Int = 0,
     onContentVisibilityChanged: (Boolean) -> Unit = {},
     onDismiss: () -> Unit
 ) {
@@ -20,6 +22,8 @@ fun FloatingFileBrowser(
         config.windowXFraction, config.windowYFraction,
         minHeightDp = 420,
         allowCollapse = true,
+        visible = visible,
+        openGeneration = openGeneration,
         onContentVisibilityChanged = onContentVisibilityChanged,
         onClose = { (closeRequest ?: onDismiss).invoke() },
         onGeometryCommitted = { width, height, x, y ->

@@ -2,6 +2,9 @@ package com.example.globalminusone.system.file
 
 import android.os.Bundle
 import android.provider.DocumentsContract
+import com.example.globalminusone.core.async.runCatchingCancellable
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
@@ -40,7 +43,7 @@ internal object FileManagerConditionalOps {
             Files.isDirectory(srcPath, LinkOption.NOFOLLOW_LINKS) -> {
                 val dstParent = dstPath.parent
                 val sameStore = dstParent != null &&
-                    runCatching { Files.getFileStore(srcPath) == Files.getFileStore(dstParent) }.getOrDefault(false)
+                    runCatchingCancellable { Files.getFileStore(srcPath) == Files.getFileStore(dstParent) }.getOrDefault(false)
                 if (!sameStore) false else {
                     check(!Files.exists(dstPath, LinkOption.NOFOLLOW_LINKS)) { "目标已有同名项目，未覆盖" }
                     tryDirectoryMoveWithoutOverwrite(srcPath, dstPath)
@@ -82,7 +85,15 @@ internal object FileManagerConditionalOps {
             deleted = true
             return true
         } finally {
-            if (!deleted) runCatching { Files.deleteIfExists(dstPath) }
+            if (!deleted) {
+                runCatchingCancellable { Files.deleteIfExists(dstPath) }.onFailure { err ->
+                    AppRuntimeLogStore.warn(
+                        RuntimeLogCategory.FILE,
+                        "HARDLINK_ROLLBACK_FAIL",
+                        "${dstPath.fileName}: ${err.javaClass.simpleName}"
+                    )
+                }
+            }
         }
     }
 
@@ -201,8 +212,14 @@ internal object FileManagerConditionalOps {
             moved = true
         } finally {
             if (backupReady && !moved) {
-                val restoreRes = runCatching {
+                val restoreRes = runCatchingCancellable {
                     Files.move(backup.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                }.onFailure { err ->
+                    AppRuntimeLogStore.warn(
+                        RuntimeLogCategory.FILE,
+                        "TEXT_BACKUP_RESTORE_FAIL",
+                        "${file.name}: ${err.javaClass.simpleName}"
+                    )
                 }
                 if (restoreRes.isFailure) keepBackup = true
             }

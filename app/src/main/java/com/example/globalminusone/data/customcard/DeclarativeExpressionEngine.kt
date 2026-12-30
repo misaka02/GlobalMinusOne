@@ -1,5 +1,6 @@
 package com.example.globalminusone.data.customcard
 
+import com.example.globalminusone.core.async.runCatchingCancellable
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -34,7 +35,7 @@ internal object DeclarativeExpressionEngine {
         val normalized = normalizeConditionBraces(trimmed)
         if (normalized.isEmpty()) return null
         if (normalized.length > MAX_EXPR_LENGTH) return "表达式超过 $MAX_EXPR_LENGTH 字符上限"
-        return runCatching {
+        return runCatchingCancellable {
             val tokens = tokenize(normalized)
             val parser = ExprParser(tokens, DeclarativeEvalContext(), dryRun = true)
             parser.parseTernary(1)
@@ -48,7 +49,7 @@ internal object DeclarativeExpressionEngine {
         if (trimmed.isEmpty() || trimmed.length > MAX_RAW_EXPR_LENGTH) return ExprVal.Str("")
         val normalized = normalizeConditionBraces(trimmed)
         if (normalized.isEmpty() || normalized.length > MAX_EXPR_LENGTH) return ExprVal.Str("")
-        return runCatching {
+        return runCatchingCancellable {
             val tokens = tokenize(normalized)
             val parser = ExprParser(tokens, ctx, dryRun = false)
             val result = parser.parseTernary(1)

@@ -30,33 +30,49 @@ internal class ScreenAssistantViewportGeometry(
         return (vy - bitmapRectOnView.top) * bitmapHeight.toFloat() / bitmapRectOnView.height()
     }
 
-    fun bitmapRectToViewRectF(l: Int, t: Int, r: Int, b: Int): RectF {
+    fun bitmapRectToViewRectF(l: Int, t: Int, r: Int, b: Int, out: RectF): RectF {
         val sx = bitmapRectOnView.width() / bitmapWidth.coerceAtLeast(1).toFloat()
         val sy = bitmapRectOnView.height() / bitmapHeight.coerceAtLeast(1).toFloat()
-        return RectF(
+        out.set(
             bitmapRectOnView.left + l * sx,
             bitmapRectOnView.top + t * sy,
             bitmapRectOnView.left + r * sx,
             bitmapRectOnView.top + b * sy
         )
+        return out
     }
 
-    fun blockRenderRectBitmap(block: ScreenTextBlock): RectF =
-        RectF(
+    fun bitmapRectToViewRectF(l: Int, t: Int, r: Int, b: Int): RectF =
+        bitmapRectToViewRectF(l, t, r, b, RectF())
+
+    fun bitmapPointToViewX(px: Int): Float =
+        bitmapRectOnView.left + px * (bitmapRectOnView.width() / bitmapWidth.coerceAtLeast(1).toFloat())
+
+    fun bitmapPointToViewY(py: Int): Float =
+        bitmapRectOnView.top + py * (bitmapRectOnView.height() / bitmapHeight.coerceAtLeast(1).toFloat())
+
+    fun blockRenderRectBitmap(block: ScreenTextBlock, out: RectF): RectF {
+        out.set(
             block.renderLeftPx.toFloat(),
             block.renderTopPx.toFloat(),
             block.renderRightPx.coerceAtLeast(block.renderLeftPx + 1).toFloat(),
             block.renderBottomPx.coerceAtLeast(block.renderTopPx + 1).toFloat()
         )
+        return out
+    }
 
-    fun spanViewRectF(block: ScreenTextBlock, span: TextSelectionSpan): RectF {
-        val br = blockRenderRectBitmap(block)
+    fun blockRenderRectBitmap(block: ScreenTextBlock): RectF =
+        blockRenderRectBitmap(block, RectF())
+
+    fun spanViewRectF(block: ScreenTextBlock, span: TextSelectionSpan, out: RectF): RectF {
+        val leftPx = block.renderLeftPx.toFloat()
+        val rightPx = block.renderRightPx.coerceAtLeast(block.renderLeftPx + 1).toFloat()
         val (sl, sr) = ScreenTextSelectionPolicy.spanToHorizontalBounds(
             text = block.text,
             startIndex = span.startIndex,
             endIndex = span.endIndex,
-            leftPx = br.left,
-            rightPx = br.right,
+            leftPx = leftPx,
+            rightPx = rightPx,
             charSpans = block.charSpans
         )
         val (st, sb) = ScreenTextSelectionPolicy.spanToTightVerticalBounds(
@@ -64,8 +80,11 @@ internal class ScreenAssistantViewportGeometry(
             startIndex = span.startIndex,
             endIndex = span.endIndex
         )
-        return bitmapRectToViewRectF(sl.roundToInt(), st.roundToInt(), sr.roundToInt(), sb.roundToInt())
+        return bitmapRectToViewRectF(sl.roundToInt(), st.roundToInt(), sr.roundToInt(), sb.roundToInt(), out)
     }
+
+    fun spanViewRectF(block: ScreenTextBlock, span: TextSelectionSpan): RectF =
+        spanViewRectF(block, span, RectF())
 }
 
 /**

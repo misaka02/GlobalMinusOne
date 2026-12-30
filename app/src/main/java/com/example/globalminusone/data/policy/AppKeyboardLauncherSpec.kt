@@ -384,12 +384,8 @@ fun resolveEffectiveKeyTap(
     }
 }
 
-fun relativeLuminance(argb: Int): Float {
-    val r = ((argb ushr 16) and 0xFF) / 255f
-    val g = ((argb ushr 8) and 0xFF) / 255f
-    val b = (argb and 0xFF) / 255f
-    return 0.299f * r + 0.587f * g + 0.114f * b
-}
+fun relativeLuminance(argb: Int): Float =
+    com.example.globalminusone.core.color.perceivedLuminance(argb)
 
 fun contrastRatio(fgArgb: Int, bgArgb: Int): Float {
     val l1 = relativeLuminance(fgArgb)
@@ -473,7 +469,9 @@ fun resolveKeyboardPodDimensions(
     showNumberRow: Boolean = false,
     customPodWidthDp: Int = 0
 ): KeyboardPodDimensionsSpec {
-    val safeHostW = hostWidthDp.coerceAtLeast(220f)
+    val safeHostW = hostWidthDp.sanitizeFiniteAtLeast(220f, 360f)
+    val safeCardW = cardWidthDp.sanitizeNonNegativeFinite(0f)
+    val safeCardH = cardHeightDp.sanitizeNonNegativeFinite(0f)
     val maxAllowedPodW = (safeHostW - 4f).coerceAtLeast(200f)
     val podWidthDp = if (customPodWidthDp > 0) {
         customPodWidthDp.toFloat().coerceIn(minOf(220f, maxAllowedPodW), maxAllowedPodW)
@@ -484,7 +482,7 @@ fun resolveKeyboardPodDimensions(
     }
     val candidateMaxStripWidthDp = resolveDetachedCandidateWidthDp(safeHostW)
 
-    val effectiveKeyboardW = if (insideContainer || cardWidthDp < 248f) podWidthDp else cardWidthDp.coerceIn(190f, podWidthDp)
+    val effectiveKeyboardW = if (insideContainer || safeCardW < 248f) podWidthDp else safeCardW.coerceIn(190f, podWidthDp)
     val qwertyKeyW = ((effectiveKeyboardW - 10f - 9f * 2.5f) / 10.2f).coerceIn(18f, 36f)
     val qwertyKeyHeightDp = (qwertyKeyW * 1.42f).coerceIn(34f, 48f)
 
@@ -500,9 +498,9 @@ fun resolveKeyboardPodDimensions(
     }
 
     val headerAndPaddingDp = 34f
-    val inlineHeadroomDp = (cardHeightDp - keypadHeightDp - headerAndPaddingDp).coerceAtLeast(0f)
+    val inlineHeadroomDp = (safeCardH - keypadHeightDp - headerAndPaddingDp).coerceAtLeast(0f)
     val canShowInlineCandidates = !insideContainer &&
-        cardWidthDp >= 248f &&
+        safeCardW >= 248f &&
         inlineHeadroomDp >= 52f
     val inlineCandidateHeightDp = if (canShowInlineCandidates) {
         inlineHeadroomDp.coerceIn(52f, 128f)
@@ -510,8 +508,8 @@ fun resolveKeyboardPodDimensions(
         0f
     }
     val shouldUsePopOutPod = insideContainer ||
-        cardWidthDp < 248f ||
-        cardHeightDp < (keypadHeightDp + 44f)
+        safeCardW < 248f ||
+        safeCardH < (keypadHeightDp + 44f)
 
     val podKeyW = ((podWidthDp - 10f - 9f * 2.5f) / 10.2f).coerceIn(20f, 36f)
     val podQwertyKeyH = (podKeyW * 1.42f).coerceIn(36f, 48f)

@@ -8,10 +8,11 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
-import android.util.Log
 import android.widget.Toast
 import androidx.core.content.FileProvider
 import com.example.globalminusone.data.MinusOneRepository
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.screenassistant.AccessibilityScreenSnapshot
 import com.example.globalminusone.screenassistant.ScreenCaptureHub
 import com.example.globalminusone.screenassistant.ScreenOcrCoordinator
@@ -21,7 +22,7 @@ import com.example.globalminusone.system.ai.AiCaptureMode
 import com.example.globalminusone.system.ai.AiCaptureReturnTarget
 import com.example.globalminusone.system.ai.PendingAiCaptureRequest
 import com.example.globalminusone.system.ai.ScreenCaptureAiBridge
-import com.example.globalminusone.system.customcard.runCatchingCancellable
+import com.example.globalminusone.core.async.runCatchingCancellable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -72,15 +73,15 @@ internal object RegionAiLinkageHelper {
             uri
         } catch (e: java.io.IOException) {
             insertedUri?.let { uri -> runCatching { resolver.delete(uri, null, null) } }
-            Log.e(TAG, "saveCroppedToMediaStore IO failed", e)
+            AppRuntimeLogStore.error(RuntimeLogCategory.OCR, "REGION_SAVE_IO_FAIL", e.message.orEmpty().take(120))
             null
         } catch (e: SecurityException) {
             insertedUri?.let { uri -> runCatching { resolver.delete(uri, null, null) } }
-            Log.e(TAG, "saveCroppedToMediaStore permission failed", e)
+            AppRuntimeLogStore.error(RuntimeLogCategory.OCR, "REGION_SAVE_PERM_FAIL", e.message.orEmpty().take(120))
             null
         } catch (e: IllegalStateException) {
             insertedUri?.let { uri -> runCatching { resolver.delete(uri, null, null) } }
-            Log.e(TAG, "saveCroppedToMediaStore state failed", e)
+            AppRuntimeLogStore.error(RuntimeLogCategory.OCR, "REGION_SAVE_STATE_FAIL", e.message.orEmpty().take(120))
             null
         }
     }
@@ -98,15 +99,15 @@ internal object RegionAiLinkageHelper {
             FileProvider.getUriForFile(context, "${context.packageName}.files", file)
         } catch (e: java.io.IOException) {
             createdFile?.let { file -> runCatching { file.delete() } }
-            Log.e(TAG, "writeCroppedToShareCache IO failed", e)
+            AppRuntimeLogStore.error(RuntimeLogCategory.OCR, "REGION_SHARE_IO_FAIL", e.message.orEmpty().take(120))
             null
         } catch (e: IllegalStateException) {
             createdFile?.let { file -> runCatching { file.delete() } }
-            Log.e(TAG, "writeCroppedToShareCache state failed", e)
+            AppRuntimeLogStore.error(RuntimeLogCategory.OCR, "REGION_SHARE_STATE_FAIL", e.message.orEmpty().take(120))
             null
         } catch (e: IllegalArgumentException) {
             createdFile?.let { file -> runCatching { file.delete() } }
-            Log.e(TAG, "writeCroppedToShareCache arg failed", e)
+            AppRuntimeLogStore.error(RuntimeLogCategory.OCR, "REGION_SHARE_ARG_FAIL", e.message.orEmpty().take(120))
             null
         }
     }
@@ -168,7 +169,11 @@ internal object RegionAiLinkageHelper {
             } catch (c: CancellationException) {
                 throw c
             } catch (expectedFailure: Exception) {
-                Log.w(TAG, "dispatchCropToAi failed", expectedFailure)
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.AI_AGENT,
+                    "REGION_AI_DISPATCH_FAIL",
+                    "${expectedFailure.javaClass.simpleName}: ${expectedFailure.message.orEmpty().take(120)}"
+                )
                 withContext(Dispatchers.Main) {
                     Toast.makeText(appContext, "发送截屏到 AI 失败：${expectedFailure.message ?: "请重试"}", Toast.LENGTH_SHORT).show()
                 }

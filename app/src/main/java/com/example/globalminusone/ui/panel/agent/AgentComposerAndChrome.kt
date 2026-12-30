@@ -1,9 +1,7 @@
 package com.example.globalminusone.ui.panel.agent
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,11 +20,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -42,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -54,9 +50,12 @@ import com.example.globalminusone.data.agent.AgentBubbleActions
 import com.example.globalminusone.data.agent.AgentChatUiMessage
 import com.example.globalminusone.data.agent.AgentMessageRole
 import com.example.globalminusone.data.agent.shouldAutoScrollOnSessionOpen
+import com.example.globalminusone.data.style.GmoMetricsDp
 import com.example.globalminusone.system.ai.AiCaptureMode
 import com.example.globalminusone.system.ai.CapturedScreenAttachment
+import com.example.globalminusone.theme.GmoTheme
 import com.example.globalminusone.ui.AppIcons as Icons
+import com.example.globalminusone.ui.shared.GmoHairlineDivider
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -73,7 +72,6 @@ internal class AgentWindowChromeActions(
     val onPopOutLarge: (() -> Unit)? = null
 )
 
-@Suppress("LongParameterList")
 @NonRestartableComposable
 @Composable
 internal fun AgentBottomDockBar(
@@ -89,16 +87,17 @@ internal fun AgentBottomDockBar(
     paramsBadge: String = "参数",
     onOpenParams: () -> Unit = {}
 ) {
-    val pillShape = RoundedCornerShape(999.dp)
-    Column(modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow)) {
-        HorizontalDivider(thickness = 0.6.dp, color = MaterialTheme.colorScheme.outlineVariant)
+    val gmo = GmoTheme.colors
+    val trayShape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp)
+    Column(modifier.fillMaxWidth().background(gmo.surfaceCard)) {
+        GmoHairlineDivider(colors = gmo)
         Row(
             modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = 8.dp, vertical = 5.dp),
             horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
-                Modifier.clip(pillShape).background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(2.dp),
+                Modifier.clip(trayShape).background(gmo.surfaceWell).padding(2.dp),
                 horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 ModeSegmentTab("AI", !showDiagnostics) { onSelectMode(false) }
@@ -111,15 +110,14 @@ internal fun AgentBottomDockBar(
             )
             DockQuickParamsPill(paramsBadge, onOpenParams)
             IconButton(onClick = onOpenSessions, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Rounded.History, "历史对话", Modifier.size(17.dp))
+                Icon(Icons.Rounded.History, "历史对话", Modifier.size(17.dp), tint = gmo.textSecondary)
             }
             IconButton(onClick = onNewChat, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Rounded.Add, "新对话", Modifier.size(17.dp))
+                Icon(Icons.Rounded.Add, "新对话", Modifier.size(17.dp), tint = gmo.textSecondary)
             }
             Box(
                 Modifier.size(34.dp).clip(CircleShape).background(
-                    if (moreMenuOpen) MaterialTheme.colorScheme.primaryContainer
-                    else MaterialTheme.colorScheme.surfaceContainerHigh
+                    if (moreMenuOpen) gmo.accentSoft else gmo.surfaceControl
                 ).clickable(onClick = onToggleMoreMenu),
                 contentAlignment = Alignment.Center
             ) {
@@ -127,7 +125,7 @@ internal fun AgentBottomDockBar(
                     Icons.Rounded.MoreHoriz,
                     "更多菜单",
                     Modifier.size(18.dp),
-                    tint = if (moreMenuOpen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                    tint = if (moreMenuOpen) gmo.accentText else gmo.textPrimary
                 )
             }
         }
@@ -137,21 +135,21 @@ internal fun AgentBottomDockBar(
 @NonRestartableComposable
 @Composable
 private fun ModeSegmentTab(label: String, selected: Boolean, onClick: () -> Unit) {
+    val gmo = GmoTheme.colors
     Box(
-        Modifier.clip(RoundedCornerShape(999.dp)).background(
-            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh
+        Modifier.clip(RoundedCornerShape(GmoMetricsDp.PILL_RADIUS.dp)).background(
+            if (selected) gmo.segActive else Color.Transparent
         ).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 4.dp)
     ) {
         Text(
             text = label,
             fontSize = 11.sp,
-            fontWeight = FontWeight.Medium,
-            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (selected) gmo.textPrimary else gmo.textSecondary
         )
     }
 }
 
-@Suppress("LongParameterList")
 @Composable
 internal fun AgentConversationArea(
     repository: MinusOneRepository,
@@ -247,6 +245,7 @@ private fun BindAgentScrollEffects(
 @NonRestartableComposable
 @Composable
 private fun ActiveSessionHeaderStrip(title: String, messageCount: Int, onOpenSessions: () -> Unit) {
+    val gmo = GmoTheme.colors
     Column(Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
@@ -258,33 +257,34 @@ private fun ActiveSessionHeaderStrip(title: String, messageCount: Int, onOpenSes
         ) {
             Text(
                 text = "${title.ifBlank { "当前对话" }} ($messageCount)",
-                fontSize = 11.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 11.sp, fontWeight = FontWeight.Medium, color = gmo.textSecondary,
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
             )
-            Text("历史 ▾", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+            Text("历史 ▾", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = gmo.accentText)
         }
-        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+        GmoHairlineDivider(colors = gmo)
     }
 }
 
 @NonRestartableComposable
 @Composable
 private fun ScrollToBottomPill(label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val gmo = GmoTheme.colors
     Surface(
         onClick = onClick,
         modifier = modifier,
         shape = RoundedCornerShape(999.dp),
-        color = MaterialTheme.colorScheme.secondaryContainer,
-        shadowElevation = 4.dp,
-        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant)
+        color = gmo.surfaceCard,
+        contentColor = gmo.textPrimary,
+        shadowElevation = 4.dp
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Icon(Icons.Rounded.ArrowDownward, null, Modifier.size(13.dp), tint = MaterialTheme.colorScheme.primary)
-            Text(label, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+            Icon(Icons.Rounded.ArrowDownward, null, Modifier.size(13.dp), tint = gmo.accent)
+            Text(label, fontSize = 11.sp, fontWeight = FontWeight.Medium, color = gmo.textPrimary)
         }
     }
 }
@@ -292,21 +292,22 @@ private fun ScrollToBottomPill(label: String, onClick: () -> Unit, modifier: Mod
 @NonRestartableComposable
 @Composable
 private fun UndoActionStrip(title: String, onUndo: () -> Unit) {
+    val gmo = GmoTheme.colors
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp)
-            .clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.secondaryContainer)
+            .clip(RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp)).background(gmo.surfaceCard)
             .padding(horizontal = 10.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             "已完成：$title",
-            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSecondaryContainer,
+            fontSize = 11.sp, color = gmo.textPrimary,
             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
         )
         TextButton(onClick = onUndo) {
-            Icon(Icons.Rounded.RestartAlt, null, Modifier.size(14.dp))
-            Text(" 撤销", fontSize = 11.5.sp)
+            Icon(Icons.Rounded.RestartAlt, null, Modifier.size(14.dp), tint = gmo.accentText)
+            Text(" 撤销", fontSize = 11.5.sp, color = gmo.accentText)
         }
     }
 }
@@ -323,7 +324,6 @@ internal fun formatAttachmentPreviewText(att: CapturedScreenAttachment, supports
     }
 }
 
-@Suppress("LongParameterList")
 @Composable
 internal fun AgentModernComposer(
     inputText: String,
@@ -335,6 +335,7 @@ internal fun AgentModernComposer(
     supportsVision: Boolean = true,
     onPasteClipboard: () -> Unit = {}
 ) {
+    val gmo = GmoTheme.colors
     var attachMenuOpen by remember { mutableStateOf(false) }
     val canSend = !busy && (inputText.isNotBlank() || attachment != null)
 
@@ -354,28 +355,12 @@ internal fun AgentModernComposer(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.Bottom
         ) {
-            Box(
-                Modifier.padding(bottom = 4.dp).size(36.dp).clip(CircleShape).background(
-                    if (attachMenuOpen) MaterialTheme.colorScheme.primaryContainer
-                    else MaterialTheme.colorScheme.surfaceContainerHigh
-                ).clickable { attachMenuOpen = !attachMenuOpen },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    if (attachMenuOpen) Icons.Rounded.Close else Icons.Rounded.Add,
-                    "更多输入与截屏",
-                    Modifier.size(18.dp),
-                    tint = MaterialTheme.colorScheme.primary
-                )
-            }
-            OutlinedTextField(
-                value = inputText,
-                onValueChange = onInputChange,
-                placeholder = { Text("输入指令或直接提问…", fontSize = 12.sp) },
-                maxLines = 4,
-                shape = RoundedCornerShape(18.dp),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = { if (canSend) onPrimaryOrClear(false) }),
+            ComposerAttachToggleButton(open = attachMenuOpen, onToggle = { attachMenuOpen = !attachMenuOpen })
+            ComposerPromptInputField(
+                inputText = inputText,
+                onInputChange = onInputChange,
+                canSend = canSend,
+                onSend = { onPrimaryOrClear(false) },
                 modifier = Modifier.weight(1f)
             )
             ComposerActionCircleButton(busy = busy, enabled = busy || canSend) {
@@ -387,14 +372,56 @@ internal fun AgentModernComposer(
 
 @NonRestartableComposable
 @Composable
+private fun ComposerAttachToggleButton(open: Boolean, onToggle: () -> Unit) {
+    val gmo = GmoTheme.colors
+    Box(
+        Modifier.padding(bottom = 4.dp).size(36.dp).clip(CircleShape).background(
+            if (open) gmo.accentSoft else gmo.surfaceControl
+        ).clickable(onClick = onToggle),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            if (open) Icons.Rounded.Close else Icons.Rounded.Add,
+            "更多输入与截屏",
+            Modifier.size(18.dp),
+            tint = if (open) gmo.accentText else gmo.textPrimary
+        )
+    }
+}
+
+@NonRestartableComposable
+@Composable
+private fun ComposerPromptInputField(
+    inputText: String,
+    onInputChange: (String) -> Unit,
+    canSend: Boolean,
+    onSend: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val gmo = GmoTheme.colors
+    com.example.globalminusone.ui.shared.GmoTextField(
+        value = inputText,
+        onValueChange = onInputChange,
+        placeholder = { Text("输入指令或直接提问…", fontSize = 12.sp, color = gmo.textMuted) },
+        maxLines = 4,
+        shape = RoundedCornerShape(16.dp),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+        keyboardActions = KeyboardActions(onSend = { if (canSend) onSend() }),
+        colors = gmo,
+        modifier = modifier
+    )
+}
+
+@NonRestartableComposable
+@Composable
 private fun ComposerAttachPopover(
     onCaptureAction: (AiCaptureMode?) -> Unit,
     onPasteClipboard: () -> Unit
 ) {
-    val shape = RoundedCornerShape(12.dp)
+    val gmo = GmoTheme.colors
+    val shape = RoundedCornerShape(GmoMetricsDp.CARD_RADIUS.dp)
     Column(
-        Modifier.fillMaxWidth().clip(shape).background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .border(0.6.dp, MaterialTheme.colorScheme.outlineVariant, shape).padding(8.dp),
+        Modifier.fillMaxWidth().clip(shape).background(gmo.surfaceCard).padding(8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -430,35 +457,36 @@ private fun AttachMenuChip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val shape = RoundedCornerShape(9.dp)
+    val gmo = GmoTheme.colors
+    val shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp)
     Row(
-        modifier = modifier.clip(shape).background(MaterialTheme.colorScheme.surfaceContainerLowest)
-            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, shape).clickable(onClick = onClick)
+        modifier = modifier.clip(shape).background(gmo.surfaceWell).clickable(onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 7.dp),
         horizontalArrangement = Arrangement.spacedBy(5.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(icon, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
-        Text(label, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Icon(icon, null, Modifier.size(14.dp), tint = gmo.accent)
+        Text(label, fontSize = 11.sp, color = gmo.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
 @NonRestartableComposable
 @Composable
 private fun AttachmentPreviewChip(attachment: CapturedScreenAttachment, supportsVision: Boolean, onClear: () -> Unit) {
+    val gmo = GmoTheme.colors
     Row(
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-            .background(MaterialTheme.colorScheme.primaryContainer).padding(horizontal = 10.dp, vertical = 4.dp),
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp))
+            .background(gmo.accentSoft).padding(horizontal = 10.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             formatAttachmentPreviewText(attachment, supportsVision),
-            fontSize = 11.sp, color = MaterialTheme.colorScheme.onPrimaryContainer,
+            fontSize = 11.sp, color = gmo.accentText,
             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
         )
         IconButton(onClick = onClear, modifier = Modifier.size(22.dp)) {
-            Icon(Icons.Rounded.Close, "移除附件", Modifier.size(14.dp))
+            Icon(Icons.Rounded.Close, "移除附件", Modifier.size(14.dp), tint = gmo.textSecondary)
         }
     }
 }
@@ -466,10 +494,11 @@ private fun AttachmentPreviewChip(attachment: CapturedScreenAttachment, supports
 @NonRestartableComposable
 @Composable
 private fun ComposerActionCircleButton(busy: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    val gmo = GmoTheme.colors
     val bg = when {
-        busy -> MaterialTheme.colorScheme.error
-        enabled -> MaterialTheme.colorScheme.primary
-        else -> MaterialTheme.colorScheme.surfaceContainerHigh
+        busy -> gmo.destructive
+        enabled -> gmo.accent
+        else -> gmo.surfaceControl
     }
     Box(
         modifier = Modifier.padding(bottom = 2.dp).size(40.dp).clip(CircleShape).background(bg)
@@ -477,12 +506,12 @@ private fun ComposerActionCircleButton(busy: Boolean, enabled: Boolean, onClick:
         contentAlignment = Alignment.Center
     ) {
         if (busy) {
-            Box(Modifier.size(13.dp).clip(RoundedCornerShape(3.dp)).background(MaterialTheme.colorScheme.onError))
+            Box(Modifier.size(13.dp).clip(RoundedCornerShape(3.dp)).background(Color.White))
         } else {
             Icon(
                 Icons.Rounded.ArrowUpward,
                 "发送",
-                tint = if (enabled) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = if (enabled) gmo.accentFg else gmo.textMuted,
                 modifier = Modifier.size(18.dp)
             )
         }

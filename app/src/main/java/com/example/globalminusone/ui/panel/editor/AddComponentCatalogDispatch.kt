@@ -2,8 +2,8 @@ package com.example.globalminusone.ui.panel.editor
 
 import android.content.Context
 import android.widget.Toast
-import com.example.globalminusone.ActionPickerKind
-import com.example.globalminusone.PhotoCubePickerActivity
+import com.example.globalminusone.core.ports.ActionPickerKind
+import com.example.globalminusone.core.ports.PhotoCubePickerRequest
 import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.ComponentType
 import com.example.globalminusone.data.ContainerLayoutType
@@ -12,6 +12,7 @@ import com.example.globalminusone.data.policy.AppKeyboardLauncherSpec
 import com.example.globalminusone.data.policy.GENERIC_CARD_POD_URI_PREFIX
 import com.example.globalminusone.data.policy.LauncherCardPresentationMode
 import com.example.globalminusone.system.file.PanelFileBrowser
+import com.example.globalminusone.ui.shared.activityEntryRequestsOrNull
 
 internal fun dispatchCatalogCategory(catId: Int, context: Context, host: AddCatalogHost) {
     if (dispatchLaunchOrContainerCategory(catId, context, host)) return
@@ -211,12 +212,14 @@ private fun requestImageOrCube(context: Context, host: AddCatalogHost, launchCub
     host.folderReturn?.clear()
     host.onDismiss()
     if (launchCube) {
-        PhotoCubePickerActivity.start(
-            context,
-            page.id,
-            containerId = host.targetContainerId,
-            beforeId = host.beforeComponentId,
-            targetGridCell = host.targetGridCell
+        context.activityEntryRequestsOrNull()?.openPhotoCubePicker(
+            PhotoCubePickerRequest(
+                pageId = page.id,
+                containerId = host.targetContainerId,
+                beforeComponentId = host.beforeComponentId,
+                targetGridCol = host.targetGridCell?.first,
+                targetGridRow = host.targetGridCell?.second
+            )
         )
     } else {
         PanelFileBrowser.requestImage(

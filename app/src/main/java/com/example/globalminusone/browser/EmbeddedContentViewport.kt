@@ -17,6 +17,9 @@ internal data class EmbeddedContentViewport(
     fun moved(dx: Float, dy: Float, hostWidth: Int, hostHeight: Int,
               canvasWidth: Int, canvasHeight: Int): EmbeddedContentViewport {
         val current = sanitized()
+        if (!dx.isFinite() || !dy.isFinite() || minOf(hostWidth, hostHeight, canvasWidth, canvasHeight) <= 0) {
+            return current
+        }
         val fit = EmbeddedCanvasTransform.fit(hostWidth, hostHeight, canvasWidth, canvasHeight, current)
         val overflowX = ((hostWidth * fit.scaleX - hostWidth) / 2).coerceAtLeast(0f)
         val overflowY = ((hostHeight * fit.scaleY - hostHeight) / 2).coerceAtLeast(0f)

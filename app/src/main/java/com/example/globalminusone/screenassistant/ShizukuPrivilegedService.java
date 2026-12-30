@@ -122,6 +122,9 @@ public final class ShizukuPrivilegedService extends Binder {
             return super.onTransact(code, data, reply, flags);
         }
         data.enforceInterface(DESCRIPTOR);
+        if (data.dataAvail() < 4) {
+            throw new SecurityException("Truncated Shizuku operation code");
+        }
         int op = data.readInt();
         long identity = Binder.clearCallingIdentity();
         try {
@@ -133,8 +136,10 @@ public final class ShizukuPrivilegedService extends Binder {
                     handleDumpUiTree(data, reply);
                     return true;
                 case OP_DUMP_XML: {
-                    ParcelFileDescriptor xmlOut = ParcelFileDescriptor.CREATOR.createFromParcel(data);
-                    if (xmlOut != null) xmlOut.close();
+                    if (data.dataAvail() > 0) {
+                        ParcelFileDescriptor xmlOut = ParcelFileDescriptor.CREATOR.createFromParcel(data);
+                        if (xmlOut != null) xmlOut.close();
+                    }
                     reply.writeNoException();
                     reply.writeInt(0);
                     return true;
@@ -155,7 +160,7 @@ public final class ShizukuPrivilegedService extends Binder {
                 default:
                     throw new SecurityException("Unknown Shizuku operation: " + op);
             }
-        } catch (Throwable err) {
+        } catch (Exception err) {
             if ((flags & IBinder.FLAG_ONEWAY) == 0) {
                 reply.writeException(new IllegalStateException(err.getMessage() != null ? err.getMessage() : "Shizuku IPC failed"));
             }
@@ -172,7 +177,13 @@ public final class ShizukuPrivilegedService extends Binder {
             long timeoutMs,
             int maxBytes
     ) throws Exception {
+        if (data.dataAvail() <= 0) {
+            throw new IllegalArgumentException("Missing output pipe descriptor");
+        }
         ParcelFileDescriptor outPfd = ParcelFileDescriptor.CREATOR.createFromParcel(data);
+        if (outPfd == null) {
+            throw new IllegalArgumentException("Null output pipe descriptor");
+        }
         int exit;
         try (OutputStream out = new ParcelFileDescriptor.AutoCloseOutputStream(outPfd)) {
             exit = ShizukuPipeExecutor.executePipe(command, out, timeoutMs, maxBytes);
@@ -182,7 +193,13 @@ public final class ShizukuPrivilegedService extends Binder {
     }
 
     private void handleDumpUiTree(Parcel data, Parcel reply) throws Exception {
+        if (data.dataAvail() <= 0) {
+            throw new IllegalArgumentException("Missing UI dump pipe descriptor");
+        }
         ParcelFileDescriptor outPfd = ParcelFileDescriptor.CREATOR.createFromParcel(data);
+        if (outPfd == null) {
+            throw new IllegalArgumentException("Null UI dump pipe descriptor");
+        }
         try (OutputStream out = new ParcelFileDescriptor.AutoCloseOutputStream(outPfd)) {
             int count = dumpUiAutomationToStream(out);
             reply.writeNoException();
@@ -292,7 +309,8 @@ public final class ShizukuPrivilegedService extends Binder {
                     recycleNodeSafely(root);
                 }
             }
-        } catch (Throwable ignored) {
+        } catch (Exception err) {
+            System.err.println("dumpUiAutomationToStream failed: " + err.getMessage());
             emitted[0] = 0;
         } finally {
             if (uaObj != null) {
@@ -300,7 +318,7 @@ public final class ShizukuPrivilegedService extends Binder {
                     Method disconnect = UiAutomation.class.getDeclaredMethod("disconnect");
                     disconnect.setAccessible(true);
                     disconnect.invoke(uaObj);
-                } catch (Throwable ignored) {
+                } catch (Exception ignored) {
                 }
             }
             ht.quitSafely();
@@ -357,7 +375,7 @@ public final class ShizukuPrivilegedService extends Binder {
             try {
                 child = node.getChild(i);
                 if (child != null) walkUiNode(child, depth + 1, rect, emitted, sb);
-            } catch (Throwable ignored) {
+            } catch (Exception ignored) {
             } finally {
                 if (child != null) recycleNodeSafely(child);
             }
@@ -380,8 +398,13 @@ public final class ShizukuPrivilegedService extends Binder {
 
     private void handleHasFile(Parcel data, Parcel reply) throws Exception {
         synchronized (ocrLock) {
-            File target = resolveSafeOcrTarget(data.readString(), data.readString());
+            if (data.dataAvail() <= 0) throw new IllegalArgumentException("Truncated OCR file query");
+            String subDir = data.readString();
+            if (data.dataAvail() <= 0) throw new IllegalArgumentException("Truncated OCR file name");
+            String name = data.readString();
+            if (data.dataAvail() <= 0) throw new IllegalArgumentException("Truncated OCR file digest");
             String sha = data.readString();
+            File target = resolveSafeOcrTarget(subDir, name);
             boolean ok = SAFE_SHA.matcher(sha != null ? sha : "").matches() && matchesFileSha(target, sha);
             reply.writeNoException();
             reply.writeInt(ok ? 1 : 0);
@@ -390,10 +413,22 @@ public final class ShizukuPrivilegedService extends Binder {
 
     private void handleSyncFile(Parcel data, Parcel reply) throws Exception {
         synchronized (ocrLock) {
-            File target = resolveSafeOcrTarget(data.readString(), data.readString());
-            String sha = data.readString();
+            if (data.dataAvail() <= 0) throw new IllegalArgumentException("Truncated OCR sync payload");
+            String subDir = data.readString();
+            String name = data.dataAvail() > 0 ? data.readString() : null;
+            String sha = data.dataAvail() > 0 ? data.readString() : null;
+            if (data.dataAvail() < 4) throw new IllegalArgumentException("Truncated OCR executable flag");
             boolean executable = data.readInt() == 1;
+            if (data.dataAvail() <= 0) throw new IllegalArgumentException("Missing OCR sync file descriptor");
             ParcelFileDescriptor pfd = ParcelFileDescriptor.CREATOR.createFromParcel(data);
+            if (pfd == null) throw new IllegalArgumentException("Null OCR sync file descriptor");
+            File target;
+            try {
+                target = resolveSafeOcrTarget(subDir, name);
+            } catch (Exception err) {
+                pfd.close();
+                throw err;
+            }
             if (!SAFE_SHA.matcher(sha != null ? sha : "").matches()) {
                 pfd.close();
                 throw new IllegalArgumentException("Invalid SHA-256");
@@ -424,7 +459,7 @@ public final class ShizukuPrivilegedService extends Binder {
                 if (!actual.equals(sha)) {
                     throw new SecurityException("Synced file SHA-256 mismatch");
                 }
-            } catch (Throwable t) {
+            } catch (Exception t) {
                 tmp.delete();
                 throw t;
             }
@@ -441,26 +476,36 @@ public final class ShizukuPrivilegedService extends Binder {
 
     private void handleOcrRpc(Parcel data, Parcel reply) throws Exception {
         final long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(OCR_RPC_TIMEOUT_MS);
+        if (data.dataAvail() < 4) {
+            throw new IllegalArgumentException("Truncated OCR RPC header");
+        }
         boolean hasFrame = data.readInt() == 1;
-        ParcelFileDescriptor framePfd = hasFrame ? ParcelFileDescriptor.CREATOR.createFromParcel(data) : null;
-        String jsonLine = data.readString();
-        if (jsonLine == null || jsonLine.indexOf('\n') >= 0 || jsonLine.indexOf('\r') >= 0) {
-            if (framePfd != null) framePfd.close();
-            throw new IllegalArgumentException("Invalid JSON-Line request");
-        }
-        long waitMs = ShizukuOcrProcessSupport.remainingMillis(deadlineNanos, "queue wait");
-        if (!ocrQueueLock.tryLock(waitMs, TimeUnit.MILLISECONDS)) {
-            if (framePfd != null) framePfd.close();
-            throw new IllegalStateException("Native OCR queue wait timed out after " + waitMs + "ms");
-        }
-        ExecutorService ioExec = ShizukuOcrProcessSupport.newIoExecutor("gmo-ocr-io");
+        ParcelFileDescriptor framePfd = null;
+        boolean locked = false;
+        ExecutorService ioExec = null;
         File reqFile = null;
         try {
+            if (hasFrame) {
+                if (data.dataAvail() <= 0) throw new IllegalArgumentException("Missing OCR frame descriptor");
+                framePfd = ParcelFileDescriptor.CREATOR.createFromParcel(data);
+            }
+            String jsonLine = data.dataAvail() >= 4 ? data.readString() : null;
+            if (jsonLine == null || jsonLine.indexOf('\n') >= 0 || jsonLine.indexOf('\r') >= 0) {
+                throw new IllegalArgumentException("Invalid JSON-Line request");
+            }
+            long waitMs = ShizukuOcrProcessSupport.remainingMillis(deadlineNanos, "queue wait");
+            locked = ocrQueueLock.tryLock(waitMs, TimeUnit.MILLISECONDS);
+            if (!locked) {
+                throw new IllegalStateException("Native OCR queue wait timed out after " + waitMs + "ms");
+            }
+            ioExec = ShizukuOcrProcessSupport.newIoExecutor("gmo-ocr-io");
             if (framePfd != null) {
                 reqFile = new File(WORK_ROOT, "req.raw");
+                ParcelFileDescriptor handoff = framePfd;
+                framePfd = null;
                 ShizukuOcrProcessSupport.copyBoundedWithTimeout(
                         ioExec,
-                        new ParcelFileDescriptor.AutoCloseInputStream(framePfd),
+                        new ParcelFileDescriptor.AutoCloseInputStream(handoff),
                         reqFile,
                         32L * 1024L * 1024L,
                         deadlineNanos
@@ -490,11 +535,16 @@ public final class ShizukuPrivilegedService extends Binder {
             reply.writeNoException();
             reply.writeString(responseLine);
         } finally {
-            ioExec.shutdownNow();
+            if (framePfd != null) {
+                try { framePfd.close(); } catch (Exception ignored) {}
+            }
+            if (ioExec != null) {
+                ioExec.shutdownNow();
+            }
             if (reqFile != null && reqFile.exists()) {
                 reqFile.delete();
             }
-            ocrQueueLock.unlock();
+            if (locked) ocrQueueLock.unlock();
         }
     }
 
@@ -547,16 +597,36 @@ public final class ShizukuPrivilegedService extends Binder {
         ShizukuOcrProcessSupport.shutdownDaemon(proc, writer, exec, graceful);
     }
 
-    private static File resolveSafeOcrTarget(String subDir, String name) {
+    static File resolveSafeOcrTarget(String subDir, String name) {
+        return resolveSafeOcrTarget(new File(WORK_ROOT), subDir, name);
+    }
+
+    static File resolveSafeOcrTarget(File workRoot, String subDir, String name) {
         String cleanSub = subDir == null ? "" : subDir.trim();
-        if (!cleanSub.isEmpty() && !SAFE_NAME.matcher(cleanSub).matches()) {
-            throw new SecurityException("Invalid OCR sub-directory");
+        if (!cleanSub.isEmpty()) {
+            if (".".equals(cleanSub) || "..".equals(cleanSub) || cleanSub.contains("..") ||
+                    !SAFE_NAME.matcher(cleanSub).matches()) {
+                throw new SecurityException("Invalid OCR sub-directory");
+            }
         }
-        if (name == null || !SAFE_NAME.matcher(name).matches()) {
+        String cleanName = name == null ? "" : name.trim();
+        if (cleanName.isEmpty() || ".".equals(cleanName) || "..".equals(cleanName) ||
+                cleanName.contains("..") || !SAFE_NAME.matcher(cleanName).matches()) {
             throw new SecurityException("Invalid OCR file name");
         }
-        File dir = cleanSub.isEmpty() ? new File(WORK_ROOT) : new File(WORK_ROOT, cleanSub);
-        return new File(dir, name);
+        File dir = cleanSub.isEmpty() ? workRoot : new File(workRoot, cleanSub);
+        File target = new File(dir, cleanName);
+        try {
+            String rootCanonical = workRoot.getCanonicalPath();
+            String targetCanonical = target.getCanonicalPath();
+            String rootPrefix = rootCanonical.endsWith(File.separator) ? rootCanonical : rootCanonical + File.separator;
+            if (!targetCanonical.startsWith(rootPrefix)) {
+                throw new SecurityException("OCR target path escapes work root");
+            }
+        } catch (java.io.IOException e) {
+            throw new SecurityException("Cannot verify canonical OCR target path", e);
+        }
+        return target;
     }
 
     private static boolean matchesFileSha(File file, String expectedSha) {

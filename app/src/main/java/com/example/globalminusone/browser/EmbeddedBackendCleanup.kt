@@ -1,5 +1,6 @@
 package com.example.globalminusone.browser
 
+import com.example.globalminusone.core.async.runCatchingCancellable
 import java.util.concurrent.Executor
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicInteger
@@ -56,7 +57,7 @@ internal class EmbeddedBackendCleanup(
         val ticket = Ticket(nowMillis)
         lane.queued.incrementAndGet()
         fun handoff(result: Result<String>) {
-            runCatching { onReturned(result) }.exceptionOrNull()?.let(ticket::handoffFailed)
+            runCatchingCancellable { onReturned(result) }.exceptionOrNull()?.let(ticket::handoffFailed)
         }
         try {
             lane.executor.execute {
@@ -64,7 +65,7 @@ internal class EmbeddedBackendCleanup(
                 lane.active = ticket
                 ticket.start()
                 try {
-                    val result = runCatching(close)
+                    val result = runCatchingCancellable(close)
                     ticket.returned(result)
                     handoff(result)
                 } finally { lane.active = null }

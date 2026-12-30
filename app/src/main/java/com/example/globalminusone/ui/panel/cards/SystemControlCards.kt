@@ -175,15 +175,6 @@ internal fun SystemActionCard(
                 onClick = { dispatchSystemCardAction(item.type, isEditMode, commands, onRequestClose) }
             )
         }
-        ComponentType.ACTION_SPLIT_SCREEN -> {
-            SwitchTileComponent(
-                title = "分屏暂不可用",
-                icon = Icons.Rounded.ViewAgenda,
-                subtitle = "功能待修复，可编辑或移除此卡片",
-                enabled = false,
-                onClick = {}
-            )
-        }
         ComponentType.ACTION_SCREENSHOT -> {
             SwitchTileComponent(
                 title = "截屏",

@@ -98,12 +98,12 @@ class EdgeTriggerWindowLayoutTest {
             layout(TriggerPosition.BOTTOM, config, ime = 3000))
     }
 
-    @Test fun extremelyShortScreenRetainsMinimumSizesAndNegativeOffsetsWithoutExtraNormalization() {
-        assertEquals(EdgeTriggerWindowLayout(20, 72, 0, -36),
+    @Test fun extremelyShortScreenRetainsMinimumSizesAndClampsOffsetsNonNegative() {
+        assertEquals(EdgeTriggerWindowLayout(20, 72, 0, 0),
             layout(TriggerPosition.RIGHT, width = 8, height = 20))
-        assertEquals(EdgeTriggerWindowLayout(72, 20, -45, 0),
+        assertEquals(EdgeTriggerWindowLayout(72, 20, 0, 0),
             layout(TriggerPosition.TOP, width = 8, height = 20))
-        assertEquals(-36, layout(TriggerPosition.LEFT, width = 8, height = 20, ime = 100).y)
+        assertEquals(0, layout(TriggerPosition.LEFT, width = 8, height = 20, ime = 100).y)
     }
 
     @Test fun bothRejectsEveryTriggerWayWithTheOriginalMessage() {

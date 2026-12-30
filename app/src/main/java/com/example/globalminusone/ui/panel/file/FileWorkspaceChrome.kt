@@ -28,12 +28,15 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.globalminusone.data.style.GmoMetricsDp
 import com.example.globalminusone.system.file.BrowserEntry
 import com.example.globalminusone.system.file.BrowserLocation
 import com.example.globalminusone.system.file.FileCategory
 import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.panel.LocalPanelPalette
+import com.example.globalminusone.ui.panel.PanelOverlayTokens
 import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
+import com.example.globalminusone.ui.panel.currentPanelOverlayTokens
 
 internal data class FileWorkspaceAction(val title: String, val icon: ImageVector,
     val enabled: Boolean = true, val destructive: Boolean = false, val onClick: () -> Unit)
@@ -65,6 +68,7 @@ internal fun buildFileSearchSheetActions(
 @Composable
 internal fun FileWorkspaceActionSheet(title: String, actions: List<FileWorkspaceAction>, onDismiss: () -> Unit) {
     val palette = opaqueFilePalette(LocalPanelPalette.current)
+    val tokens = currentPanelOverlayTokens(isDark = palette.isDark)
     BoxWithConstraints(Modifier.fillMaxSize()) {
         Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.36f))
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss))
@@ -72,14 +76,14 @@ internal fun FileWorkspaceActionSheet(title: String, actions: List<FileWorkspace
         Surface(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth().heightIn(max = maxHeight * .72f)
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
-            shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
-            color = palette.cardBackground,
-            contentColor = palette.textPrimary,
+            shape = RoundedCornerShape(topStart = GmoMetricsDp.SHEET_RADIUS.dp, topEnd = GmoMetricsDp.SHEET_RADIUS.dp),
+            color = tokens.sheetBg,
+            contentColor = tokens.textPrimary,
             shadowElevation = 8.dp
         ) {
             Column {
                 Box(Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp, bottom = 2.dp)
-                    .width(36.dp).height(4.dp).clip(CircleShape).background(palette.cardBorder))
+                    .width(36.dp).height(4.dp).clip(CircleShape).background(tokens.surfaceTrack))
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 46.dp).padding(start = 16.dp, end = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -89,30 +93,31 @@ internal fun FileWorkspaceActionSheet(title: String, actions: List<FileWorkspace
                         modifier = Modifier.weight(1f),
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 14.sp,
+                        color = tokens.textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     IconButton(onClick = onDismiss, modifier = Modifier.size(40.dp)) {
-                        Icon(Icons.Close, "关闭菜单", Modifier.size(18.dp), tint = palette.textSecondary)
+                        Icon(Icons.Close, "关闭菜单", Modifier.size(18.dp), tint = tokens.textSecondary)
                     }
                 }
-                HorizontalDivider(color = palette.cardBorder.copy(alpha = .45f))
+                HorizontalDivider(thickness = 1.dp, color = tokens.hairline)
                 val sheetScrollState = rememberScrollState()
                 Column(
                     Modifier.weight(1f, fill = false).ownPanelScrollGestures(true).verticalScroll(sheetScrollState)
-                        .padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 20.dp)
+                        .padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 20.dp)
                 ) {
                     actions.chunked(columns).forEach { row ->
                         Row(Modifier.fillMaxWidth()) {
-                            row.forEach { action -> FileActionSheetTile(action, palette, Modifier.weight(1f)) }
+                            row.forEach { action -> FileActionSheetTile(action, tokens, Modifier.weight(1f)) }
                             repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
                         }
                     }
                 }
                 if (sheetScrollState.canScrollForward) {
-                    HorizontalDivider(color = palette.cardBorder.copy(alpha = .35f))
+                    HorizontalDivider(thickness = 1.dp, color = tokens.hairline)
                     Text("↑ 上滑查看更多操作", Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                        fontSize = 10.sp, color = palette.textSecondary, textAlign = TextAlign.Center)
+                        fontSize = 10.sp, color = tokens.textMuted, textAlign = TextAlign.Center)
                 }
             }
         }
@@ -122,25 +127,25 @@ internal fun FileWorkspaceActionSheet(title: String, actions: List<FileWorkspace
 @Composable
 private fun FileActionSheetTile(
     action: FileWorkspaceAction,
-    palette: com.example.globalminusone.ui.panel.PanelPalette,
+    tokens: PanelOverlayTokens,
     modifier: Modifier = Modifier
 ) {
     val tint = when {
-        !action.enabled -> palette.textSecondary.copy(alpha = .4f)
-        action.destructive -> MaterialTheme.colorScheme.error
-        else -> palette.textPrimary
+        !action.enabled -> tokens.textMuted.copy(alpha = 0.55f)
+        action.destructive -> tokens.destructive
+        else -> tokens.textPrimary
     }
     val tileBg = if (action.destructive && action.enabled) {
-        MaterialTheme.colorScheme.error.copy(alpha = 0.09f)
-    } else palette.cardBorder.copy(alpha = 0.28f)
+        tokens.destructiveSoft
+    } else tokens.surfaceCard
     Surface(
         onClick = action.onClick,
         enabled = action.enabled,
-        modifier = modifier.padding(3.dp).heightIn(min = 46.dp),
-        shape = RoundedCornerShape(12.dp),
+        modifier = modifier.padding(3.dp).heightIn(min = 42.dp),
+        shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp),
         color = tileBg
     ) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 9.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(action.icon, null, Modifier.size(18.dp), tint = tint)
             Spacer(Modifier.width(8.dp))
             Text(action.title, Modifier.weight(1f), fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, color = tint)
@@ -238,23 +243,44 @@ internal fun FileWorkspaceEntryGlyph(entry: BrowserEntry, compact: Boolean = fal
 @Composable
 internal fun FileWorkspaceBottomBar(actions: List<FileWorkspaceAction>) {
     val palette = opaqueFilePalette(LocalPanelPalette.current)
-    Surface(color = palette.cardBackground, tonalElevation = 2.dp) {
+    val tokens = currentPanelOverlayTokens(isDark = palette.isDark)
+    Surface(color = tokens.surfaceCard, contentColor = tokens.textPrimary) {
         Column {
-            HorizontalDivider(color = palette.cardBorder.copy(alpha = .45f))
+            HorizontalDivider(thickness = 1.dp, color = tokens.hairline)
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val columns = fileBrowserToolbarColumns(maxWidth.value, LocalDensity.current.fontScale, actions.size)
                 Column {
                     actions.chunked(columns).forEach { row ->
                         Row(Modifier.fillMaxWidth()) {
                             row.forEach { action ->
-                                TextButton(onClick = action.onClick, enabled = action.enabled,
-                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).semantics { contentDescription = action.title },
-                                    contentPadding = PaddingValues(horizontal = 2.dp, vertical = 4.dp)) {
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                        Icon(action.icon, null, Modifier.size(20.dp), tint = if (!action.enabled) palette.textSecondary.copy(alpha = .4f) else if (action.destructive) MaterialTheme.colorScheme.error else palette.accent)
-                                        Spacer(Modifier.height(3.dp))
-                                        Text(action.title, fontSize = 10.sp, textAlign = TextAlign.Center,
-                                            color = if (!action.enabled) palette.textSecondary.copy(alpha = .4f) else if (action.destructive) MaterialTheme.colorScheme.error else palette.textPrimary)
+                                val disabledTint = tokens.textMuted.copy(alpha = 0.5f)
+                                val iconTint = when {
+                                    !action.enabled -> disabledTint
+                                    action.destructive -> tokens.destructive
+                                    else -> tokens.accent
+                                }
+                                val labelTint = when {
+                                    !action.enabled -> disabledTint
+                                    action.destructive -> tokens.destructive
+                                    else -> tokens.textPrimary
+                                }
+                                val pillBg = if (action.destructive && action.enabled) tokens.destructiveSoft else Color.Transparent
+                                Surface(
+                                    onClick = action.onClick,
+                                    enabled = action.enabled,
+                                    shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp),
+                                    color = pillBg,
+                                    modifier = Modifier.weight(1f).padding(horizontal = 3.dp, vertical = 3.dp)
+                                        .heightIn(min = 44.dp).semantics { contentDescription = action.title }
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 2.dp, vertical = 4.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.Center
+                                    ) {
+                                        Icon(action.icon, null, Modifier.size(19.dp), tint = iconTint)
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(action.title, fontSize = 10.sp, textAlign = TextAlign.Center, color = labelTint)
                                     }
                                 }
                             }
@@ -267,7 +293,6 @@ internal fun FileWorkspaceBottomBar(actions: List<FileWorkspaceAction>) {
     }
 }
 
-@Suppress("LongParameterList")
 @Composable
 internal fun FileManagementExtraSheets(
     navigationMenu: Boolean,

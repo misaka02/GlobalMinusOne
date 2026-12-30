@@ -4,16 +4,16 @@ import android.graphics.drawable.BitmapDrawable
 import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -22,13 +22,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -41,18 +37,20 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
-import com.example.globalminusone.ActionPickerKind
+import com.example.globalminusone.core.ports.ActionPickerKind
 import com.example.globalminusone.data.AppLaunchMode
 import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.ComponentType
@@ -60,26 +58,35 @@ import com.example.globalminusone.data.policy.ALL_PRESET_SHORTCUTS
 import com.example.globalminusone.data.policy.SHELL_COMMAND_TEMPLATES
 import com.example.globalminusone.data.policy.ShellCommandSpec
 import com.example.globalminusone.data.policy.ShellExecutionMode
+import com.example.globalminusone.data.style.GmoMetricsDp
 import com.example.globalminusone.system.AppAndIntentLauncher
 import com.example.globalminusone.system.DeviceShortcutsSnapshot
 import com.example.globalminusone.system.InstalledAppInfo
 import com.example.globalminusone.system.ShortcutDiscoveryPolicy
+import com.example.globalminusone.theme.GmoColors
+import com.example.globalminusone.theme.GmoTheme
+import com.example.globalminusone.theme.GmoTypography
 import com.example.globalminusone.ui.AppIcons as Icons
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import com.example.globalminusone.ui.panel.cards.IndexedSelectionList
 import com.example.globalminusone.ui.panel.cards.applicationCard
 import com.example.globalminusone.ui.panel.cards.getQuickActionIcon
 import com.example.globalminusone.ui.panel.cards.resolveFloatingApplicationResult
+import com.example.globalminusone.ui.shared.GmoHairlineDivider
+import com.example.globalminusone.ui.shared.GmoHorizontalPresetRail
+import com.example.globalminusone.ui.shared.GmoPresetChipItem
+import com.example.globalminusone.ui.shared.GmoSectionCaption
+import com.example.globalminusone.ui.shared.GmoSectionCard
+import com.example.globalminusone.ui.shared.GmoSegmentOption
+import com.example.globalminusone.ui.shared.GmoSegmentedControl
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 internal fun AddComponentShellSubPage(
-    accent: Color,
-    bodyText: Color,
-    secondaryText: Color,
     onAdd: (ComponentItem, String) -> Unit
 ) {
+    val colors = GmoTheme.colors
     var shellTitle by remember { mutableStateOf("Shell 命令") }
     var shellCommand by remember { mutableStateOf("") }
     var shellMode by remember { mutableStateOf(ShellExecutionMode.NORMAL) }
@@ -87,171 +94,241 @@ internal fun AddComponentShellSubPage(
     var shellCompactTile by remember { mutableStateOf(false) }
     var shellTimeoutSec by remember { mutableIntStateOf(10) }
 
+    val templateItems = remember { SHELL_COMMAND_TEMPLATES.map { GmoPresetChipItem(it, it.title) } }
+    val activeTemplate = SHELL_COMMAND_TEMPLATES.firstOrNull { tpl ->
+        shellCommand.trim() == tpl.command.trim() && shellMode == tpl.mode
+    }
+    val modeOptions = remember { ShellExecutionMode.entries.map { GmoSegmentOption(it, it.badge) } }
+    val highRisk = ShellCommandSpec.isHighRiskCommand(shellCommand)
+    val canSave = shellTitle.isNotBlank() && shellCommand.isNotBlank()
+
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        val highRisk = ShellCommandSpec.isHighRiskCommand(shellCommand)
-        Text("快捷模板（点选填充）", color = accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            SHELL_COMMAND_TEMPLATES.forEach { tpl ->
-                FilterChip(
-                    selected = shellCommand.trim() == tpl.command.trim() && shellMode == tpl.mode,
-                    onClick = {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            GmoSectionCaption(title = "快捷模板与权限模式")
+            GmoSectionCard(colors = colors) {
+                GmoHorizontalPresetRail(
+                    items = templateItems,
+                    selected = activeTemplate,
+                    onSelect = { tpl ->
                         shellTitle = tpl.title
                         shellCommand = tpl.command
                         shellMode = tpl.mode
                         shellRequireConfirm = tpl.requireConfirm
                         shellCompactTile = tpl.preferCompactTile
                     },
-                    label = { Text(tpl.title, fontSize = 11.sp) }
+                    colors = colors
                 )
+                GmoSegmentedControl(options = modeOptions, selected = shellMode, onSelect = { shellMode = it }, colors = colors)
+                Text(text = shellExecutionModeHint(shellMode), color = colors.textSecondary, style = GmoTypography.hint)
             }
         }
-
-        Text("执行权限模式", color = accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            ShellExecutionMode.entries.forEach { m ->
-                FilterChip(
-                    selected = shellMode == m,
-                    onClick = { shellMode = m },
-                    label = { Text(m.badge, fontSize = 11.sp) }
-                )
-            }
+        ShellCommandContentCard(
+            shellTitle = shellTitle,
+            shellCommand = shellCommand,
+            highRisk = highRisk,
+            colors = colors,
+            onTitleChange = { shellTitle = it.take(100) },
+            onCommandChange = { shellCommand = it.take(4096) }
+        )
+        ShellPolicyOptionsCard(
+            shellCompactTile = shellCompactTile,
+            shellRequireConfirm = shellRequireConfirm,
+            highRisk = highRisk,
+            shellTimeoutSec = shellTimeoutSec,
+            colors = colors,
+            onCompactChange = { shellCompactTile = it },
+            onConfirmChange = { shellRequireConfirm = it },
+            onTimeoutChange = { shellTimeoutSec = it }
+        )
+        ShellSaveActionButton(canSave = canSave, colors = colors) {
+            val spec = ShellCommandSpec(
+                command = shellCommand.trim(),
+                mode = shellMode,
+                requireConfirm = shellRequireConfirm || highRisk,
+                timeoutSec = shellTimeoutSec,
+                showOutputDialog = true,
+                preferCompactTile = shellCompactTile
+            )
+            onAdd(
+                ComponentItem(
+                    type = ComponentType.SHELL_COMMAND,
+                    title = shellTitle.trim(),
+                    subtitle = shellMode.label,
+                    iconName = "bolt",
+                    textContent = spec.command,
+                    intentUri = spec.encodeToIntentUri(),
+                    w = if (shellCompactTile) 8 else 32,
+                    h = if (shellCompactTile) 7 else 9
+                ),
+                "已添加 Shell 命令卡「${shellTitle.trim()}」"
+            )
         }
-        Text(
-            text = when (shellMode) {
-                ShellExecutionMode.NORMAL -> "普通 UID (/system/bin/sh)：无需 Root，安全读写标准命令与网络检查。"
-                ShellExecutionMode.SHIZUKU -> "Shizuku (ADB Shell UID)：可查看系统状态、模拟按键与电源/窗口控制，仅用户点击时请求授权。"
-                ShellExecutionMode.ROOT -> "Root (su uid 0)：最高权限，仅绑定当前会话授权，绝不在配置或后台静默执行。"
-            },
-            color = secondaryText,
-            fontSize = 11.sp
-        )
+    }
+}
 
-        OutlinedTextField(
-            value = shellTitle,
-            onValueChange = { shellTitle = it.take(100) },
-            label = { Text("卡片名称") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-        OutlinedTextField(
-            value = shellCommand,
-            onValueChange = { shellCommand = it.take(4096) },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("Shell 命令（/system/bin/sh -c）") },
-            minLines = 3
-        )
+private fun shellExecutionModeHint(mode: ShellExecutionMode): String = when (mode) {
+    ShellExecutionMode.NORMAL -> "普通 UID (/system/bin/sh)：无需 Root，安全读写标准命令与网络检查。"
+    ShellExecutionMode.SHIZUKU -> "Shizuku (ADB Shell UID)：可查看系统状态、模拟按键与电源/窗口控制，仅用户点击时请求授权。"
+    ShellExecutionMode.ROOT -> "Root (su uid 0)：最高权限，仅绑定当前会话授权，绝不在配置或后台静默执行。"
+}
 
-        if (highRisk) {
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = Color(0xFFD32F2F).copy(alpha = 0.14f)
+@Composable
+private fun ShellCommandContentCard(
+    shellTitle: String,
+    shellCommand: String,
+    highRisk: Boolean,
+    colors: GmoColors,
+    onTitleChange: (String) -> Unit,
+    onCommandChange: (String) -> Unit
+) {
+    val wellShape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp)
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        GmoSectionCaption(title = "命令内容")
+        GmoSectionCard(colors = colors) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 38.dp)
+                    .clip(wellShape)
+                    .background(colors.surfaceWell)
+                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                contentAlignment = Alignment.CenterStart
             ) {
-                Text(
-                    text = "检测到潜在高危关键字，执行前将强制弹出二次确认窗。",
-                    color = Color(0xFFD32F2F),
-                    fontSize = 11.sp,
-                    modifier = Modifier.fillMaxWidth().padding(8.dp)
+                if (shellTitle.isEmpty()) Text("卡片名称", color = colors.textMuted, fontSize = 12.5.sp)
+                BasicTextField(
+                    value = shellTitle,
+                    onValueChange = onTitleChange,
+                    singleLine = true,
+                    textStyle = TextStyle(color = colors.textPrimary, fontSize = 13.sp),
+                    cursorBrush = SolidColor(colors.accent),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 84.dp, max = 160.dp)
+                    .clip(wellShape)
+                    .background(colors.surfaceWell)
+                    .padding(horizontal = 10.dp, vertical = 9.dp)
+            ) {
+                if (shellCommand.isEmpty()) Text("Shell 命令（/system/bin/sh -c）", color = colors.textMuted, fontSize = 12.sp)
+                BasicTextField(
+                    value = shellCommand,
+                    onValueChange = onCommandChange,
+                    textStyle = TextStyle(color = colors.textPrimary, fontSize = 12.5.sp),
+                    cursorBrush = SolidColor(colors.accent),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            if (highRisk) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(GmoMetricsDp.PILL_RADIUS.dp))
+                        .background(colors.destructiveSoft)
+                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                ) {
+                    Text("检测到潜在高危关键字，执行前将强制弹出二次确认窗。", color = colors.destructive, style = GmoTypography.hint)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShellPolicyOptionsCard(
+    shellCompactTile: Boolean,
+    shellRequireConfirm: Boolean,
+    highRisk: Boolean,
+    shellTimeoutSec: Int,
+    colors: GmoColors,
+    onCompactChange: (Boolean) -> Unit,
+    onConfirmChange: (Boolean) -> Unit,
+    onTimeoutChange: (Int) -> Unit
+) {
+    val timeoutOptions = remember { listOf(5, 10, 20, 45).map { GmoSegmentOption(it, "${it}s") } }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        GmoSectionCaption(title = "展示与执行策略")
+        GmoSectionCard(colors = colors) {
+            InlinePropertySwitchRow("紧凑图标样式 (1×1)", shellCompactTile, onChange = onCompactChange)
+            InlinePropertySwitchRow(
+                label = "每次点击前弹出确认",
+                checked = shellRequireConfirm || highRisk,
+                enabled = !highRisk,
+                onChange = onConfirmChange
+            )
+            GmoHairlineDivider(colors = colors)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("超时上限", color = colors.textSecondary, style = GmoTypography.hint, fontWeight = FontWeight.Medium)
+                GmoSegmentedControl(
+                    options = timeoutOptions,
+                    selected = shellTimeoutSec,
+                    onSelect = onTimeoutChange,
+                    modifier = Modifier.weight(1f),
+                    colors = colors
                 )
             }
         }
+    }
+}
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text("紧凑图标样式 (1×1)", color = bodyText, fontSize = 12.sp)
-            Switch(checked = shellCompactTile, onCheckedChange = { shellCompactTile = it })
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text("每次点击前弹出确认", color = bodyText, fontSize = 12.sp)
-            Switch(checked = shellRequireConfirm || highRisk, enabled = !highRisk, onCheckedChange = { shellRequireConfirm = it })
-        }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("超时上限:", color = secondaryText, fontSize = 11.sp)
-            listOf(5, 10, 20, 45).forEach { sec ->
-                FilterChip(
-                    selected = shellTimeoutSec == sec,
-                    onClick = { shellTimeoutSec = sec },
-                    label = { Text("${sec}s", fontSize = 11.sp) }
-                )
-            }
-        }
-
-        FilledTonalButton(
-            enabled = shellTitle.isNotBlank() && shellCommand.isNotBlank(),
-            onClick = {
-                val spec = ShellCommandSpec(
-                    command = shellCommand.trim(),
-                    mode = shellMode,
-                    requireConfirm = shellRequireConfirm || highRisk,
-                    timeoutSec = shellTimeoutSec,
-                    showOutputDialog = true,
-                    preferCompactTile = shellCompactTile
-                )
-                onAdd(
-                    ComponentItem(
-                        type = ComponentType.SHELL_COMMAND,
-                        title = shellTitle.trim(),
-                        subtitle = shellMode.label,
-                        iconName = "bolt",
-                        textContent = spec.command,
-                        intentUri = spec.encodeToIntentUri(),
-                        w = if (shellCompactTile) 8 else 32,
-                        h = if (shellCompactTile) 7 else 9
-                    ),
-                    "已添加 Shell 命令卡「${shellTitle.trim()}」"
-                )
-            },
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text("保存命令卡片")
-        }
+@Composable
+private fun ShellSaveActionButton(
+    canSave: Boolean,
+    colors: GmoColors,
+    onClick: () -> Unit
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 42.dp)
+            .clip(RoundedCornerShape(GmoMetricsDp.CTA_RADIUS.dp))
+            .background(colors.ctaPrimaryBg)
+            .clickable(enabled = canSave, onClick = onClick)
+            .alpha(if (canSave) 1f else 0.45f)
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+    ) {
+        Text("保存命令卡片", style = GmoTypography.ctaLabel, color = colors.ctaPrimaryFg)
     }
 }
 
 @Composable
 internal fun AddComponentAppSubPage(
     installedApps: List<InstalledAppInfo>,
-    accent: Color,
-    primaryText: Color,
-    secondaryText: Color,
-    itemBg: Color,
-    itemBorderColor: Color,
     onAdd: (ComponentItem, String) -> Unit
 ) {
     val context = LocalContext.current
+    val colors = GmoTheme.colors
     val addScope = rememberCoroutineScope()
     var applicationMode by rememberSaveable { mutableStateOf(AppLaunchMode.NORMAL) }
     var checkingApplication by remember { mutableStateOf<String?>(null) }
+    val launchOptions = remember(checkingApplication == null) {
+        val enabled = checkingApplication == null
+        listOf(
+            GmoSegmentOption(AppLaunchMode.NORMAL, "普通打开", enabled = enabled),
+            GmoSegmentOption(AppLaunchMode.FLOATING, "小窗打开", enabled = enabled)
+        )
+    }
 
-    Column(Modifier.fillMaxSize()) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(
-                selected = applicationMode == AppLaunchMode.NORMAL,
-                onClick = { applicationMode = AppLaunchMode.NORMAL },
-                enabled = checkingApplication == null,
-                label = { Text("普通打开") }
-            )
-            FilterChip(
-                selected = applicationMode == AppLaunchMode.FLOATING,
-                onClick = { applicationMode = AppLaunchMode.FLOATING },
-                enabled = checkingApplication == null,
-                label = { Text("小窗打开") }
-            )
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        GmoSegmentedControl(
+            options = launchOptions,
+            selected = applicationMode,
+            onSelect = { applicationMode = it },
+            colors = colors
+        )
+        if (checkingApplication != null) {
+            Text("正在检查小窗支持…", style = GmoTypography.hint, color = colors.textSecondary)
         }
-        if (checkingApplication != null) Text("正在检查小窗支持…", fontSize = 12.sp, color = secondaryText)
         IndexedSelectionList(
             entries = installedApps,
             key = { it.packageName },
@@ -259,10 +336,9 @@ internal fun AddComponentAppSubPage(
             searchText = { "${it.label} ${it.packageName}" },
             modifier = Modifier.weight(1f).fillMaxWidth()
         ) { app ->
-            Surface(
+            GmoSectionCard(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(GmoMetricsDp.CARD_RADIUS.dp))
                     .clickable(enabled = checkingApplication == null) {
                         val mode = applicationMode
                         if (mode == AppLaunchMode.NORMAL) {
@@ -278,33 +354,29 @@ internal fun AddComponentAppSubPage(
                             }
                         }
                     },
-                color = itemBg,
-                shape = RoundedCornerShape(8.dp)
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                colors = colors
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     CachedAppRowIcon(
                         packageName = app.packageName,
                         label = app.label,
-                        accent = accent,
-                        borderColor = itemBorderColor
+                        colors = colors
                     )
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = app.label,
-                            color = primaryText,
-                            fontSize = 14.sp,
+                            color = colors.textPrimary,
+                            fontSize = 13.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = app.packageName,
-                            color = secondaryText,
-                            fontSize = 11.sp,
+                            color = colors.textSecondary,
+                            style = GmoTypography.hint,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -319,15 +391,11 @@ internal fun AddComponentAppSubPage(
 internal fun AddComponentShortcutSubPage(
     shortcutSnapshot: DeviceShortcutsSnapshot?,
     loadingShortcuts: Boolean,
-    accent: Color,
-    primaryText: Color,
-    secondaryText: Color,
-    itemBg: Color,
-    itemBorderColor: Color,
     onSelectAction: (ActionPickerKind, String?) -> Unit,
     onOpenShell: () -> Unit,
     onAdd: (ComponentItem, String) -> Unit
 ) {
+    val colors = GmoTheme.colors
     var shortcutQuery by remember { mutableStateOf("") }
     val snap = shortcutSnapshot
     val q = shortcutQuery.trim()
@@ -351,73 +419,34 @@ internal fun AddComponentShortcutSubPage(
         } else {
             ALL_PRESET_SHORTCUTS
         }
-        base.filter {
-            q.isBlank() || it.title.contains(q, true) || it.subtitle.contains(q, true)
-        }
+        base.filter { q.isBlank() || it.title.contains(q, true) || it.subtitle.contains(q, true) }
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(
-            value = shortcutQuery,
-            onValueChange = { shortcutQuery = it },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-            placeholder = { Text("搜索本机快捷入口、应用或工具动作", fontSize = 12.sp) }
-        )
+        ShortcutSearchWell(query = shortcutQuery, colors = colors) { shortcutQuery = it }
         LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             item(key = "create_shortcut_picker") {
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { onSelectAction(ActionPickerKind.CREATE_SHORTCUT, null) },
-                    color = accent.copy(alpha = 0.14f),
-                    shape = RoundedCornerShape(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = null,
-                            tint = accent,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Column {
-                            Text(
-                                text = "浏览本机应用快捷方式生成器",
-                                color = primaryText,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = if (snap == null) "正在扫描本机 ACTION_CREATE_SHORTCUT 提供方…"
-                                else "已发现 ${snap.createProviders.size} 个真实生成器 · 支持微信/支付宝/系统设置页等",
-                                color = secondaryText,
-                                fontSize = 10.sp
-                            )
-                        }
-                    }
-                }
+                ShortcutHighlightActionCard(
+                    icon = Icons.Rounded.Add,
+                    title = "浏览本机应用快捷方式生成器",
+                    subtitle = if (snap == null) "正在扫描本机 ACTION_CREATE_SHORTCUT 提供方…"
+                    else "已发现 ${snap.createProviders.size} 个真实生成器 · 支持微信/支付宝/系统设置页等",
+                    colors = colors,
+                    onClick = { onSelectAction(ActionPickerKind.CREATE_SHORTCUT, null) }
+                )
             }
 
             if (filteredHostShortcuts.isNotEmpty()) {
                 item(key = "hdr_host_shortcuts") {
-                    Text(
-                        text = "本机动态/固定快捷方式 (${filteredHostShortcuts.size})",
-                        color = accent,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
+                    GmoSectionCaption(
+                        title = "本机动态/固定快捷方式 (${filteredHostShortcuts.size})",
                         modifier = Modifier.padding(top = 4.dp)
                     )
                 }
                 items(filteredHostShortcuts, key = { it.id }) { sc ->
-                    Surface(
+                    GmoSectionCard(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(GmoMetricsDp.CARD_RADIUS.dp))
                             .clickable {
                                 onAdd(
                                     ComponentItem(
@@ -431,23 +460,15 @@ internal fun AddComponentShortcutSubPage(
                                     "已添加本机快捷方式「${sc.title}」"
                                 )
                             },
-                        color = itemBg,
-                        shape = RoundedCornerShape(8.dp)
+                        contentPadding = PaddingValues(10.dp),
+                        colors = colors
                     ) {
-                        Row(
-                            modifier = Modifier.padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            CachedAppRowIcon(
-                                packageName = sc.packageName,
-                                label = sc.title,
-                                accent = accent,
-                                borderColor = itemBorderColor
-                            )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CachedAppRowIcon(packageName = sc.packageName, label = sc.title, colors = colors)
                             Spacer(modifier = Modifier.width(10.dp))
                             Column {
-                                Text(text = sc.title, color = primaryText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                                Text(text = sc.subtitle, color = secondaryText, fontSize = 10.sp)
+                                Text(sc.title, color = colors.textPrimary, style = GmoTypography.rowLabel, fontWeight = FontWeight.SemiBold)
+                                Text(sc.subtitle, color = colors.textSecondary, style = GmoTypography.hint)
                             }
                         }
                     }
@@ -456,59 +477,47 @@ internal fun AddComponentShortcutSubPage(
                 item(key = "host_hint") {
                     Text(
                         text = "系统限制：仅默认桌面可直接读取 App 桌面二级长按菜单，上方生成器与下方预设均真实可用。",
-                        color = secondaryText,
-                        fontSize = 10.sp,
-                        modifier = Modifier.padding(vertical = 2.dp)
+                        color = colors.textMuted,
+                        style = GmoTypography.hint,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
                     )
                 }
             }
 
             if (filteredProviders.isNotEmpty()) {
                 item(key = "hdr_create_providers") {
-                    Text(
-                        text = "本机应用快捷生成器 (${filteredProviders.size})",
-                        color = accent,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
+                    GmoSectionCaption(
+                        title = "本机应用快捷生成器 (${filteredProviders.size})",
                         modifier = Modifier.padding(top = 4.dp)
                     )
                 }
                 items(filteredProviders, key = { "prov_${it.packageName}/${it.activityName}" }) { provider ->
-                    Surface(
+                    GmoSectionCard(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(GmoMetricsDp.CARD_RADIUS.dp))
                             .clickable {
                                 onSelectAction(
                                     ActionPickerKind.CREATE_SHORTCUT,
                                     "${provider.packageName}/${provider.activityName}"
                                 )
                             },
-                        color = itemBg,
-                        shape = RoundedCornerShape(8.dp)
+                        contentPadding = PaddingValues(10.dp),
+                        colors = colors
                     ) {
-                        Row(
-                            modifier = Modifier.padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            CachedAppRowIcon(
-                                packageName = provider.packageName,
-                                label = provider.appLabel,
-                                accent = accent,
-                                borderColor = itemBorderColor
-                            )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CachedAppRowIcon(packageName = provider.packageName, label = provider.appLabel, colors = colors)
                             Spacer(modifier = Modifier.width(10.dp))
                             Column {
                                 Text(
                                     text = "${provider.appLabel} · ${provider.shortcutLabel}",
-                                    color = primaryText,
-                                    fontSize = 13.sp,
+                                    color = colors.textPrimary,
+                                    style = GmoTypography.rowLabel,
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
                                     text = provider.packageName,
-                                    color = secondaryText,
-                                    fontSize = 10.sp,
+                                    color = colors.textSecondary,
+                                    style = GmoTypography.hint,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -520,63 +529,33 @@ internal fun AddComponentShortcutSubPage(
                 item(key = "loading_sc") {
                     Text(
                         text = "正在扫描本机可添加快捷方式…",
-                        color = secondaryText,
-                        fontSize = 11.sp,
+                        color = colors.textSecondary,
+                        style = GmoTypography.hint,
                         modifier = Modifier.padding(8.dp)
                     )
                 }
             }
 
             item(key = "hdr_shell_shortcut_entry") {
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { onOpenShell() },
-                    color = accent.copy(alpha = 0.14f),
-                    shape = RoundedCornerShape(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(CircleShape)
-                                .background(accent.copy(alpha = 0.2f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Bolt,
-                                contentDescription = null,
-                                tint = accent,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("新建 Shell 命令卡", color = primaryText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                            Text("支持普通 UID / Shizuku / Root 脚本、模板与回显弹窗", color = secondaryText, fontSize = 10.sp)
-                        }
-                    }
-                }
+                ShortcutHighlightActionCard(
+                    icon = Icons.Rounded.Bolt,
+                    title = "新建 Shell 命令卡",
+                    subtitle = "支持普通 UID / Shizuku / Root 脚本、模板与回显弹窗",
+                    colors = colors,
+                    onClick = onOpenShell
+                )
             }
 
             item(key = "hdr_installed_presets") {
-                Text(
-                    text = "内置工具与已安装预设动作 (${installedPresets.size})",
-                    color = accent,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
+                GmoSectionCaption(
+                    title = "内置工具与已安装预设动作 (${installedPresets.size})",
                     modifier = Modifier.padding(top = 4.dp)
                 )
             }
             items(installedPresets, key = { it.id }) { sc ->
-                Surface(
+                GmoSectionCard(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(GmoMetricsDp.CARD_RADIUS.dp))
                         .clickable {
                             onAdd(
                                 ComponentItem(
@@ -590,31 +569,28 @@ internal fun AddComponentShortcutSubPage(
                                 "已添加快捷方式「${sc.title}」"
                             )
                         },
-                    color = itemBg,
-                    shape = RoundedCornerShape(8.dp)
+                    contentPadding = PaddingValues(10.dp),
+                    colors = colors
                 ) {
-                    Row(
-                        modifier = Modifier.padding(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
                             modifier = Modifier
-                                .size(32.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFF2196F3).copy(alpha = 0.15f)),
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(colors.accentSoft),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = getQuickActionIcon(sc.iconName),
                                 contentDescription = null,
-                                tint = Color(0xFF2196F3),
+                                tint = colors.accent,
                                 modifier = Modifier.size(18.dp)
                             )
                         }
                         Spacer(modifier = Modifier.width(10.dp))
                         Column {
-                            Text(text = sc.title, color = primaryText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                            Text(text = sc.subtitle, color = secondaryText, fontSize = 10.sp)
+                            Text(sc.title, color = colors.textPrimary, style = GmoTypography.rowLabel, fontWeight = FontWeight.SemiBold)
+                            Text(sc.subtitle, color = colors.textSecondary, style = GmoTypography.hint)
                         }
                     }
                 }
@@ -624,11 +600,89 @@ internal fun AddComponentShortcutSubPage(
 }
 
 @Composable
+private fun ShortcutSearchWell(
+    query: String,
+    colors: GmoColors,
+    onQueryChange: (String) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 40.dp)
+            .clip(RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp))
+            .background(colors.surfaceWell)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Icon(Icons.Rounded.Search, contentDescription = null, tint = colors.textMuted, modifier = Modifier.size(17.dp))
+        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+            if (query.isEmpty()) {
+                Text("搜索本机快捷入口、应用或工具动作", color = colors.textMuted, fontSize = 12.5.sp)
+            }
+            BasicTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                singleLine = true,
+                textStyle = TextStyle(color = colors.textPrimary, fontSize = 13.sp),
+                cursorBrush = SolidColor(colors.accent),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+        if (query.isNotEmpty()) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(colors.surfaceControl)
+                    .clickable { onQueryChange("") }
+            ) {
+                Icon(Icons.Rounded.Close, "清空搜索", tint = colors.textSecondary, modifier = Modifier.size(13.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShortcutHighlightActionCard(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    colors: GmoColors,
+    onClick: () -> Unit
+) {
+    GmoSectionCard(
+        modifier = Modifier
+            .clip(RoundedCornerShape(GmoMetricsDp.CARD_RADIUS.dp))
+            .clickable(onClick = onClick),
+        contentPadding = PaddingValues(10.dp),
+        colors = colors
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.accentSoft),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
+            }
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(title, color = colors.textPrimary, style = GmoTypography.rowLabel, fontWeight = FontWeight.SemiBold)
+                Text(subtitle, color = colors.textSecondary, style = GmoTypography.hint)
+            }
+        }
+    }
+}
+
+@Composable
 private fun CachedAppRowIcon(
     packageName: String,
     label: String,
-    accent: Color,
-    borderColor: Color
+    colors: GmoColors
 ) {
     val context = LocalContext.current
     val initialBitmap = remember(packageName) {
@@ -661,13 +715,12 @@ private fun CachedAppRowIcon(
             modifier = Modifier
                 .size(34.dp)
                 .clip(RoundedCornerShape(8.dp))
-                .background(accent.copy(alpha = 0.14f))
-                .border(1.dp, borderColor, RoundedCornerShape(8.dp)),
+                .background(colors.accentSoft),
             contentAlignment = Alignment.Center
         ) {
             Text(
                 text = label.trim().take(1).uppercase().ifEmpty { "?" },
-                color = accent,
+                color = colors.accentText,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold
             )

@@ -42,6 +42,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.ui.AppIcons
 import kotlin.math.abs
 
@@ -151,7 +152,7 @@ internal class BrowserCustomViewState {
         ownerToken = null
         callback = null
         customView = null
-        runCatching { cb?.onCustomViewHidden() }
+        runCatchingCancellable { cb?.onCustomViewHidden() }
     }
 }
 
@@ -175,6 +176,9 @@ internal fun resolvePrivateHideAction(
 internal class PrivateGraceController {
     private var clearAtMs: Long? = null
 
+    val isScheduled: Boolean
+        get() = clearAtMs != null
+
     fun schedule(gracePeriodSec: Int, nowMs: Long): PrivateHideAction {
         if (gracePeriodSec <= 0) {
             clearAtMs = null
@@ -184,6 +188,23 @@ internal class PrivateGraceController {
         return PrivateHideAction.START_GRACE_TIMER
     }
 
+    /**
+     * Resolves hide behavior without resetting an already active grace deadline on recomposition;
+     * if the user shortens [gracePeriodSec], tightens the deadline accordingly.
+     */
+    fun resolveForHide(gracePeriodSec: Int, nowMs: Long): PrivateHideAction {
+        if (gracePeriodSec <= 0) {
+            clearAtMs = null
+            return PrivateHideAction.CLEAR_IMMEDIATELY
+        }
+        val targetDeadline = nowMs + gracePeriodSec * 1000L
+        val existing = clearAtMs
+        clearAtMs = if (existing != null) minOf(existing, targetDeadline) else targetDeadline
+        return PrivateHideAction.START_GRACE_TIMER
+    }
+
+    fun remainingDelayMs(nowMs: Long): Long? = clearAtMs?.let { (it - nowMs).coerceAtLeast(0L) }
+
     fun cancelOnVisible() {
         clearAtMs = null
     }
@@ -191,7 +212,6 @@ internal class PrivateGraceController {
     fun isExpired(nowMs: Long): Boolean = clearAtMs?.let { nowMs >= it } ?: false
 }
 
-@Suppress("LongParameterList")
 internal fun createBrowserWebChromeClient(
     context: Context,
     tab: BrowserTab,
@@ -233,8 +253,8 @@ internal fun createBrowserWebChromeClient(
         jsDialogs.showAlert(
             url.orEmpty(),
             message.orEmpty(),
-            confirm = { runCatching { safeResult.confirm() } },
-            cancel = { runCatching { safeResult.cancel() } }
+            confirm = { runCatchingCancellable { safeResult.confirm() } },
+            cancel = { runCatchingCancellable { safeResult.cancel() } }
         )
         return true
     }
@@ -248,8 +268,8 @@ internal fun createBrowserWebChromeClient(
         jsDialogs.showConfirm(
             url.orEmpty(),
             message.orEmpty(),
-            confirm = { runCatching { safeResult.confirm() } },
-            cancel = { runCatching { safeResult.cancel() } }
+            confirm = { runCatchingCancellable { safeResult.confirm() } },
+            cancel = { runCatchingCancellable { safeResult.cancel() } }
         )
         return true
     }
@@ -270,8 +290,8 @@ internal fun createBrowserWebChromeClient(
             url.orEmpty(),
             message.orEmpty(),
             defaultValue.orEmpty(),
-            confirm = { value -> runCatching { safeResult.confirm(value) } },
-            cancel = { runCatching { safeResult.cancel() } }
+            confirm = { value -> runCatchingCancellable { safeResult.confirm(value) } },
+            cancel = { runCatchingCancellable { safeResult.cancel() } }
         )
         return true
     }
@@ -283,7 +303,7 @@ internal fun createBrowserWebChromeClient(
     ): Boolean {
         val cb = filePathCallback ?: return false
         if (!tab.callbacks.accepts(token)) {
-            runCatching { cb.onReceiveValue(null) }
+            runCatchingCancellable { cb.onReceiveValue(null) }
             return true
         }
         return BrowserFileChooserBridge.launch(context, fileChooserParams, cb, browserOwnerId, isPrivate)
@@ -291,11 +311,11 @@ internal fun createBrowserWebChromeClient(
 
     override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
         val target = view ?: run {
-            runCatching { callback?.onCustomViewHidden() }
+            runCatchingCancellable { callback?.onCustomViewHidden() }
             return
         }
         if (!tab.callbacks.accepts(token)) {
-            runCatching { callback?.onCustomViewHidden() }
+            runCatchingCancellable { callback?.onCustomViewHidden() }
             return
         }
         customViewState.show(target, callback, ownerToken = token)
@@ -344,7 +364,7 @@ internal fun BrowserJsDialogOverlay(controller: BrowserJsDialogController) {
                     style = MaterialTheme.typography.bodyMedium
                 )
                 if (dialog is BrowserJsDialogState.Prompt) {
-                    OutlinedTextField(
+                    BrowserWellTextField(
                         value = promptText,
                         onValueChange = { promptText = it },
                         singleLine = true,
@@ -356,11 +376,14 @@ internal fun BrowserJsDialogOverlay(controller: BrowserJsDialogController) {
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
                 ) {
                     if (dialog !is BrowserJsDialogState.Alert) {
-                        TextButton(onClick = { controller.cancel() }) {
+                        BrowserTextAction(
+                            onClick = { controller.cancel() },
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        ) {
                             Text("取消")
                         }
                     }
-                    Button(onClick = { controller.confirm(promptText) }) {
+                    BrowserTonalAction(onClick = { controller.confirm(promptText) }, emphasized = true) {
                         Text("确定")
                     }
                 }

@@ -13,14 +13,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -28,6 +23,7 @@ import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -35,9 +31,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.GestureAction
+import com.example.globalminusone.theme.GmoTheme
+import com.example.globalminusone.theme.GmoTypography
 import com.example.globalminusone.ui.AppIcons as Icons
+import com.example.globalminusone.ui.shared.GmoCompactSwitch
+import com.example.globalminusone.ui.shared.GmoHairlineDivider
+import com.example.globalminusone.ui.shared.WorkspaceDialogChoiceRow
+import com.example.globalminusone.ui.shared.WorkspaceDialogFrame
+import com.example.globalminusone.ui.shared.resolveSettingsRowMinHeightDp
 
-@Suppress("CompositionLocalAllowlist")
 internal val LocalEmbeddedSettingsTab = compositionLocalOf { false }
 
 @NonRestartableComposable @Composable
@@ -46,15 +48,16 @@ internal fun SubPageTopBar(
     onBack: () -> Unit
 ) {
     if (LocalEmbeddedSettingsTab.current) return
+    val colors = GmoTheme.colors
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.background)
+            .background(colors.sheetBg)
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 56.dp)
+                .heightIn(min = 52.dp)
                 .padding(horizontal = 4.dp, vertical = 4.dp)
         ) {
             IconButton(
@@ -64,14 +67,14 @@ internal fun SubPageTopBar(
                 Icon(
                     imageVector = Icons.ArrowBack,
                     contentDescription = "返回",
-                    tint = MaterialTheme.colorScheme.onSurface
+                    tint = colors.textPrimary
                 )
             }
             Text(
                 text = title,
-                fontSize = 18.sp,
+                fontSize = 17.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
+                color = colors.textPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
@@ -80,18 +83,18 @@ internal fun SubPageTopBar(
                     .padding(horizontal = 56.dp)
             )
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f), thickness = 0.6.dp)
+        GmoHairlineDivider(colors = colors)
     }
 }
 
 @NonRestartableComposable @Composable
 internal fun PreferenceCategoryTitle(title: String) {
+    val colors = GmoTheme.colors
     Text(
         text = title,
-        color = MaterialTheme.colorScheme.primary,
-        fontSize = 12.5.sp,
-        fontWeight = FontWeight.SemiBold,
-        modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 6.dp)
+        style = GmoTypography.sectionCaption,
+        color = colors.textSecondary,
+        modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 16.dp, top = 12.dp, bottom = 4.dp)
     )
 }
 
@@ -102,28 +105,31 @@ internal fun PreferenceItem(
     enabled: Boolean = true,
     onClick: () -> Unit
 ) {
+    val colors = GmoTheme.colors
+    val rowMinHeight = resolveSettingsRowMinHeightDp(hasSwitch = false, fontScale = LocalDensity.current.fontScale).dp
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 56.dp)
+            .heightIn(min = rowMinHeight)
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 20.dp, vertical = 10.dp),
+            .padding(horizontal = 16.dp, vertical = 7.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 14.dp)) {
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
             Text(
                 text = title,
-                fontSize = 15.sp,
+                fontSize = 13.5.sp,
                 fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurface
+                color = if (enabled) colors.textPrimary else colors.textMuted
             )
             if (summary.isNotBlank()) {
-                Spacer(modifier = Modifier.height(2.dp))
+                Spacer(modifier = Modifier.height(1.5.dp))
                 Text(
                     text = summary,
-                    fontSize = 12.5.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    fontSize = 11.5.sp,
+                    lineHeight = 15.5.sp,
+                    color = colors.textSecondary
                 )
             }
         }
@@ -131,8 +137,8 @@ internal fun PreferenceItem(
             Icon(
                 imageVector = Icons.KeyboardArrowRight,
                 contentDescription = "进入",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp)
+                tint = colors.textMuted,
+                modifier = Modifier.size(17.dp)
             )
         }
     }
@@ -143,42 +149,42 @@ internal fun PreferenceSwitchItem(
     title: String,
     summary: String = "",
     checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
+    onCheckedChange: (Boolean) -> Unit,
+    enabled: Boolean = true
 ) {
+    val colors = GmoTheme.colors
+    val rowMinHeight = resolveSettingsRowMinHeightDp(hasSwitch = true, fontScale = LocalDensity.current.fontScale).dp
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 60.dp)
-            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
-            .padding(horizontal = 20.dp, vertical = 10.dp),
+            .heightIn(min = rowMinHeight)
+            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange)
+            .padding(horizontal = 16.dp, vertical = 7.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
             Text(
                 text = title,
-                fontSize = 15.sp,
+                fontSize = 13.5.sp,
                 fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurface
+                color = if (enabled) colors.textPrimary else colors.textMuted
             )
             if (summary.isNotBlank()) {
-                Spacer(modifier = Modifier.height(2.dp))
+                Spacer(modifier = Modifier.height(1.5.dp))
                 Text(
                     text = summary,
-                    fontSize = 12.5.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    fontSize = 11.5.sp,
+                    lineHeight = 15.5.sp,
+                    color = if (enabled) colors.textSecondary else colors.textMuted
                 )
             }
         }
-        Switch(
+        GmoCompactSwitch(
             checked = checked,
-            onCheckedChange = null,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                checkedTrackColor = MaterialTheme.colorScheme.primary,
-                uncheckedThumbColor = MaterialTheme.colorScheme.outline,
-                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest
-            )
+            onCheckedChange = onCheckedChange,
+            enabled = enabled,
+            colors = colors
         )
     }
 }
@@ -199,10 +205,8 @@ internal class SliderDragThrottle(private val intervalMs: Long = 80L) {
 
 @NonRestartableComposable @Composable
 internal fun PreferenceDivider() {
-    HorizontalDivider(
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        thickness = 0.8.dp,
-        modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp)
+    GmoHairlineDivider(
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 1.dp)
     )
 }
 
@@ -215,13 +219,14 @@ internal fun SingleChoiceDialog(
     onDismiss: () -> Unit,
     subtitle: String = "点击选项立即生效"
 ) {
+    val colors = GmoTheme.colors
     WorkspaceDialogFrame(
         title = title,
         subtitle = subtitle,
         onDismiss = onDismiss,
         confirmButton = {
             TextButton(onClick = onDismiss) {
-                Text("关闭", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("关闭", color = colors.textSecondary)
             }
         }
     ) {

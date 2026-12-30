@@ -1,7 +1,6 @@
 package com.example.globalminusone.ui.panel.agent
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,7 +14,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -40,8 +38,10 @@ import com.example.globalminusone.data.ai.AiUsageSlot
 import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
 import com.example.globalminusone.data.diagnostics.RuntimeLogLevel
 import com.example.globalminusone.data.policy.isSingleIconLauncherItem
+import com.example.globalminusone.data.style.GmoMetricsDp
 import com.example.globalminusone.system.ai.AiModelPoolStore
 import com.example.globalminusone.system.ai.ScreenCaptureAiBridge
+import com.example.globalminusone.theme.GmoTheme
 import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.panel.cards.CustomShortcutComponent
 import com.example.globalminusone.ui.panel.cards.LocalCardColors
@@ -141,16 +141,17 @@ private fun AiAgentCardHeader(
             }
         }
         if (errorCount > 0) {
+            val gmo = GmoTheme.colors
             Surface(
                 onClick = { if (!isEditMode) ScreenCaptureAiBridge.openPanelAiWindow(diagnostics = true) },
                 shape = RoundedCornerShape(999.dp),
-                color = Color(0xFFE53935).copy(alpha = 0.15f)
+                color = gmo.destructiveSoft
             ) {
                 Text(
                     "$errorCount 报错",
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Medium,
-                    color = Color(0xFFD32F2F),
+                    color = gmo.destructive,
                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                 )
             }
@@ -191,17 +192,21 @@ private val AGENT_STARTER_ITEMS = listOf(
 @NonRestartableComposable
 @Composable
 internal fun AgentEmptyStarterGrid(onStarterClick: (String) -> Unit, modifier: Modifier = Modifier) {
+    val gmo = GmoTheme.colors
+    val scroll = rememberScrollState()
     Column(
-        modifier = modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(12.dp),
+        modifier = modifier.fillMaxWidth()
+            .verticalScroll(scroll, enabled = true)
+            .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.primary)
-        Text("全局负一屏 AI 管家", fontSize = 14.5.sp, fontWeight = FontWeight.Bold)
+        Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(24.dp), tint = gmo.accent)
+        Text("全局负一屏 AI 管家", fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = gmo.textPrimary)
         Text(
             "直接读写自身布局与设置，支持流式思考链、卡片生成与截屏识图联动",
             fontSize = 11.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = gmo.textSecondary,
             modifier = Modifier.padding(bottom = 4.dp)
         )
         AGENT_STARTER_ITEMS.chunked(2).forEach { pair ->
@@ -222,17 +227,17 @@ private fun StarterPromptCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val shape = RoundedCornerShape(12.dp)
+    val gmo = GmoTheme.colors
+    val shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp)
     Column(
-        modifier.clip(shape).background(MaterialTheme.colorScheme.surfaceContainerLow)
-            .border(0.6.dp, MaterialTheme.colorScheme.outlineVariant, shape).clickable(onClick = onClick).padding(9.dp),
+        modifier.clip(shape).background(gmo.surfaceCard).clickable(onClick = onClick).padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
-        Text(title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+        Text(title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = gmo.accentText)
         Text(
             prompt,
             fontSize = 10.5.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = gmo.textSecondary,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )

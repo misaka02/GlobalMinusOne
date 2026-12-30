@@ -1,22 +1,16 @@
 package com.example.globalminusone.ui.settings
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -26,6 +20,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -37,13 +32,29 @@ import com.example.globalminusone.data.PageTransition
 import com.example.globalminusone.data.SubPanelTransitionStyle
 import com.example.globalminusone.data.ThemeConfig
 import com.example.globalminusone.data.formatModuleAnimationSummary
+import com.example.globalminusone.data.style.GmoMetricsDp
+import com.example.globalminusone.theme.GmoTheme
+import com.example.globalminusone.ui.shared.GmoCompactSwitch
+import com.example.globalminusone.ui.shared.GmoConfirmSpec
+import com.example.globalminusone.ui.shared.GmoHairlineDivider
+import com.example.globalminusone.ui.shared.GmoSegmentOption
+import com.example.globalminusone.ui.shared.GmoSegmentedControl
+import com.example.globalminusone.ui.shared.WorkspaceConfirmDialog
 import kotlin.math.roundToInt
+
+private val GLOBAL_DURATION_PRESETS = listOf(
+    GmoSegmentOption(0, "0ms"),
+    GmoSegmentOption(120, "120ms"),
+    GmoSegmentOption(260, "260ms"),
+    GmoSegmentOption(400, "400ms")
+)
 
 @Composable
 internal fun AnimationSettingsSection(
     themeConfig: ThemeConfig,
     repository: MinusOneRepository
 ) {
+    val colors = GmoTheme.colors
     var showPageTransitionDialog by remember { mutableStateOf(false) }
     val modules = themeConfig.moduleAnimations
     val updateModules: ((ModuleAnimationConfig) -> ModuleAnimationConfig) -> Unit = { transform ->
@@ -51,56 +62,40 @@ internal fun AnimationSettingsSection(
     }
 
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Text(
-            text = "全局默认动画时长",
-            fontSize = 15.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurface
+            text = "未单独设定的模块默认跟随全局时长（${if (themeConfig.animationDurationMs <= 0) "关闭" else "${themeConfig.animationDurationMs}ms"}）",
+            fontSize = 11.5.sp,
+            color = colors.textSecondary
         )
-        Text(
-            text = "未单独设定的模块均实时跟随此默认时长（当前 ${if (themeConfig.animationDurationMs <= 0) "0ms 关闭" else "${themeConfig.animationDurationMs}ms"}）；各模块面板内的动画调整也会与此处同步。",
-            fontSize = 12.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+        GmoSegmentedControl(
+            options = GLOBAL_DURATION_PRESETS,
+            selected = themeConfig.animationDurationMs,
+            onSelect = { ms -> repository.updateThemeConfig { it.copy(animationDurationMs = ms) } },
+            colors = colors
         )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            listOf("0ms" to 0, "120ms" to 120, "260ms" to 260, "400ms" to 400).forEach { (label, ms) ->
-                val selected = themeConfig.animationDurationMs == ms
-                FilterChip(
-                    selected = selected,
-                    onClick = { repository.updateThemeConfig { it.copy(animationDurationMs = ms) } },
-                    label = { Text(label, fontSize = 12.sp) },
-                    modifier = Modifier.weight(1f)
-                )
-            }
-        }
-        Slider(
+        WorkspaceSliderRow(
+            title = "全局默认动画时长",
             value = themeConfig.animationDurationMs.coerceIn(0, 800).toFloat(),
-            onValueChange = { v -> repository.updateThemeConfig { it.copy(animationDurationMs = v.roundToInt()) } },
-            valueRange = 0f..800f
+            range = 0f..800f,
+            valueText = if (themeConfig.animationDurationMs <= 0) "关闭" else "${themeConfig.animationDurationMs}ms",
+            onValueChange = { v -> repository.updateThemeConfig { it.copy(animationDurationMs = v.roundToInt()) } }
         )
 
         if (modules.hasCustomOverrides()) {
-            OutlinedButton(
-                onClick = { updateModules { ModuleAnimationConfig() } },
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("全部模块恢复跟随全局默认", fontSize = 13.sp)
-            }
+            ResetAllModuleAnimationsControl(
+                colors = colors,
+                onResetAll = { updateModules { ModuleAnimationConfig() } }
+            )
         }
 
-        HorizontalDivider(color = MaterialTheme.colorScheme.surfaceContainerHigh)
+        GmoHairlineDivider(colors = colors)
 
         SettingsModuleDurationBlock(
             title = "1. 面板呼出与收起",
-            subtitle = "边缘滑动与悬浮球拉出/收起负一屏的弹簧速度",
+            subtitle = "边缘滑动与悬浮球拉出/收起速度",
             overrideMs = modules.panelOpenCloseDurationMs,
             globalMs = themeConfig.animationDurationMs,
             onChange = { ms -> updateModules { it.copy(panelOpenCloseDurationMs = ms) } }
@@ -114,44 +109,62 @@ internal fun AnimationSettingsSection(
             onChange = { ms -> updateModules { it.copy(pageSwitchDurationMs = ms) } },
             extraHeaderAction = {
                 TextButton(onClick = { showPageTransitionDialog = true }) {
-                    Text("选择转场")
+                    Text("选择转场", color = colors.accentText)
                 }
             }
         )
 
         SettingsModuleDurationBlock(
             title = "3. 子面板切换",
-            subtitle = "进入及退出子面板时的动画风格与速度（与子面板设置同步）",
+            subtitle = "进入与退出子面板的动画风格",
             overrideMs = modules.subPanelDurationMs,
             globalMs = themeConfig.animationDurationMs,
             onChange = { ms -> updateModules { it.copy(subPanelDurationMs = ms) } }
         ) {
-            SettingsEnumChipRow(
-                options = SubPanelTransitionStyle.values().toList(),
-                selected = modules.subPanelTransitionStyle,
-                labelOf = { it.label },
-                onSelect = { style -> updateModules { it.copy(subPanelTransitionStyle = style) } }
+            val subStyles = SubPanelTransitionStyle.entries
+            WorkspaceOptionStrip(
+                title = "",
+                options = subStyles.map { it.label },
+                selectedIndex = subStyles.indexOf(modules.subPanelTransitionStyle).coerceAtLeast(0),
+                onSelect = { idx -> updateModules { it.copy(subPanelTransitionStyle = subStyles[idx]) } },
+                optionHints = subStyles.map { style ->
+                    when (style) {
+                        SubPanelTransitionStyle.PORTAL_EXPAND -> "卡片展开：从被点击的子面板入口卡片位置原地放大展开"
+                        SubPanelTransitionStyle.FADE_SCALE -> "轻柔缩放：居中轻微缩放并淡入淡出，动感克制"
+                        SubPanelTransitionStyle.SLIDE -> "侧向滑动：像页面层级一样横向平移切入与返回"
+                        SubPanelTransitionStyle.NONE -> "无转场：零等待瞬间切入子面板"
+                    }
+                }
             )
         }
 
         SettingsModuleDurationBlock(
             title = "4. 卡片移动与换位",
-            subtitle = "网格/自由/线性页面拖拽拾起、让位与归位手感（与网格设置同步）",
+            subtitle = "拖拽拾起、让位与归位手感",
             overrideMs = modules.cardReorderDurationMs,
             globalMs = themeConfig.animationDurationMs,
             onChange = { ms -> updateModules { it.copy(cardReorderDurationMs = ms) } }
         ) {
-            SettingsEnumChipRow(
-                options = CardReorderMotionStyle.values().toList(),
-                selected = modules.cardReorderStyle,
-                labelOf = { it.label },
-                onSelect = { style -> updateModules { it.copy(cardReorderStyle = style) } }
+            val reorderStyles = CardReorderMotionStyle.entries
+            WorkspaceOptionStrip(
+                title = "",
+                options = reorderStyles.map { it.label },
+                selectedIndex = reorderStyles.indexOf(modules.cardReorderStyle).coerceAtLeast(0),
+                onSelect = { idx -> updateModules { it.copy(cardReorderStyle = reorderStyles[idx]) } },
+                optionHints = reorderStyles.map { style ->
+                    when (style) {
+                        CardReorderMotionStyle.SMOOTH -> "顺滑：无回弹阻尼弹簧，排布平稳顺眼"
+                        CardReorderMotionStyle.SNAPPY -> "利落：更高刚度快速落位，适合高频整理卡片"
+                        CardReorderMotionStyle.BOUNCY -> "轻弹：落位时带轻微物理弹性反馈"
+                        CardReorderMotionStyle.NONE -> "关闭：卡片瞬间换位，零动画延迟"
+                    }
+                }
             )
         }
 
         SettingsModuleDurationBlock(
             title = "5. 文件夹、容器与浮窗",
-            subtitle = "文件夹展开/收起、气泡弹窗、键盘浮窗与内置浏览器窗（与文件夹工具栏同步）",
+            subtitle = "文件夹展开、气泡弹窗与内置浮窗",
             overrideMs = modules.containerPopupDurationMs,
             globalMs = themeConfig.animationDurationMs,
             onChange = { ms -> updateModules { it.copy(containerPopupDurationMs = ms) } }
@@ -159,7 +172,7 @@ internal fun AnimationSettingsSection(
 
         SettingsModuleDurationBlock(
             title = "6. 弹窗、菜单与设置页切换",
-            subtitle = "九键菜单、添加/属性弹窗、提示框与设置页导航转场",
+            subtitle = "菜单、属性弹窗与设置页转场",
             overrideMs = modules.modalMenuDurationMs,
             globalMs = themeConfig.animationDurationMs,
             onChange = { ms -> updateModules { it.copy(modalMenuDurationMs = ms) } }
@@ -191,81 +204,106 @@ private fun SettingsModuleDurationBlock(
     extraHeaderAction: (@Composable () -> Unit)? = null,
     extraContent: (@Composable () -> Unit)? = null
 ) {
+    val colors = GmoTheme.colors
     val followGlobal = overrideMs < 0
     val effectiveMs = if (followGlobal) globalMs.coerceIn(0, 800) else overrideMs.coerceIn(0, 800)
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant)
+        shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp),
+        color = colors.surfaceWell
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
-                    Text(subtitle, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(
-                        text = formatModuleAnimationSummary(overrideMs, globalMs),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
+            SettingsModuleDurationHeader(
+                title = title,
+                subtitle = subtitle,
+                summaryText = formatModuleAnimationSummary(overrideMs, globalMs),
+                followGlobal = followGlobal,
+                extraHeaderAction = extraHeaderAction,
+                onToggleFollow = { follow ->
+                    onChange(if (follow) FOLLOW_GLOBAL_ANIMATION_MS else globalMs.coerceIn(0, 800))
                 }
-                if (extraHeaderAction != null) {
-                    extraHeaderAction()
-                }
-            }
+            )
             extraContent?.invoke()
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text("跟随全局默认时长", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface)
-                Switch(
-                    checked = followGlobal,
-                    onCheckedChange = { follow ->
-                        onChange(if (follow) FOLLOW_GLOBAL_ANIMATION_MS else globalMs.coerceIn(0, 800))
-                    }
-                )
-            }
             if (!followGlobal) {
-                Slider(
+                WorkspaceSliderRow(
+                    title = "独立时长",
                     value = effectiveMs.toFloat(),
-                    onValueChange = { onChange(it.roundToInt().coerceIn(0, 800)) },
-                    valueRange = 0f..800f
+                    range = 0f..800f,
+                    valueText = if (effectiveMs <= 0) "关闭" else "${effectiveMs}ms",
+                    onValueChange = { onChange(it.roundToInt().coerceIn(0, 800)) }
                 )
             }
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun <T> SettingsEnumChipRow(
-    options: List<T>,
-    selected: T,
-    labelOf: (T) -> String,
-    onSelect: (T) -> Unit
+private fun SettingsModuleDurationHeader(
+    title: String,
+    subtitle: String,
+    summaryText: String,
+    followGlobal: Boolean,
+    extraHeaderAction: (@Composable () -> Unit)?,
+    onToggleFollow: (Boolean) -> Unit
 ) {
-    FlowRow(
+    val colors = GmoTheme.colors
+    Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        options.forEach { option ->
-            FilterChip(
-                selected = option == selected,
-                onClick = { onSelect(option) },
-                label = { Text(labelOf(option), fontSize = 11.sp) }
+        Column(Modifier.weight(1f)) {
+            Text(title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
+            Text(subtitle, fontSize = 11.sp, lineHeight = 14.5.sp, color = colors.textSecondary)
+            Text(
+                text = summaryText,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                color = colors.accentText
             )
         }
+        extraHeaderAction?.invoke()
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text("跟随", fontSize = 11.sp, color = colors.textMuted)
+            GmoCompactSwitch(checked = followGlobal, onCheckedChange = onToggleFollow, colors = colors)
+        }
+    }
+}
+
+@Composable
+private fun ResetAllModuleAnimationsControl(
+    colors: com.example.globalminusone.theme.GmoColors,
+    onResetAll: () -> Unit
+) {
+    var confirmResetModules by remember { mutableStateOf(false) }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 36.dp)
+            .clip(RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp))
+            .background(colors.surfaceControl)
+            .clickable { confirmResetModules = true }
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text("全部模块恢复跟随全局默认", fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = colors.textPrimary)
+    }
+    if (confirmResetModules) {
+        WorkspaceConfirmDialog(
+            spec = GmoConfirmSpec(
+                title = "重置全部模块动画？",
+                message = "将清除所有模块的独立动画时长与风格覆盖，全部恢复跟随全局默认。",
+                confirmLabel = "确认重置",
+                destructive = true,
+                onConfirm = onResetAll
+            ),
+            onDismiss = { confirmResetModules = false }
+        )
     }
 }

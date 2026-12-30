@@ -91,8 +91,9 @@ fun commitContainerActionGridPlacement(
 fun containerActionGridGeometry(item: ComponentItem, index: Int, columns: Int, widthDp: Float,
     fontScale: Float = 1f): ContainerActionGeometry {
     val cols = columns.coerceIn(1, 8)
+    val safeWidth = widthDp.sanitizeFiniteAtLeast(1f, 320f)
     val gap = item.containerItemGapDp.coerceIn(MIN_GRID_GAP_DP, MAX_GRID_GAP_DP)
-    val width = ((widthDp - (cols - 1) * gap) / cols).coerceAtLeast(1f)
+    val width = ((safeWidth - (cols - 1) * gap) / cols).coerceAtLeast(1f)
     val height = legacyContainerActionTileHeightDp(item.copy(containerLayout = ContainerLayoutType.GRID), fontScale)
     val placements = resolveContainerActionGridPlacements(item.containerActions, cols)
     val slot = placements.getOrNull(index)
@@ -112,7 +113,7 @@ fun containerActionGeometry(
     gapDp: Int = 0
 ): ContainerActionGeometry {
     val cols = columns.coerceIn(1, 8)
-    val available = widthDp.coerceAtLeast(1f)
+    val available = widthDp.sanitizeFiniteAtLeast(1f, 320f)
     val cell = available / cols
     val size = itemSizeDp.takeIf { it > 0 }?.coerceIn(48, 240) ?: 88
     val gap = gapDp.coerceIn(MIN_GRID_GAP_DP, MAX_GRID_GAP_DP)

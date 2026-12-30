@@ -7,9 +7,7 @@ import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,7 +23,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -34,14 +31,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.globalminusone.core.ports.FileAccessRequest
+import com.example.globalminusone.data.style.GmoAccentPreset
+import com.example.globalminusone.data.style.GmoMetricsDp
+import com.example.globalminusone.data.style.resolveGmoAccentTokens
 import com.example.globalminusone.system.startActivitySafely
+import com.example.globalminusone.theme.GmoTheme
+import com.example.globalminusone.theme.GmoTypography
 import com.example.globalminusone.ui.AppIcons as Icons
+import com.example.globalminusone.ui.shared.AccessibilityKeepAliveCard
+import com.example.globalminusone.ui.shared.activityEntryRequestsOrNull
 
 /** 权限入口展示系统可读状态；设备管理等无可靠检测项不伪报授权。 */
 internal enum class PermissionVisualKind {
@@ -59,145 +63,23 @@ internal fun resolvePermissionVisualKind(title: String, granted: Boolean): Permi
 }
 
 @Composable
-internal fun PermissionsHeaderCard(
-    canDrawOverlays: Boolean,
-    isAccessibilityEnabled: Boolean,
-    isAccessibilityEnabledInSettings: Boolean,
-    isStorageGranted: Boolean,
-    canWriteSettings: Boolean,
-    isUsageAccessGranted: Boolean,
-    isBatteryOptIgnored: Boolean,
-    permissionsExpanded: Boolean,
-    onToggleExpand: () -> Unit,
-    isNotificationGranted: Boolean = true
-) {
-    val darkTheme = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-    val a11yNeedRestart = !isAccessibilityEnabled && isAccessibilityEnabledInSettings
-    val coreGranted = listOf(canDrawOverlays, isAccessibilityEnabled).count { it }
-    val optionalGranted = listOf(
-        isStorageGranted, canWriteSettings, isUsageAccessGranted, isBatteryOptIgnored, isNotificationGranted
-    ).count { it }
-    val statusSummary = if (coreGranted == 2) {
-        "必选已就绪 · 可选 $optionalGranted/5"
-    } else {
-        "必选 $coreGranted/2"
-    }
-    val headerBg = when {
-        canDrawOverlays && isAccessibilityEnabled ->
-            if (darkTheme) Color(0xFF152419) else Color(0xFFEAF7EE)
-        canDrawOverlays && a11yNeedRestart ->
-            if (darkTheme) Color(0xFF2A1E0E) else Color(0xFFFFF4E3)
-        !canDrawOverlays || !isAccessibilityEnabled ->
-            if (darkTheme) Color(0xFF281619) else Color(0xFFFDF0F0)
-        else -> MaterialTheme.colorScheme.surfaceContainerLow
-    }
-    val headerBorder = when {
-        canDrawOverlays && isAccessibilityEnabled ->
-            if (darkTheme) Color(0xFF2E7D32) else Color(0xFF81C784)
-        canDrawOverlays && a11yNeedRestart ->
-            if (darkTheme) Color(0xFFF57C00) else Color(0xFFFFB74D)
-        else ->
-            if (darkTheme) Color(0xFFB71C1C) else Color(0xFFE57373)
-    }
-    val overlayAccent = if (canDrawOverlays) {
-        if (darkTheme) Color(0xFF81C784) else Color(0xFF2E7D32)
-    } else {
-        if (darkTheme) Color(0xFFEF9A9A) else Color(0xFFC62828)
-    }
-    val a11yAccent = when {
-        isAccessibilityEnabled -> if (darkTheme) Color(0xFF81C784) else Color(0xFF2E7D32)
-        a11yNeedRestart -> if (darkTheme) Color(0xFFFFB74D) else Color(0xFFE65100)
-        else -> if (darkTheme) Color(0xFFEF9A9A) else Color(0xFFC62828)
-    }
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(headerBg)
-            .border(0.8.dp, headerBorder.copy(alpha = 0.72f), RoundedCornerShape(16.dp))
-            .clickable(onClick = onToggleExpand)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "权限与运行检查",
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f)
-            )
-            Text(
-                text = "$statusSummary · ${if (permissionsExpanded) "收起" else "展开"}",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(Modifier.width(4.dp))
-            Icon(
-                imageVector = if (permissionsExpanded) Icons.KeyboardArrowDown else Icons.KeyboardArrowRight,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp)
-            )
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            StatusDotChip(
-                text = if (canDrawOverlays) "● 悬浮窗 已授权" else "● 悬浮窗 未授权",
-                accentColor = overlayAccent,
-                darkTheme = darkTheme
-            )
-            StatusDotChip(
-                text = when {
-                    isAccessibilityEnabled -> "● 辅助服务 已连接"
-                    a11yNeedRestart -> "● 辅助服务 需重开"
-                    else -> "● 辅助服务 未连接"
-                },
-                accentColor = a11yAccent,
-                darkTheme = darkTheme
-            )
-        }
-    }
-}
-
-@Composable
-private fun StatusDotChip(text: String, accentColor: Color, darkTheme: Boolean) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(999.dp))
-            .background(accentColor.copy(alpha = if (darkTheme) 0.22f else 0.14f))
-            .padding(horizontal = 8.dp, vertical = 3.dp)
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Medium,
-            color = accentColor
-        )
-    }
-}
-
-@Composable
 private fun StoragePermissionChecklistItems(
     context: android.content.Context,
     fileCapability: FileAccessCapability,
     safCapability: FileAccessCapability
 ) {
-    val safIntent = Intent(context, com.example.globalminusone.FileAccessActivity::class.java)
-        .setAction(com.example.globalminusone.FileAccessActivity.ACTION_ADD_DIRECTORY)
-        .putExtra(com.example.globalminusone.FileAccessActivity.EXTRA_RETURN_TO_SETTINGS, true)
     val pkgUri = Uri.parse("package:${context.packageName}")
     resolveStoragePermissionRows(Build.VERSION.SDK_INT, fileCapability, safCapability).forEach { row ->
         PermissionCircleItem(title = row.title, icon = IconFloppy, granted = row.granted) {
             when (row.route) {
-                StoragePermissionRoute.SAF_DIRECTORY_PICKER -> startActivitySafely(context, safIntent)
+                StoragePermissionRoute.SAF_DIRECTORY_PICKER -> {
+                    if (context.activityEntryRequestsOrNull()?.openFileAccess(
+                            FileAccessRequest.AddDirectory(returnToSettings = true)
+                        ) != true
+                    ) {
+                        Toast.makeText(context, "无法打开目录授权页", Toast.LENGTH_SHORT).show()
+                    }
+                }
                 StoragePermissionRoute.MANAGE_ALL_FILES -> {
                     val primary = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, pkgUri)
                     startActivitySafely(context, primary, fallbackIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri))
@@ -225,20 +107,20 @@ internal fun PermissionsChecklistContent(
     isNotificationGranted: Boolean = true
 ) {
     val context = LocalContext.current
+    val colors = GmoTheme.colors
     val notificationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         handleNotificationPermissionResult(context, granted)
     }
     Surface(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-        shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+        modifier = Modifier.fillMaxWidth().padding(horizontal = GmoMetricsDp.SHEET_HORIZONTAL_PADDING.dp, vertical = 4.dp),
+        shape = RoundedCornerShape(GmoMetricsDp.CARD_RADIUS.dp),
+        color = colors.surfaceCard
     ) {
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
             Text(
                 text = "必选核心权限",
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.primary,
+                style = GmoTypography.sectionCaption,
+                color = colors.accentText,
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)
             )
             PermissionCircleItem(
@@ -271,10 +153,9 @@ internal fun PermissionsChecklistContent(
                 }
             )
             Text(
-                text = "按需增强权限（仅对应功能使用）",
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                text = "按需增强权限（共 5 项可检测；存储权限 2 选 1 即可）",
+                style = GmoTypography.sectionCaption,
+                color = colors.textSecondary,
                 modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 8.dp, bottom = 6.dp)
             )
             StoragePermissionChecklistItems(context, fileCapability, safCapability)
@@ -322,10 +203,17 @@ internal fun PermissionsChecklistContent(
                 granted = isNotificationGranted,
                 onClick = { handleNotificationPermissionClick(context, isNotificationGranted) { notificationLauncher.launch(it) } }
             )
+            Text(
+                text = "系统级手动确认项（系统不开放状态读取，不计入上方计数）",
+                style = GmoTypography.sectionCaption,
+                color = colors.textMuted,
+                modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 8.dp, bottom = 6.dp)
+            )
             PermissionCircleItem(
                 title = "设备管理（锁屏备用）",
                 icon = IconPhoneAndroid,
                 granted = false,
+                visualKindOverride = PermissionVisualKind.SYSTEM_PAGE,
                 onClick = {
                     try {
                         context.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS))
@@ -337,7 +225,8 @@ internal fun PermissionsChecklistContent(
             PermissionCircleItem(
                 title = "后台弹出界面（ColorOS）",
                 icon = IconProhibited,
-                granted = canDrawOverlays,
+                granted = false,
+                visualKindOverride = PermissionVisualKind.SYSTEM_PAGE,
                 onClick = {
                     try {
                         context.startActivity(
@@ -355,139 +244,140 @@ internal fun PermissionsChecklistContent(
             )
             TextButton(
                 onClick = onCollapse,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
+                modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp)
             ) {
-                Text("收起权限列表")
+                Text("收起权限列表", color = colors.textSecondary)
             }
         }
     }
 }
+
+private data class PermissionBadgeSpec(
+    val iconTint: Color,
+    val iconBg: Color,
+    val pillBg: Color,
+    val pillFg: Color,
+    val statusText: String,
+    val statusIcon: ImageVector,
+    val subtitle: String
+)
 
 @Composable
 private fun PermissionCircleItem(
     title: String,
     icon: ImageVector,
     granted: Boolean,
+    visualKindOverride: PermissionVisualKind? = null,
     onClick: () -> Unit
 ) {
-    val visualKind = resolvePermissionVisualKind(title, granted)
-    val darkTheme = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-    val accentColor: Color
-    val cardBgColor: Color
-    val borderColor: Color
-    val pillBgColor: Color
-    val pillTextColor: Color
-    val statusBadgeText: String
-    val statusBadgeIcon: ImageVector
-    val subtitleText: String
+    val colors = GmoTheme.colors
+    val visualKind = visualKindOverride ?: resolvePermissionVisualKind(title, granted)
+    val sage = resolveGmoAccentTokens(GmoAccentPreset.SAGE, isDark = colors.isDark)
+    val amber = resolveGmoAccentTokens(GmoAccentPreset.AMBER, isDark = colors.isDark)
 
-    when (visualKind) {
-        PermissionVisualKind.GRANTED -> {
-            accentColor = if (darkTheme) Color(0xFF81C784) else Color(0xFF2E7D32)
-            cardBgColor = if (darkTheme) Color(0xFF152419) else Color(0xFFEEF8F1)
-            borderColor = if (darkTheme) Color(0xFF2E7D32) else Color(0xFF81C784)
-            pillBgColor = if (darkTheme) Color(0xFF1E3A24) else Color(0xFFC8E6C9)
-            pillTextColor = if (darkTheme) Color(0xFFA5D6A7) else Color(0xFF1B5E20)
-            statusBadgeText = "已授权"
-            statusBadgeIcon = Icons.CheckCircle
-            subtitleText = "已授权 · 点击管理"
-        }
-        PermissionVisualKind.WARNING -> {
-            accentColor = if (darkTheme) Color(0xFFFFB74D) else Color(0xFFE65100)
-            cardBgColor = if (darkTheme) Color(0xFF2B1E0D) else Color(0xFFFFF4E3)
-            borderColor = if (darkTheme) Color(0xFFF57C00) else Color(0xFFFFB74D)
-            pillBgColor = if (darkTheme) Color(0xFF432C11) else Color(0xFFFFE0B2)
-            pillTextColor = if (darkTheme) Color(0xFFFFCC80) else Color(0xFFBF360C)
-            statusBadgeText = "需重开"
-            statusBadgeIcon = Icons.Warning
-            subtitleText = "系统已开启但连接中断 · 点击重开"
-        }
-        PermissionVisualKind.MISSING -> {
-            accentColor = if (darkTheme) Color(0xFFEF9A9A) else Color(0xFFC62828)
-            cardBgColor = if (darkTheme) Color(0xFF2A1518) else Color(0xFFFDF0F0)
-            borderColor = if (darkTheme) Color(0xFFB71C1C) else Color(0xFFE57373)
-            pillBgColor = if (darkTheme) Color(0xFF421C21) else Color(0xFFFFCDD2)
-            pillTextColor = if (darkTheme) Color(0xFFFFCDD2) else Color(0xFFB71C1C)
-            statusBadgeText = "未授权"
-            statusBadgeIcon = Icons.Close
-            subtitleText = "未授权 · 点击按需设置"
-        }
-        PermissionVisualKind.SYSTEM_PAGE -> {
-            accentColor = MaterialTheme.colorScheme.onSurfaceVariant
-            cardBgColor = MaterialTheme.colorScheme.surfaceContainerLow
-            borderColor = MaterialTheme.colorScheme.outlineVariant
-            pillBgColor = MaterialTheme.colorScheme.surfaceContainerHigh
-            pillTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-            statusBadgeText = "系统页"
-            statusBadgeIcon = Icons.Info
-            subtitleText = "需在系统设置中手动确认"
-        }
+    val spec = when (visualKind) {
+        PermissionVisualKind.GRANTED -> PermissionBadgeSpec(
+            iconTint = Color(sage.accentArgb),
+            iconBg = Color(sage.softArgb),
+            pillBg = Color(sage.softArgb),
+            pillFg = Color(sage.textArgb),
+            statusText = "已授权",
+            statusIcon = Icons.CheckCircle,
+            subtitle = "已授权 · 点击管理"
+        )
+        PermissionVisualKind.WARNING -> PermissionBadgeSpec(
+            iconTint = Color(amber.accentArgb),
+            iconBg = Color(amber.softArgb),
+            pillBg = Color(amber.softArgb),
+            pillFg = Color(amber.textArgb),
+            statusText = "需重开",
+            statusIcon = Icons.Warning,
+            subtitle = "连接中断 · 点击重新开启"
+        )
+        PermissionVisualKind.MISSING -> PermissionBadgeSpec(
+            iconTint = colors.destructive,
+            iconBg = colors.destructiveSoft,
+            pillBg = colors.destructiveSoft,
+            pillFg = colors.destructive,
+            statusText = "未授权",
+            statusIcon = Icons.Close,
+            subtitle = "未授权 · 点击按需设置"
+        )
+        PermissionVisualKind.SYSTEM_PAGE -> PermissionBadgeSpec(
+            iconTint = colors.textSecondary,
+            iconBg = colors.surfaceControl,
+            pillBg = colors.surfaceControl,
+            pillFg = colors.textSecondary,
+            statusText = "系统页",
+            statusIcon = Icons.Info,
+            subtitle = "需在系统设置中手动确认"
+        )
     }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 66.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(cardBgColor)
-            .border(1.dp, borderColor.copy(alpha = 0.72f), RoundedCornerShape(12.dp))
+            .heightIn(min = 58.dp)
+            .clip(RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp))
+            .background(colors.surfaceWell)
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
             modifier = Modifier
-                .size(38.dp)
+                .size(34.dp)
                 .clip(CircleShape)
-                .background(accentColor.copy(alpha = if (darkTheme) 0.22f else 0.14f)),
+                .background(spec.iconBg),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 icon,
                 contentDescription = null,
-                tint = accentColor,
-                modifier = Modifier.size(20.dp)
+                tint = spec.iconTint,
+                modifier = Modifier.size(18.dp)
             )
         }
-        Column(modifier = Modifier.weight(1f).padding(horizontal = 12.dp)) {
+        Column(modifier = Modifier.weight(1f).padding(horizontal = 10.dp)) {
             Text(
                 title.removeSuffix("»"),
-                style = MaterialTheme.typography.bodyLarge,
+                fontSize = 13.5.sp,
                 fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurface
+                color = colors.textPrimary
             )
             Text(
-                subtitleText,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                spec.subtitle,
+                fontSize = 11.5.sp,
+                color = colors.textSecondary
             )
         }
         Row(
             modifier = Modifier
                 .clip(RoundedCornerShape(999.dp))
-                .background(pillBgColor)
+                .background(spec.pillBg)
                 .padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Icon(
-                statusBadgeIcon,
+                spec.statusIcon,
                 contentDescription = null,
-                tint = pillTextColor,
-                modifier = Modifier.size(13.dp)
+                tint = spec.pillFg,
+                modifier = Modifier.size(12.dp)
             )
             Text(
-                text = statusBadgeText,
-                style = MaterialTheme.typography.labelSmall,
+                text = spec.statusText,
+                fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = pillTextColor
+                color = spec.pillFg
             )
         }
         Spacer(Modifier.width(4.dp))
         Icon(
             Icons.KeyboardArrowRight,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant
+            tint = colors.textMuted,
+            modifier = Modifier.size(17.dp)
         )
     }
     Spacer(Modifier.height(6.dp))

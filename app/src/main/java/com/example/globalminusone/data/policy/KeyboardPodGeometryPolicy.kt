@@ -41,11 +41,10 @@ fun computeCandidateGridColumns(
 }
 
 fun resolveDetachedCandidateWidthDp(hostWidthDp: Float): Float {
-    val safeHostW = hostWidthDp.coerceAtLeast(160f)
+    val safeHostW = hostWidthDp.sanitizeFiniteAtLeast(160f, 360f)
     return (safeHostW * 0.72f).coerceIn(248f, 296f).coerceAtMost(safeHostW)
 }
 
-@Suppress("LongParameterList")
 fun computeDetachedCandidatePlacement(
     hostWidthPx: Int,
     hostHeightPx: Int,

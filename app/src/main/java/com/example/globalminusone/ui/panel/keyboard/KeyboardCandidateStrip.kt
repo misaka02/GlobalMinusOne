@@ -16,7 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -42,11 +42,16 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.TriggerSide
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.data.policy.KeyboardCandidateOrderMode
 import com.example.globalminusone.data.policy.KeyboardCardColorTokens
 import com.example.globalminusone.system.AppAndIntentLauncher
 import com.example.globalminusone.ui.panel.cards.rememberUserIconBitmap
+import com.example.globalminusone.ui.panel.gesture.ListScrollResetTracker
 import com.example.globalminusone.ui.panel.gesture.PanelGestureAxis
+import androidx.compose.foundation.gestures.Orientation
+import com.example.globalminusone.ui.panel.gesture.buildUniqueLazyKeys
 import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
 import com.example.globalminusone.ui.panel.gesture.rememberPanelFlingBehavior
 
@@ -71,7 +76,17 @@ internal fun rememberCandidateAppBitmap(
         }
     }
     return customBitmap ?: cachedAppBitmap ?: remember(loadedInfo) {
-        (loadedInfo?.icon as? BitmapDrawable)?.bitmap?.let { runCatching { it.asImageBitmap() }.getOrNull() }
+        (loadedInfo?.icon as? BitmapDrawable)?.bitmap?.let { bmp ->
+            runCatching { bmp.asImageBitmap() }
+                .onFailure { failure ->
+                    AppRuntimeLogStore.warn(
+                        RuntimeLogCategory.OVERLAY,
+                        "CANDIDATE_ICON_BITMAP_FAIL",
+                        "候选应用图标位图转换失败(${candidate.packageName}): ${failure.javaClass.simpleName}: ${failure.message.orEmpty()}"
+                    )
+                }
+                .getOrNull()
+        }
     }
 }
 
@@ -108,6 +123,22 @@ internal fun CandidateAppIconBox(
     }
 }
 
+internal data class CandidateStripResetKey(
+    val normalizedQuery: String,
+    val orderMode: KeyboardCandidateOrderMode,
+    val reverseLayout: Boolean
+)
+
+internal fun candidateStripResetKey(
+    query: String,
+    orderMode: KeyboardCandidateOrderMode,
+    activeSide: TriggerSide
+): CandidateStripResetKey = CandidateStripResetKey(
+    normalizedQuery = query.trim(),
+    orderMode = orderMode,
+    reverseLayout = orderMode == KeyboardCandidateOrderMode.THUMB_FIRST && activeSide == TriggerSide.RIGHT
+)
+
 @Composable
 internal fun KeyboardCandidateStrip(
     context: Context,
@@ -123,6 +154,17 @@ internal fun KeyboardCandidateStrip(
     modifier: Modifier = Modifier,
     orderMode: KeyboardCandidateOrderMode = KeyboardCandidateOrderMode.THUMB_FIRST
 ) {
+    // Hoist scroll state & tracker above the empty branch so transient empty emissions during
+    // background index rebuilds never dispose listState and jump the strip back to item 0.
+    val listState = rememberLazyListState()
+    val resetKey = candidateStripResetKey(query, orderMode, activeSide)
+    val resetTracker = remember { ListScrollResetTracker(resetKey) }
+    LaunchedEffect(resetKey) {
+        if (resetTracker.shouldReset(resetKey)) {
+            listState.scrollToItem(0)
+        }
+    }
+
     if (candidates.isEmpty()) {
         Box(
             modifier = modifier
@@ -143,29 +185,26 @@ internal fun KeyboardCandidateStrip(
         return
     }
 
-    val listState = rememberLazyListState()
-    val topPackage = candidates.firstOrNull()?.packageName
-    LaunchedEffect(query, orderMode, topPackage) {
-        listState.scrollToItem(0)
+    val itemKeys = remember(candidates, orderMode) {
+        buildUniqueLazyKeys(candidates, prefix = "${orderMode.name}|") { it.packageName }
     }
-
     LazyRow(
         state = listState,
         modifier = modifier.ownPanelScrollGestures(enabled, axis = PanelGestureAxis.Horizontal),
-        reverseLayout = orderMode == KeyboardCandidateOrderMode.THUMB_FIRST && activeSide == TriggerSide.RIGHT,
-        flingBehavior = rememberPanelFlingBehavior(),
+        reverseLayout = resetKey.reverseLayout,
+        flingBehavior = rememberPanelFlingBehavior(Orientation.Horizontal),
         contentPadding = PaddingValues(horizontal = 2.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        items(items = candidates, key = { "$query|${orderMode.name}|${it.packageName}" }) { candidate ->
+        itemsIndexed(items = candidates, key = { index, _ -> itemKeys[index] }) { index, candidate ->
             KeyboardCandidateChip(
                 context = context,
                 candidate = candidate,
                 kbdColors = kbdColors,
                 showLabel = showAppLabels,
                 enabled = enabled,
-                highlighted = query.isNotEmpty() && candidates.firstOrNull()?.packageName == candidate.packageName,
+                highlighted = resetKey.normalizedQuery.isNotEmpty() && index == 0,
                 accentColor = accentColor,
                 onClick = { onLaunchApp(candidate) }
             )

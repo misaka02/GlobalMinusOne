@@ -67,16 +67,12 @@ internal object CustomCardBackupCodec {
         state.pages.forEach { walkItems(it.components) }
         state.subPanelLibrary.forEach { tpl -> tpl.pages.forEach { walkItems(it.components) } }
         state.profiles.forEach { profile ->
-            if (profile.stateJson.isNotBlank()) {
-                runCatching {
-                    NativeBackupCodec.json.decodeFromString<GlobalMinusOneState>(profile.stateJson)
-                }.getOrNull()?.let { snap -> ids += collectReferencedCardIds(snap) }
-            }
+            NativeBackupCodec.decodeProfileSnapshotOrNull(profile.stateJson, "CustomCardBackupCodec")
+                ?.let { snap -> ids += collectReferencedCardIds(snap) }
         }
         return ids
     }
 
-    @Suppress("LongParameterList")
     fun captureForBackup(
         filesDir: File,
         mode: BackupExportMode,
@@ -137,7 +133,6 @@ internal object CustomCardBackupCodec {
         return CustomCardBackupCapture(packages, states, archives)
     }
 
-    @Suppress("LongParameterList")
     private fun readCardStorageSnapshot(
         store: CustomCardPackageStore,
         cardId: String,

@@ -1,12 +1,8 @@
 package com.example.globalminusone.ui.settings
 
 import android.os.SystemClock
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.DragInteraction
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,17 +15,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -41,6 +30,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
@@ -48,7 +38,42 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.globalminusone.data.style.GmoMetricsDp
+import com.example.globalminusone.theme.GmoTheme
 import com.example.globalminusone.ui.AppIcons as Icons
+import com.example.globalminusone.ui.shared.GmoCompactSwitch
+import com.example.globalminusone.ui.shared.GmoHorizontalPresetRail
+import com.example.globalminusone.ui.shared.GmoPresetChipItem
+import com.example.globalminusone.ui.shared.GmoSectionCaption
+import com.example.globalminusone.ui.shared.GmoSectionCard
+import com.example.globalminusone.ui.shared.GmoSegmentOption
+import com.example.globalminusone.ui.shared.GmoSegmentedControl
+import com.example.globalminusone.ui.shared.GmoSlimSliderRow
+import com.example.globalminusone.ui.shared.LocalSettingsMotionMs
+import com.example.globalminusone.ui.shared.SettingsMicroHintBanner
+import com.example.globalminusone.ui.shared.clickableWithHint
+import com.example.globalminusone.ui.shared.rememberLongPressHintState
+
+internal fun shouldUseSegmentedControlForOptionCount(optionCount: Int): Boolean = optionCount in 2..4
+
+internal fun resolveWorkspaceSliderStep(range: ClosedFloatingPointRange<Float>): Float {
+    val span = (range.endInclusive - range.start).takeIf { it.isFinite() }?.coerceAtLeast(0f) ?: 0f
+    return when {
+        span <= 2f -> 0.01f
+        span >= 1000f -> 50f
+        else -> 1f
+    }
+}
+
+internal fun resolveWorkspaceSliderNudgeStep(range: ClosedFloatingPointRange<Float>): Float {
+    val span = (range.endInclusive - range.start).takeIf { it.isFinite() }?.coerceAtLeast(0f) ?: 0f
+    return when {
+        span <= 2f -> 0.05f
+        span >= 1000f -> 50f
+        span >= 500f -> 10f
+        else -> 1f
+    }
+}
 
 @NonRestartableComposable @Composable
 internal fun WorkspaceSectionCard(
@@ -57,38 +82,38 @@ internal fun WorkspaceSectionCard(
     badge: String = "",
     content: @Composable ColumnScope.() -> Unit
 ) {
-    Surface(
+    val colors = GmoTheme.colors
+    Column(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant)
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = title,
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f)
-                )
-                if (badge.isNotBlank()) {
-                    Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.primaryContainer) {
+        GmoSectionCaption(
+            title = title,
+            colors = colors,
+            trailing = if (badge.isNotBlank()) {
+                {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(GmoMetricsDp.PILL_RADIUS.dp))
+                            .background(colors.accentSoft)
+                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                    ) {
                         Text(
                             text = badge,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.accentText,
+                            maxLines = 1
                         )
                     }
                 }
-            }
-            content()
-        }
+            } else null
+        )
+        GmoSectionCard(
+            contentSpacing = 10.dp,
+            colors = colors,
+            content = content
+        )
     }
 }
 
@@ -97,85 +122,192 @@ internal fun WorkspaceSwitchRow(
     title: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
-    subtitle: String = ""
+    subtitle: String = "",
+    enabled: Boolean = true
 ) {
+    val colors = GmoTheme.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
-            .padding(vertical = 4.dp),
+            .clip(RoundedCornerShape(10.dp))
+            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange)
+            .padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-            Text(text = title, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
+        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+            Text(
+                text = title,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                color = if (enabled) colors.textPrimary else colors.textMuted
+            )
             if (subtitle.isNotBlank()) {
-                Text(text = subtitle, fontSize = 11.5.sp, lineHeight = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    text = subtitle,
+                    fontSize = 11.5.sp,
+                    lineHeight = 15.5.sp,
+                    color = if (enabled) colors.textSecondary else colors.textMuted
+                )
             }
         }
-        Switch(
+        GmoCompactSwitch(
             checked = checked,
-            onCheckedChange = null,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                checkedTrackColor = MaterialTheme.colorScheme.primary
-            )
+            onCheckedChange = onCheckedChange,
+            enabled = enabled,
+            colors = colors
         )
     }
 }
 
+internal fun sanitizeSliderValue(value: Float, range: ClosedFloatingPointRange<Float>): Float {
+    val start = range.start.takeIf { it.isFinite() } ?: 0f
+    val end = range.endInclusive.takeIf { it.isFinite() } ?: start
+    val lo = minOf(start, end)
+    val hi = maxOf(start, end)
+    val safeVal = value.takeIf { it.isFinite() } ?: lo
+    return safeVal.coerceIn(lo, hi)
+}
+
 @OptIn(ExperimentalLayoutApi::class)
-@NonRestartableComposable @Composable
+@Composable
 internal fun WorkspaceOptionStrip(
     title: String,
     options: List<String>,
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    optionHints: List<String> = emptyList(),
+    animMs: Int = LocalSettingsMotionMs.current
 ) {
+    val colors = GmoTheme.colors
+    val hintState = rememberLongPressHintState()
+    val hasHints = optionHints.any { it.isNotBlank() }
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (title.isNotBlank()) {
-            Text(text = title, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            WorkspaceOptionTitleRow(title = title, enabled = enabled, hasHints = hasHints)
         }
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            options.forEachIndexed { idx, label ->
-                WorkspaceOptionChip(label, idx == selectedIndex) { onSelect(idx) }
+        if (shouldUseSegmentedControlForOptionCount(options.size)) {
+            val segmentOptions = remember(options, optionHints, enabled) {
+                options.mapIndexed { idx, label ->
+                    GmoSegmentOption(
+                        value = idx,
+                        label = label,
+                        hint = optionHints.getOrNull(idx),
+                        enabled = enabled
+                    )
+                }
             }
+            GmoSegmentedControl(
+                options = segmentOptions,
+                selected = selectedIndex,
+                onSelect = onSelect,
+                enabled = enabled,
+                onShowHint = if (hasHints) hintState::show else null,
+                colors = colors
+            )
+        } else {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth().alpha(if (enabled) 1f else 0.45f),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                options.forEachIndexed { idx, label ->
+                    WorkspaceOptionChip(
+                        label = label,
+                        selected = idx == selectedIndex,
+                        enabled = enabled,
+                        hint = optionHints.getOrNull(idx),
+                        onShowHint = hintState::show,
+                        onClick = { onSelect(idx) }
+                    )
+                }
+            }
+        }
+        SettingsMicroHintBanner(hintState = hintState, animMs = animMs)
+    }
+}
+
+@NonRestartableComposable
+@Composable
+private fun WorkspaceOptionTitleRow(title: String, enabled: Boolean, hasHints: Boolean) {
+    val colors = GmoTheme.colors
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = title,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            color = if (enabled) colors.textSecondary else colors.textMuted,
+            modifier = Modifier.weight(1f)
+        )
+        if (hasHints) {
+            Text(text = "长按看说明", fontSize = 10.sp, color = colors.textMuted)
         }
     }
 }
 
 @NonRestartableComposable
 @Composable
-private fun WorkspaceOptionChip(label: String, selected: Boolean, onClick: () -> Unit) {
-    val bg = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainer
-    val border = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
-    val fg = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(10.dp),
-        color = bg,
-        border = BorderStroke(if (selected) 1.dp else 0.6.dp, border),
-        modifier = Modifier.heightIn(min = 34.dp)
+private fun WorkspaceOptionChip(
+    label: String,
+    selected: Boolean,
+    enabled: Boolean,
+    hint: String?,
+    onShowHint: (String) -> Unit,
+    onClick: () -> Unit
+) {
+    val colors = GmoTheme.colors
+    val shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp)
+    val bg = if (selected) colors.accentSoft else colors.surfaceWell
+    val fg = when {
+        !enabled -> colors.textMuted
+        selected -> colors.accentText
+        else -> colors.textSecondary
+    }
+    val ringMod = if (selected) Modifier.border(1.dp, colors.accentRing, shape) else Modifier
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .heightIn(min = 32.dp)
+            .clip(shape)
+            .background(bg)
+            .then(ringMod)
+            .clickableWithHint(hint = hint, onShowHint = onShowHint, enabled = enabled, onClick = onClick)
+            .padding(horizontal = 11.dp, vertical = 6.dp)
     ) {
-        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)) {
-            Text(
-                text = label,
-                fontSize = 12.sp,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                color = fg,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
+        Text(
+            text = label,
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = fg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
-@Suppress("LongParameterList")
+internal fun resolveWorkspaceSliderDisplay(
+    enabled: Boolean,
+    value: Float,
+    draftValue: Float?,
+    valueText: String,
+    range: ClosedFloatingPointRange<Float>,
+    valueTextFormatter: ((Float) -> String)?
+): Pair<Float, String> {
+    val activeDraft = if (enabled) draftValue else null
+    val currentVal = sanitizeSliderValue(activeDraft ?: value, range)
+    val effectiveText = if (activeDraft != null && valueTextFormatter != null) {
+        valueTextFormatter(currentVal)
+    } else {
+        valueText
+    }
+    return currentVal to effectiveText
+}
+
 @Composable
 internal fun WorkspaceSliderRow(
     title: String,
@@ -184,86 +316,68 @@ internal fun WorkspaceSliderRow(
     valueText: String,
     onValueChange: (Float) -> Unit,
     onReset: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    valueTextFormatter: ((Float) -> String)? = null
 ) {
+    val colors = GmoTheme.colors
     val latestOnChange by rememberUpdatedState(onValueChange)
     var draftValue by remember { mutableStateOf<Float?>(null) }
-    val interaction = remember { MutableInteractionSource() }
     val throttle = remember { SliderDragThrottle() }
-    LaunchedEffect(interaction) {
-        interaction.interactions.collect { event ->
-            when (event) {
-                is DragInteraction.Cancel -> {
-                    draftValue = null
-                    throttle.reset()
-                }
-                is DragInteraction.Stop -> {
-                    val finalVal = draftValue
-                    draftValue = null
-                    throttle.reset()
-                    if (finalVal != null) latestOnChange(finalVal)
-                }
-            }
+    LaunchedEffect(enabled) {
+        if (!enabled) {
+            draftValue = null
+            throttle.reset()
         }
     }
-    Column(modifier = modifier.fillMaxWidth()) {
-        WorkspaceSliderHeader(title = title, valueText = valueText, onReset = onReset)
-        Slider(
-            value = (draftValue ?: value).coerceIn(range.start, range.endInclusive),
-            onValueChange = { v ->
-                draftValue = v
-                if (throttle.shouldEmit(SystemClock.elapsedRealtime())) latestOnChange(v)
-            },
-            onValueChangeFinished = {
-                val finalVal = draftValue
-                draftValue = null
-                throttle.reset()
-                if (finalVal != null) latestOnChange(finalVal)
-            },
-            interactionSource = interaction,
-            valueRange = range,
-            colors = SliderDefaults.colors(
-                thumbColor = MaterialTheme.colorScheme.primary,
-                activeTrackColor = MaterialTheme.colorScheme.primary,
-                inactiveTrackColor = MaterialTheme.colorScheme.outlineVariant
-            )
-        )
+    val safeRange = remember(range) {
+        val s = range.start.takeIf { it.isFinite() } ?: 0f
+        val e = range.endInclusive.takeIf { it.isFinite() } ?: s
+        minOf(s, e)..maxOf(s, e)
     }
-}
+    val step = remember(safeRange) { resolveWorkspaceSliderStep(safeRange) }
+    val nudgeStep = remember(safeRange) { resolveWorkspaceSliderNudgeStep(safeRange) }
+    val (currentVal, effectiveValueText) = resolveWorkspaceSliderDisplay(
+        enabled = enabled,
+        value = value,
+        draftValue = draftValue,
+        valueText = valueText,
+        range = safeRange,
+        valueTextFormatter = valueTextFormatter
+    )
 
-@NonRestartableComposable
-@Composable
-private fun WorkspaceSliderHeader(
-    title: String,
-    valueText: String,
-    onReset: (() -> Unit)?
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        Text(text = title, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
-        if (onReset != null) {
-            Surface(onClick = onReset, shape = RoundedCornerShape(7.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
-                Text(
-                    "自动",
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                )
+    GmoSlimSliderRow(
+        label = title,
+        value = currentVal,
+        valueRange = safeRange,
+        valueText = effectiveValueText,
+        onValueChange = { v ->
+            if (!enabled) return@GmoSlimSliderRow
+            val clamped = sanitizeSliderValue(v, safeRange)
+            draftValue = clamped
+            if (throttle.shouldEmit(SystemClock.elapsedRealtime())) {
+                latestOnChange(clamped)
             }
-        }
-        Surface(shape = RoundedCornerShape(7.dp), color = MaterialTheme.colorScheme.primaryContainer) {
-            Text(
-                valueText,
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-            )
-        }
-    }
+        },
+        modifier = modifier,
+        step = step,
+        nudgeStep = nudgeStep,
+        enabled = enabled,
+        showNudgeButtons = true,
+        dragPeekEnabled = false,
+        onReset = if (enabled) onReset else null,
+        onValueChangeFinished = {
+            val finalVal = draftValue
+            draftValue = null
+            throttle.reset()
+            if (enabled && finalVal != null) latestOnChange(finalVal)
+        },
+        onValueChangeCancelled = {
+            draftValue = null
+            throttle.reset()
+        },
+        colors = colors
+    )
 }
 
 @NonRestartableComposable @Composable
@@ -272,88 +386,74 @@ internal fun WorkspaceActionRow(
     subtitle: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    trailing: String = ""
+    trailing: String = "",
+    enabled: Boolean = true
 ) {
+    val colors = GmoTheme.colors
+    val titleColor = if (enabled) colors.textPrimary else colors.textMuted
+    val subtitleColor = if (enabled) colors.textSecondary else colors.textMuted
+    val trailingColor = if (enabled) colors.accentText else colors.textMuted
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        modifier = modifier.fillMaxWidth()
+        enabled = enabled,
+        shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp),
+        color = colors.surfaceWell,
+        modifier = modifier.fillMaxWidth().alpha(if (enabled) 1f else 0.5f)
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Column(Modifier.weight(1f)) {
-                Text(title, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
+                Text(title, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = titleColor)
                 if (subtitle.isNotBlank()) {
-                    Text(
-                        subtitle,
-                        fontSize = 11.5.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Text(subtitle, fontSize = 11.5.sp, color = subtitleColor, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
             }
             if (trailing.isNotBlank()) {
-                Text(trailing, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+                Text(trailing, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = trailingColor)
             }
-            Icon(
-                Icons.Rounded.KeyboardArrowRight,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp)
-            )
+            if (enabled) {
+                Icon(Icons.Rounded.KeyboardArrowRight, contentDescription = null, tint = colors.textMuted, modifier = Modifier.size(18.dp))
+            }
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @NonRestartableComposable @Composable
 internal fun WorkspaceColorSwatchStrip(
     title: String,
     choices: List<Pair<String, Long>>,
     selectedHex: Long,
+    enabled: Boolean = true,
     onSelect: (Long) -> Unit
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(title, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            choices.forEach { (label, hex) ->
-                val selected = (selectedHex and 0x00FFFFFFL) == (hex and 0x00FFFFFFL)
-                WorkspaceColorChip(label, hex, selected) { onSelect(hex) }
-            }
-        }
+    val colors = GmoTheme.colors
+    val normalizedSelected = if (selectedHex < 0L) -1L else (selectedHex and 0x00FFFFFFL)
+    val items = choices.map { (label, hex) ->
+        val norm = if (hex < 0L) -1L else (hex and 0x00FFFFFFL)
+        GmoPresetChipItem(
+            value = norm,
+            label = label,
+            swatchColor = if (hex < 0L) null else Color((hex and 0x00FFFFFFL) or 0xFF000000L)
+        )
     }
-}
-
-@NonRestartableComposable
-@Composable
-private fun WorkspaceColorChip(label: String, hex: Long, selected: Boolean, onClick: () -> Unit) {
-    val bg = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer
-    val border = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
-    val fgColor = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(10.dp),
-        color = bg,
-        border = BorderStroke(if (selected) 1.2.dp else 0.6.dp, border)
-    ) {
-        Row(Modifier.padding(horizontal = 9.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier.size(14.dp).clip(CircleShape)
-                    .background(Color((hex and 0x00FFFFFFL) or 0xFF000000L))
-                    .border(0.8.dp, MaterialTheme.colorScheme.outline, CircleShape)
-            )
-            Spacer(Modifier.width(6.dp))
-            Text(label, fontSize = 12.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal, color = fgColor)
-        }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(title, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = if (enabled) colors.textSecondary else colors.textMuted)
+        GmoHorizontalPresetRail(
+            items = items,
+            selected = normalizedSelected,
+            enabled = enabled,
+            onSelect = { norm ->
+                val raw = choices.firstOrNull { (_, hex) ->
+                    val h = if (hex < 0L) -1L else (hex and 0x00FFFFFFL)
+                    h == norm
+                }?.second ?: norm
+                onSelect(raw)
+            },
+            colors = colors
+        )
     }
 }
 
@@ -361,23 +461,34 @@ private fun WorkspaceColorChip(label: String, hex: Long, selected: Boolean, onCl
 @Composable
 internal fun WorkspaceGestureGrid(
     entries: List<Triple<String, String, String>>,
-    onSelectKey: (String) -> Unit
+    onSelectKey: (String) -> Unit,
+    enabled: Boolean = true
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    val colors = GmoTheme.colors
+    Column(
+        modifier = Modifier.alpha(if (enabled) 1f else 0.45f),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
         entries.chunked(2).forEach { pair ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 pair.forEach { (key, gestureLabel, actionLabel) ->
                     Surface(
                         onClick = { onSelectKey(key) },
-                        shape = RoundedCornerShape(11.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant),
+                        enabled = enabled,
+                        shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp),
+                        color = colors.surfaceWell,
                         modifier = Modifier.weight(1f)
                     ) {
                         Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-                            Text(gestureLabel, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(actionLabel, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(gestureLabel, fontSize = 11.sp, color = colors.textMuted)
+                            Text(
+                                actionLabel,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (enabled) colors.textPrimary else colors.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }

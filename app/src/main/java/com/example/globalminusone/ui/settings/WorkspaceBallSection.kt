@@ -8,8 +8,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -18,44 +19,67 @@ import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.GestureAction
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.ShowSideMode
 import com.example.globalminusone.data.SuspensionBallConfig
 import com.example.globalminusone.data.TriggerWay
+import com.example.globalminusone.data.policy.MAX_BALL_ALPHA
+import com.example.globalminusone.data.policy.MAX_BALL_RADIUS_DP
+import com.example.globalminusone.data.policy.MIN_BALL_ALPHA
+import com.example.globalminusone.data.policy.MIN_BALL_RADIUS_DP
 import com.example.globalminusone.data.policy.SuspensionBallInteractionMode
 import com.example.globalminusone.data.policy.TriggerModeProfilePolicy
+import com.example.globalminusone.data.style.GmoMetricsDp
 import com.example.globalminusone.service.overlay.OverlayVisibilityPolicy
+import com.example.globalminusone.theme.GmoTheme
 import com.example.globalminusone.ui.collectStateSlice
+import com.example.globalminusone.ui.shared.GmoCollapsibleSummaryCard
+import com.example.globalminusone.ui.shared.GmoHairlineDivider
+
+internal fun resolveBallScrollIndex(group: String, isBallActive: Boolean): Int? {
+    val base = when (group) {
+        "动作" -> 2
+        "外观", "呼吸", "渐隐" -> 3
+        "鼠标" -> 4
+        else -> return null
+    }
+    return base + if (isBallActive) 0 else 1
+}
 
 @Composable
 internal fun WorkspaceBallSection(
     repository: MinusOneRepository,
     initialGroup: String = "",
-    jumpNonce: Long = 0L
+    jumpNonce: Long = 0L,
+    onConsumePendingGroup: (Long) -> Unit = {}
 ) {
+    val context = LocalContext.current
+    val colors = GmoTheme.colors
+    val latestConsume by rememberUpdatedState(onConsumePendingGroup)
     val (ball, activeWay) = repository.collectStateSlice { it.suspensionBallConfig to it.triggerConfig.triggerWay }.value
     var gestureTarget by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
-    LaunchedEffect(initialGroup, jumpNonce) {
-        val idx = when (initialGroup) {
-            "外观" -> 3
-            "呼吸", "渐隐" -> 3
-            "鼠标" -> 4
-            "动作" -> 2
-            else -> null
+    LaunchedEffect(initialGroup, jumpNonce, activeWay) {
+        if (initialGroup.isNotBlank()) {
+            resolveBallScrollIndex(initialGroup, isBallActive = activeWay == TriggerWay.SUSPENSION_BALL)
+                ?.let { listState.animateScrollToItem(it) }
+            latestConsume(jumpNonce)
         }
-        if (idx != null) listState.animateScrollToItem(idx)
     }
 
     LazyColumn(
         state = listState,
-        modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        modifier = Modifier.fillMaxSize().background(colors.sheetBg),
+        contentPadding = PaddingValues(horizontal = GmoMetricsDp.SHEET_HORIZONTAL_PADDING.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(GmoMetricsDp.SECTION_GAP.dp)
     ) {
         if (activeWay != TriggerWay.SUSPENSION_BALL) {
             item {
@@ -64,7 +88,12 @@ internal fun WorkspaceBallSection(
                 }
             }
         }
-        suspensionBallSettingsItems(ball = ball, repository = repository, onSelectAction = { gestureTarget = it })
+        suspensionBallSettingsItems(
+            ball = ball,
+            repository = repository,
+            onOpenRealScreenDrag = { launchRealScreenTriggerZoneDrag(context, repository) },
+            onSelectAction = { gestureTarget = it }
+        )
     }
 
     gestureTarget?.let { target ->
@@ -83,10 +112,11 @@ internal fun WorkspaceBallSection(
 internal fun LazyListScope.suspensionBallSettingsItems(
     ball: SuspensionBallConfig,
     repository: MinusOneRepository,
+    onOpenRealScreenDrag: (() -> Unit)? = null,
     onSelectAction: (String) -> Unit
 ) {
     item { SuspensionBallLivePreview(config = ball) }
-    item { BallCoreBehaviorCard(ball, repository) }
+    item { BallCoreBehaviorCard(ball, repository, onOpenRealScreenDrag) }
     item { BallInteractionCard(ball, repository, onSelectAction) }
     item { BallAppearanceAndFadeCard(ball, repository) }
     item { BallMouseCard(ball, repository) }
@@ -95,13 +125,19 @@ internal fun LazyListScope.suspensionBallSettingsItems(
 @NonRestartableComposable
 @Composable
 private fun BallActivationStatusCard(currentWayLabel: String, onEnableBall: () -> Unit) {
+    val colors = GmoTheme.colors
     WorkspaceSectionCard(title = "悬浮球当前未启用") {
         Text(
-            "当前主唤出方式为「$currentWayLabel」，此页面配置会在启用后生效；原有边缘手势设置已自动保存。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            "当前主唤出方式为「$currentWayLabel」，调整会在启用后生效；边缘手势参数已独立保存。",
+            fontSize = 12.sp,
+            color = colors.textSecondary
         )
-        Button(onClick = onEnableBall, modifier = Modifier.fillMaxWidth()) {
+        Button(
+            onClick = onEnableBall,
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(GmoMetricsDp.CTA_RADIUS.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = colors.ctaPrimaryBg, contentColor = colors.ctaPrimaryFg)
+        ) {
             Text("一键启用悬浮球唤出")
         }
     }
@@ -109,9 +145,26 @@ private fun BallActivationStatusCard(currentWayLabel: String, onEnableBall: () -
 
 @NonRestartableComposable
 @Composable
-private fun BallCoreBehaviorCard(ball: SuspensionBallConfig, repository: MinusOneRepository) {
+private fun BallCoreBehaviorCard(
+    ball: SuspensionBallConfig,
+    repository: MinusOneRepository,
+    onOpenRealScreenDrag: (() -> Unit)? = null
+) {
     val sideModes = ShowSideMode.entries
+    val lockSubtitle = when {
+        !ball.positionLocked -> "未锁定时长按专用于拖动移位"
+        ball.interactionMode == SuspensionBallInteractionMode.SIMPLE_TAP -> "已固定位置（极简防误触模式下仅响应单击）"
+        else -> "已固定位置，自定义手势长按动作已生效"
+    }
     WorkspaceSectionCard(title = "基础与位置锁定") {
+        if (onOpenRealScreenDrag != null) {
+            WorkspaceActionRow(
+                title = "在真实屏幕上拖拽定位悬浮球",
+                subtitle = "直观校准悬浮球在屏幕上的落点坐标",
+                onClick = onOpenRealScreenDrag,
+                trailing = "去拖拽"
+            )
+        }
         WorkspaceOptionStrip("面板呼出侧", sideModes.map { it.label }, sideModes.indexOf(ball.defaultShowSide).coerceAtLeast(0), { idx ->
             repository.updateSuspensionBallConfig { it.copy(defaultShowSide = sideModes[idx]) }
         })
@@ -119,14 +172,16 @@ private fun BallCoreBehaviorCard(ball: SuspensionBallConfig, repository: MinusOn
             title = "锁定悬浮球位置",
             checked = ball.positionLocked,
             onCheckedChange = { locked -> repository.updateSuspensionBallConfig { it.copy(positionLocked = locked) } },
-            subtitle = if (ball.positionLocked) "已固定位置，避免误拖；长按动作已在自定义模式生效" else "未锁定时长按悬浮球专用于拖动移位，松手不误触"
+            subtitle = lockSubtitle
         )
         WorkspaceSwitchRow("悬浮球独立震动", ball.vibrate, { v -> repository.updateSuspensionBallConfig { it.copy(vibrate = v) } })
-        if (ball.vibrate) {
-            WorkspaceSwitchRow("使用系统震动", ball.useSystemVibrate, { v ->
-                repository.updateSuspensionBallConfig { it.copy(useSystemVibrate = v) }
-            })
-        }
+        WorkspaceSwitchRow(
+            title = "使用系统震动",
+            checked = ball.useSystemVibrate,
+            onCheckedChange = { v -> repository.updateSuspensionBallConfig { it.copy(useSystemVibrate = v) } },
+            subtitle = if (ball.vibrate) "部分机型兼容差异，按需开启" else "请先开启上方「悬浮球独立震动」开关",
+            enabled = ball.vibrate
+        )
     }
 }
 
@@ -137,6 +192,7 @@ private fun BallInteractionCard(
     repository: MinusOneRepository,
     onSelectAction: (String) -> Unit
 ) {
+    val colors = GmoTheme.colors
     val modes = SuspensionBallInteractionMode.entries
     WorkspaceSectionCard(title = "交互逻辑与动作") {
         WorkspaceOptionStrip("操作模式", modes.map { it.label }, modes.indexOf(ball.interactionMode).coerceAtLeast(0), { idx ->
@@ -144,9 +200,9 @@ private fun BallInteractionCard(
         })
         if (ball.interactionMode == SuspensionBallInteractionMode.SIMPLE_TAP) {
             Text(
-                "极简模式：只响应单击与长按移位，屏蔽双击与四向滑动，彻底防止误触。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                "仅响应单击与长按移位，屏蔽双击与四向滑动",
+                fontSize = 11.5.sp,
+                color = colors.textMuted
             )
             WorkspaceActionRow(
                 title = "单击悬浮球动作",
@@ -166,9 +222,9 @@ private fun BallInteractionCard(
             }
             if (!ball.positionLocked) {
                 Text(
-                    "当前未锁定位置，长按专用于拖动位置；如需绑定长按快捷动作请先开启“锁定位置”。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    "未锁定位置时长按用于拖动；开启「锁定位置」后可绑定长按动作",
+                    fontSize = 11.5.sp,
+                    color = colors.textMuted
                 )
             }
             WorkspaceGestureGrid(entries, onSelectAction)
@@ -178,20 +234,39 @@ private fun BallInteractionCard(
 
 @Composable
 private fun BallAppearanceAndFadeCard(ball: SuspensionBallConfig, repository: MinusOneRepository) {
-    var expandEffects by remember { mutableStateOf(ball.breatheMode || ball.autoFadeSeconds > 0) }
+    val colors = GmoTheme.colors
+    var expandEffects by rememberSaveable { mutableStateOf(ball.breatheMode || ball.autoFadeSeconds > 0) }
+    val safeRadius = ball.radiusDp.coerceIn(MIN_BALL_RADIUS_DP, MAX_BALL_RADIUS_DP)
+    val safeAlpha = ball.alpha.coerceIn(MIN_BALL_ALPHA, MAX_BALL_ALPHA)
     WorkspaceSectionCard(title = "外观与自动隐藏") {
         WorkspaceSwitchRow("显示四点图标", ball.showIcon, { v -> repository.updateSuspensionBallConfig { it.copy(showIcon = v) } })
         WorkspaceSwitchRow("自动贴边吸附", ball.snapToEdge, { checked ->
             repository.updateSuspensionBallConfig {
                 it.copy(snapToEdge = checked, posXPercent = OverlayVisibilityPolicy.snapSuspensionBallXPercent(it.posXPercent, checked))
             }
-        }, subtitle = "关闭后可自由停留在屏幕任意位置")
-        WorkspaceSliderRow("半径", ball.radiusDp.toFloat(), 14f..60f, "${ball.radiusDp} dp",
-            { r -> repository.updateSuspensionBallConfig { it.copy(radiusDp = r.toInt()) } })
-        WorkspaceSliderRow("透明度", ball.alpha, 0.10f..1.0f, "${(ball.alpha * 100).toInt()}%",
-            { a -> repository.updateSuspensionBallConfig { it.copy(alpha = a) } })
+        }, subtitle = "关闭后可自由停留于屏幕任意位置")
+        WorkspaceSliderRow(
+            title = "半径",
+            value = safeRadius.toFloat(),
+            range = MIN_BALL_RADIUS_DP.toFloat()..MAX_BALL_RADIUS_DP.toFloat(),
+            valueText = "$safeRadius dp",
+            onValueChange = { r -> repository.updateSuspensionBallConfig { it.copy(radiusDp = r.toInt()) } },
+            valueTextFormatter = { "${it.toInt()} dp" }
+        )
+        WorkspaceSliderRow(
+            title = "透明度",
+            value = safeAlpha,
+            range = MIN_BALL_ALPHA..MAX_BALL_ALPHA,
+            valueText = "${(safeAlpha * 100).toInt()}%",
+            onValueChange = { a -> repository.updateSuspensionBallConfig { it.copy(alpha = a) } },
+            valueTextFormatter = { "${(it * 100).toInt()}%" }
+        )
+        GmoHairlineDivider(colors = colors)
         TextButton(onClick = { expandEffects = !expandEffects }) {
-            Text(if (expandEffects) "收起呼吸与自动渐隐" else "展开呼吸与自动渐隐")
+            Text(
+                text = if (expandEffects) "收起呼吸与自动渐隐" else "展开呼吸与自动渐隐",
+                color = colors.accentText
+            )
         }
         if (expandEffects) BallEffectsSubSection(ball, repository)
     }
@@ -223,28 +298,36 @@ private fun BallEffectsSubSection(ball: SuspensionBallConfig, repository: MinusO
 
 @Composable
 private fun BallMouseCard(ball: SuspensionBallConfig, repository: MinusOneRepository) {
-    var expanded by remember { mutableStateOf(ball.mouseMode) }
+    var expanded by rememberSaveable { mutableStateOf(ball.mouseMode) }
     val speeds = listOf("快", "一般", "慢")
-    WorkspaceSectionCard(title = "实验功能：单手鼠标模式", badge = if (ball.mouseMode) "已开启" else "点击展开") {
-        TextButton(onClick = { expanded = !expanded }) {
-            Text(if (expanded) "收起鼠标模式设置" else "展开单手鼠标模式设置")
-        }
-        if (expanded) {
-            WorkspaceSwitchRow(
-                title = "启用鼠标模式",
-                checked = ball.mouseMode,
-                onCheckedChange = { v -> repository.updateSuspensionBallConfig { it.copy(mouseMode = v) } },
-                subtitle = "拖动未锁定的悬浮球至屏幕边缘停留约 0.6s 进入（需已开启辅助服务）"
+    val summary = if (ball.mouseMode) {
+        "已开启 · ${ball.mouseSpeed} · 行程 ${ball.mouseRange.coerceIn(20, 80)}%"
+    } else {
+        "未开启 · 边缘停留 0.6s 进入"
+    }
+    GmoCollapsibleSummaryCard(
+        title = "单手鼠标模式",
+        summary = summary,
+        expanded = expanded,
+        onToggleExpanded = { expanded = !expanded }
+    ) {
+        WorkspaceSwitchRow(
+            title = "启用鼠标模式",
+            checked = ball.mouseMode,
+            onCheckedChange = { v -> repository.updateSuspensionBallConfig { it.copy(mouseMode = v) } },
+            subtitle = "拖动未锁定悬浮球至边缘停留约 0.6s 进入（需辅助服务）"
+        )
+        if (ball.mouseMode) {
+            WorkspaceOptionStrip("移动速度", speeds, speeds.indexOf(ball.mouseSpeed).coerceAtLeast(0), { idx ->
+                repository.updateSuspensionBallConfig { it.copy(mouseSpeed = speeds[idx]) }
+            })
+            WorkspaceSliderRow(
+                "触控行程",
+                ball.mouseRange.coerceIn(20, 80).toFloat(),
+                20f..80f,
+                "${ball.mouseRange.coerceIn(20, 80)}%",
+                { r -> repository.updateSuspensionBallConfig { it.copy(mouseRange = r.toInt().coerceIn(20, 80)) } }
             )
-            if (ball.mouseMode) {
-                WorkspaceOptionStrip("移动速度", speeds, speeds.indexOf(ball.mouseSpeed).coerceAtLeast(0), { idx ->
-                    repository.updateSuspensionBallConfig { it.copy(mouseSpeed = speeds[idx]) }
-                })
-                WorkspaceSliderRow("触控行程（数值越大越精细）", ball.mouseRange.coerceIn(20, 80).toFloat(), 20f..80f,
-                    "${ball.mouseRange.coerceIn(20, 80)}%", { r ->
-                        repository.updateSuspensionBallConfig { it.copy(mouseRange = r.toInt().coerceIn(20, 80)) }
-                    })
-            }
         }
     }
 }

@@ -1,10 +1,17 @@
 package com.example.globalminusone.ui.motion
 
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -85,6 +92,19 @@ internal object MotionTokens {
             dampingRatio = Spring.DampingRatioNoBouncy,
             stiffness = scaledStiffness(animMs, baseStiffness = 850f, baseMs = 240f, scale = 1f, maxMs = 500, minStiffness = 220f)
         )
+
+    fun quickFadeSpec(animMs: Int): FiniteAnimationSpec<Float> {
+        val effectiveMs = resolveEffectiveAnimationMs(animMs, scale = 1f, maxMs = 400)
+        return if (effectiveMs <= 0) snap() else tween(durationMillis = minOf(140, effectiveMs))
+    }
+
+    fun expandFadeEnter(animMs: Int): EnterTransition =
+        if (animMs <= 0) EnterTransition.None
+        else expandVertically(animationSpec = sizeSpring(animMs)) + fadeIn(animationSpec = overlayEnterSpring(animMs))
+
+    fun shrinkFadeExit(animMs: Int): ExitTransition =
+        if (animMs <= 0) ExitTransition.None
+        else shrinkVertically(animationSpec = sizeSpring(animMs)) + fadeOut(animationSpec = overlayExitSpring(animMs))
 
     private fun cardReorderDamping(style: CardReorderMotionStyle): Float = when (style) {
         CardReorderMotionStyle.SMOOTH -> 0.94f

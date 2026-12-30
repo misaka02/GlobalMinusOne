@@ -4,15 +4,20 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import com.example.globalminusone.browser.IndependentBrowserSession
 import com.example.globalminusone.data.ComponentItem
-import com.example.globalminusone.data.GlobalMinusOneState
 import com.example.globalminusone.data.MinusOneRepository
+import com.example.globalminusone.data.PageConfig
 import com.example.globalminusone.data.operations.findComponent
+import com.example.globalminusone.data.storage.UiAppearanceStore
+import com.example.globalminusone.data.style.GmoAccentPreset
+import com.example.globalminusone.data.style.resolveOverlayChromeTokens
 import com.example.globalminusone.system.ai.ScreenCaptureAiBridge
 import com.example.globalminusone.ui.motion.AnimatedOverlayPresence
 import com.example.globalminusone.ui.panel.BrowserPanel
@@ -23,30 +28,38 @@ import com.example.globalminusone.ui.panel.agent.FloatingAiAgentWindow
 import com.example.globalminusone.ui.panel.file.FloatingFileBrowser
 import com.example.globalminusone.ui.panel.layout.resolveTransitionCompositingStrategy
 
-internal fun resolveBrowserWindowPalette(palette: PanelPalette, darkBrowser: Boolean): PanelPalette =
-    palette.copy(
+internal fun resolveBrowserWindowPalette(
+    palette: PanelPalette,
+    darkBrowser: Boolean,
+    accentPreset: GmoAccentPreset = UiAppearanceStore.currentAccentPreset()
+): PanelPalette {
+    val tokens = resolveOverlayChromeTokens(isDark = darkBrowser, accentPreset = accentPreset)
+    return palette.copy(
         isDark = darkBrowser,
-        cardBackground = Color(if (darkBrowser) 0xFF181B22 else 0xFFFFFFFF),
-        cardBorder = Color(if (darkBrowser) 0xFF3E4756 else 0xFFDDE2EA),
-        textPrimary = Color(if (darkBrowser) 0xFFF2F5FA else 0xFF1F2329),
-        textSecondary = Color(if (darkBrowser) 0xFFB5BFCE else 0xFF606975),
-        accent = Color(if (darkBrowser) 0xFF8AB4F8 else 0xFF246BCC)
+        cardBackground = Color(tokens.sheetBgArgb),
+        cardBorder = Color(tokens.hairlineArgb),
+        textPrimary = Color(tokens.textPrimaryArgb),
+        textSecondary = Color(tokens.textSecondaryArgb),
+        accent = Color(tokens.accent.accentArgb),
+        onAccent = Color(tokens.accent.fgArgb)
     )
+}
 
 /**
  * Full-overlay host for independent floating workspaces (Browser, File Browser, and AI Self-Agent),
  * kept outside the panel's clipped/offset column.
  */
-@Suppress("LongParameterList")
 @Composable
 internal fun PanelFloatingWorkspacesHost(
     repository: MinusOneRepository,
-    state: GlobalMinusOneState,
+    pages: List<PageConfig>,
     palette: PanelPalette,
     browserSession: IndependentBrowserSession,
     showBrowser: Boolean,
     showFileBrowser: Boolean,
+    fileBrowserOpenToken: Int = 0,
     showAiAgent: Boolean,
+    aiOpenToken: Int = 0,
     aiInitialDiagnostics: Boolean,
     previewFileShortcut: ComponentItem?,
     isPanelOpen: Boolean,
@@ -59,8 +72,9 @@ internal fun PanelFloatingWorkspacesHost(
     onClosePanel: () -> Unit
 ) {
     val darkBrowser = browserSession.nightMode
-    val browserWindowPalette = remember(palette, darkBrowser) {
-        resolveBrowserWindowPalette(palette, darkBrowser)
+    val accentPreset by UiAppearanceStore.accentPreset.collectAsState()
+    val browserWindowPalette = remember(palette, darkBrowser, accentPreset) {
+        resolveBrowserWindowPalette(palette, darkBrowser, accentPreset)
     }
     Box(
         Modifier.fillMaxSize().graphicsLayer {
@@ -78,6 +92,7 @@ internal fun PanelFloatingWorkspacesHost(
                     initialHeightFraction = browserSession.windowHeightFraction,
                     initialXFraction = browserSession.windowXFraction,
                     initialYFraction = browserSession.windowYFraction,
+                    visible = showBrowser,
                     onClose = onCloseBrowser,
                     onGeometryCommitted = { w, h, x, y ->
                         browserSession.updateWindowGeometry(w, h, x, y)
@@ -93,11 +108,13 @@ internal fun PanelFloatingWorkspacesHost(
             }
         }
         AnimatedOverlayPresence(visible = showFileBrowser, animMs = containerAnimMs) {
-            val initialTarget = state.pages.firstNotNullOfOrNull {
+            val initialTarget = pages.firstNotNullOfOrNull {
                 it.components.findComponent(previewFileShortcut?.id.orEmpty())
             } ?: previewFileShortcut
             FloatingFileBrowser(
                 repository = repository,
+                visible = showFileBrowser,
+                openGeneration = fileBrowserOpenToken,
                 onContentVisibilityChanged = onFileContentVisibilityChange,
                 initialFile = initialTarget,
                 onDismiss = onCloseFileBrowser
@@ -107,6 +124,8 @@ internal fun PanelFloatingWorkspacesHost(
             FloatingAiAgentWindow(
                 repository = repository,
                 initialShowDiagnostics = aiInitialDiagnostics,
+                visible = showAiAgent,
+                openGeneration = aiOpenToken,
                 onClosePanel = onClosePanel,
                 onDismiss = { ScreenCaptureAiBridge.closePanelAiWindow() }
             )

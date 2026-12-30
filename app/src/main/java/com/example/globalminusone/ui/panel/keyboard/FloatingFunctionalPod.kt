@@ -60,9 +60,9 @@ import com.example.globalminusone.ui.panel.cards.CardColorPalette
 import com.example.globalminusone.ui.panel.cards.CustomShortcutComponent
 import com.example.globalminusone.ui.panel.cards.LocalAppMenuEnvironment
 import com.example.globalminusone.ui.panel.cards.LocalCardColors
-import com.example.globalminusone.ui.panel.container.LocalContainerPopupId
+import com.example.globalminusone.ui.panel.LocalContainerPopupId
 import com.example.globalminusone.ui.panel.cards.LocalIsEditMode
-import com.example.globalminusone.ui.panel.layout.LocalPageViewportActive
+import com.example.globalminusone.ui.panel.LocalPageViewportActive
 import com.example.globalminusone.ui.panel.LocalPanelPalette
 import com.example.globalminusone.ui.panel.PanelPalette
 

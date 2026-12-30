@@ -1,43 +1,52 @@
 package com.example.globalminusone.ui.panel.file
 
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.globalminusone.data.FileBrowserBookmark
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.MinusOneRepository
-import com.example.globalminusone.system.*
-import com.example.globalminusone.ui.AppIcons as Icons
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.withContext
-import java.text.DateFormat
-import java.util.Date
-import java.util.Locale
 import com.example.globalminusone.system.file.BrowserEntry
 import com.example.globalminusone.system.file.BrowserLocation
 import com.example.globalminusone.system.file.FileBrowserIo
@@ -45,20 +54,29 @@ import com.example.globalminusone.system.file.FileCategory
 import com.example.globalminusone.system.file.FileChecksums
 import com.example.globalminusone.system.file.FileManagerIo
 import com.example.globalminusone.system.file.FileProperties
-import com.example.globalminusone.system.file.FileRenameRemapper
 import com.example.globalminusone.system.file.StorageVolumeInfo
 import com.example.globalminusone.system.file.bookmark
-import com.example.globalminusone.system.file.entry
 import com.example.globalminusone.system.file.location
 import com.example.globalminusone.system.file.supportsTextEditing
+import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.panel.LocalPanelPalette
 import com.example.globalminusone.ui.panel.PanelAlertDialog
-import com.example.globalminusone.ui.panel.PanelPalette
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import java.util.Locale
 
 internal fun fileBytes(bytes: Long?): String {
     if (bytes == null) return "未知"
-    var value = bytes.toDouble(); val units = arrayOf("B", "KB", "MB", "GB", "TB"); var index = 0
-    while (value >= 1024 && index < units.lastIndex) { value /= 1024; index++ }
+    var value = bytes.toDouble()
+    val units = arrayOf("B", "KB", "MB", "GB", "TB")
+    var index = 0
+    while (value >= 1024 && index < units.lastIndex) {
+        value /= 1024
+        index++
+    }
     return String.format(Locale.ROOT, "%.1f %s", value, units[index])
 }
 
@@ -66,13 +84,16 @@ internal fun storageCapacityText(volume: StorageVolumeInfo): String {
     val total = volume.total
     val free = volume.available
     val used = if (total != null && free != null && free in 0..total) total - free else null
-    val ratio = if (total != null && total > 0 && used != null) String.format(Locale.ROOT, "%.1f%%", used.toDouble() * 100 / total) else "未知"
+    val ratio = if (total != null && total > 0 && used != null) {
+        String.format(Locale.ROOT, "%.1f%%", used.toDouble() * 100 / total)
+    } else "未知"
     return "总容量 ${fileBytes(total)} · 可用 ${fileBytes(free)}\n已用/预留 ${fileBytes(used)}（$ratio，含系统及不可访问空间）"
 }
 
 internal data class TransferClipboard(val entries: List<BrowserEntry>, val parent: BrowserLocation, val move: Boolean)
 
 /** All tools stay in the existing opaque file window, including confirmations and destination picking. */
+@Suppress("CognitiveComplexMethod", "CyclomaticComplexMethod", "MutableStateParam", "TooGenericExceptionCaught")
 @Composable
 internal fun FileManagementPanel(
     repository: MinusOneRepository,
@@ -152,7 +173,8 @@ internal fun FileManagementPanel(
     val requestWindowClose by rememberUpdatedState<FileWindowCloseRequest> { allowed, cancelled ->
         if (!busy) {
             val editor = editorWindowClose
-            if (newText || textEntry != null) editor?.invoke(allowed, cancelled) ?: cancelled() else { finishInput(); allowed() }
+            if (newText || textEntry != null) editor?.invoke(allowed, cancelled) ?: cancelled()
+            else { finishInput(); allowed() }
         } else cancelled()
     }
     DisposableEffect(Unit) {
@@ -196,7 +218,6 @@ internal fun FileManagementPanel(
     }
 
     val chosen = rows.filter { it.location.key in selected }
-    // UI hint is sampled once per navigation/refresh; every mutation rechecks actual grants.
     val writable by produceState(false, current?.key, reload, expanded) {
         value = current != null && expanded && withContext(Dispatchers.IO) { manager.canWrite(current) }
     }
@@ -210,7 +231,7 @@ internal fun FileManagementPanel(
     }
     fun openEntry(entry: BrowserEntry) {
         if (busy) return
-        try {
+        runCatchingCancellable {
             manager.checkRead(entry.location)
             rememberVisit(entry)
             if (entry.isDirectory) {
@@ -219,9 +240,7 @@ internal fun FileManagementPanel(
             } else {
                 onOpen(entry, stack)
             }
-        } catch (e: Exception) {
-            notice = e.message ?: "访问失败，请重新授权"
-        }
+        }.onFailure { e -> notice = e.message ?: "访问失败，请重新授权" }
     }
     fun favorite(entries: List<BrowserEntry>) {
         repository.updateFileBrowserConfig { previous ->
@@ -246,8 +265,8 @@ internal fun FileManagementPanel(
     }
     fun submitPath() {
         if (busy) return
-        val plan = try { FileWorkspacePathPolicy.plan(pathInput, stack) }
-        catch (e: Exception) { pathInputError = e.message ?: "路径无效"; return }
+        val plan = runCatchingCancellable { FileWorkspacePathPolicy.plan(pathInput, stack) }
+            .getOrElse { e -> pathInputError = e.message ?: "路径无效"; return }
         finishInput(); pathInputOpen = false
         runTask {
             stack = currentTaskIO { resolveFileWorkspacePath(plan) { browser.list(it) } }
@@ -263,9 +282,7 @@ internal fun FileManagementPanel(
     val toolActions = listOf(
         sheetAction("新建文件夹", Icons.Folder, writable) { input = ""; form = "new" },
         sheetAction("新建文本", Icons.EditNote, writable) { newText = true },
-        sheetAction(if (selecting) "退出多选" else "多选", Icons.Checklist, current != null) {
-            selecting = !selecting; selected = emptySet()
-        },
+        sheetAction(if (selecting) "退出多选" else "多选", Icons.Checklist, current != null) { selecting = !selecting; selected = emptySet() },
         sheetAction(if (rows.isNotEmpty() && selected.size == rows.size) "取消全选" else "全选", Icons.Check, rows.isNotEmpty()) {
             selecting = true; selected = if (selected.size == rows.size) emptySet() else rows.map { it.location.key }.toSet()
         },
@@ -297,8 +314,8 @@ internal fun FileManagementPanel(
     LaunchedEffect(current?.key) {
         if (analyzerUi.trackedRootKey != current?.key) {
             analyzerUi.trackedRootKey = current?.key
-            analyzer.statistics.value = current?.let { withContext(Dispatchers.IO) { runCatching { manager.cachedScan(it) }.getOrNull() } }
-            analyzer.duplicateGroups.value = current?.let { withContext(Dispatchers.IO) { runCatching { manager.cachedDuplicates(it) }.getOrNull() } }
+            analyzer.statistics.value = current?.let { withContext(Dispatchers.IO) { runCatchingCancellable { manager.cachedScan(it) }.getOrNull() } }
+            analyzer.duplicateGroups.value = current?.let { withContext(Dispatchers.IO) { runCatchingCancellable { manager.cachedDuplicates(it) }.getOrNull() } }
             analyzer.results.value = null
             analyzerUi.drillCategory = null
             analyzerUi.categoryFilterQuery = ""
@@ -312,11 +329,10 @@ internal fun FileManagementPanel(
     LaunchedEffect(current?.key, reload, expanded) {
         suspend fun <T> readDirectory(block: suspend () -> T): T {
             val result = block()
-            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            currentCoroutineContext().ensureActive()
             return result
         }
-        val directoryChanged = rowsLocationKey != current?.key
-        if (directoryChanged) {
+        if (rowsLocationKey != current?.key) {
             properties = null; checksums = null; form = null
             rows = emptyList(); selected = emptySet(); selecting = false
             rowsLocationKey = current?.key
@@ -324,8 +340,10 @@ internal fun FileManagementPanel(
         rowsLoading = expanded && current != null
         if (expanded && current != null) {
             try {
-                directory.load(current, cached = browser::cachedDirectory, fresh = browser::isDirectoryCacheFresh,
-                    list = browser::list, invalidateCache = browser::invalidateDirectory, filterCached = { it })
+                directory.load(
+                    current, cached = browser::cachedDirectory, fresh = browser::isDirectoryCacheFresh,
+                    list = browser::list, invalidateCache = browser::invalidateDirectory, filterCached = { it }
+                )
                 directory.error.value?.let { notice = it; return@LaunchedEffect }
                 if (pendingInitial) {
                     pendingInitial = false
@@ -350,189 +368,153 @@ internal fun FileManagementPanel(
                             selected = emptySet(); selecting = false
                         }
                     }
-                    if (!writable && initialAction in setOf("new", "newtext", "rename", "delete", "move")) notice = "此位置仅有只读权限；请返回存储入口添加可管理目录，原文件未修改"
+                    if (!writable && initialAction in setOf("new", "newtext", "rename", "delete", "move")) {
+                        notice = "此位置仅有只读权限；请返回存储入口添加可管理目录，原文件未修改"
+                    }
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                rows = emptyList(); notice = e.message ?: "无法读取目录"
-            }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { rows = emptyList(); notice = e.message ?: "无法读取目录" }
         }
     }
     LaunchedEffect(Unit) { volumes = manager.volumes() }
-
     DisposableEffect(Unit) { onDispose { tasks.cancel(); finishInput() } }
 
     val palette = opaqueFilePalette(LocalPanelPalette.current)
     Box(Modifier.fillMaxSize().background(palette.cardBackground)) {
         Column(Modifier.fillMaxSize()) {
             if (!newText && textEntry == null) {
-                when {
-                    form != null || properties != null -> Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { requestBack() }, enabled = !busy) { Icon(Icons.ArrowBack, "返回文件列表") }
-                        Text(if (properties != null) "文件属性" else "文件操作", Modifier.weight(1f), fontWeight = FontWeight.Medium)
-                    }
-                    tab == "管理" && selecting -> Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).background(palette.accent.copy(alpha = .09f)), verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { selecting = false; selected = emptySet() }, enabled = !busy) { Icon(Icons.Close, "退出多选") }
-                        Text("已选 ${selected.size} 项", Modifier.weight(1f), fontWeight = FontWeight.Medium, fontSize = 14.sp)
-                        TextButton(onClick = { selected = if (selected.size == rows.size) emptySet() else rows.map { it.location.key }.toSet() }, enabled = !busy) {
-                            Text(if (rows.isNotEmpty() && selected.size == rows.size) "取消全选" else "全选")
-                        }
-                    }
-                    tab == "管理" -> FileWorkspacePathBar(stack, "存储位置",
-                        if (current == null) "选择目录" else "${rows.size} 项 · ${if (writable) "可管理" else "只读"}",
-                        onBack = { if (!busy) { if (stack.isEmpty()) onClose(stack) else stack = stack.dropLast(1) } },
-                        onSegment = { if (!busy) stack = stack.take(it + 1) },
-                        onInput = { if (!busy && current != null) { pathInput = fileWorkspacePath(current); pathInputError = null; pathInputOpen = true } })
-                    else -> Row(Modifier.fillMaxWidth().heightIn(min = 46.dp), verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { requestBack() }) { Icon(Icons.ArrowBack, "返回") }
-                        Box(Modifier.weight(1f)) {
-                            val headerLabel = if (tab == "分析查找") {
-                                analyzerUi.drillCategory?.takeIf { analyzerUi.section == "overview" }?.let { "存储分析 · ${it.label} ▾" }
-                                    ?: "存储分析与清理 ▾"
-                            } else "最近与收藏 ▾"
-                            TextButton(onClick = { navigationMenu = true }, enabled = !busy) { Text(headerLabel, fontWeight = FontWeight.SemiBold) }
-                        }
-                        TextButton(onClick = { tasks.cancel(); onClose(stack) }) { Text("返回目录") }
-                    }
-                }
+                FileManagementTopHeader(
+                    form = form, properties = properties, tab = tab, selecting = selecting,
+                    selectedCount = selected.size, rowsCount = rows.size, stack = stack, current = current,
+                    writable = writable, busy = busy, analyzerUi = analyzerUi, palette = palette,
+                    onRequestBack = { requestBack() },
+                    onExitSelection = { selecting = false; selected = emptySet() },
+                    onToggleSelectAll = { selected = if (selected.size == rows.size) emptySet() else rows.map { it.location.key }.toSet() },
+                    onPathBack = { if (!busy) { if (stack.isEmpty()) onClose(stack) else stack = stack.dropLast(1) } },
+                    onPathSegment = { if (!busy) stack = stack.take(it + 1) },
+                    onPathInput = { if (!busy && current != null) { pathInput = fileWorkspacePath(current); pathInputError = null; pathInputOpen = true } },
+                    onOpenNavigationMenu = { navigationMenu = true },
+                    onCloseToBrowser = { tasks.cancel(); onClose(stack) }
+                )
                 HorizontalDivider(color = palette.cardBorder.copy(alpha = .35f))
             }
-            FileManagementTaskStatus(busy, progress, notice,
+            FileManagementTaskStatus(
+                busy, progress, notice,
                 showNotice = tab != "管理" || current == null || form != null || properties != null,
                 noticeExpanded = noticeExpanded, onCancel = { tasks.cancel() },
-                onToggleNotice = { noticeExpanded = !noticeExpanded })
-            if (newText || textEntry != null) {
-                Box(Modifier.weight(1f)) {
-                    FileTextEditor(manager, textEntry, current,
+                onToggleNotice = { noticeExpanded = !noticeExpanded }
+            )
+            when {
+                newText || textEntry != null -> Box(Modifier.weight(1f)) {
+                    FileTextEditor(
+                        manager, textEntry, current,
                         onClose = { newText = false; textEntry = null },
                         onSaved = { newText = false; textEntry = null; notice = "已保存 UTF-8 文本"; reload++; onChanged() },
-                        installBack = { editorBack = it }, installWindowClose = { editorWindowClose = it })
+                        installBack = { editorBack = it }, installWindowClose = { editorWindowClose = it }
+                    )
                 }
-            } else if (form != null || properties != null) {
-                FileManagementFormAndPropertiesPane(
-                    properties = properties,
-                    checksums = checksums,
-                    hashCompareInput = hashCompareInput,
-                    onHashCompareChange = { hashCompareInput = it },
-                    chosen = chosen,
-                    initialEntry = initialEntry,
-                    form = form,
-                    input = input,
-                    onInputChange = { input = it },
-                    current = current,
-                    busy = busy,
-                    palette = palette, manager = manager, repository = repository,
+                form != null || properties != null -> FileManagementFormAndPropertiesPane(
+                    properties = properties, checksums = checksums, hashCompareInput = hashCompareInput,
+                    onHashCompareChange = { hashCompareInput = it }, chosen = chosen, initialEntry = initialEntry,
+                    form = form, input = input, onInputChange = { input = it }, current = current,
+                    busy = busy, palette = palette, manager = manager, repository = repository,
                     onFinishInput = ::finishInput, onClearForm = { form = null },
                     onClearProperties = { properties = null; checksums = null },
                     onSetChecksums = { checksums = it }, onSetNotice = { notice = it }, onRunTask = ::runTask
                 )
-            } else if (tab == "最近收藏") {
-                LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(8.dp)) {
-                    item { Text("收藏", fontWeight = FontWeight.Bold) }
-                    if (config.favorites.isEmpty()) item { Text("在管理中选择文件或目录后可收藏", fontSize = 12.sp) }
-                    items(config.favorites.distinctBy { it.location().key }, key = { "fav:${it.location().key}" }) { b ->
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.weight(1f)) {
-                                ManagementEntryRow(b.entry(), enabled = !busy, onClick = { openEntry(b.entry()); tab = "管理" })
-                            }
-                            IconButton(onClick = { repository.updateFileBrowserConfig { it.copy(favorites = it.favorites.filterNot { saved -> saved == b }) } }, enabled = !busy) {
-                                Icon(Icons.Close, "移除收藏 ${b.title}", Modifier.size(18.dp))
-                            }
-                        }
-                    }
-                    item { Text("最近访问（最多30项）", fontWeight = FontWeight.Bold) }
-                    items(config.recent.distinctBy { it.location().key }, key = { "recent:${it.location().key}" }) { b ->
-                        ManagementEntryRow(b.entry(), enabled = !busy, onClick = { openEntry(b.entry()); tab = "管理" })
-                    }
-                    item { FileToolButton(onClick = { clearRecentRequested = true }, enabled = !busy && config.recent.isNotEmpty()) { Text("清空最近访问") } }
-                }
-            } else if (current == null) {
-                LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(8.dp)) {
-                    itemsIndexed(volumes, key = { idx, v -> "$idx:${v.title}:${v.removable}" }) { _, v ->
-                        val suffix = if (v.removable) "（SD/USB可移除存储）" else ""
-                        Text("${v.title}$suffix\n${storageCapacityText(v)}", Modifier.padding(6.dp), fontSize = 12.sp)
-                    }
-                    item {
-                        FileToolButton(onClick = {
-                            if (browser.hasAllFilesAccess()) stack = listOf(browser.sharedLocation())
-                            else notice = "共享存储未授权。返回浏览页点明确授权入口；也可只授权下方目录"
-                        }) { Text("手机共享存储") }
-                    }
-                    items(config.roots.distinctBy { it.uri }, key = { it.uri }) { root ->
-                        Text(root.title, Modifier.fillMaxWidth().clickable { if (!busy) stack = listOf(browser.rootLocation(root)) }.padding(12.dp))
-                    }
-                    item { Text("SD卡/USB请通过系统目录选择器添加根或所需子目录。系统禁止选择的根无法越权访问。", fontSize = 12.sp) }
-                }
-            } else if (tab == "分析查找") {
-                FileManagementAnalyzerPane(
-                    state = analyzerUi,
-                    current = current,
-                    stack = stack,
-                    expanded = expanded,
-                    reload = reload,
-                    busy = busy,
-                    writable = writable,
-                    palette = palette,
-                    manager = manager,
-                    onFinishInput = ::finishInput,
-                    onSetNotice = { notice = it },
-                    onRunTask = ::runTask,
-                    onFavorite = ::favorite,
-                    onOpenEntry = ::openEntry,
-                    onNavigateToDirectory = ::navigateFromAnalyzer
+                tab == "最近收藏" -> FileManagementRecentAndFavoritesPane(
+                    config = config, busy = busy,
+                    onOpenEntry = { entry -> openEntry(entry); tab = "管理" },
+                    onRemoveFavorite = { b -> repository.updateFileBrowserConfig { it.copy(favorites = it.favorites.filterNot { saved -> saved == b }) } },
+                    onRequestClearRecent = { clearRecentRequested = true }
                 )
-            } else {
-                clipboard?.let { clip ->
-                    Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("${if (clip.move) "移动" else "复制"} ${clip.entries.size} 项 → ${current.title}", Modifier.weight(1f),
-                            fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        TextButton(onClick = {
-                            runTask(mutates = true) {
-                                executePanelClipboardPaste(clip, current, manager) { nextClip, msg -> clipboard = nextClip; notice = msg }
-                            }
-                        }, enabled = !busy && writable) { Text("粘贴") }
-                        IconButton(onClick = { clipboard = null }, enabled = !busy) { Icon(Icons.Close, "取消待粘贴") }
+                current == null -> FileManagementVolumesAndRootsPane(
+                    volumes = volumes, roots = config.roots, busy = busy,
+                    onOpenShared = {
+                        if (browser.hasAllFilesAccess()) stack = listOf(browser.sharedLocation())
+                        else notice = "共享存储未授权。返回浏览页点明确授权入口；也可只授权下方目录"
+                    },
+                    onOpenRoot = { root -> stack = listOf(browser.rootLocation(root)) }
+                )
+                tab == "分析查找" -> FileManagementAnalyzerPane(
+                    state = analyzerUi, current = current, stack = stack, expanded = expanded, reload = reload,
+                    busy = busy, writable = writable, palette = palette, manager = manager,
+                    onFinishInput = ::finishInput, onSetNotice = { notice = it }, onRunTask = ::runTask,
+                    onFavorite = ::favorite, onOpenEntry = ::openEntry, onNavigateToDirectory = ::navigateFromAnalyzer
+                )
+                else -> {
+                    clipboard?.let { clip ->
+                        Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "${if (clip.move) "移动" else "复制"} ${clip.entries.size} 项 → ${current.title}",
+                                Modifier.weight(1f), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                            )
+                            TextButton(onClick = {
+                                runTask(mutates = true) {
+                                    executePanelClipboardPaste(clip, current, manager) { nextClip, msg -> clipboard = nextClip; notice = msg }
+                                }
+                            }, enabled = !busy && writable) { Text("粘贴") }
+                            IconButton(onClick = { clipboard = null }, enabled = !busy) { Icon(Icons.Close, "取消待粘贴") }
+                        }
+                        HorizontalDivider(color = palette.cardBorder.copy(alpha = .35f))
                     }
-                    HorizontalDivider(color = palette.cardBorder.copy(alpha = .35f))
-                }
-                LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(vertical = 2.dp)) {
-                    notice?.let { message ->
-                        item {
-                            Text(message, Modifier.fillMaxWidth().clickable { noticeExpanded = !noticeExpanded }.padding(8.dp),
-                                maxLines = if (noticeExpanded) 6 else 2, overflow = TextOverflow.Ellipsis, fontSize = 11.sp, color = palette.accent)
+                    LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(vertical = 2.dp)) {
+                        notice?.let { message ->
+                            item {
+                                Text(
+                                    message, Modifier.fillMaxWidth().clickable { noticeExpanded = !noticeExpanded }.padding(8.dp),
+                                    maxLines = if (noticeExpanded) 6 else 2, overflow = TextOverflow.Ellipsis, fontSize = 11.sp, color = palette.accent
+                                )
+                            }
+                        }
+                        if (showHelp) item {
+                            Text("点击打开，长按多选。复制或移动后进入目标目录粘贴；同名不覆盖。只读目录不可修改。", Modifier.padding(12.dp), fontSize = 12.sp)
+                        }
+                        if (rows.isEmpty()) item {
+                            Text(if (rowsLoading) "正在读取目录…" else "目录为空", Modifier.padding(16.dp), fontSize = 12.sp, color = palette.textSecondary)
+                        }
+                        items(rows, key = { it.location.key }) { entry ->
+                            ManagementEntryRow(
+                                entry, enabled = !busy, selectionMode = selecting, selected = entry.location.key in selected,
+                                onClick = { if (selecting) toggleEntry(entry) else openEntry(entry) },
+                                onLongClick = { selectEntry(entry) },
+                                onMenu = { selected = setOf(entry.location.key); selecting = true; actionsMenuOpen = true }
+                            )
                         }
                     }
-                    if (showHelp) item { Text("点击打开，长按多选。复制或移动后进入目标目录粘贴；同名不覆盖。只读目录不可修改。", Modifier.padding(12.dp), fontSize = 12.sp) }
-                    if (rows.isEmpty()) item { Text(if (rowsLoading) "正在读取目录…" else "目录为空", Modifier.padding(16.dp), fontSize = 12.sp, color = palette.textSecondary) }
-                    items(rows, key = { it.location.key }) { entry ->
-                        ManagementEntryRow(entry, enabled = !busy, selectionMode = selecting,
-                            selected = entry.location.key in selected,
-                            onClick = { if (selecting) toggleEntry(entry) else openEntry(entry) },
-                            onLongClick = { selectEntry(entry) },
-                            onMenu = { selected = setOf(entry.location.key); selecting = true; actionsMenuOpen = true })
+                    if (selecting) {
+                        FileWorkspaceBottomBar(
+                            listOf(
+                                FileWorkspaceAction("复制", Icons.ContentCopy, !busy && chosen.isNotEmpty()) {
+                                    clipboard = TransferClipboard(chosen.toList(), current, false); selected = emptySet(); selecting = false
+                                },
+                                FileWorkspaceAction("移动", Icons.SwapHoriz, !busy && chosen.isNotEmpty() && writable) {
+                                    clipboard = TransferClipboard(chosen.toList(), current, true); selected = emptySet(); selecting = false
+                                },
+                                FileWorkspaceAction("删除", Icons.Delete, !busy && chosen.isNotEmpty() && writable, destructive = true) { form = "delete" },
+                                FileWorkspaceAction("更多", Icons.MoreVert, !busy) { actionsMenuOpen = true }
+                            )
+                        )
+                    } else {
+                        FileWorkspaceBottomBar(
+                            listOf(
+                                FileWorkspaceAction("新建目录", Icons.Add, !busy && writable) { input = ""; form = "new" },
+                                FileWorkspaceAction("多选", Icons.Checklist, !busy && rows.isNotEmpty()) { selecting = true },
+                                FileWorkspaceAction("工具", Icons.MoreVert, !busy) { actionsMenuOpen = true },
+                                FileWorkspaceAction("返回浏览", Icons.ArrowBack, !busy) { onClose(stack) }
+                            )
+                        )
                     }
                 }
-                if (selecting) FileWorkspaceBottomBar(listOf(
-                    FileWorkspaceAction("复制", Icons.ContentCopy, !busy && chosen.isNotEmpty()) {
-                        clipboard = TransferClipboard(chosen.toList(), current, false); selected = emptySet(); selecting = false
-                    },
-                    FileWorkspaceAction("移动", Icons.SwapHoriz, !busy && chosen.isNotEmpty() && writable) {
-                        clipboard = TransferClipboard(chosen.toList(), current, true); selected = emptySet(); selecting = false
-                    },
-                    FileWorkspaceAction("删除", Icons.Delete, !busy && chosen.isNotEmpty() && writable, destructive = true) { form = "delete" },
-                    FileWorkspaceAction("更多", Icons.MoreVert, !busy) { actionsMenuOpen = true }
-                )) else FileWorkspaceBottomBar(listOf(
-                    FileWorkspaceAction("新建目录", Icons.Add, !busy && writable) { input = ""; form = "new" },
-                    FileWorkspaceAction("多选", Icons.Checklist, !busy && rows.isNotEmpty()) { selecting = true },
-                    FileWorkspaceAction("工具", Icons.MoreVert, !busy) { actionsMenuOpen = true },
-                    FileWorkspaceAction("返回浏览", Icons.ArrowBack, !busy) { onClose(stack) }
-                ))
             }
         }
-        if (actionsMenuOpen) FileWorkspaceActionSheet(
-            if (selecting) "所选 ${chosen.size} 项" else "目录工具", toolActions.filter { it.enabled },
-            onDismiss = { actionsMenuOpen = false })
+        if (actionsMenuOpen) {
+            FileWorkspaceActionSheet(
+                if (selecting) "所选 ${chosen.size} 项" else "目录工具",
+                toolActions.filter { it.enabled },
+                onDismiss = { actionsMenuOpen = false }
+            )
+        }
         FileManagementExtraSheets(
             navigationMenu = navigationMenu, categoryMenu = analyzerUi.categoryMenu,
             selectedCategory = analyzerUi.analyzer.category.value,
@@ -541,232 +523,152 @@ internal fun FileManagementPanel(
             onDismissCategory = { analyzerUi.categoryMenu = false },
             onSelectCategory = { analyzerUi.analyzer.updateCategory(it); analyzerUi.categoryMenu = false }
         )
-
         if (current != null) {
             FileManagementAnalyzerInspectorOverlay(
-                state = analyzerUi,
-                current = current,
-                stack = stack,
-                reload = reload,
-                expanded = expanded,
-                busy = busy,
-                scope = scope,
-                browser = browser,
-                manager = manager,
-                repository = repository,
-                onFinishInput = ::finishInput,
-                onSetNotice = { notice = it },
-                onRunTask = ::runTask,
-                onOpenEntry = ::openEntry,
-                onNavigateToDirectory = ::navigateFromAnalyzer,
-                onFavorite = ::favorite
+                state = analyzerUi, current = current, stack = stack, reload = reload, expanded = expanded,
+                busy = busy, scope = scope, browser = browser, manager = manager, repository = repository,
+                onFinishInput = ::finishInput, onSetNotice = { notice = it }, onRunTask = ::runTask,
+                onOpenEntry = ::openEntry, onNavigateToDirectory = ::navigateFromAnalyzer, onFavorite = ::favorite
             )
         }
     }
-
     if (current != null) {
         FileManagementAnalyzerConfirmDialogs(
-            state = analyzerUi,
-            busy = busy,
-            manager = manager,
-            onSetNotice = { notice = it },
-            onRunTask = ::runTask
+            state = analyzerUi, busy = busy, manager = manager, onSetNotice = { notice = it }, onRunTask = ::runTask
         )
     }
-    if (clearRecentRequested) PanelAlertDialog(
-        onDismissRequest = { clearRecentRequested = false },
-        title = { Text("清空最近访问记录？") },
-        text = { Text("将删除文件浏览器的 ${config.recent.size} 条最近访问记录，无法撤销。") },
-        confirmButton = {
-            TextButton(onClick = {
-                repository.updateFileBrowserConfig { it.copy(recent = emptyList()) }
-                clearRecentRequested = false
-            }, enabled = !busy && config.recent.isNotEmpty()) { Text("确认清空", color = MaterialTheme.colorScheme.error) }
-        },
-        dismissButton = { TextButton(onClick = { clearRecentRequested = false }) { Text("取消") } }
-    )
-    if (pathInputOpen) PanelAlertDialog(
-        onDismissRequest = { finishInput(); pathInputOpen = false },
-        title = { Text("输入路径") },
-        text = {
-            OutlinedTextField(
-                pathInput, { pathInput = it; pathInputError = null }, Modifier.fillMaxWidth(), singleLine = true,
-                label = { Text("目录路径") }, isError = pathInputError != null,
-                supportingText = { pathInputError?.let { Text(it) } }, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                keyboardActions = KeyboardActions(onGo = { submitPath() })
-            )
-        },
-        confirmButton = { TextButton(onClick = { submitPath() }, enabled = !busy) { Text("前往") } },
-        dismissButton = { TextButton(onClick = { finishInput(); pathInputOpen = false }, enabled = !busy) { Text("取消") } }
-    )
-}
-
-@Composable
-private fun ColumnScope.FileManagementFormAndPropertiesPane(
-    properties: FileProperties?,
-    checksums: FileChecksums?,
-    hashCompareInput: String,
-    onHashCompareChange: (String) -> Unit,
-    chosen: List<BrowserEntry>,
-    initialEntry: BrowserEntry?,
-    form: String?,
-    input: String,
-    onInputChange: (String) -> Unit,
-    current: BrowserLocation?,
-    busy: Boolean,
-    palette: PanelPalette,
-    manager: FileManagerIo,
-    repository: MinusOneRepository,
-    onFinishInput: () -> Unit,
-    onClearForm: () -> Unit,
-    onClearProperties: () -> Unit,
-    onSetChecksums: (FileChecksums?) -> Unit,
-    onSetNotice: (String?) -> Unit,
-    onRunTask: (mutates: Boolean, block: suspend FileManagementTaskSession.Task.() -> Unit) -> Unit
-) {
-    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        properties?.let { p ->
-            val context = LocalContext.current
-            fun copyHash(label: String, value: String) {
-                onSetNotice(if (copyTextSafely(context, label, value)) "已复制 $label" else "复制失败")
-            }
-            Text(p.title, fontWeight = FontWeight.Bold)
-            Text("类型：${p.type}\n大小：${fileBytes(p.size)}${if (p.type == "vnd.android.document/directory" || p.type == "目录") "（目录大小请使用分析）" else ""}\n修改时间：${p.modified?.let { DateFormat.getDateTimeInstance().format(Date(it)) } ?: "未知"}\n权限：${if (p.writable) "已授写入（具体操作由提供方决定）" else "只读"}\n位置：${p.location}", fontSize = 12.sp)
-            val targetEntry = chosen.singleOrNull() ?: initialEntry
-            if (targetEntry != null && !targetEntry.isDirectory && checksums == null) {
-                FileToolButton(onClick = {
-                    onRunTask(false) {
-                        onSetChecksums(currentTaskIO { manager.calculateChecksums(targetEntry) { bytes -> currentTaskProgress("计算哈希 ${fileBytes(bytes)}") } })
-                    }
-                }, enabled = !busy) { Text("计算校验和 (MD5 / SHA-1 / SHA-256 / CRC32)") }
-            }
-            checksums?.let { c ->
-                HorizontalDivider(color = palette.cardBorder.copy(alpha = .35f))
-                Text("文件校验和（已扫描 ${fileBytes(c.byteCount)}）", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
-                listOf("MD5" to c.md5, "SHA-1" to c.sha1, "SHA-256" to c.sha256, "CRC32" to c.crc32).forEach { (algo, hex) ->
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(algo, fontSize = 10.sp, color = palette.textSecondary, fontWeight = FontWeight.Medium)
-                            Text(hex, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-                        }
-                        FileToolButton(onClick = { copyHash(algo, hex) }, height = 28.dp) { Text("复制", fontSize = 11.sp) }
-                    }
-                }
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        value = hashCompareInput,
-                        onValueChange = onHashCompareChange,
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                        label = { Text("粘贴哈希值进行比对", fontSize = 11.sp) },
-                        trailingIcon = {
-                            TextButton(onClick = {
-                                val clipText = readPrimaryClipTextSafely(context).trim()
-                                if (clipText.isNotEmpty()) onHashCompareChange(clipText)
-                            }) { Text("粘贴", fontSize = 11.sp) }
-                        }
-                    )
-                }
-                if (hashCompareInput.isNotBlank()) {
-                    val matched = c.matchedAlgorithm(hashCompareInput)
-                    Text(
-                        text = if (matched != null) "✓ 校验一致（匹配 $matched）" else "✗ 与当前文件哈希不匹配",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (matched != null) palette.accent else MaterialTheme.colorScheme.error
-                    )
-                }
-            }
-            FileToolButton(onClick = onClearProperties) { Text("关闭属性") }
-        }
-        form?.let { mode ->
-            Text(when (mode) { "new" -> "新建文件夹"; "rename" -> "重命名 ${chosen.firstOrNull()?.name.orEmpty()}"; else -> "删除 ${chosen.size} 项？" }, fontWeight = FontWeight.Bold)
-            if (mode == "delete") {
-                Text("位置：${current?.title}\n目标（${chosen.size}项）：${chosen.joinToString("、") { it.name }}", fontSize = 12.sp)
-                Text("包含目录内的所有内容，删除不可撤销。只处理以上已选项目。", fontSize = 12.sp)
-            }
-            val submitForm: () -> Unit = submit@{
-                if (busy || (mode != "delete" && input.isBlank())) return@submit
-                val directory = current ?: return@submit
-                val work = chosen.toList(); val value = input
-                onFinishInput(); onClearForm()
-                onRunTask(true) {
-                    if (mode == "new") {
-                        currentTaskIO { manager.createDirectory(directory, value) }; onSetNotice("已创建文件夹")
-                    } else if (mode == "rename") {
-                        val old = work.single()
-                        val renamed = currentTaskIO { manager.rename(old, directory, value) }
-                        repository.updateFileBrowserConfig { p ->
-                            p.copy(favorites = FileRenameRemapper.remapBookmarksAfterRename(p.favorites, old, renamed),
-                                recent = FileRenameRemapper.remapBookmarksAfterRename(p.recent, old, renamed))
-                        }
-                        onSetNotice("已重命名")
-                    } else {
-                        var complete = 0; val failures = mutableListOf<String>()
-                        for (entry in work) {
-                            try { currentTaskProgress("删除 ${entry.name}"); currentTaskIO { manager.delete(entry, directory) }; complete++ }
-                            catch (e: CancellationException) {
-                                checkCurrent(); onSetNotice("已取消；已删除 $complete 项"); throw e
-                            } catch (e: Exception) { failures += "${entry.name}：${e.message}" }
-                        }
-                        onSetNotice("已删除 $complete/${work.size} 项" + if (failures.isEmpty()) "" else "\n" + failures.joinToString("\n"))
-                    }
-                }
-            }
-            Row {
-                FileToolButton(onClick = { onFinishInput(); onClearForm() }, enabled = !busy) { Text("取消") }
-                FileToolButton(onClick = submitForm, enabled = !busy && (mode == "delete" || input.isNotBlank())) { Text(if (mode == "delete") "确认删除" else "确认") }
-            }
-            if (mode != "delete") OutlinedTextField(
-                input, onInputChange, singleLine = true, label = { Text("名称") },
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { submitForm() })
-            )
-        }
+    if (clearRecentRequested) {
+        PanelAlertDialog(
+            onDismissRequest = { clearRecentRequested = false },
+            title = { Text("清空最近访问记录？") },
+            text = { Text("将删除文件浏览器的 ${config.recent.size} 条最近访问记录，无法撤销。") },
+            confirmButton = {
+                TextButton(
+                    onClick = { repository.updateFileBrowserConfig { it.copy(recent = emptyList()) }; clearRecentRequested = false },
+                    enabled = !busy && config.recent.isNotEmpty()
+                ) { Text("确认清空", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { clearRecentRequested = false }) { Text("取消") } }
+        )
+    }
+    if (pathInputOpen) {
+        PanelAlertDialog(
+            onDismissRequest = { finishInput(); pathInputOpen = false },
+            title = { Text("输入路径") },
+            text = {
+                com.example.globalminusone.ui.shared.GmoTextField(
+                    value = pathInput,
+                    onValueChange = { pathInput = it; pathInputError = null },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text("目录路径") },
+                    isError = pathInputError != null,
+                    supportingText = pathInputError?.let { err -> { Text(err) } },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                    keyboardActions = KeyboardActions(onGo = { submitPath() })
+                )
+            },
+            confirmButton = { TextButton(onClick = { submitPath() }, enabled = !busy) { Text("前往") } },
+            dismissButton = { TextButton(onClick = { finishInput(); pathInputOpen = false }, enabled = !busy) { Text("取消") } }
+        )
     }
 }
 
 @Composable
-@OptIn(ExperimentalFoundationApi::class)
-private fun ManagementEntryRow(
-    entry: BrowserEntry,
-    enabled: Boolean = true,
-    selectionMode: Boolean = false,
-    selected: Boolean = false,
-    onClick: () -> Unit,
-    onLongClick: () -> Unit = {},
-    onMenu: (() -> Unit)? = null
+private fun FileManagementTopHeader(
+    form: String?,
+    properties: FileProperties?,
+    tab: String,
+    selecting: Boolean,
+    selectedCount: Int,
+    rowsCount: Int,
+    stack: List<BrowserLocation>,
+    current: BrowserLocation?,
+    writable: Boolean,
+    busy: Boolean,
+    analyzerUi: FileManagementAnalyzerUiState,
+    palette: com.example.globalminusone.ui.panel.PanelPalette,
+    onRequestBack: () -> Unit,
+    onExitSelection: () -> Unit,
+    onToggleSelectAll: () -> Unit,
+    onPathBack: () -> Unit,
+    onPathSegment: (Int) -> Unit,
+    onPathInput: () -> Unit,
+    onOpenNavigationMenu: () -> Unit,
+    onCloseToBrowser: () -> Unit
 ) {
-    val palette = opaqueFilePalette(LocalPanelPalette.current)
+    when {
+        form != null || properties != null -> FileManagementSimpleHeader(
+            title = if (properties != null) "文件属性" else "文件操作",
+            busy = busy,
+            onBack = onRequestBack
+        )
+        tab == "管理" && selecting -> FileManagementSelectionHeader(
+            selectedCount, rowsCount, busy, palette, onExitSelection, onToggleSelectAll
+        )
+        tab == "管理" -> FileWorkspacePathBar(
+            stack, "存储位置",
+            if (current == null) "选择目录" else "$rowsCount 项 · ${if (writable) "可管理" else "只读"}",
+            onBack = onPathBack, onSegment = onPathSegment, onInput = onPathInput
+        )
+        else -> FileManagementTabHeader(
+            tab = tab,
+            analyzerUi = analyzerUi,
+            busy = busy,
+            onRequestBack = onRequestBack,
+            onOpenNavigationMenu = onOpenNavigationMenu,
+            onCloseToBrowser = onCloseToBrowser
+        )
+    }
+}
+
+@Composable
+private fun FileManagementSimpleHeader(title: String, busy: Boolean, onBack: () -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = onBack, enabled = !busy) { Icon(Icons.ArrowBack, "返回文件列表") }
+        Text(title, Modifier.weight(1f), fontWeight = FontWeight.Medium)
+    }
+}
+
+@Composable
+private fun FileManagementSelectionHeader(
+    selectedCount: Int,
+    rowsCount: Int,
+    busy: Boolean,
+    palette: com.example.globalminusone.ui.panel.PanelPalette,
+    onExitSelection: () -> Unit,
+    onToggleSelectAll: () -> Unit
+) {
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 44.dp)
-            .background(if (selectionMode && selected) palette.accent.copy(alpha = .1f) else Color.Transparent)
-            .combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick)
-            .padding(horizontal = 6.dp, vertical = 2.dp),
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).background(palette.accent.copy(alpha = .09f)),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
-            if (selectionMode) Checkbox(selected, { onClick() }, enabled = enabled)
-            else FileWorkspaceEntryGlyph(entry)
-        }
-        Spacer(Modifier.width(6.dp))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Text(entry.name, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = palette.textPrimary, fontWeight = if (entry.isDirectory) FontWeight.Medium else FontWeight.Normal)
-            Text(
-                entry.blockedReason ?: listOfNotNull(
-                    if (entry.isDirectory) "文件夹" else fileBytes(entry.size),
-                    entry.modified?.let { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(it)) }
-                ).joinToString(" · "),
-                fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = palette.textSecondary
-            )
-        }
-        if (!selectionMode && onMenu != null) {
-            IconButton(onClick = onMenu, enabled = enabled, modifier = Modifier.size(40.dp)) {
-                Icon(Icons.MoreVert, "${entry.name} 的操作", Modifier.size(18.dp), tint = palette.textSecondary)
-            }
+        IconButton(onClick = onExitSelection, enabled = !busy) { Icon(Icons.Close, "退出多选") }
+        Text("已选 $selectedCount 项", Modifier.weight(1f), fontWeight = FontWeight.Medium, fontSize = 14.sp)
+        TextButton(onClick = onToggleSelectAll, enabled = !busy) {
+            Text(if (rowsCount > 0 && selectedCount == rowsCount) "取消全选" else "全选")
         }
     }
-    HorizontalDivider(Modifier.padding(start = 48.dp), color = palette.cardBorder.copy(alpha = .22f))
 }
 
-/** Compact controls leave room for directory rows in the minimum floating window. */
+@Composable
+private fun FileManagementTabHeader(
+    tab: String,
+    analyzerUi: FileManagementAnalyzerUiState,
+    busy: Boolean,
+    onRequestBack: () -> Unit,
+    onOpenNavigationMenu: () -> Unit,
+    onCloseToBrowser: () -> Unit
+) {
+    val headerLabel = if (tab == "分析查找") {
+        analyzerUi.drillCategory?.takeIf { analyzerUi.section == "overview" }?.let { "存储分析 · ${it.label} ▾" }
+            ?: "存储分析与清理 ▾"
+    } else "最近与收藏 ▾"
+    Row(Modifier.fillMaxWidth().heightIn(min = 46.dp), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = onRequestBack) { Icon(Icons.ArrowBack, "返回") }
+        Box(Modifier.weight(1f)) {
+            TextButton(onClick = onOpenNavigationMenu, enabled = !busy) { Text(headerLabel, fontWeight = FontWeight.SemiBold) }
+        }
+        TextButton(onClick = onCloseToBrowser) { Text("返回目录") }
+    }
+}

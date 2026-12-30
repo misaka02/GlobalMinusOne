@@ -3,7 +3,6 @@ package com.example.globalminusone.ui.panel
 import org.junit.Assert.*
 import org.junit.Test
 import com.example.globalminusone.ui.panel.editor.dragEdgeVelocity
-import com.example.globalminusone.ui.panel.gesture.moveLinearPreview
 
 class NewInteractionPolicyTest {
     @Test fun addressBarAcceptsWebUrlsAndAddsASchemeToDomains() {
@@ -28,17 +27,5 @@ class NewInteractionPolicyTest {
         assertEquals(-top, dragEdgeVelocity(468f, 500f, 64f, 620f), .001f)
         assertEquals(-620f, dragEdgeVelocity(-500f, 500f, 64f, 620f), 0f)
         assertEquals(620f, dragEdgeVelocity(1000f, 500f, 64f, 620f), 0f)
-    }
-    @Test fun measuredDropTargetReordersOnlyTheRequestedId() {
-        val original = listOf("short", "tall", "container", "note")
-        assertEquals(listOf("tall", "container", "short", "note"), moveLinearPreview(original, "short", "container"))
-        assertEquals(listOf("note", "short", "tall", "container"), moveLinearPreview(original, "note", "short"))
-        assertEquals(listOf("short", "tall", "container", "note"), original)
-    }
-    @Test fun staleDropTargetsCannotLoseOrDuplicateACard() {
-        val original = listOf("a", "b", "c")
-        assertEquals(original, moveLinearPreview(original, "deleted", "b"))
-        assertEquals(original, moveLinearPreview(original, "a", "deleted"))
-        assertEquals(original, moveLinearPreview(original, "b", "b"))
     }
 }

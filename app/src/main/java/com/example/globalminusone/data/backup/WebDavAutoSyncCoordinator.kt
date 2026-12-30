@@ -5,12 +5,13 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import com.example.globalminusone.core.async.runCatchingCancellable
+import com.example.globalminusone.core.result.AppErrorKind
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
 import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import java.io.ByteArrayOutputStream
 import java.io.IOException
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -43,9 +44,26 @@ internal object WebDavAutoSyncCoordinator {
     private var requestedSeq = 0L
     private var followUpDebounceMs: Long? = null
     private var followUpGeneration = 0L
-
-    @Volatile
     private var lastSyncedDigest: String = ""
+    private var lastSyncedDigestGeneration: Long = -1L
+
+    internal fun commitSyncedDigestIfCurrent(
+        digest: String,
+        expectedGeneration: Long,
+        currentGeneration: Long = WebDavSyncCredentialsStore.currentConfigGeneration
+    ): Boolean = synchronized(lock) {
+        if (expectedGeneration != currentGeneration || expectedGeneration < lastSyncedDigestGeneration) {
+            false
+        } else {
+            lastSyncedDigest = digest
+            lastSyncedDigestGeneration = expectedGeneration
+            true
+        }
+    }
+
+    internal fun peekCachedSyncedDigest(expectedGeneration: Long): String = synchronized(lock) {
+        if (lastSyncedDigestGeneration == expectedGeneration) lastSyncedDigest else ""
+    }
 
     fun onRepositoryStateCommitted(
         context: Context,
@@ -70,8 +88,9 @@ internal object WebDavAutoSyncCoordinator {
             pendingJob = null
             consecutiveFailures = 0
             followUpDebounceMs = null
+            lastSyncedDigest = ""
+            lastSyncedDigestGeneration = -1L
         }
-        lastSyncedDigest = ""
         unregisterWifiRetryCallback(context.applicationContext)
     }
 
@@ -113,7 +132,6 @@ internal object WebDavAutoSyncCoordinator {
         }
     }
 
-    @Suppress("LongParameterList")
     internal suspend fun runAutoSyncIfEligible(
         context: Context,
         isUnmeteredWifiCheck: (Context) -> Boolean = ::isOnUnmeteredWifi,
@@ -176,7 +194,6 @@ internal object WebDavAutoSyncCoordinator {
         }
     }
 
-    @Suppress("LongParameterList")
     private suspend fun runUploadPipelineSafely(
         app: Context,
         repo: MinusOneRepository,
@@ -193,56 +210,91 @@ internal object WebDavAutoSyncCoordinator {
         retryScheduler: ((Context, Long) -> Unit)?,
         ioDispatcher: CoroutineDispatcher
     ): String {
-        val capturedDigest = try {
+        val capturedDigest = runCatchingCancellable {
             val captured = snapshotCapture(app, repo)
             findBlockingIncompleteSyncReason(captured)?.let { reason ->
                 throw IllegalStateException("自动同步已中止，快照不完整：$reason")
             }
             val digest = computeSnapshotSyncDigest(captured)
-            val storedDigest = lastSyncedDigest.ifBlank {
-                runCatching { WebDavSyncCredentialsStore.loadLastAutoSyncDigest(app) }.getOrDefault("")
-            }
-            if (digest == storedDigest) {
-                if (WebDavSyncCredentialsStore.currentConfigGeneration != startGen) return "STALE_CONFIG"
-                lastSyncedDigest = digest
-                val noNewWrites = synchronized(lock) {
-                    consecutiveFailures = 0
-                    followUpDebounceMs == null && requestedSeq == batchSeq
-                }
-                if (noNewWrites) runCatching { WebDavSyncCredentialsStore.markPendingAutoSync(app, false, startGen) }
-                unregisterWifiRetryCallback(app)
-                return "SKIP_UNCHANGED"
+            if (isSnapshotUnchanged(app, digest, startGen)) {
+                return finishUnchangedSnapshot(app, digest, startGen, batchSeq)
             }
             val zipBytes = ByteArrayOutputStream().also { NativeBackupCodec.write(it, captured) }.toByteArray()
             if (WebDavSyncCredentialsStore.currentConfigGeneration != startGen) return "STALE_CONFIG"
-            val outcome = if (uploader != null) {
-                uploader(app, repo, cfg, captured.payload to zipBytes)
-            } else {
-                WebDavSyncClient.uploadEncryptedSnapshot(
-                    app, repo, cfg, forceOverwrite = false,
-                    preCapturedSnapshot = captured.payload to zipBytes, expectedGeneration = startGen
-                )
-            }
+            val outcome = executeSnapshotUpload(app, repo, cfg, startGen, captured.payload to zipBytes, uploader)
             digest to outcome
-        } catch (c: CancellationException) {
-            throw c
-        } catch (e: IllegalArgumentException) {
-            "" to Result.failure<WebDavUploadOutcome>(e)
-        } catch (e: IllegalStateException) {
-            "" to Result.failure<WebDavUploadOutcome>(e)
-        } catch (e: IOException) {
-            "" to Result.failure<WebDavUploadOutcome>(e)
-        } catch (e: SerializationException) {
-            "" to Result.failure<WebDavUploadOutcome>(e)
-        } catch (e: SecurityException) {
-            "" to Result.failure<WebDavUploadOutcome>(e)
+        }.getOrElse { err ->
+            if (!isHandledAutoSyncFailure(err)) throw err
+            "" to Result.failure<WebDavUploadOutcome>(err)
         }
         return handleUploadResult(
             app, capturedDigest.first, startGen, batchSeq, capturedDigest.second, retryScheduler, ioDispatcher
         )
     }
 
-    @Suppress("LongParameterList")
+    private fun isSnapshotUnchanged(app: Context, digest: String, startGen: Long): Boolean {
+        val storedDigest = peekCachedSyncedDigest(startGen).ifBlank {
+            runCatchingCancellable { WebDavSyncCredentialsStore.loadLastAutoSyncDigest(app) }
+                .onFailure { err ->
+                    AppRuntimeLogStore.warn(
+                        RuntimeLogCategory.WEBDAV,
+                        "AUTO_SYNC_DIGEST_READ_WARN",
+                        "读取上次自动同步摘要失败：${err.message ?: err.javaClass.simpleName}"
+                    )
+                }
+                .getOrDefault("")
+        }
+        return digest == storedDigest
+    }
+
+    private fun finishUnchangedSnapshot(app: Context, digest: String, startGen: Long, batchSeq: Long): String {
+        if (!commitSyncedDigestIfCurrent(digest, startGen)) return "STALE_CONFIG"
+        val noNewWrites = synchronized(lock) {
+            consecutiveFailures = 0
+            followUpDebounceMs == null && requestedSeq == batchSeq
+        }
+        if (noNewWrites) {
+            runCatchingCancellable { WebDavSyncCredentialsStore.markPendingAutoSync(app, false, startGen) }
+                .onFailure { err ->
+                    AppRuntimeLogStore.warn(
+                        RuntimeLogCategory.WEBDAV,
+                        "AUTO_SYNC_PENDING_CLEAR_WARN",
+                        "清理待同步标记失败：${err.message ?: err.javaClass.simpleName}"
+                    )
+                }
+        }
+        unregisterWifiRetryCallback(app)
+        return "SKIP_UNCHANGED"
+    }
+
+    private suspend fun executeSnapshotUpload(
+        app: Context,
+        repo: MinusOneRepository,
+        cfg: WebDavSyncConfig,
+        startGen: Long,
+        payloadAndZip: Pair<NativeBackupPayload, ByteArray>,
+        uploader: (suspend (
+            Context,
+            MinusOneRepository,
+            WebDavSyncConfig,
+            Pair<NativeBackupPayload, ByteArray>
+        ) -> Result<WebDavUploadOutcome>)?
+    ): Result<WebDavUploadOutcome> = if (uploader != null) {
+        uploader(app, repo, cfg, payloadAndZip)
+    } else {
+        WebDavSyncClient.uploadEncryptedSnapshot(
+            app, repo, cfg, forceOverwrite = false,
+            preCapturedSnapshot = payloadAndZip, expectedGeneration = startGen
+        )
+    }
+
+    private fun isHandledAutoSyncFailure(err: Throwable): Boolean =
+        err is IllegalArgumentException ||
+            err is IllegalStateException ||
+            err is IOException ||
+            err is SerializationException ||
+            err is SecurityException
+
     private fun handleUploadResult(
         app: Context,
         digest: String,
@@ -252,67 +304,86 @@ internal object WebDavAutoSyncCoordinator {
         retryScheduler: ((Context, Long) -> Unit)?,
         ioDispatcher: CoroutineDispatcher
     ): String = res.fold(
-        onSuccess = { outcome ->
-            if (WebDavSyncCredentialsStore.currentConfigGeneration != startGen || outcome is WebDavUploadOutcome.StaleConfig) {
-                return@fold "STALE_CONFIG"
-            }
-            val noNewWrites = synchronized(lock) {
-                consecutiveFailures = 0
-                followUpDebounceMs == null && requestedSeq == batchSeq
-            }
-            if (noNewWrites) runCatching { WebDavSyncCredentialsStore.markPendingAutoSync(app, false, startGen) }
-            unregisterWifiRetryCallback(app)
-            when (outcome) {
-                is WebDavUploadOutcome.Success -> {
-                    lastSyncedDigest = digest
-                    runCatching {
-                        WebDavSyncCredentialsStore.saveLastAutoSyncDigest(app, digest, startGen)
-                        WebDavSyncCredentialsStore.markConflictPending(app, false, startGen)
-                    }
-                    AppRuntimeLogStore.info(RuntimeLogCategory.WEBDAV, "AUTO_SYNC_OK", "Wi-Fi 自动同步完成：${outcome.summary}")
-                    "OK"
-                }
-                is WebDavUploadOutcome.Conflict -> {
-                    runCatching { WebDavSyncCredentialsStore.markConflictPending(app, true, startGen) }
-                    AppRuntimeLogStore.warn(
-                        RuntimeLogCategory.WEBDAV,
-                        "AUTO_SYNC_CONFLICT",
-                        "Wi-Fi 自动同步发现远端冲突，已保留本地未覆盖：${outcome.remoteValidator}"
-                    )
-                    "CONFLICT"
-                }
-                is WebDavUploadOutcome.StaleConfig -> "STALE_CONFIG"
-            }
-        },
-        onFailure = { err ->
-            if (WebDavSyncCredentialsStore.currentConfigGeneration != startGen) return@fold "STALE_CONFIG"
-            val detail = err.message ?: err.javaClass.simpleName
-            AppRuntimeLogStore.warn(RuntimeLogCategory.WEBDAV, "AUTO_SYNC_FAIL", "Wi-Fi 自动同步失败：$detail")
-            val retryable = isRetryableAutoSyncFailure(err)
-            val delayMs = if (!retryable) null else synchronized(lock) {
-                RETRY_BACKOFF_DELAYS_MS.getOrNull(consecutiveFailures)?.also { consecutiveFailures += 1 }
-            }
-            if (delayMs != null) {
-                AppRuntimeLogStore.info(RuntimeLogCategory.WEBDAV, "AUTO_SYNC_RETRY", "Wi-Fi 自动同步将在 ${delayMs / 1000}s 后重试")
-                retryScheduler?.invoke(app, delayMs) ?: scheduleSync(app, delayMs, ioDispatcher, resetBackoff = false)
-            } else if (!retryable) {
-                runCatching { WebDavSyncCredentialsStore.markPendingAutoSync(app, false, startGen) }
-                unregisterWifiRetryCallback(app)
-            }
-            "FAILED"
-        }
+        onSuccess = { outcome -> handleUploadSuccess(app, digest, startGen, batchSeq, outcome) },
+        onFailure = { err -> handleUploadFailure(app, startGen, err, retryScheduler, ioDispatcher) }
     )
 
-    internal fun isRetryableAutoSyncFailure(err: Throwable): Boolean {
-        if (err is WebDavHttpException) {
-            return err.statusCode == 408 || err.statusCode == 429 || err.statusCode in 500..599
+    private fun handleUploadSuccess(
+        app: Context,
+        digest: String,
+        startGen: Long,
+        batchSeq: Long,
+        outcome: WebDavUploadOutcome
+    ): String {
+        if (WebDavSyncCredentialsStore.currentConfigGeneration != startGen || outcome is WebDavUploadOutcome.StaleConfig) {
+            return "STALE_CONFIG"
         }
-        if (err is IllegalArgumentException) return false
-        val msg = err.message.orEmpty()
-        return !msg.contains("HTTP 401") &&
-            !msg.contains("HTTP 403") &&
-            !msg.contains("认证失败") &&
-            !msg.contains("加密口令")
+        val noNewWrites = synchronized(lock) {
+            consecutiveFailures = 0
+            followUpDebounceMs == null && requestedSeq == batchSeq
+        }
+        if (noNewWrites) runCatching { WebDavSyncCredentialsStore.markPendingAutoSync(app, false, startGen) }
+        unregisterWifiRetryCallback(app)
+        return when (outcome) {
+            is WebDavUploadOutcome.Success -> {
+                if (!commitSyncedDigestIfCurrent(digest, startGen)) return "STALE_CONFIG"
+                runCatching {
+                    WebDavSyncCredentialsStore.saveLastAutoSyncDigest(app, digest, startGen)
+                    WebDavSyncCredentialsStore.markConflictPending(app, false, startGen)
+                }
+                AppRuntimeLogStore.info(RuntimeLogCategory.WEBDAV, "AUTO_SYNC_OK", "Wi-Fi 自动同步完成：${outcome.summary}")
+                "OK"
+            }
+            is WebDavUploadOutcome.Conflict -> {
+                runCatching { WebDavSyncCredentialsStore.markConflictPending(app, true, startGen) }
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.WEBDAV,
+                    "AUTO_SYNC_CONFLICT",
+                    "Wi-Fi 自动同步发现远端冲突，已保留本地未覆盖：${outcome.remoteValidator}"
+                )
+                "CONFLICT"
+            }
+            is WebDavUploadOutcome.StaleConfig -> "STALE_CONFIG"
+        }
+    }
+
+    private fun handleUploadFailure(
+        app: Context,
+        startGen: Long,
+        err: Throwable,
+        retryScheduler: ((Context, Long) -> Unit)?,
+        ioDispatcher: CoroutineDispatcher
+    ): String {
+        if (WebDavSyncCredentialsStore.currentConfigGeneration != startGen) return "STALE_CONFIG"
+        val detail = err.message ?: err.javaClass.simpleName
+        AppRuntimeLogStore.warn(RuntimeLogCategory.WEBDAV, "AUTO_SYNC_FAIL", "Wi-Fi 自动同步失败：$detail")
+        val retryable = isRetryableAutoSyncFailure(err)
+        val delayMs = if (!retryable) null else synchronized(lock) {
+            RETRY_BACKOFF_DELAYS_MS.getOrNull(consecutiveFailures)?.also { consecutiveFailures += 1 }
+        }
+        if (delayMs != null) {
+            AppRuntimeLogStore.info(RuntimeLogCategory.WEBDAV, "AUTO_SYNC_RETRY", "Wi-Fi 自动同步将在 ${delayMs / 1000}s 后重试")
+            retryScheduler?.invoke(app, delayMs) ?: scheduleSync(app, delayMs, ioDispatcher, resetBackoff = false)
+        } else if (!retryable) {
+            runCatching { WebDavSyncCredentialsStore.markPendingAutoSync(app, false, startGen) }
+            unregisterWifiRetryCallback(app)
+        }
+        return "FAILED"
+    }
+
+    internal fun isRetryableAutoSyncFailure(err: Throwable): Boolean {
+        val httpErr = findCauseInChain(err) { it is WebDavHttpException } as? WebDavHttpException
+        if (httpErr != null) {
+            return httpErr.statusCode == 408 || httpErr.statusCode == 429 || httpErr.statusCode in 500..599
+        }
+        val kind = CloudSyncErrorClassifier.classify(err)
+        if (kind == AppErrorKind.AUTH || kind == AppErrorKind.CONFLICT || kind == AppErrorKind.VALIDATION) {
+            return false
+        }
+        if (findCauseInChain(err) { it.message.orEmpty().contains("加密口令", ignoreCase = true) } != null) {
+            return false
+        }
+        return true
     }
 
     internal fun computeSnapshotSyncDigest(backup: DecodedNativeBackup): String {
@@ -399,7 +470,8 @@ internal object WebDavAutoSyncCoordinator {
             syncInFlight = false
             followUpDebounceMs = null
             requestedSeq = 0L
+            lastSyncedDigest = ""
+            lastSyncedDigestGeneration = -1L
         }
-        lastSyncedDigest = ""
     }
 }

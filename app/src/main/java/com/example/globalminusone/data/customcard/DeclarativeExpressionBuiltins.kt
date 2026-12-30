@@ -1,5 +1,6 @@
 package com.example.globalminusone.data.customcard
 
+import com.example.globalminusone.core.async.runCatchingCancellable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import java.text.SimpleDateFormat
@@ -195,7 +196,7 @@ private fun safeBoundedReplace(src: String, oldVal: String, newVal: String): Str
 private fun computeLengthValue(raw: String): Int {
     val trimmed = raw.trim()
     if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
-        val jsonSize = runCatching { (EXPR_LEN_JSON.parseToJsonElement(trimmed) as? JsonArray)?.size }.getOrNull()
+        val jsonSize = runCatchingCancellable { (EXPR_LEN_JSON.parseToJsonElement(trimmed) as? JsonArray)?.size }.getOrNull()
         if (jsonSize != null) return jsonSize
         val count = trimmed.removeSurrounding("[", "]").trim().let { inner ->
             if (inner.isEmpty()) 0 else inner.split(',').size
@@ -211,7 +212,7 @@ internal fun parseTargetEpochMs(raw: String): Long {
     trimmed.toLongOrNull()?.let { return it }
     trimmed.toDoubleOrNull()?.let { return it.toLong() }
     for (pattern in DATE_TARGET_PATTERNS) {
-        val parsed = runCatching {
+        val parsed = runCatchingCancellable {
             SimpleDateFormat(pattern, Locale.ROOT).apply { isLenient = false }.parse(trimmed)?.time
         }.getOrNull()
         if (parsed != null) return parsed

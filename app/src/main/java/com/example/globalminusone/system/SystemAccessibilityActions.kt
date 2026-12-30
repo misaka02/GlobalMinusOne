@@ -13,7 +13,6 @@ interface SystemAccessibilityActions {
     fun performNotifications(): Boolean
     fun performQuickSettings(): Boolean
     fun performPowerDialog(): Boolean
-    fun performSplitScreen(): Boolean
     fun performLastApp(): Boolean
     fun activeWindowRoot(): AccessibilityNodeInfo? = null
 }

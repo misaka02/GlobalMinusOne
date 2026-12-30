@@ -87,7 +87,6 @@ internal object TransferStashOperations {
         return TransferStashAddResult(next, accepted = next.any { it.id == id })
     }
 
-    @Suppress("LongParameterList")
     fun addUri(
         list: List<TransferStashItem>,
         uriString: String,

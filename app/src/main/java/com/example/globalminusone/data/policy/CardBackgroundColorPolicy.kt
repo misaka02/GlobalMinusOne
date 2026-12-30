@@ -1,5 +1,7 @@
 package com.example.globalminusone.data.policy
 
+import com.example.globalminusone.core.color.isDarkSurfaceRgb
+import com.example.globalminusone.core.color.isTextClashingSurface
 import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.ThemeConfig
 
@@ -32,9 +34,10 @@ val CARD_BG_COLOR_PRESETS: List<Pair<String, Long>> = listOf(
     "纯黑" to 0xFF000000L
 )
 
-fun normalizeOpaqueRgbHex(hex: Long): Long = (hex and 0x00FFFFFFL) or 0xFF000000L
+fun normalizeOpaqueRgbHex(hex: Long): Long =
+    com.example.globalminusone.core.color.normalizeOpaqueRgbHex(hex)
 
-fun isDarkCardBgColor(hex: Long): Boolean = relativeLuminance(normalizeOpaqueRgbHex(hex).toInt()) < 0.48f
+fun isDarkCardBgColor(hex: Long): Boolean = isDarkSurfaceRgb(hex)
 
 fun isCustomCardBgHex(hex: Long): Boolean = (hex and 0x00FFFFFFL) !in SYSTEM_DEFAULT_CARD_BG_RGBS
 
@@ -146,9 +149,9 @@ data class ResolvedCardSurfaceColor(
 )
 
 /**
- * Resolves the effective text color for a card. When a card overrides its background color
- * without overriding text color, automatically adapts inherited text if it would clash with the
- * opaque card surface polarity.
+ * Resolves the effective text color for a card. When the effective card surface is opaque
+ * (`bgAlpha >= 0.25f`) and the card does not override text color, automatically adapts inherited
+ * text if it would clash with the card surface polarity (including global card background overrides).
  */
 fun resolveCardTextHex(
     item: ComponentItem,
@@ -158,13 +161,12 @@ fun resolveCardTextHex(
 ): Long {
     item.textColorHex?.let { return it }
     val inherited = theme.defaultTextColorHex
-    if (item.bgColorHex == null || bgAlpha < 0.25f) return inherited
-    val inheritedLum = relativeLuminance(normalizeOpaqueRgbHex(inherited).toInt())
-    val clashes = (isDarkSurface && inheritedLum < 0.45f) || (!isDarkSurface && inheritedLum > 0.55f)
-    return if (clashes) contrastTextHexForCardBg(item.bgColorHex) else inherited
+    if (!bgAlpha.isFinite() || bgAlpha < 0.25f) return inherited
+    val effectiveBgHex = item.bgColorHex ?: theme.defaultCardBgColorHex
+    return if (isTextClashingSurface(inherited, isDarkSurface)) contrastTextHexForCardBg(effectiveBgHex) else inherited
 }
 
-/** Resolves the effective title color for a card, keeping high contrast on per-card surfaces. */
+/** Resolves the effective title color for a card, keeping high contrast on opaque card surfaces. */
 fun resolveCardTitleHex(
     item: ComponentItem,
     theme: ThemeConfig,
@@ -173,8 +175,7 @@ fun resolveCardTitleHex(
 ): Long {
     item.textColorHex?.let { return it }
     val inherited = theme.titleColorHex ?: theme.defaultTextColorHex
-    if (item.bgColorHex == null || bgAlpha < 0.25f) return inherited
-    val inheritedLum = relativeLuminance(normalizeOpaqueRgbHex(inherited).toInt())
-    val clashes = (isDarkSurface && inheritedLum < 0.45f) || (!isDarkSurface && inheritedLum > 0.55f)
-    return if (clashes) contrastTitleHexForCardBg(item.bgColorHex) else inherited
+    if (!bgAlpha.isFinite() || bgAlpha < 0.25f) return inherited
+    val effectiveBgHex = item.bgColorHex ?: theme.defaultCardBgColorHex
+    return if (isTextClashingSurface(inherited, isDarkSurface)) contrastTitleHexForCardBg(effectiveBgHex) else inherited
 }

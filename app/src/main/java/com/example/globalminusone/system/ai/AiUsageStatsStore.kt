@@ -1,6 +1,7 @@
 package com.example.globalminusone.system.ai
 
 import android.content.Context
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.ai.AiCostResult
 import com.example.globalminusone.data.ai.AiCostSource
 import com.example.globalminusone.data.ai.AiModelUsageEntry
@@ -10,6 +11,8 @@ import com.example.globalminusone.data.ai.AiTokenUsage
 import com.example.globalminusone.data.ai.AiUsageBucket
 import com.example.globalminusone.data.ai.AiUsageLedgerSnapshot
 import com.example.globalminusone.data.ai.AiUsageSlot
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.data.storage.AppPrefs
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -36,6 +39,13 @@ internal object AiUsageStatsStore {
     @Volatile
     private var loaded = false
 
+    internal fun resetForTest() {
+        synchronized(lock) {
+            _snapshot.value = AiUsageLedgerSnapshot()
+            loaded = false
+        }
+    }
+
     fun formatDayAndMonthKeys(nowMs: Long = System.currentTimeMillis()): Pair<String, String> {
         val day = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(Date(nowMs))
         return day to day.substring(0, 7)
@@ -47,8 +57,16 @@ internal object AiUsageStatsStore {
             if (!loaded) {
                 val raw = AppPrefs.open(context, AppPrefs.AI_USAGE_STATS)
                     .getString(KEY_LEDGER, null)
-                val decoded = raw?.takeIf { it.isNotBlank() }?.let {
-                    runCatching { json.decodeFromString<AiUsageLedgerSnapshot>(it) }.getOrNull()
+                val decoded = raw?.takeIf { it.isNotBlank() }?.let { encoded ->
+                    runCatchingCancellable { json.decodeFromString<AiUsageLedgerSnapshot>(encoded) }
+                        .onFailure { err ->
+                            AppRuntimeLogStore.warn(
+                                RuntimeLogCategory.AI_AGENT,
+                                "AI_USAGE_DECODE_FAIL",
+                                "AI 用量账本解析失败(${err.javaClass.simpleName})，已回退为空账本"
+                            )
+                        }
+                        .getOrNull()
                 }?.let(::sanitizeSnapshot) ?: AiUsageLedgerSnapshot(todayKey = dayKey, monthKey = monthKey)
                 _snapshot.value = rolloverIfNeeded(decoded, dayKey, monthKey)
                 loaded = true
@@ -59,7 +77,6 @@ internal object AiUsageStatsStore {
         }
     }
 
-    @Suppress("LongParameterList")
     fun recordUsage(
         context: Context,
         slot: AiUsageSlot,
@@ -87,9 +104,15 @@ internal object AiUsageStatsStore {
             )
             _snapshot.value = next
             loaded = true
-            runCatching {
+            runCatchingCancellable {
                 AppPrefs.open(context, AppPrefs.AI_USAGE_STATS)
                     .edit().putString(KEY_LEDGER, json.encodeToString(next)).apply()
+            }.onFailure { err ->
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.AI_AGENT,
+                    "AI_USAGE_PERSIST_FAIL",
+                    "${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}"
+                )
             }
         }
         return cost
@@ -100,14 +123,19 @@ internal object AiUsageStatsStore {
         synchronized(lock) {
             _snapshot.value = AiUsageLedgerSnapshot(todayKey = dayKey, monthKey = monthKey)
             loaded = true
-            runCatching {
+            runCatchingCancellable {
                 AppPrefs.open(context, AppPrefs.AI_USAGE_STATS)
                     .edit().remove(KEY_LEDGER).apply()
+            }.onFailure { err ->
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.AI_AGENT,
+                    "AI_USAGE_CLEAR_FAIL",
+                    "${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}"
+                )
             }
         }
     }
 
-    @Suppress("LongParameterList")
     internal fun applyUsageToLedger(
         current: AiUsageLedgerSnapshot,
         slot: AiUsageSlot,

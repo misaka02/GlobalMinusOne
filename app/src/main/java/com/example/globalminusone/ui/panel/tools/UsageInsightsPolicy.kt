@@ -6,7 +6,7 @@ import com.example.globalminusone.data.ai.AiModelPoolPolicy
 import com.example.globalminusone.data.ai.AiProviderProfile
 import com.example.globalminusone.data.ai.AiUsageSlot
 import com.example.globalminusone.screenassistant.ScreenAssistantPolicy
-import com.example.globalminusone.screenassistant.ScreenAssistantSecretStore
+import com.example.globalminusone.data.security.ScreenAssistantSecretStore
 import com.example.globalminusone.system.ai.AiChatMessage
 import com.example.globalminusone.system.ai.AiChatRequest
 import com.example.globalminusone.system.ai.AiModelPoolStore

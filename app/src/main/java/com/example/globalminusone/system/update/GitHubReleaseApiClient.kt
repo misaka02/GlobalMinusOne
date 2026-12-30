@@ -1,5 +1,7 @@
 package com.example.globalminusone.system.update
 
+import com.example.globalminusone.core.async.runCatchingCancellable
+import com.example.globalminusone.data.storage.GitHubMirrorPrefixPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
@@ -141,18 +143,17 @@ internal object GitHubReleaseApiClient : GitHubHttpClient {
             } catch (t: Throwable) {
                 if (cont.isActive) cont.resumeWithException(t)
             } finally {
-                activeConn.getAndSet(null)?.let { runCatching { it.disconnect() } }
-                runCatching { curConn?.disconnect() }
+                activeConn.getAndSet(null)?.let { runCatchingCancellable { it.disconnect() } }
+                runCatchingCancellable { curConn?.disconnect() }
             }
         }, Dispatchers.IO.asExecutor())
         cont.invokeOnCancellation {
             cancelled.set(true)
-            Dispatchers.IO.asExecutor().execute { runCatching { activeConn.getAndSet(null)?.disconnect() } }
+            Dispatchers.IO.asExecutor().execute { runCatchingCancellable { activeConn.getAndSet(null)?.disconnect() } }
             worker.cancel(true)
         }
     }
 
-    @Suppress("LongParameterList")
     private fun openFollowingHttpsRedirects(
         initialUrl: String,
         connectTimeoutMs: Int,
@@ -190,33 +191,15 @@ internal object GitHubReleaseApiClient : GitHubHttpClient {
         error("网络请求重定向次数过多")
     }
 
-    fun normalizeMirrorPrefix(raw: String): String {
-        val trimmed = raw.trim().trimEnd('/')
-        if (trimmed.isEmpty()) return ""
-        val uri = runCatching { URI(trimmed) }.getOrNull()
-            ?: throw IllegalArgumentException("加速前缀格式无效，请输入完整 https:// 地址")
-        require(
-            uri.scheme.equals("https", true) && !uri.host.isNullOrBlank() &&
-                uri.rawUserInfo == null && uri.rawQuery == null && uri.rawFragment == null
-        ) { "加速前缀必须为不含账号密码与查询参数的 HTTPS 地址" }
-        return trimmed
-    }
+    fun normalizeMirrorPrefix(raw: String): String =
+        GitHubMirrorPrefixPolicy.normalizeMirrorPrefix(raw)
 
-    fun applyMirrorPrefix(officialUrl: String, mirrorPrefix: String): String {
-        val prefix = normalizeMirrorPrefix(mirrorPrefix)
-        if (prefix.isEmpty()) return officialUrl
-        val uri = runCatching { URI(officialUrl) }.getOrNull() ?: return officialUrl
-        return if (uri.scheme.equals("https", true) && uri.host.equals("github.com", true)) {
-            "$prefix/$officialUrl"
-        } else {
-            officialUrl
-        }
-    }
+    fun applyMirrorPrefix(officialUrl: String, mirrorPrefix: String): String =
+        GitHubMirrorPrefixPolicy.applyMirrorPrefix(officialUrl, mirrorPrefix)
 
     fun sha256Hex(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it.toInt() and 0xff) }
 
-    @Suppress("LongParameterList")
     fun copyStreamWithSha256(
         input: InputStream,
         dest: File,

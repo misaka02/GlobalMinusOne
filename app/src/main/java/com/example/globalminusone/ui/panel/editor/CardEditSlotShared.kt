@@ -30,7 +30,6 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.policy.isSingleIconLauncherItem
-import com.example.globalminusone.data.policy.isSliderBarType
 import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
 import com.example.globalminusone.ui.panel.gesture.ownsPanelScrolling
 import com.example.globalminusone.ui.panel.gesture.panelScrollAxisForComponent
@@ -44,14 +43,16 @@ internal class CardResizeHandleSpec(
 )
 
 internal fun resolveCardResizeHandleSpec(cardWidthDp: Float, cardHeightDp: Float): CardResizeHandleSpec {
-    val minDim = minOf(cardWidthDp, cardHeightDp).coerceAtLeast(0f)
+    val safeWidth = cardWidthDp.takeIf { it.isFinite() && it >= 0f } ?: 0f
+    val safeHeight = cardHeightDp.takeIf { it.isFinite() && it >= 0f } ?: 0f
+    val minDim = minOf(safeWidth, safeHeight)
     val corner = when {
         minDim < 84f -> 24f
         minDim < 140f -> 30f
         else -> 36f
     }
     val outward = if (minDim < 84f) 4f else 2f
-    val showEdges = cardWidthDp >= 112f && cardHeightDp >= 96f
+    val showEdges = safeWidth >= 112f && safeHeight >= 96f
     return CardResizeHandleSpec(
         cornerSizeDp = corner,
         cornerOutwardOffsetDp = outward,
@@ -74,7 +75,7 @@ internal fun CardSlotBodyLayer(
             .fillMaxSize()
             .ownPanelScrollGestures(
                 enabled = !isEditMode && item.type.ownsPanelScrolling() && !isSingleIconLauncherItem(item),
-                lockFromDown = isSliderBarType(item.type) && !isSingleIconLauncherItem(item),
+                lockFromDown = false,
                 axis = panelScrollAxisForComponent(item, widthDp, heightDp)
             )
     ) {

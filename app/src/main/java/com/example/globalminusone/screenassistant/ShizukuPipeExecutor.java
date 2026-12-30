@@ -72,6 +72,10 @@ public final class ShizukuPipeExecutor {
                     destroyProcess(proc);
                 }
             }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            destroyProcess(proc);
+            throw interrupted;
         } finally {
             finishedLatch.countDown();
             destroyProcess(proc);
@@ -99,7 +103,12 @@ public final class ShizukuPipeExecutor {
         if (proc == null) return;
         try {
             proc.destroy();
-            if (proc.isAlive()) proc.destroyForcibly();
+            if (proc.isAlive()) {
+                proc.destroyForcibly();
+                proc.waitFor(200L, TimeUnit.MILLISECONDS);
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
         } catch (Exception ignored) {
         }
     }

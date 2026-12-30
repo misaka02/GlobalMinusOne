@@ -30,7 +30,7 @@ theme_text_style	文字与标题颜色及不透明度	自定义全局正文颜�
 theme_animation_notch	各模块细分动画与覆盖异形屏	分别调节呼出、翻页转场、子面板、卡片换位手感、文件夹与弹窗动画（各模块同步）	主题外观	THEME	动画与其它		动画;细分动画;翻页转场;子面板动画;卡片换位动画;换位手感;文件夹动画;弹窗动画;异形屏
 adv_layout_lock	锁定布局与编辑保护	锁定后禁止增删、拖动或误改卡片；导入/切换方案前可在此解锁	高级设置	ADVANCE	负一屏		锁定布局;布局锁;锁;防误删;编辑保护;解锁
 adv_panel_open_page	唤出时默认页面（上次离开 / 锁定指定页）	选择每次唤出面板时恢复上次离开的页面/子面板，或固定打开某一页	高级设置	ADVANCE	启动与自动收起		唤出页面;默认页面;上次离开;锁定页面;固定页面;打开首页;子面板
-adv_auto_a11y	自动跳转辅助服务开关	触发依赖无障碍的功能时是否自动拉起系统无障碍设置页	高级设置	ADVANCE	启动与自动收起		自动跳转;辅助服务;无障碍跳转
+adv_auto_a11y	自动跳转辅助服务开关	触发依赖无障碍的功能时是否自动拉起系统无障碍设置页	高级设置	ADVANCE	显示层级与网格		自动跳转;辅助服务;无障碍跳转
 adv_icon_click_behavior	桌面图标点击行为（进入设置 / 直接呼出负一屏）	设置点击桌面本应用图标时进入设置界面还是直接呼出负一屏	高级设置	ADVANCE	启动与自动收起		桌面图标;图标行为;点击图标;直接呼出;进入设置;启动行为
 adv_landscape_close	横屏自动关闭	玩游戏或横屏看视频时自动禁止或收起负一屏	高级设置	ADVANCE	启动与自动收起		横屏;横屏关闭;游戏防误触;自动关闭
 adv_blacklist	应用黑名单（指定应用内禁用触发）	在游戏、相机等选定应用中自动屏蔽侧边与悬浮球触发	高级设置	ADVANCE	启动与自动收起		黑名单;应用屏蔽;禁触发;游戏免打扰;blacklist
@@ -62,12 +62,12 @@ about_online_update	在线检查更新与下载安装	从 GitHub Releases 检查
 about_licenses_privacy	开源许可、第三方声明与隐私政策	查阅隐私合规说明及第三方开源组件许可列表	配置与帮助	ABOUT			开源许可;第三方;声明;隐私政策;隐私;合规;license
 about_reset_default	恢复初始默认布局	清除当前卡片排版与自定义设置，还原为出厂默认页面	配置与帮助	ABOUT			恢复默认;重置布局;出厂设置;清空重来;reset
 tools_self_agent	AI 管家与共享模型池	专属操作全局负一屏配置、自动生成/自修自定义卡片、联动区域截屏与随时切换模型	AI 与诊断	AI_AGENT			ai;agent;管家;模型;deepseek;openai;截屏;ollama
-tools_runtime_diagnostics	运行监控与脱敏诊断日志	无需配置 AI 即可查看服务存活、权限、悬浮层回退、卡片报错、崩溃快照并复制脱敏报告	AI 与诊断	DIAGNOSTICS	DIAGNOSTICS		诊断;日志;崩溃;报错;监控;log;crash
+tools_runtime_diagnostics	运行监控与离线诊断日志	无需配置 AI 即可直达查看服务体检、筛选日志、崩溃快照，支持一键复制与导出脱敏报告	AI 与诊断	DIAGNOSTICS	DIAGNOSTICS		诊断;日志;崩溃;报错;监控;导出;复制;log;crash;export
 cfg_webdav_sync	WebDAV 端到端加密同步	配置坚果云/NAS/WebDAV 地址与端到端加密口令，支持冲突检测与选择性恢复	配置与帮助	CONFIG			webdav;同步;云备份;坚果云;nas;端到端加密
 cfg_google_drive_sync	Google Drive 端到端加密同步	通过纯 HTTPS + OAuth 2.0 PKCE 授权读写 Google Drive appDataFolder 隔离区，零 GMS 依赖且全量端到端加密	配置与帮助	CONFIG			google drive;谷歌网盘;gdrive;云同步;oauth;appdata;端到端加密;同步;云备份
 cfg_github_sync	GitHub 端到端加密同步	通过官方 Device Flow 一键授权读写专属私有同步库，本地 AES-256-GCM 加密，支持冲突检测与历史版本回滚	配置与帮助	CONFIG			github;git;云同步;端到端加密;私有仓库;历史回滚;同步;云备份;device flow;pat
 extend_custom_cards	自定义卡片导入、管理与开发指南	导入 .gmocard.json / .html / .gmocard.zip 卡片或粘贴代码，查看 API 与 AI 提示词	扩展设置	CUSTOM_CARDS	自定义卡片		自定义卡片;导入卡片;卡片插件;html;json;gmocard;开发指南;ai写卡;custom card
-extend_spotlight_prefix	Spotlight 快搜自定义指令前缀与本地动作	管理如 b / gh / /shot / /ocr / /lock 等检索前缀与直达指令	扩展设置	EXTEND			spotlight;快搜;指令;前缀;斜杠;算术;shortcut
+extend_spotlight_prefix	Spotlight 快搜自定义指令前缀与本地动作	管理如 b / gh / /shot / /ocr / /lock 等检索前缀与直达指令	扩展设置	EXTEND	其它		spotlight;快搜;指令;前缀;斜杠;算术;shortcut
 card_markdown_note	Markdown 便签卡片与按日日记追加	绑定本地 .md 文件或目录按日自动建档、模板变量渲染与 4MB 上限保护	扩展设置	EXTEND			markdown;md;日记;便签;追加;saf
 card_transfer_stash	跨应用中转暂存（文本即焚与过期清理）	剪贴板与识屏文字/文件暂存、文本阅后即焚、过期自动清理与跨应用拖拽	扩展设置	EXTEND			中转站;暂存;stash;即焚;拖拽;剪贴板
 card_media_pod	媒体播控浮舱卡片	事件驱动播放状态、音量调节与输出路由快捷切换	扩展设置	EXTEND			媒体;播控;音乐;音量;路由;浮舱
@@ -79,7 +79,7 @@ theme_material_you	Material You 壁纸动态取色	设置页配色中开启跟�
 panel_app_floating_window_mode	应用卡片默认打开方式（普通 / 面板小窗）	长按应用图标属性可切换正常启动或面板小窗打开	面板与卡片	ADVANCE	Root		小窗;面板小窗;默认小窗;appLaunchMode;floating;root;shizuku
 panel_subpanel_appearance	子面板独立背景色、暗色与透明外观	长按子面板属性或编辑页覆盖主面板亮暗与底色	外观与排版	THEME			子面板背景;子面板外观;子面板暗色;背景色;subpanel
 diag_accessibility_keepalive	无障碍自愈保活（WRITE_SECURE_SETTINGS）	更新或清理后自动恢复无障碍服务绑定	AI 与诊断	DIAGNOSTICS	DIAGNOSTICS		无障碍保活;自愈;防掉无障碍;keepalive;secure settings
-adv_battery_current_unit	实时电量电流显示单位（自动 / μA / mA）	适配不同机型电池电流微安/毫安单位	高级设置	ADVANCE	其它		电流单位;电量电流;微安;毫安;功耗;battery unit
+adv_battery_current_unit	实时电量电流显示单位（自动 / μA / mA）	适配不同机型电池电流微安/毫安单位（也可在实时监控浮舱内切换）	高级设置	ADVANCE	显示层级与网格		电流单位;电量电流;微安;毫安;功耗;battery unit
 ai_privacy_sessions_usage	AI 管家历史对话搜索、隐私授权与费用统计	搜索 AI 历史对话、开关隐私权限及查看 Token 费用	AI 与诊断	AI_AGENT			ai历史;历史对话;搜索对话;ai隐私;token;费用统计;模型池
 cfg_companion_backup	备份 AI 模型池、历史对话与文本中转站	备份含 AI 接口配置(不含密钥)、对话、小窗与文本中转站	配置与帮助	CONFIG			ai备份;模型备份;对话备份;中转站备份;小窗位置备份
 home_overview_status	概览首页、服务开关与运行状态	查看常驻悬浮服务总开关、权限就绪度与快速启动负一屏	概览	OVERVIEW			概览;总览;首页;服务开关;overview
@@ -91,7 +91,7 @@ theme	isDarkMode	面板暗色模式	控制负一屏明暗风格（followSystemDa
 theme	followSystemDark	面板跟随系统深色	随系统夜间模式切换面板底色	B						
 theme	panelWidthPercent	面板宽度百分比	负一屏相对屏幕宽度的占比	I	30	100				
 theme	panelHeightPercent	面板高度百分比	负一屏相对屏幕高度的占比	I	30	100				
-theme	panelHorizontalOffsetPercent	水平边缘偏移	面板距离滑出侧边缘的间距	I	0	50				
+theme	panelHorizontalOffsetPercent	水平边缘偏移	面板距离滑出侧边缘的间距	I	0	100				
 theme	panelVerticalPositionPercent	垂直对齐位置	非满高面板的纵向百分比锚点	I	0	100				
 theme	edgeMarginPercent	边距间隔百分比	面板边缘到内容的内缩比例	I	0	15				
 theme	maskColorHex	背景遮罩颜色	开启面板时底层背景遮罩色调	C						
@@ -108,7 +108,7 @@ theme	panelBgColorHex	面板底框背景色	面板主底框填充颜色	C
 theme	panelBgAlphaPercent	面板底框透明度	0=透明穿透，100=完全实心	I	0	100				
 theme	dockBgColorHex	底部工具栏底色	底部 Dock/指示条底色（空串跟随系统）	O						
 theme	dockBgAlphaPercent	底部指示条透明度	底部页面点与Dock栏透明度	I	0	100				
-theme	dockCornerRadiusDp	底部工具栏圆角	底部 Dock 圆角 dp	I	0	36				
+theme	dockCornerRadiusDp	底部工具栏圆角	底部 Dock 圆角 dp	I	0	28				
 theme	defaultCardBgColorHex	默认卡片背景色	全局卡片默认背景色	C						
 theme	cardBgAlphaPercent	卡片底板不透明度	0=完全透明，100=完全实心	I	0	100				
 theme	defaultTextColorHex	默认正文文字色	全局卡片正文颜色	C						
@@ -142,14 +142,14 @@ trigger	touchWidthPercent	侧滑热区宽度百分比	触发条占用屏幕宽�
 trigger	touchHeightPercent	触发条高度百分比	触发条占屏幕高度的百分比	I	5	100				
 trigger	touchOffsetPercent	触发条垂直偏移	0为顶部，100为底部	I	0	100				
 trigger	touchVisible	显示可见触发条	是否显示半透明边缘热区线	B						
-trigger	touchAlpha	触发条透明度	可见边缘触发条的不透明度	F	0	1				
+trigger	touchAlpha	触发条透明度	可见边缘触发条的不透明度	F	0.05	1				
 trigger	touchColorHex	触发条指示颜色	可见边缘触发条的颜色	C						
 trigger	vibrate	触发震动反馈	滑动成功唤出或触发手势震动	B						
 trigger	useSystemVibrate	跟随系统触感	使用系统标准触觉反馈	B						
 trigger	avoidInputMethod	输入法避让	键盘弹出时隐藏或抬升触发条	B						
-trigger	minimumSwipeDistanceDp	最小滑动判定距离	防止轻触误触发的滑动 dp	I	12	140				
+trigger	minimumSwipeDistanceDp	最小滑动判定距离	防止轻触误触发的滑动 dp	I	16	160				
 trigger	secondSlideTimeoutMs	二次滑出等待时间窗	二次滑出模式有效等待毫秒	I	400	4000				
-trigger	sidePullHorizontalOffsetDp	侧边下滑水平距边距	-1自动避让系统返回区或0..120 dp	I	-1	120				
+trigger	sidePullHorizontalOffsetDp	侧边下滑水平距边距	-1自动避让系统返回区或0..160 dp	I	-1	160				
 trigger	singleTapAction	触发条单击动作	边栏热区单击动作	E			GA			
 trigger	doubleTapAction	触发条双击动作	边栏热区双击动作	E			GA			
 trigger	longPressAction	触发条长按动作	边栏热区长按动作	E			GA			
@@ -160,7 +160,6 @@ trigger	swipeRightAction	触发条右滑动作	向右滑动触发动作	E			GA
 trigger	hideInLandscape	横屏隐藏触发区	横屏全屏游戏/视频时自动屏蔽侧边热区	B						
 trigger	landscapeBehavior	横屏触发策略	手机横屏时热区行为（隐藏/二次滑动防误触/直接呼出/按呼出口设置）	E			LTB			
 trigger	autoStartOnBoot	开机自启动常驻服务	重启/更新后自动恢复悬浮窗	B						
-trigger	blacklistPackages	边缘触发应用黑名单	在前台命中包名时屏蔽边栏触发	L						
 ball	radiusDp	悬浮球半径 dp	悬浮球大小半径	I	12	44				
 ball	alpha	悬浮球默认透明度	未隐退时悬浮球不透明度	F	0.15	1				
 ball	breatheMode	呼吸动画模式	启用呼吸灯/透明度脉冲效果	B						
@@ -188,7 +187,6 @@ ball	positionLocked	锁定悬浮球位置	禁止拖动改变悬浮球坐标	B
 advanced	iconClickBehavior	桌面图标行为	进设置或直接呼出负一屏	E			ICB			
 advanced	autoCloseInLandscape	横屏自动关闭面板	切入横屏时收起面板	B						
 advanced	autoCloseOnWidgetClick	启动应用后关闭	打开应用后自动收起面板	B						
-advanced	autoStartOnBoot	开机自启服务	系统重启后恢复常驻面板服务	B						
 advanced	gridColumns	自由画布逻辑列数	自由布局画布等分总列数	I	8	64				
 advanced	heightUnitDp	自由画布单位行高	0=自动自适应，1..48 dp	I	0	48				
 advanced	layoutLocked	布局锁定保护	禁止编辑/拖动/增删卡片	B						
@@ -213,7 +211,6 @@ screen_assistant	traditionalProvider	传统翻译源	Bing/Google/Libre	E			TTP
 screen_assistant	targetLanguage	默认目标翻译语言	BCP-47 语言代码	N						zh-CN/en/ja
 screen_assistant	traditionalCustomUrl	自定义 LibreTranslate URL	自建传统翻译地址	S						
 screen_assistant	customOcrUrl	自定义 HTTP OCR URL	局域网或自建 OCR 地址	S						
-screen_assistant	breenoAutoFallbackToBuiltin	小布失败转内置	小布超时时回退内置识屏	B						
 screen_assistant	breenoUsePrivilegedShell	特权拉起小布	优先特权触发小布磁贴	B				Shizuku/Root		
 screen_assistant	usePrivilegedCapture	Shizuku/Root 原画截屏	特权截屏避免受保护页黑屏	B				Shizuku/Root		
 screen_assistant	extractSubImagesEnabled	智能提取子图	识屏提取图内独立图标/照片	B						
@@ -236,7 +233,7 @@ ADVANCE	呼出 > 启动与高级	配置布局锁定、开机自启、黑名单�
 THEME	外观	配置面板几何、亮暗模式、Material You 取色、翻页动画与配色
 SCREEN_ASSISTANT	工具 > 识屏与 OCR	配置识屏 OCR 引擎、翻译源、离线词库与特权截图
 AI_AGENT	工具 > AI 管家	内置 AI 管家对话、共享模型池与隐私授权
-DIAGNOSTICS	工具 > 运行诊断	离线运行体检、错误日志筛选、异常自修与无障碍保活
+DIAGNOSTICS	概览 > 运行诊断与日志	离线运行体检、全模块日志筛选、异常自修与一键复制/导出脱敏日志
 EXTEND	工具 > 扩展功能	通知提醒、验证码复制、情景模式、护眼与自定义卡片
 CUSTOM_CARDS	工具 > 扩展功能 (自定义卡片)	管理与导入自定义 JSON/HTML/ZIP 卡片
 CONFIG	工具 > 配置与备份	配置方案切换、ZIP/GitHub/Google Drive/WebDAV 全量加密备份恢复与 Panels 导入

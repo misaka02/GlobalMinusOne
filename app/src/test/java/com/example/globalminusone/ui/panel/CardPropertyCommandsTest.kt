@@ -1,7 +1,7 @@
 package com.example.globalminusone.ui.panel
 
 import android.content.SharedPreferences
-import com.example.globalminusone.MemoryPreferences
+import com.example.globalminusone.testsupport.MemoryPreferences
 import com.example.globalminusone.data.*
 import org.junit.Assert.*
 import org.junit.Test

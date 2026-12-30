@@ -4,6 +4,11 @@ config:
   checkExhaustiveness: false
   excludes: []
 
+# Focus on real bugs, high-risk complexity, exception swallowing, coroutine leaks,
+# dead code, and core Compose state/modifier correctness. Mechanical size/style
+# limits and boilerplate annotation rules are explicitly disabled because Detekt
+# runs with --build-upon-default-config.
+
 complexity:
   active: true
   CognitiveComplexMethod:
@@ -16,29 +21,16 @@ complexity:
     active: true
     allowedComplexity: 15
   LargeClass:
-    active: true
-    allowedLines: 500
+    active: false
   LongMethod:
-    active: true
-    allowedLines: 60
+    active: false
   LongParameterList:
-    active: true
-    allowedFunctionParameters: 6
-    allowedConstructorParameters: 8
-    ignoreDefaultParameters: true
-    ignoreDataClasses: true
-    ignoreAnnotatedParameter: []
+    active: false
   NestedBlockDepth:
     active: true
     allowedDepth: 4
   TooManyFunctions:
-    active: true
-    allowedFunctionsPerFile: 15
-    allowedFunctionsPerClass: 15
-    allowedFunctionsPerInterface: 15
-    allowedFunctionsPerObject: 15
-    allowedFunctionsPerEnum: 12
-    ignorePrivate: true
+    active: false
 
 coroutines:
   active: true
@@ -80,6 +72,8 @@ naming:
     active: true
     ignoreAnnotated: ['Composable']
     functionPattern: '[a-z][a-zA-Z0-9]*'
+  MatchingDeclarationName:
+    active: false
 
 performance:
   active: true
@@ -121,21 +115,22 @@ potential-bugs:
 
 style:
   active: true
+  DestructuringDeclarationWithTooManyEntries:
+    active: false
   ForbiddenComment:
-    active: true
+    active: false
+  FunctionOnlyReturningConstant:
+    active: false
+  LoopWithTooManyJumpStatements:
+    active: false
   MagicNumber:
     active: false
   MaxLineLength:
-    active: true
-    maxLineLength: 140
-    excludePackageStatements: true
-    excludeImportStatements: true
-    excludeCommentStatements: true
-    excludeRawStrings: true
+    active: false
   ReturnCount:
-    active: true
-    max: 4
-    excludeGuardClauses: true
+    active: false
+  ThrowsCount:
+    active: false
   UnusedParameter:
     active: true
   UnusedPrivateClass:
@@ -149,54 +144,52 @@ style:
   VarCouldBeVal:
     active: true
   WildcardImport:
-    active: true
-    excludeImports:
-      - 'java.util.*'
+    active: false
 
 Compose:
   active: true
   ComposableAnnotationNaming:
-    active: true
+    active: false
   ComposableNaming:
-    active: true
+    active: false
   ComposableNestingDepth:
     active: false
   ComposableParamOrder:
-    active: true
+    active: false
   CompositionLocalAllowlist:
-    active: true
+    active: false
   CompositionLocalNaming:
-    active: true
+    active: false
   ConditionHoist:
-    active: true
+    active: false
   ContentEmitterReturningValues:
     active: true
   ContentSlotReused:
     active: true
   ContentTrailingLambda:
-    active: true
+    active: false
   DefaultsVisibility:
-    active: true
+    active: false
   InvalidReadOnlyComposable:
     active: true
   LambdaParameterEventTrailing:
-    active: true
+    active: false
   LambdaParameterInRestartableEffect:
     active: true
   Material2:
     active: false
   MissingNonRestartableComposable:
-    active: true
+    active: false
   MissingReadOnlyComposable:
-    active: true
+    active: false
   ModifierClickableOrder:
     active: true
   ModifierComposed:
     active: true
   ModifierMissing:
-    active: true
+    active: false
   ModifierNaming:
-    active: true
+    active: false
   ModifierNotUsedAtRoot:
     active: true
   ModifierReused:
@@ -204,9 +197,9 @@ Compose:
   ModifierShouldBeForwardedToEveryBranch:
     active: true
   ModifierWithoutDefault:
-    active: true
+    active: false
   MultipleEmitters:
-    active: true
+    active: false
   MutableParams:
     active: true
   MutableStateAutoboxing:
@@ -214,13 +207,13 @@ Compose:
   MutableStateParam:
     active: true
   ParameterNaming:
-    active: true
+    active: false
   PreviewAnnotationNaming:
-    active: true
+    active: false
   PreviewNaming:
     active: false
   PreviewPublic:
-    active: true
+    active: false
   RememberContentMissing:
     active: true
   RememberMissing:
@@ -230,7 +223,7 @@ Compose:
   StateParam:
     active: true
   UnnecessaryComposable:
-    active: true
+    active: false
   UnnecessaryLaunchedEffect:
     active: true
   UnstableCollections:

@@ -52,6 +52,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 import com.example.globalminusone.data.ComponentItem
+import com.example.globalminusone.data.ComponentType
+import com.example.globalminusone.data.DragTrashRemoveResult
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.resolvedModalMenuMs
 import com.example.globalminusone.ui.AppIcons as Icons
@@ -74,6 +76,26 @@ internal fun shouldArmTrashHover(start: Offset?, current: Offset, minTravelPx: F
     return dx * dx + dy * dy >= minTravelPx * minTravelPx
 }
 
+internal data class PendingTrashDelete(
+    val pageId: String,
+    val item: ComponentItem,
+    val allowWhenNotEditing: Boolean = false
+)
+
+internal fun buildTrashDeleteConfirmMessage(item: ComponentItem, inEditMode: Boolean): String {
+    val label = item.title.ifBlank { item.type.label }
+    val childCount = item.containerComponents.size + item.containerActions.size
+    val detail = when {
+        item.type in setOf(ComponentType.FOLDER, ComponentType.CONTAINER_BOX) && childCount > 0 ->
+            "「$label」内含 $childCount 个子组件，移除后将一并删除。"
+        item.type == ComponentType.APP_WIDGET ->
+            "将从当前页面移除小部件「$label」。"
+        else ->
+            "确定要从当前页面移除「$label」吗？"
+    }
+    return if (inEditMode) "$detail\n（编辑模式下可通过编辑栏「撤销」恢复）" else detail
+}
+
 @Stable
 internal class CardDragTrashState {
     var activeDragTitle by mutableStateOf<String?>(null)
@@ -83,6 +105,8 @@ internal class CardDragTrashState {
     var dragArmed by mutableStateOf(false)
     var armDistancePx by mutableFloatStateOf(0f)
     var hitSlopPx by mutableFloatStateOf(0f)
+    var pendingDelete by mutableStateOf<PendingTrashDelete?>(null)
+        private set
 
     val isDragging: Boolean get() = activeDragTitle != null
 
@@ -138,12 +162,31 @@ internal class CardDragTrashState {
         pointerInRoot = null
         dragArmed = false
     }
+
+    fun requestDeleteConfirmation(
+        pageId: String,
+        item: ComponentItem,
+        allowWhenNotEditing: Boolean = false
+    ) {
+        pendingDelete = PendingTrashDelete(pageId, item, allowWhenNotEditing)
+    }
+
+    fun dismissPendingDelete() {
+        pendingDelete = null
+    }
 }
 
 private fun Offset.isValid(): Boolean = x.isFinite() && y.isFinite()
 
-@Suppress("CompositionLocalAllowlist")
 internal val LocalCardDragTrashState = staticCompositionLocalOf<CardDragTrashState?> { null }
+
+internal fun formatDragTrashRemoveToast(label: String, result: DragTrashRemoveResult): String = when (result) {
+    DragTrashRemoveResult.APPLIED -> "已移除「$label」"
+    DragTrashRemoveResult.LAYOUT_LOCKED -> "布局已锁定，无法移除「$label」"
+    DragTrashRemoveResult.NOT_IN_EDIT_MODE -> "已退出编辑模式，未移除「$label」"
+    DragTrashRemoveResult.TARGET_MISSING -> "「$label」已不存在或页面已变化"
+    DragTrashRemoveResult.WRITE_REJECTED -> "移除「$label」失败，请重试"
+}
 
 internal fun removeDraggedCardWithToast(
     context: Context,
@@ -152,16 +195,10 @@ internal fun removeDraggedCardWithToast(
     item: ComponentItem,
     allowWhenNotEditing: Boolean = false
 ): Boolean {
-    val latest = repository.state.value
-    if (latest.advancedConfig.layoutLocked || (!latest.editMode && !allowWhenNotEditing)) return false
-    val targetPage = latest.pages.indexOfFirst { it.id == pageId }
-    if (targetPage < 0) return false
-    val removed = repository.removeComponent(targetPage, item.id)
-    if (removed) {
-        val label = item.title.ifBlank { item.type.label }
-        Toast.makeText(context, "已移除「$label」", Toast.LENGTH_SHORT).show()
-    }
-    return removed
+    val result = repository.tryRemoveDraggedComponent(pageId, item.id, allowWhenNotEditing)
+    val label = item.title.ifBlank { item.type.label }
+    Toast.makeText(context, formatDragTrashRemoveToast(label, result), Toast.LENGTH_SHORT).show()
+    return result == DragTrashRemoveResult.APPLIED
 }
 
 @Composable

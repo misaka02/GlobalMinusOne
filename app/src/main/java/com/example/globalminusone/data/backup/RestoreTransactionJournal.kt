@@ -1,5 +1,7 @@
 package com.example.globalminusone.data.backup
 
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.encodeToString
@@ -111,13 +113,24 @@ internal object RestoreTransactionJournal {
         return try {
             val raw = file.readText(Charsets.UTF_8)
             NativeBackupCodec.json.decodeFromString<Entry>(raw)
-        } catch (_: IOException) {
+        } catch (e: IOException) {
+            logCorruptJournal(file.name, e)
             null
-        } catch (_: SerializationException) {
+        } catch (e: SerializationException) {
+            logCorruptJournal(file.name, e)
             null
-        } catch (_: IllegalArgumentException) {
+        } catch (e: IllegalArgumentException) {
+            logCorruptJournal(file.name, e)
             null
         }
+    }
+
+    private fun logCorruptJournal(fileName: String, err: Throwable) {
+        AppRuntimeLogStore.warn(
+            RuntimeLogCategory.BACKUP,
+            "RESTORE_JOURNAL_CORRUPT",
+            "恢复事务日志 $fileName 无法解析：${err.message ?: err.javaClass.simpleName}"
+        )
     }
 
     private fun writeAtomic(target: File, entry: Entry) {

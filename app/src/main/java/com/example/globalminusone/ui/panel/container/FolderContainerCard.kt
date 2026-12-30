@@ -26,7 +26,6 @@ import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
 import com.example.globalminusone.data.*
 import com.example.globalminusone.system.AppAndIntentLauncher
-import com.example.globalminusone.system.SystemController
 import com.example.globalminusone.ui.AppIcons as Icons
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
@@ -34,15 +33,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 import com.example.globalminusone.data.policy.FolderPreviewMode
-import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.QuickActionItem
 import com.example.globalminusone.data.policy.containerCompactTargetMetrics
 import com.example.globalminusone.data.policy.containerIconSizeDp
-import com.example.globalminusone.data.policy.containerRowGapDp
+import com.example.globalminusone.data.operations.collectComponentTreeIcons
 import com.example.globalminusone.data.operations.findComponent
-import com.example.globalminusone.data.policy.panelBounds
 import com.example.globalminusone.data.policy.resolveFolderPreviewMode
-import com.example.globalminusone.data.policy.resolveFolderTileBackground
+import com.example.globalminusone.data.style.ThemeStyleResolver
+import com.example.globalminusone.ui.panel.LocalResolvedContainerStyle
+import com.example.globalminusone.ui.panel.currentResolvedPageStyle
 import com.example.globalminusone.ui.panel.editor.CardDestinationPicker
 import com.example.globalminusone.ui.panel.editor.CardDestructiveAction
 import com.example.globalminusone.ui.panel.editor.CardDestructiveConfirmationContent
@@ -55,102 +54,164 @@ import com.example.globalminusone.ui.panel.cards.LocalCardColors
 import com.example.globalminusone.ui.panel.cards.LocalCloseContainerPopup
 import com.example.globalminusone.ui.panel.LocalPanelActions
 import com.example.globalminusone.ui.panel.LocalPanelPalette
-import com.example.globalminusone.ui.panel.PanelModalBackHandler
+import com.example.globalminusone.core.async.runCatchingCancellable
+import com.example.globalminusone.core.back.OverlayBackRegistry
+import com.example.globalminusone.ui.panel.PanelBackEffect
 import com.example.globalminusone.ui.panel.cards.UserIconCache
-import com.example.globalminusone.ui.panel.cards.cardLayoutSnapshot
-import com.example.globalminusone.ui.panel.editor.rememberCardDestinationPicker
-import com.example.globalminusone.ui.panel.cards.rememberCardLayoutActions
-import com.example.globalminusone.ui.panel.editor.rememberCardPropertyEditors
-import com.example.globalminusone.ui.panel.cards.rememberLegacyContainerActions
 import com.example.globalminusone.ui.panel.cards.rememberUserIconBitmap
+import com.example.globalminusone.ui.panel.cards.isLiveContainerAccessible
+import com.example.globalminusone.ui.panel.cards.resolveLiveEffectivePageIndex
+import com.example.globalminusone.ui.panel.cards.resolveSourcePageId
+import com.example.globalminusone.ui.panel.cards.updateComponentByPageId
+import com.example.globalminusone.ui.panel.LocalContainerPopupChain
+import com.example.globalminusone.ui.panel.LocalFolderReturnState
 
-@Composable
-internal fun FolderContainerCard(
-    item: ComponentItem,
-    pageIndex: Int,
-    state: GlobalMinusOneState,
-    repository: MinusOneRepository?,
-    system: SystemController?,
-    editing: Boolean,
-    onClosePanel: () -> Unit,
-    onMain: () -> Unit,
-    nestedContent: (@Composable () -> Unit)?
-) {
-    FolderContainerContent(item, pageIndex, state.cardLayoutSnapshot(), repository?.let { rememberCardLayoutActions(it) },
-        repository?.let { rememberCardPropertyEditors(it, system) }, repository?.let { rememberCardDestinationPicker(it) },
-        rememberLegacyContainerActions(repository, system), state.advancedConfig.eyeProtectionEnabled,
-        editing, onClosePanel, onMain, nestedContent)
-}
-
-@Composable
-internal fun FolderContainerContent(
-    item: ComponentItem, pageIndex: Int, state: CardLayoutSnapshot, layoutActions: CardLayoutActions?,
-    propertyEditors: CardPropertyEditors?, destinationPicker: CardDestinationPicker?, legacyActions: LegacyContainerActions,
-    eyeProtectionEnabled: Boolean, editing: Boolean, onClosePanel: () -> Unit, onMain: () -> Unit,
-    nestedContent: (@Composable () -> Unit)?
-) {
-    var open by remember(item.id) { mutableStateOf(false) }
-    var openRequested by remember(item.id) { mutableStateOf(false) }
-    var editingInside by remember(item.id) { mutableStateOf(false) }
-    var menuExpanded by remember(item.id) { mutableStateOf(false) }
-    var properties by remember(item.id) { mutableStateOf(false) }
-    var propertySection by remember(item.id) { mutableStateOf("") }
-    var childPropertiesId by remember(item.id) { mutableStateOf<String?>(null) }
-    var childPropertySection by remember(item.id) { mutableStateOf("") }
-    var childTransferId by remember(item.id) { mutableStateOf<String?>(null) }
-    var childDestructiveRequest by remember(item.id) { mutableStateOf<CardDestructiveRequest?>(null) }
-    var anchorBounds by remember(item.id) { mutableStateOf(IntRect.Zero) }
-    val anchorCoords = remember(item.id) { arrayOfNulls<LayoutCoordinates>(1) }
-    var actionToEdit by remember { mutableStateOf<QuickActionItem?>(null) }
+/**
+ * Owns transient popup & secondary-overlay state for [FolderContainerContent] so animated close,
+ * layout lock, and fail-closed invalidation share one deterministic cleanup path.
+ */
+@Stable
+internal class FolderPopupState {
+    var open by mutableStateOf(false)
+    var openRequested by mutableStateOf(false)
+    var editingInside by mutableStateOf(false)
+    var menuExpanded by mutableStateOf(false)
+    var properties by mutableStateOf(false)
+    var propertySection by mutableStateOf("")
+    var childPropertiesId by mutableStateOf<String?>(null)
+    var childPropertySection by mutableStateOf("")
+    var childTransferId by mutableStateOf<String?>(null)
+    var childDestructiveRequest by mutableStateOf<CardDestructiveRequest?>(null)
+    var actionToEdit by mutableStateOf<QuickActionItem?>(null)
 
     fun openFolder() {
-        anchorBounds = anchorCoords[0]?.takeIf { it.isAttached }?.boundsInWindow()?.let { b ->
-            IntRect(b.left.roundToInt(), b.top.roundToInt(), b.right.roundToInt(), b.bottom.roundToInt())
-        } ?: IntRect.Zero
         open = true
         openRequested = true
     }
 
-    fun forceCloseFolder() {
-        openRequested = false
-        open = false
-        editingInside = false
+    fun clearSecondaryOverlays() {
         menuExpanded = false
         properties = false
         propertySection = ""
         childPropertiesId = null
+        childPropertySection = ""
         childTransferId = null
         childDestructiveRequest = null
         actionToEdit = null
+    }
+
+    /**
+     * Initiates folder closing. Always clears all secondary overlays immediately (even while
+     * exit animation is running) so destructive or edit dialogs cannot stay rendered or clickable
+     * during closing frames. Returns `true` when closed synchronously (`animationDurationMs <= 0`).
+     */
+    fun closeFolder(animationDurationMs: Int): Boolean {
+        clearSecondaryOverlays()
+        return if (animationDurationMs <= 0) {
+            forceClose()
+            true
+        } else {
+            openRequested = false
+            false
+        }
+    }
+
+    fun forceClose() {
+        openRequested = false
+        open = false
+        editingInside = false
+        clearSecondaryOverlays()
+    }
+
+    fun onLayoutLocked() {
+        editingInside = false
+        clearSecondaryOverlays()
+    }
+
+    fun canRenderSecondaryOverlay(containerAccessible: Boolean, layoutLocked: Boolean): Boolean =
+        open && openRequested && containerAccessible && !layoutLocked
+}
+
+internal fun sanitizeWindowAnchorRect(left: Float, top: Float, right: Float, bottom: Float): IntRect? {
+    if (!left.isFinite() || !top.isFinite() || !right.isFinite() || !bottom.isFinite()) return null
+    val rect = IntRect(left.roundToInt(), top.roundToInt(), right.roundToInt(), bottom.roundToInt())
+    return rect.takeIf { it.width > 0 && it.height > 0 }
+}
+
+@Composable
+internal fun FolderContainerContent(
+    item: ComponentItem, pageIndex: Int, layoutActions: CardLayoutActions?,
+    propertyEditors: CardPropertyEditors?, destinationPicker: CardDestinationPicker?, legacyActions: LegacyContainerActions,
+    eyeProtectionEnabled: Boolean, editing: Boolean, onClosePanel: () -> Unit, onMain: () -> Unit,
+    nestedContent: (@Composable (CardLayoutSnapshot) -> Unit)?
+) {
+    val popupState = remember(item.id) { FolderPopupState() }
+    var anchorBounds by remember(item.id) { mutableStateOf(IntRect.Zero) }
+    val anchorCoords = remember(item.id) { arrayOfNulls<LayoutCoordinates>(1) }
+    val sourcePageId = resolveSourcePageId(layoutActions?.current?.pages.orEmpty(), pageIndex, item.id)
+
+    fun updateAnchorBoundsFromCoords(coords: LayoutCoordinates?) {
+        val rect = coords?.takeIf { it.isAttached }?.boundsInWindow()?.let { b ->
+            sanitizeWindowAnchorRect(b.left, b.top, b.right, b.bottom)
+        } ?: return
+        if (rect != anchorBounds) {
+            anchorBounds = rect
+        }
+    }
+
+    fun openFolder(restoreEditing: Boolean = false) {
+        updateAnchorBoundsFromCoords(anchorCoords[0])
+        popupState.openFolder()
+        if (restoreEditing && layoutActions?.current?.layoutLocked != true) {
+            popupState.editingInside = true
+        }
+    }
+
+    fun clearSelectedFolderChild() {
         val repo = layoutActions ?: return
         val currentState = repo.current
         val selectedId = currentState.selectedComponentId
-        if (selectedId != null && currentState.pages.getOrNull(pageIndex)?.components?.findComponent(item.id)?.containerComponents?.findComponent(selectedId) != null) {
+        val targetPage = resolveLiveEffectivePageIndex(currentState.pages, sourcePageId, pageIndex, item.id)
+        if (selectedId != null && currentState.pages.getOrNull(targetPage)?.components?.findComponent(item.id)?.containerComponents?.findComponent(selectedId) != null) {
             repo.selectComponent(null)
         }
     }
 
+    fun forceCloseFolder() {
+        popupState.forceClose()
+        clearSelectedFolderChild()
+    }
+
     fun closeFolder() {
-        menuExpanded = false
-        if (state.animationDurationMs <= 0) {
-            forceCloseFolder()
-        } else {
-            openRequested = false
+        val animMs = layoutActions?.current?.animationDurationMs ?: 0
+        if (popupState.closeFolder(animMs)) {
+            clearSelectedFolderChild()
         }
     }
 
     val folderReturn = LocalFolderReturnState.current
     LaunchedEffect(folderReturn?.reopenFolderId, folderReturn?.triggerToken, item.id) {
-        if (folderReturn?.consume(item.id) == true) {
-            openFolder()
+        val restoreEditing = folderReturn?.consumeRestoreEditing(item.id)
+        if (restoreEditing != null) {
+            openFolder(restoreEditing = restoreEditing)
         }
     }
 
     val context = LocalContext.current
     val palette = LocalCardColors.current
     val panelPalette = LocalPanelPalette.current
+    val pageStyle = currentResolvedPageStyle()
+    val parentContainerStyle = LocalResolvedContainerStyle.current
+    val folderContainerStyle = remember(
+        item.bgColorHex,
+        item.bgAlphaPercent,
+        item.cornerRadiusDp,
+        pageStyle,
+        parentContainerStyle
+    ) {
+        ThemeStyleResolver.resolveContainerStyle(item, pageStyle, parentContainerStyle)
+    }
     val add = LocalPanelActions.current.addToContainer
-    val parentFolderEdit = LocalFolderEditAction.current
     val parentClosePopup = LocalCloseContainerPopup.current
     val customImageBitmap = rememberUserIconBitmap(context, item.iconUri)
     LaunchedEffect(context, item.id, item.containerComponents, item.containerActions) {
@@ -184,7 +245,12 @@ internal fun FolderContainerContent(
     val totalItemCount = item.containerComponents.size + item.containerActions.size
     val previewMode = com.example.globalminusone.data.policy.resolveFolderPreviewMode(totalItemCount)
 
-    BoxWithConstraints(Modifier.fillMaxSize().onGloballyPositioned { anchorCoords[0] = it }) {
+    BoxWithConstraints(
+        Modifier.fillMaxSize().onGloballyPositioned { coords ->
+            anchorCoords[0] = coords
+            updateAnchorBoundsFromCoords(coords)
+        }
+    ) {
         val gridSpacing = LocalFolderGridSpacing.current
         val hasGridLabel = !item.showTitle && item.title.isNotBlank()
         val gridLabelHeight = if (hasGridLabel) with(LocalDensity.current) { 20.sp.toDp() } else 0.dp
@@ -203,16 +269,12 @@ internal fun FolderContainerContent(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = if (gridSpacing != null) Arrangement.Top else Arrangement.Center
         ) {
-            val folderTileAlpha = (com.example.globalminusone.data.policy.resolveCardBackgroundAlphaPercent(
-                item,
-                panelPalette.themeConfig
-            ) / 100f).coerceIn(0f, 1f)
-            val folderTileBg = resolveFolderTileBackground(item, panelPalette.themeConfig)?.let { surface ->
+            val folderTileBg = folderContainerStyle.tileSurface?.let { surface ->
                 Color(surface.opaqueRgbHex).copy(alpha = (surface.alphaPercent / 100f).coerceIn(0f, 1f))
-            } ?: palette.iconBackground.copy(alpha = folderTileAlpha)
-            val folderTileShape = RoundedCornerShape(
-                com.example.globalminusone.data.policy.resolveFolderCornerRadiusDp(item, panelPalette.themeConfig).dp
-            )
+            } ?: palette.iconBackground.copy(alpha = folderContainerStyle.popupAlpha)
+            val folderTileShape = remember(folderContainerStyle.cornerRadiusDp) {
+                RoundedCornerShape(folderContainerStyle.cornerRadiusDp.dp)
+            }
             if (customImageBitmap != null) {
                 Image(customImageBitmap, null, Modifier.size(iconSize).clip(folderTileShape))
             } else when (previewMode) {
@@ -288,22 +350,47 @@ internal fun FolderContainerContent(
             }
         }
 
-        if (open) {
-            val latestEditingInside by rememberUpdatedState(editingInside)
-            val latestMenuExpanded by rememberUpdatedState(menuExpanded)
-            val innerBackOwner = remember(item.id) { Any() }
-            DisposableEffect(innerBackOwner, folderReturn, item.id) {
-                folderReturn?.registerFolderEditSetter(item.id) { editingInside = it }
-                PanelModalBackHandler.register(innerBackOwner, PanelModalBackHandler.PRIORITY_FOLDER_INNER) {
-                    when {
-                        latestMenuExpanded -> { menuExpanded = false; true }
-                        latestEditingInside -> { editingInside = false; true }
-                        else -> false
-                    }
+        if (popupState.open) {
+            val state = layoutActions?.observe() ?: CardLayoutSnapshot(
+                pages = emptyList(), editMode = editing, layoutLocked = false,
+                selectedComponentId = null, gridColumns = 32, heightUnitDp = 0, animationDurationMs = 0
+            )
+            LaunchedEffect(state.layoutLocked) {
+                if (state.layoutLocked) {
+                    popupState.onLayoutLocked()
                 }
+            }
+            val latestEditingInside by rememberUpdatedState(popupState.editingInside)
+            val latestMenuExpanded by rememberUpdatedState(popupState.menuExpanded)
+            DisposableEffect(folderReturn, item.id) {
+                val setter: (Boolean) -> Unit = { popupState.editingInside = it }
+                folderReturn?.registerFolderEditSetter(item.id, setter)
                 onDispose {
-                    folderReturn?.unregisterFolderEditSetter(item.id)
-                    PanelModalBackHandler.unregister(innerBackOwner)
+                    folderReturn?.unregisterFolderEditSetter(item.id, setter)
+                }
+            }
+            PanelBackEffect(
+                priority = OverlayBackRegistry.PRIORITY_FOLDER_INNER,
+                ownerKeyPrefix = "folder.inner.${item.id}",
+                enabled = popupState.openRequested
+            ) {
+                when {
+                    latestMenuExpanded -> { popupState.menuExpanded = false; true }
+                    latestEditingInside -> {
+                        popupState.editingInside = false
+                        clearSelectedFolderChild()
+                        true
+                    }
+                    else -> false
+                }
+            }
+
+            val effectivePageIndex = resolveLiveEffectivePageIndex(state.pages, sourcePageId, pageIndex, item.id)
+            val containerAccessible = isLiveContainerAccessible(layoutActions != null, effectivePageIndex)
+            val liveSourcePageId = state.pages.getOrNull(effectivePageIndex)?.id
+            LaunchedEffect(containerAccessible) {
+                if (!containerAccessible) {
+                    forceCloseFolder()
                 }
             }
 
@@ -311,50 +398,51 @@ internal fun FolderContainerContent(
                 item = item,
                 anchorBounds = anchorBounds,
                 onDismiss = ::closeFolder,
-                expanded = openRequested,
-                forceFullColumns = editingInside,
+                expanded = popupState.openRequested,
+                forceFullColumns = popupState.editingInside,
                 gridColumns = state.gridColumns,
                 onDismissAnimationEnd = ::forceCloseFolder,
                 overlay = {
-                    actionToEdit?.let { action ->
-                        if (layoutActions != null) {
-                            propertyEditors?.LegacyAction(pageIndex, item.id, action) { actionToEdit = null }
-                        }
-                    }
-                    // Keep an ID, not a copied child: layout changes and deletion must follow live state.
-                    val propertyId = if (properties) item.id else childPropertiesId
-                    val propertyTarget = propertyId?.let { state.pages.getOrNull(pageIndex)?.components?.findComponent(it) }
-                    if (propertyTarget != null && layoutActions != null) {
-                        FolderWindowLayer {
-                            propertyEditors?.Component(propertyTarget, pageIndex,
-                                initialSection = if (properties) propertySection else childPropertySection) {
-                                properties = false
-                                propertySection = ""
-                                childPropertiesId = null
-                                childPropertySection = ""
+                    if (popupState.canRenderSecondaryOverlay(containerAccessible, state.layoutLocked)) {
+                        popupState.actionToEdit?.let { action ->
+                            if (layoutActions != null) {
+                                propertyEditors?.LegacyAction(effectivePageIndex, item.id, action) { popupState.actionToEdit = null }
                             }
                         }
-                    }
-                    childDestructiveRequest?.let { request ->
-                        if (layoutActions != null) {
+                        // Keep an ID, not a copied child: layout changes and deletion must follow live state.
+                        val propertyId = if (popupState.properties) item.id else popupState.childPropertiesId
+                        val propertyTarget = propertyId?.let { state.pages.getOrNull(effectivePageIndex)?.components?.findComponent(it) }
+                        if (propertyTarget != null && layoutActions != null) {
                             FolderWindowLayer {
-                                CardDestructiveConfirmationContent(request, layoutActions) { childDestructiveRequest = null }
+                                propertyEditors?.Component(propertyTarget, effectivePageIndex,
+                                    initialSection = if (popupState.properties) popupState.propertySection else popupState.childPropertySection) {
+                                    popupState.properties = false
+                                    popupState.propertySection = ""
+                                    popupState.childPropertiesId = null
+                                    popupState.childPropertySection = ""
+                                }
                             }
                         }
-                    }
-                    childTransferId?.let { targetChildId ->
-                        if (layoutActions != null) {
-                            val currentPageId = state.pages.getOrNull(pageIndex)?.id.orEmpty()
-                            FolderWindowLayer {
-                                destinationPicker?.Show(
-                                    excludedSubtreeId = targetChildId,
-                                    title = "移动到",
-                                    onDismiss = { childTransferId = null }
-                                ) { targetPageId, targetContainerId ->
-                                    val saved = layoutActions.transferComponent(currentPageId, targetChildId, targetPageId, targetContainerId, copy = false)
-                                    if (!saved) android.widget.Toast.makeText(context, "布局已锁定或目标已失效", android.widget.Toast.LENGTH_SHORT).show()
-                                    else android.widget.Toast.makeText(context, "已移动到所选位置", android.widget.Toast.LENGTH_SHORT).show()
-                                    childTransferId = null
+                        popupState.childDestructiveRequest?.let { request ->
+                            if (layoutActions != null && request.pageId.isNotBlank()) {
+                                FolderWindowLayer {
+                                    CardDestructiveConfirmationContent(request, layoutActions) { popupState.childDestructiveRequest = null }
+                                }
+                            }
+                        }
+                        popupState.childTransferId?.let { targetChildId ->
+                            if (layoutActions != null && !liveSourcePageId.isNullOrBlank()) {
+                                FolderWindowLayer {
+                                    destinationPicker?.Show(
+                                        excludedSubtreeId = targetChildId,
+                                        title = "移动到",
+                                        onDismiss = { popupState.childTransferId = null }
+                                    ) { targetPageId, targetContainerId ->
+                                        val saved = layoutActions.transferComponent(liveSourcePageId, targetChildId, targetPageId, targetContainerId, copy = false)
+                                        if (!saved) android.widget.Toast.makeText(context, "布局已锁定或目标已失效", android.widget.Toast.LENGTH_SHORT).show()
+                                        else android.widget.Toast.makeText(context, "已移动到所选位置", android.widget.Toast.LENGTH_SHORT).show()
+                                        popupState.childTransferId = null
+                                    }
                                 }
                             }
                         }
@@ -367,124 +455,167 @@ internal fun FolderContainerContent(
                 val availableCompactWidthDp = compactPanelBounds?.let { bounds ->
                     with(compactDensity) { (bounds.right - bounds.left).toDp().value }
                 } ?: screenWidthDp
-                val selectedChild = if (editingInside && !state.layoutLocked) {
+                val popupFolderChain = LocalContainerPopupChain.current
+                val selectedChild = if (containerAccessible && popupState.editingInside && !state.layoutLocked) {
                     state.selectedComponentId?.let { selId -> item.containerComponents.firstOrNull { it.id == selId } }
                 } else null
-                val currentPageId = state.pages.getOrNull(pageIndex)?.id.orEmpty()
+                val currentPageId = liveSourcePageId.orEmpty()
                 FolderWindowToolbar(
-                    item = item, editing = editingInside, locked = state.layoutLocked,
-                    menuExpanded = menuExpanded, onMenu = { menuExpanded = it },
-                    onEdit = { editingInside = !editingInside },
-                    onOpenSection = { section -> propertySection = section; properties = true },
-                    onAdd = if (!state.layoutLocked && add != null) ({
-                        folderReturn?.markPending(item.id)
-                        forceCloseFolder()
-                        add(item.id)
-                    }) else null,
-                    onCompactGrid = if (layoutActions != null && item.containerLayout == ContainerLayoutType.GRID) ({
-                        val compactMetrics = containerCompactTargetMetrics(
-                            item = item,
-                            availableWidthDp = availableCompactWidthDp,
-                            editingInside = editingInside,
-                            gridColumns = state.gridColumns,
-                            configuredHeightUnitDp = state.heightUnitDp
-                        )
-                        layoutActions.compactContainerGridPlacements(
-                            pageIndex = pageIndex,
-                            containerId = item.id,
-                            widthDp = compactMetrics.widthDp,
-                            stepYDp = compactMetrics.stepYDp,
-                            iconColumns = compactMetrics.columns
-                        )
-                    }) else null,
-                    onInlineGridChange = if (layoutActions != null && item.containerLayout == ContainerLayoutType.GRID) { col, iconSz, gap, rowGap ->
-                        layoutActions.updateComponent(pageIndex, item.id) { comp ->
-                            comp.copy(
-                                containerColumns = col ?: comp.containerColumns,
-                                containerIconSizeDp = iconSz ?: comp.containerIconSizeDp,
-                                containerItemSizeDp = if (iconSz != null || rowGap != null) 0 else comp.containerItemSizeDp,
-                                containerItemGapDp = gap ?: comp.containerItemGapDp,
-                                containerRowGapDp = rowGap ?: comp.containerRowGapDp
+                    item = item, editing = popupState.editingInside, locked = state.layoutLocked || !containerAccessible,
+                    menuExpanded = popupState.menuExpanded, onMenu = { if (containerAccessible) popupState.menuExpanded = it },
+                    onEdit = {
+                        if (!containerAccessible) {
+                            popupState.editingInside = false
+                            clearSelectedFolderChild()
+                        } else if (popupState.editingInside) {
+                            popupState.editingInside = false
+                            clearSelectedFolderChild()
+                            folderReturn?.setFoldersEditing(
+                                resolveEnclosingFolderIdsForEditToggle(popupFolderChain, item.id, item.id),
+                                false
                             )
+                        } else {
+                            popupState.editingInside = true
+                        }
+                    },
+                    onOpenSection = { section ->
+                        if (containerAccessible) {
+                            popupState.propertySection = section
+                            popupState.properties = true
+                        }
+                    },
+                    onAdd = if (containerAccessible && !state.layoutLocked && add != null) ({
+                        val liveTarget = layoutActions?.let {
+                            resolveLiveEffectivePageIndex(it.current.pages, liveSourcePageId, effectivePageIndex, item.id)
+                        } ?: effectivePageIndex
+                        if (isLiveContainerAccessible(layoutActions != null, liveTarget)) {
+                            folderReturn?.markPending(item.id, restoreEditing = popupState.editingInside)
+                            forceCloseFolder()
+                            add(item.id)
+                        } else {
+                            forceCloseFolder()
+                        }
+                    }) else null,
+                    onCompactGrid = if (containerAccessible && layoutActions != null && item.containerLayout == ContainerLayoutType.GRID) ({
+                        val targetPage = resolveLiveEffectivePageIndex(layoutActions.current.pages, liveSourcePageId, effectivePageIndex, item.id)
+                        val compacted = if (targetPage >= 0) {
+                            val compactMetrics = containerCompactTargetMetrics(
+                                item = item,
+                                availableWidthDp = availableCompactWidthDp,
+                                editingInside = popupState.editingInside,
+                                gridColumns = state.gridColumns,
+                                configuredHeightUnitDp = state.heightUnitDp
+                            )
+                            layoutActions.compactContainerGridPlacements(
+                                pageIndex = targetPage,
+                                containerId = item.id,
+                                widthDp = compactMetrics.widthDp,
+                                stepYDp = compactMetrics.stepYDp,
+                                iconColumns = compactMetrics.columns
+                            )
+                        } else {
+                            false
+                        }
+                        android.widget.Toast.makeText(
+                            context,
+                            if (compacted) "已紧凑对齐文件夹内图标" else "文件夹已是紧凑排布或保存失败",
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    }) else null,
+                    onInlineGridChange = if (containerAccessible && layoutActions != null && item.containerLayout == ContainerLayoutType.GRID) { col, iconSz, gap, rowGap ->
+                        val targetPage = resolveLiveEffectivePageIndex(layoutActions.current.pages, liveSourcePageId, effectivePageIndex, item.id)
+                        if (targetPage >= 0) {
+                            layoutActions.updateComponentByPageId(liveSourcePageId, targetPage, item.id) { comp ->
+                                comp.copy(
+                                    containerColumns = col ?: comp.containerColumns,
+                                    containerIconSizeDp = iconSz ?: comp.containerIconSizeDp,
+                                    containerItemSizeDp = if (iconSz != null || rowGap != null) 0 else comp.containerItemSizeDp,
+                                    containerItemGapDp = gap ?: comp.containerItemGapDp,
+                                    containerRowGapDp = rowGap ?: comp.containerRowGapDp
+                                )
+                            }
                         }
                     } else null,
                     selectedChild = selectedChild,
-                    onOpenSelectedProperties = selectedChild?.let { sel ->
+                    onOpenSelectedProperties = selectedChild?.takeIf { containerAccessible }?.let { sel ->
                         {
-                            childPropertySection = ""
-                            childPropertiesId = sel.id
+                            popupState.childPropertySection = ""
+                            popupState.childPropertiesId = sel.id
                         }
                     },
-                    onOpenSelectedGeometry = selectedChild?.let { sel ->
+                    onOpenSelectedGeometry = selectedChild?.takeIf { containerAccessible }?.let { sel ->
                         {
-                            childPropertySection = "位置与尺寸"
-                            childPropertiesId = sel.id
+                            popupState.childPropertySection = "位置与尺寸"
+                            popupState.childPropertiesId = sel.id
                         }
                     },
-                    onMoveSelectedChild = if (layoutActions != null && selectedChild != null) ({ childTransferId = selectedChild.id }) else null,
-                    onDeleteSelectedChild = if (layoutActions != null && selectedChild != null) ({
-                        childDestructiveRequest = CardDestructiveRequest(
-                            pageId = currentPageId,
-                            componentId = selectedChild.id,
-                            title = selectedChild.title.ifBlank { selectedChild.type.label },
-                            action = CardDestructiveAction.DELETE
-                        )
+                    onMoveSelectedChild = if (containerAccessible && layoutActions != null && selectedChild != null && currentPageId.isNotBlank()) ({
+                        val targetPage = resolveLiveEffectivePageIndex(layoutActions.current.pages, liveSourcePageId, effectivePageIndex, item.id)
+                        if (targetPage >= 0) popupState.childTransferId = selectedChild.id else forceCloseFolder()
                     }) else null,
+                    onDeleteSelectedChild = if (containerAccessible && layoutActions != null && selectedChild != null && currentPageId.isNotBlank()) ({
+                        val livePages = layoutActions.current.pages
+                        val targetPage = resolveLiveEffectivePageIndex(livePages, liveSourcePageId, effectivePageIndex, item.id)
+                        val verifiedPageId = livePages.getOrNull(targetPage)?.id.orEmpty()
+                        if (targetPage >= 0 && verifiedPageId.isNotBlank()) {
+                            popupState.childDestructiveRequest = CardDestructiveRequest(
+                                pageId = verifiedPageId,
+                                componentId = selectedChild.id,
+                                title = selectedChild.title.ifBlank { selectedChild.type.label },
+                                action = CardDestructiveAction.DELETE
+                            )
+                        } else {
+                            forceCloseFolder()
+                        }
+                    }) else null,
+                    onClearSelection = ::clearSelectedFolderChild,
                     onClose = ::closeFolder
                 )
                 }
             ) {
-                val enterFolderEdit = remember { { editingInside = true } }
-                val openChildProperties = remember { { child: ComponentItem -> childPropertiesId = child.id } }
-                val folderClosePopup = remember(parentClosePopup) { { forceCloseFolder(); parentClosePopup() } }
-                CompositionLocalProvider(
-                    LocalFolderEditing provides editingInside,
-                    LocalFolderIconSizeDp provides if (item.containerLayout == ContainerLayoutType.GRID) containerIconSizeDp(item) else null,
-                    LocalFolderEditAction provides enterFolderEdit,
-                    LocalFolderOpenProperties provides openChildProperties
-                ) {
-                    if ((layoutActions != null && item.containerActions.isNotEmpty()) || item.containerComponents.isNotEmpty()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(
-                            if (item.containerLayout == ContainerLayoutType.GRID) containerRowGapDp(item).coerceAtLeast(0).dp else 8.dp
-                        )) {
-                            if (layoutActions != null && item.containerActions.isNotEmpty()) {
-                                LegacyContainerGridContent(
-                                    item, pageIndex, state.layoutLocked, eyeProtectionEnabled, layoutActions, legacyActions,
-                                    editingInside, onClosePanel, onMain, onEdit = { actionToEdit = it }
-                                )
-                            }
-                            if (item.containerComponents.isNotEmpty()) {
-                                CompositionLocalProvider(LocalCloseContainerPopup provides folderClosePopup) {
-                                    nestedContent?.invoke()
-                                }
-                            }
+                if (containerAccessible) {
+                    val enterFolderEdit = remember(popupState) { { popupState.editingInside = true } }
+                    val openChildProperties = remember(popupState) {
+                        { child: ComponentItem ->
+                            popupState.childPropertySection = ""
+                            popupState.childPropertiesId = child.id
                         }
                     }
-                }
-                if (item.containerActions.isEmpty() && item.containerComponents.isEmpty()) {
-                    Text("暂无项目", style = MaterialTheme.typography.bodySmall, color = panelPalette.textSecondary)
+                    val folderClosePopup = remember(parentClosePopup) { { forceCloseFolder(); parentClosePopup() } }
+                    CompositionLocalProvider(
+                        LocalFolderEditing provides popupState.editingInside,
+                        LocalFolderIconSizeDp provides if (item.containerLayout == ContainerLayoutType.GRID) containerIconSizeDp(item) else null,
+                        LocalFolderEditAction provides enterFolderEdit,
+                        LocalFolderOpenProperties provides openChildProperties
+                    ) {
+                        if (item.containerActions.isNotEmpty() || item.containerComponents.isNotEmpty()) {
+                            ContainerChildrenList(
+                                item = item,
+                                pageIndex = effectivePageIndex,
+                                layoutLocked = state.layoutLocked,
+                                eyeProtectionEnabled = eyeProtectionEnabled,
+                                layoutActions = layoutActions,
+                                legacyActions = legacyActions,
+                                editing = popupState.editingInside,
+                                onRequestClose = onClosePanel,
+                                onOpenMainApp = onMain,
+                                onEditLegacyAction = { popupState.actionToEdit = it },
+                                nestedContent = if (nestedContent != null) ({
+                                    CompositionLocalProvider(LocalCloseContainerPopup provides folderClosePopup) {
+                                        nestedContent(state)
+                                    }
+                                }) else null
+                            )
+                        }
+                    }
+                    if (item.containerActions.isEmpty() && item.containerComponents.isEmpty()) {
+                        val emptyColor = com.example.globalminusone.ui.panel.currentPanelOverlayTokens(
+                            folderContainerStyle.isDarkSurface
+                        ).textSecondary
+                        Text("暂无项目", style = MaterialTheme.typography.bodySmall, color = emptyColor)
+                    }
                 }
             }
-        }
-    }
-}
-
-internal fun collectComponentTreeIcons(
-    items: List<ComponentItem>,
-    outPackages: MutableSet<String>,
-    outUris: MutableSet<String>
-) {
-    items.forEach { comp ->
-        val rawUri = comp.iconUri.trim()
-        if (rawUri.isNotEmpty()) outUris.add(rawUri)
-        val pkg = AppAndIntentLauncher.resolveEffectivePackageName(comp.packageName, comp.intentUri)
-        if (pkg.isNotEmpty()) outPackages.add(pkg)
-        comp.containerActions.forEach { action ->
-            val actionPkg = AppAndIntentLauncher.resolveEffectivePackageName(action.packageName, action.intentUri)
-            if (actionPkg.isNotEmpty()) outPackages.add(actionPkg)
-        }
-        if (comp.containerComponents.isNotEmpty()) {
-            collectComponentTreeIcons(comp.containerComponents, outPackages, outUris)
         }
     }
 }
@@ -592,7 +723,7 @@ private fun FolderPreviewIcon(title: String, packageName: String, iconUri: Strin
             loadedPreviewBitmap = AppAndIntentLauncher.peekAppIconBitmap(packageName)
                 ?: appInfo?.icon?.let { drawable ->
                     withContext(Dispatchers.Default) {
-                        runCatching { drawable.toBitmap(targetPx, targetPx).asImageBitmap() }.getOrNull()
+                        runCatchingCancellable { drawable.toBitmap(targetPx, targetPx).asImageBitmap() }.getOrNull()
                     }
                 }
         }

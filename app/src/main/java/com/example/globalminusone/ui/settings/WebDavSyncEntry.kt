@@ -1,8 +1,6 @@
 package com.example.globalminusone.ui.settings
 
 import android.content.Context
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Row
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -15,7 +13,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.backup.BackupImportSelection
 import com.example.globalminusone.data.backup.NativeBackupStore
@@ -40,6 +38,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.example.globalminusone.ui.shared.WorkspaceDialogFrame
 
 private class WebDavUiController(
     val context: Context,
@@ -163,7 +162,7 @@ internal fun WebDavSyncEntry(repository: MinusOneRepository) {
     LaunchedEffect(ctrl, storeVersion) { ctrl.reload() }
 
     val config = ctrl.versionedConfig.config
-    WebDavSyncOverviewSection(ctrl, restoreGuard.restoreAllowed)
+    WebDavSyncOverviewSection(ctrl, restoreGuard)
     WebDavAutoSyncEntryRow(config = config, enabled = !ctrl.busy && ctrl.configLoaded, onConfigChange = {
         ctrl.versionedConfig = VersionedWebDavConfig(WebDavSyncCredentialsStore.currentConfigGeneration, it)
         ctrl.conflictState = null
@@ -199,7 +198,7 @@ private suspend fun executeWebDavRestore(
     preview: WebDavDownloadPreview,
     selection: BackupImportSelection,
     onSuccessClear: () -> Unit
-): String = runCatching {
+): String = runCatchingCancellable {
     val fullBaseline = isFullRemoteBaselineRestore(preview.backup.payload, selection)
     withContext(Dispatchers.IO) {
         NativeBackupStore(context, repository).restoreSelective(preview.backup, selection)
@@ -217,7 +216,7 @@ private suspend fun executeWebDavRestore(
         if (fullBaseline) "已从 WebDAV 加密快照完整恢复，恢复前备份已保留在“分层备份与恢复”中。"
         else "已完成部分恢复（未将整包标为已同步，后续上传前仍会核对冲突）；恢复前备份已保留在“分层备份与恢复”中。"
     },
-    onFailure = { err -> if (err is CancellationException) throw err else err.message ?: "恢复失败" }
+    onFailure = { err -> err.message ?: "恢复失败" }
 )
 
 @NonRestartableComposable
@@ -238,25 +237,26 @@ private fun WebDavSyncDialogs(
     }
     ctrl.conflictState?.let { conflict ->
         val strongEtag = isStrongWebDavEtag(conflict.remoteEtag)
+        val closeConflict = { if (!ctrl.busy) ctrl.conflictState = null }
         WorkspaceDialogFrame(
             title = "检测到远端快照有更新",
             subtitle = "标识：${conflict.remoteValidator}",
-            onDismiss = { ctrl.conflictState = null },
-            dismissButton = { SyncActionButton("取消", { ctrl.conflictState = null }, style = SYNC_BTN_TEXT) },
+            onDismiss = closeConflict,
+            dismissOnClickOutside = !ctrl.busy,
+            scrollableContent = true,
+            dismissButton = { SyncActionButton("取消", closeConflict, enabled = !ctrl.busy, style = SYNC_BTN_TEXT) },
             confirmButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SyncActionButton(
-                        "先拉取预览", { ctrl.conflictState = null; ctrl.download(config.remotePath) },
-                        enabled = restoreAllowed && !ctrl.busy, style = SYNC_BTN_TEXT
-                    )
-                    if (!strongEtag) {
-                        SyncActionButton("存独立副本", { ctrl.saveConflictCopy(conflict) }, enabled = !ctrl.busy)
-                    }
-                    SyncActionButton(
-                        if (strongEtag) "覆盖该版本" else "复核后覆盖",
-                        { ctrl.forceUploadConflict(conflict) }, enabled = !ctrl.busy, style = SYNC_BTN_FILLED
-                    )
+                SyncActionButton(
+                    "先拉取预览", { ctrl.conflictState = null; ctrl.download(config.remotePath) },
+                    enabled = restoreAllowed && !ctrl.busy, style = SYNC_BTN_TEXT
+                )
+                if (!strongEtag) {
+                    SyncActionButton("存独立副本", { ctrl.saveConflictCopy(conflict) }, enabled = !ctrl.busy)
                 }
+                SyncActionButton(
+                    if (strongEtag) "覆盖该版本" else "复核后覆盖",
+                    { ctrl.forceUploadConflict(conflict) }, enabled = !ctrl.busy, style = SYNC_BTN_FILLED
+                )
             }
         ) {
             Text(
@@ -281,19 +281,17 @@ private fun WebDavSyncDialogs(
 
 @NonRestartableComposable
 @Composable
-private fun WebDavSyncOverviewSection(ctrl: WebDavUiController, restoreAllowed: Boolean) {
+private fun WebDavSyncOverviewSection(ctrl: WebDavUiController, restoreGuard: RestoreGuardSlice) {
     val config = ctrl.versionedConfig.config
     val busy = ctrl.busy || !ctrl.configLoaded
     val configured = config.serverUrl.isNotBlank() && config.encryptionPassphrase.length >= 6
-    val statusLine = buildString {
-        append(if (config.serverUrl.isNotBlank()) config.serverUrl else "未配置服务器")
-        if (config.lastSyncSummary.isNotBlank()) append(" · ${config.lastSyncSummary}")
-        if (config.conflictPending) append(" · ⚠ 远端冲突待处理")
-    }
+    val restoreAllowed = restoreGuard.restoreAllowed
+    val statusLine = resolveWebDavStatusLine(config)
     CloudSyncOverviewBlock(
         title = "WebDAV 端到端加密同步",
         description = "使用您设置的口令在本地通过 AES-256-GCM 加密整个备份快照后再上传至自有 WebDAV（如坚果云/NAS）；服务端与备份均不包含 API 密钥或账号凭据。",
-        statusLine = statusLine
+        statusLine = statusLine,
+        blockedReason = if (configured) resolveCloudRestoreBlockedReason(restoreGuard) else null
     ) {
         SyncActionButton("配置服务器", ctrl::openConfig, enabled = !busy)
         SyncActionButton(

@@ -80,30 +80,9 @@ internal object ScreenTextSelectionPolicy {
         rightPx: Float,
         charSpans: List<TextCharSpan> = emptyList()
     ): Int {
-        if (text.isEmpty()) return 0
+        if (text.isEmpty() || !x.isFinite() || !leftPx.isFinite() || !rightPx.isFinite()) return 0
         if (charSpans.isNotEmpty()) {
-            val ordered = charSpans.sortedBy { it.startIndex }
-            if (x <= ordered.first().leftPx) return ordered.first().startIndex.coerceIn(0, text.length)
-            if (x >= ordered.last().rightPx) return ordered.last().endIndex.coerceIn(0, text.length)
-            for (i in ordered.indices) {
-                val span = ordered[i]
-                val s = span.startIndex.coerceIn(0, text.length)
-                val e = span.endIndex.coerceIn(s, text.length)
-                if (x < span.rightPx || i == ordered.lastIndex) {
-                    if (e - s <= 1) {
-                        val mid = (span.leftPx + span.rightPx) * 0.5f
-                        return if (x < mid) s else e
-                    }
-                    val sw = (span.rightPx - span.leftPx).coerceAtLeast(1).toFloat()
-                    val subIdx = pointToCharIndex(text.substring(s, e), x, span.leftPx.toFloat(), span.leftPx + sw, emptyList())
-                    return (s + subIdx).coerceIn(0, text.length)
-                }
-                val next = ordered.getOrNull(i + 1)
-                if (next != null && x < next.leftPx) {
-                    val gapMid = (span.rightPx + next.leftPx) * 0.5f
-                    return if (x <= gapMid) e else next.startIndex.coerceIn(0, text.length)
-                }
-            }
+            pointToCharIndexFromSpans(text, x, charSpans)?.let { return it }
         }
         val width = (rightPx - leftPx).coerceAtLeast(1f)
         val fraction = ((x - leftPx) / width).coerceIn(0f, 1f)
@@ -120,6 +99,40 @@ internal object ScreenTextSelectionPolicy {
             }
         }
         return bestIdx
+    }
+
+    private fun pointToCharIndexFromSpans(text: String, x: Float, charSpans: List<TextCharSpan>): Int? {
+        val ordered = charSpans.sortedBy { it.startIndex }
+        if (x <= ordered.first().leftPx) return ordered.first().startIndex.coerceIn(0, text.length)
+        if (x >= ordered.last().rightPx) return ordered.last().endIndex.coerceIn(0, text.length)
+        for (i in ordered.indices) {
+            val span = ordered[i]
+            if (x < span.rightPx || i == ordered.lastIndex) {
+                return resolveCharIndexWithinSpan(text, x, span)
+            }
+            val next = ordered.getOrNull(i + 1)
+            if (next != null && x < next.leftPx) {
+                val gapMid = (span.rightPx + next.leftPx) * 0.5f
+                return if (x <= gapMid) {
+                    span.endIndex.coerceIn(0, text.length)
+                } else {
+                    next.startIndex.coerceIn(0, text.length)
+                }
+            }
+        }
+        return null
+    }
+
+    private fun resolveCharIndexWithinSpan(text: String, x: Float, span: TextCharSpan): Int {
+        val s = span.startIndex.coerceIn(0, text.length)
+        val e = span.endIndex.coerceIn(s, text.length)
+        if (e - s <= 1) {
+            val mid = (span.leftPx + span.rightPx) * 0.5f
+            return if (x < mid) s else e
+        }
+        val sw = (span.rightPx - span.leftPx).coerceAtLeast(1).toFloat()
+        val subIdx = pointToCharIndex(text.substring(s, e), x, span.leftPx.toFloat(), span.leftPx + sw, emptyList())
+        return (s + subIdx).coerceIn(0, text.length)
     }
 
     /** Computes tight `(topPx, bottomPx)` from the overlapping charSpans of a selected substring. */
@@ -193,7 +206,8 @@ internal object ScreenTextSelectionPolicy {
         rightPx: Float,
         charSpans: List<TextCharSpan> = emptyList()
     ): Pair<Int, Int> {
-        if (text.isEmpty()) return 0 to 0
+        val coordsFinite = downX.isFinite() && curX.isFinite() && leftPx.isFinite() && rightPx.isFinite()
+        if (text.isEmpty() || !coordsFinite) return 0 to 0
         val a = pointToCharIndex(text, downX, leftPx, rightPx, charSpans)
         val b = pointToCharIndex(text, curX, leftPx, rightPx, charSpans)
         var start = min(a, b)
@@ -224,19 +238,21 @@ internal object ScreenTextSelectionPolicy {
         origLength: Int,
         density: Float
     ): Float {
-        val d = density.coerceAtLeast(1f)
+        val d = if (density.isFinite()) density.coerceAtLeast(1f) else 1f
+        val safeW = if (blockWidthPx.isFinite()) blockWidthPx.coerceAtLeast(1f) else 1f
+        val safeH = if (blockHeightPx.isFinite()) blockHeightPx.coerceAtLeast(1f) else 1f
         val minPx = 10f * d
         val singleLineCap = 22f * d
         val displayHeadlineCap = 29f * d
         val len = origLength.coerceAtLeast(1)
-        val singleLinePx = blockHeightPx * 0.68f
-        if (blockHeightPx <= 38f * d && len <= 28) {
+        val singleLinePx = safeH * 0.68f
+        if (safeH <= 38f * d && len <= 28) {
             return singleLinePx.coerceIn(minPx, singleLineCap)
         }
-        if (blockHeightPx > 38f * d && len <= 16 && blockWidthPx < blockHeightPx * 7.5f) {
+        if (safeH > 38f * d && len <= 16 && safeW < safeH * 7.5f) {
             return singleLinePx.coerceIn(minPx, displayHeadlineCap)
         }
-        val areaEstimate = sqrt((blockWidthPx * blockHeightPx * 0.65f) / len.toFloat())
+        val areaEstimate = sqrt((safeW * safeH * 0.65f) / len.toFloat())
         return areaEstimate.coerceIn(10.5f * d, 19f * d)
     }
 
@@ -532,9 +548,11 @@ internal object ScreenTextSelectionPolicy {
         bmpWidth: Int,
         bmpHeight: Int
     ): Float {
+        val safeW = if (availW.isFinite()) availW.coerceAtLeast(1f) else 1f
+        val safeH = if (availH.isFinite()) availH.coerceAtLeast(1f) else 1f
         val bw = bmpWidth.coerceAtLeast(1).toFloat()
         val bh = bmpHeight.coerceAtLeast(1).toFloat()
-        val fitScale = min(availW.coerceAtLeast(1f) / bw, availH.coerceAtLeast(1f) / bh)
+        val fitScale = min(safeW / bw, safeH / bh)
         val tinyBoostCap = if (max(bmpWidth, bmpHeight) < 260) 1.35f else 1.0f
         return fitScale.coerceAtMost(tinyBoostCap)
     }
@@ -549,8 +567,8 @@ internal object ScreenTextSelectionPolicy {
         bmpWidth: Int,
         bmpHeight: Int
     ): FloatArray {
-        val vw = viewW.coerceAtLeast(1f)
-        val vh = viewH.coerceAtLeast(1f)
+        val vw = if (viewW.isFinite()) viewW.coerceAtLeast(1f) else 1f
+        val vh = if (viewH.isFinite()) viewH.coerceAtLeast(1f) else 1f
         val bw = bmpWidth.coerceAtLeast(1).toFloat()
         val bh = bmpHeight.coerceAtLeast(1).toFloat()
         if (abs(vw - bw) <= 2f && abs(vh - bh) <= 2f) {

@@ -27,7 +27,11 @@ import com.example.globalminusone.data.ContainerLayoutType
 import com.example.globalminusone.data.GlobalMinusOneState
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.PageConfig
-import com.example.globalminusone.ui.panel.container.FolderContainerCard
+import com.example.globalminusone.ui.panel.cards.rememberCardLayoutActions
+import com.example.globalminusone.ui.panel.cards.rememberLegacyContainerActions
+import com.example.globalminusone.ui.panel.container.FolderContainerContent
+import com.example.globalminusone.ui.panel.editor.rememberCardDestinationPicker
+import com.example.globalminusone.ui.panel.editor.rememberCardPropertyEditors
 
 /** Device regression: opening properties/confirmation must keep exactly the same
  * native Popup and preserve the underlying folder editing session. */
@@ -51,7 +55,15 @@ class FolderSingleWindowInteractionTest {
             MaterialTheme {
                 CompositionLocalProvider(LocalPanelPalette provides palette) {
                     Box(Modifier.size(72.dp, 84.dp)) {
-                        FolderContainerCard(current, 0, state, repository, null, false, {}, {}) {
+                        FolderContainerContent(
+                            current, 0,
+                            rememberCardLayoutActions(repository),
+                            rememberCardPropertyEditors(repository, null),
+                            rememberCardDestinationPicker(repository),
+                            rememberLegacyContainerActions(repository, null),
+                            state.advancedConfig.eyeProtectionEnabled,
+                            false, {}, {}
+                        ) { _ ->
                             Text("当前排列：${current.containerLayout}")
                         }
                     }

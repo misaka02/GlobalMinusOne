@@ -2,6 +2,16 @@ package com.example.globalminusone.data.policy
 
 import com.example.globalminusone.data.MAX_CARD_SPACING_DP
 import com.example.globalminusone.data.MIN_CARD_SPACING_DP
+import com.example.globalminusone.data.PANEL_EDGE_MARGIN_PERCENT_MAX
+import com.example.globalminusone.data.PANEL_EDGE_MARGIN_PERCENT_MIN
+import com.example.globalminusone.data.PANEL_HEIGHT_PERCENT_MAX
+import com.example.globalminusone.data.PANEL_HEIGHT_PERCENT_MIN
+import com.example.globalminusone.data.PANEL_HORIZONTAL_OFFSET_PERCENT_MAX
+import com.example.globalminusone.data.PANEL_HORIZONTAL_OFFSET_PERCENT_MIN
+import com.example.globalminusone.data.PANEL_VERTICAL_POSITION_PERCENT_MAX
+import com.example.globalminusone.data.PANEL_VERTICAL_POSITION_PERCENT_MIN
+import com.example.globalminusone.data.PANEL_WIDTH_PERCENT_MAX
+import com.example.globalminusone.data.PANEL_WIDTH_PERCENT_MIN
 import com.example.globalminusone.data.PanelAnchor
 import com.example.globalminusone.data.ThemeConfig
 import kotlin.math.abs
@@ -34,11 +44,19 @@ const val PHONE_LANDSCAPE_BOTTOM_MIN_HEIGHT_PERCENT = 72
 const val PHONE_LANDSCAPE_BOTTOM_MAX_HEIGHT_PERCENT = 85
 
 fun ThemeConfig.normalizedPanelGeometry() = copy(
-    panelWidthPercent = panelWidthPercent.coerceIn(30, 100),
-    panelHeightPercent = panelHeightPercent.coerceIn(30, 100),
-    panelHorizontalOffsetPercent = panelHorizontalOffsetPercent.coerceIn(0, 100),
-    panelVerticalPositionPercent = panelVerticalPositionPercent.coerceIn(0, 100),
-    cardSpacingDp = cardSpacingDp.coerceIn(MIN_CARD_SPACING_DP, MAX_CARD_SPACING_DP)
+    panelWidthPercent = panelWidthPercent.coerceIn(PANEL_WIDTH_PERCENT_MIN, PANEL_WIDTH_PERCENT_MAX),
+    panelHeightPercent = panelHeightPercent.coerceIn(PANEL_HEIGHT_PERCENT_MIN, PANEL_HEIGHT_PERCENT_MAX),
+    panelHorizontalOffsetPercent = panelHorizontalOffsetPercent.coerceIn(
+        PANEL_HORIZONTAL_OFFSET_PERCENT_MIN,
+        PANEL_HORIZONTAL_OFFSET_PERCENT_MAX
+    ),
+    panelVerticalPositionPercent = panelVerticalPositionPercent.coerceIn(
+        PANEL_VERTICAL_POSITION_PERCENT_MIN,
+        PANEL_VERTICAL_POSITION_PERCENT_MAX
+    ),
+    edgeMarginPercent = edgeMarginPercent.coerceIn(PANEL_EDGE_MARGIN_PERCENT_MIN, PANEL_EDGE_MARGIN_PERCENT_MAX),
+    cardSpacingDp = cardSpacingDp.coerceIn(MIN_CARD_SPACING_DP, MAX_CARD_SPACING_DP),
+    landscapeGeometryOverride = landscapeGeometryOverride?.normalized()
 )
 
 @Suppress("UNUSED_PARAMETER")
@@ -189,7 +207,6 @@ fun resolvePanelAnchorBounds(input: PanelGeometryInput): PanelBounds {
     return PanelBounds(x, y, width, height)
 }
 
-@Suppress("LongParameterList")
 fun panelBounds(
     screenWidth: Float,
     screenHeight: Float,
@@ -213,30 +230,6 @@ fun panelBounds(
     return PanelBounds(x, y, width, height)
 }
 
-@Suppress("LongParameterList")
-fun movedPanelTheme(
-    theme: ThemeConfig,
-    screenWidth: Float,
-    screenHeight: Float,
-    right: Boolean,
-    dx: Float,
-    dy: Float,
-    density: Float = 0f,
-    smallestWidthDp: Float = 0f
-): ThemeConfig = movedPanelThemeForAnchor(
-    theme = theme,
-    screenWidth = screenWidth,
-    screenHeight = screenHeight,
-    anchor = if (right) PanelAnchor.RIGHT else PanelAnchor.LEFT,
-    dx = dx,
-    dy = dy,
-    density = density,
-    smallestWidthDp = smallestWidthDp,
-    isLandscape = false,
-    isLargeScreen = false
-)
-
-@Suppress("LongParameterList")
 fun movedPanelThemeForAnchor(
     theme: ThemeConfig,
     screenWidth: Float,
@@ -270,13 +263,14 @@ fun themeForPanelAnchorBounds(
     height: Float,
     anchor: PanelAnchor
 ): ThemeConfig {
-    if (width <= 0 || height <= 0) return base
-    val widthPercent = (bounds.width / width * 100).roundToInt().coerceIn(30, 100)
-    val heightPercent = (bounds.height / height * 100).roundToInt().coerceIn(30, 100)
-    val gapX = (width - bounds.width).coerceAtLeast(0f)
-    val gapY = (height - bounds.height).coerceAtLeast(0f)
-    val x = bounds.x.coerceIn(0f, gapX)
-    val y = bounds.y.coerceIn(0f, gapY)
+    if (!width.isFinite() || !height.isFinite() || width <= 0f || height <= 0f) return base.normalizedPanelGeometry()
+    val safeBounds = clampPanelBoundsToViewport(bounds, width, height)
+    val widthPercent = (safeBounds.width / width * 100f).roundToInt().coerceIn(PANEL_WIDTH_PERCENT_MIN, PANEL_WIDTH_PERCENT_MAX)
+    val heightPercent = (safeBounds.height / height * 100f).roundToInt().coerceIn(PANEL_HEIGHT_PERCENT_MIN, PANEL_HEIGHT_PERCENT_MAX)
+    val gapX = (width - safeBounds.width).coerceAtLeast(0f)
+    val gapY = (height - safeBounds.height).coerceAtLeast(0f)
+    val x = safeBounds.x.coerceIn(0f, gapX)
+    val y = safeBounds.y.coerceIn(0f, gapY)
     return base.copy(
         panelWidthPercent = widthPercent,
         panelHeightPercent = heightPercent,

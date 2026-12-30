@@ -1,5 +1,12 @@
 package com.example.globalminusone.data.customcard
 
+internal fun loadBundledCustomCardTemplate(fileName: String): String {
+    val stream = BuiltInCustomCardTemplates::class.java.classLoader
+        ?.getResourceAsStream("gmo_templates/$fileName")
+        ?: error("Missing bundled template resource: $fileName")
+    return stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+}
+
 internal object BuiltInCustomCardTemplates {
     data class Template(
         val id: String,
@@ -9,12 +16,7 @@ internal object BuiltInCustomCardTemplates {
         val rawContent: String
     )
 
-    internal fun loadBundledTemplate(fileName: String): String {
-        val stream = BuiltInCustomCardTemplates::class.java.classLoader
-            ?.getResourceAsStream("gmo_templates/$fileName")
-            ?: error("Missing bundled template resource: $fileName")
-        return stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-    }
+    internal fun loadBundledTemplate(fileName: String): String = loadBundledCustomCardTemplate(fileName)
 
     val declarative: List<Template> = listOf(
         Template(
@@ -58,5 +60,5 @@ internal object BuiltInCustomCardTemplates {
     )
 
     val all: List<Template> = declarative + web
-    val extendedAll: List<Template> = declarative + BuiltInRichCardTemplates.declarative + web
+    val extendedAll: List<Template> by lazy { declarative + BuiltInRichCardTemplates.declarative + web }
 }

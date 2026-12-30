@@ -6,6 +6,7 @@ import com.example.globalminusone.data.GlobalMinusOneState
 
 /** Snapshot content only; lock checks and write acceptance remain repository responsibilities. */
 internal object ConfigProfileOperations {
+    const val MAX_PROFILE_NAME_LENGTH = 32
     private val widgetIdJsonRegex = Regex(""""widgetId"\s*:\s*(\d+)""")
     private val profileWidgetCache = object : LinkedHashMap<String, Set<Int>>(32, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Set<Int>>?): Boolean = size > 32
@@ -19,7 +20,7 @@ internal object ConfigProfileOperations {
             if (raw.isBlank()) return@forEach
             val cached = synchronized(profileWidgetCache) { profileWidgetCache[raw] }
             val resolved = cached ?: runCatching {
-                ConfigurationCodec.decodeValidatedState(raw).directSavedWidgetIds()
+                ConfigurationCodec.decodeValidatedState(raw, isProfileSnapshot = true).directSavedWidgetIds()
             }.getOrElse {
                 widgetIdJsonRegex.findAll(raw)
                     .mapNotNull { m -> m.groupValues[1].toIntOrNull()?.takeIf { it >= 0 } }
@@ -48,7 +49,9 @@ internal object ConfigProfileOperations {
     )
 
     fun decodeSnapshot(profile: ConfigProfile): GlobalMinusOneState? =
-        profile.stateJson.takeIf { it.isNotBlank() }?.let(ConfigurationCodec::decodeValidatedState)
+        profile.stateJson.takeIf { it.isNotBlank() }?.let {
+            ConfigurationCodec.decodeValidatedState(it, isProfileSnapshot = true)
+        }
 
     /** Called inside the repository's write transform, after rechecking the current lock/edit state. */
     fun apply(current: GlobalMinusOneState, profileId: String, snapshot: GlobalMinusOneState?): GlobalMinusOneState =
@@ -57,6 +60,34 @@ internal object ConfigProfileOperations {
 
     fun delete(profiles: List<ConfigProfile>, profileId: String): List<ConfigProfile> = profiles.filterNot { it.id == profileId }
 
+    fun validateProfileName(
+        rawName: String,
+        existingProfiles: List<ConfigProfile>,
+        excludingProfileId: String? = null
+    ): String? {
+        val clean = rawName.trim()
+        if (clean.isEmpty()) return "方案名称不能为空"
+        if (clean.length > MAX_PROFILE_NAME_LENGTH) return "方案名称最多 $MAX_PROFILE_NAME_LENGTH 个字符"
+        val duplicated = existingProfiles.any {
+            it.id != excludingProfileId && it.name.trim().equals(clean, ignoreCase = true)
+        }
+        if (duplicated) return "已存在同名方案「$clean」"
+        return null
+    }
+
+    fun rename(profiles: List<ConfigProfile>, profileId: String, newName: String, updatedAt: Long): List<ConfigProfile>? {
+        if (validateProfileName(newName, profiles, excludingProfileId = profileId) != null) return null
+        val clean = newName.trim()
+        val idx = profiles.indexOfFirst { it.id == profileId }
+        if (idx < 0) return null
+        return profiles.toMutableList().apply {
+            this[idx] = this[idx].copy(name = clean, updatedAt = updatedAt)
+        }
+    }
+
     fun exportSnapshot(profile: ConfigProfile): String =
-        ConfigurationCodec.encode(ConfigurationCodec.decodeValidatedState(profile.stateJson), pretty = true)
+        ConfigurationCodec.encode(
+            ConfigurationCodec.decodeValidatedState(profile.stateJson, isProfileSnapshot = true),
+            pretty = true
+        )
 }

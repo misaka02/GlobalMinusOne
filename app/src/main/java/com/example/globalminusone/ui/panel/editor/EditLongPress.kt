@@ -21,8 +21,40 @@ import com.example.globalminusone.ui.panel.gesture.isSuccessfulDragRelease
 /** Observe consumed scrolling too, using both positions from the same layout event. */
 internal fun PointerInputChange.movementForHold(): Offset = position - previousPosition
 
-internal fun resolveHoldDriftPx(density: Float, touchSlopPx: Float): Float =
-    maxOf(6f * density, touchSlopPx * 0.85f)
+internal fun resolveHoldDriftPx(density: Float, touchSlopPx: Float): Float {
+    val safeDensity = density.takeIf { it.isFinite() && it > 0f }?.toDouble() ?: 1.0
+    val safeSlop = touchSlopPx.takeIf { it.isFinite() && it >= 0f }?.toDouble() ?: 0.0
+    return maxOf(6.0 * safeDensity, safeSlop * 0.85).coerceAtMost(Float.MAX_VALUE.toDouble()).toFloat()
+}
+
+internal fun scaleFiniteDistancePx(distancePx: Float, factor: Double): Float {
+    val safeDistance = distancePx.takeIf { it.isFinite() && it >= 0f }?.toDouble() ?: return 0f
+    val safeFactor = factor.takeIf { it.isFinite() && it >= 0.0 } ?: return 0f
+    return (safeDistance * safeFactor).coerceAtMost(Float.MAX_VALUE.toDouble()).toFloat()
+}
+
+internal fun tryClaimCardEditHold(
+    ownership: PanelGestureOwnership,
+    epoch: Long,
+    owner: Any,
+    ignoreOwnedGesture: Boolean,
+    requireIdleOwnership: Boolean,
+    rootPoint: Offset?
+): Boolean {
+    val blockedByOwnership = ignoreOwnedGesture && (ownership.active || rootPoint?.let(ownership::hitsCard) == true)
+    if (blockedByOwnership) return false
+    return if (requireIdleOwnership) {
+        ownership.claimEditHold(epoch, owner, true)
+    } else {
+        ownership.claimHold(epoch, owner, true)
+    }
+}
+
+internal fun isConsumedScrollMotion(
+    isConsumed: Boolean,
+    delta: Offset,
+    eventType: PointerEventType
+): Boolean = isConsumed && (delta != Offset.Zero || eventType == PointerEventType.Move)
 
 /** Observe child taps, but a hold must remain stationary even when a child consumes scrolling.
  * Set [requireIdleOwnership] to false when an interactive card (e.g. a slider) acquires axis lock on DOWN. */
@@ -37,35 +69,57 @@ internal fun Modifier.cardLongPressToEdit(
     val active by rememberUpdatedState(enabled)
     val edit by rememberUpdatedState(onEdit)
     val ownership = LocalPanelGestureOwnership.current
+    val hostView = LocalView.current
     val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
     val coordinates = remember(key) { arrayOfNulls<LayoutCoordinates>(1) }
     // A disabled descendant must not register a competing observer or reserve this DOWN.
     if (!enabled) return this
-    return onGloballyPositioned { coordinates[0] = it }.pointerInput(key, ownership, enabled, ignoreOwnedGesture, requireIdleOwnership) {
+    return onGloballyPositioned { coordinates[0] = it }.pointerInput(key, ownership, hostView, enabled, ignoreOwnedGesture, requireIdleOwnership) {
         val owner = Any()
+        val stableMapperFactory = stableScreenPositionFactory(hostView) { coordinates[0] }
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
+            if (!active) return@awaitEachGesture
             val rootPoint = coordinates[0]?.takeIf { it.isAttached }?.localToRoot(down.position)
-            val blockedByOwnership = ignoreOwnedGesture && (ownership.active || rootPoint?.let(ownership::hitsCard) == true)
-            val claimed = if (requireIdleOwnership) {
-                ownership.claimEditHold(down.uptimeMillis, owner, active)
-            } else {
-                ownership.claimHold(down.uptimeMillis, owner, active)
-            }
-            if (!active || blockedByOwnership || !claimed) return@awaitEachGesture
+            val claimed = tryClaimCardEditHold(
+                ownership = ownership,
+                epoch = down.uptimeMillis,
+                owner = owner,
+                ignoreOwnedGesture = ignoreOwnedGesture,
+                requireIdleOwnership = requireIdleOwnership,
+                rootPoint = rootPoint
+            )
+            if (!claimed) return@awaitEachGesture
             try {
-                // Permit small finger/sensor jitter; an intentional swipe or consumed
-                // scroll still cancels immediately, even if it later returns here.
+                // Permit small finger/sensor jitter; track screen-space motion so cards moving
+                // with a scrolling container never report zero local delta and fire mid-scroll.
+                val stableMapper = stableMapperFactory()
+                var motion = stableMapper(down.position)?.let { StableDragMotion(it) }
                 val holdDrift = resolveHoldDriftPx(density, viewConfiguration.touchSlop)
-                val policy = StationaryHoldPolicy(holdDrift, holdDrift * 2.5f)
+                val policy = StationaryHoldPolicy(holdDrift, scaleFiniteDistancePx(holdDrift, 2.5))
                 val ended = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Final)
+                        if ((requireIdleOwnership || ignoreOwnedGesture) && ownership.active) {
+                            return@withTimeoutOrNull true
+                        }
                         val point = event.changes.firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull true
-                        val delta = point.movementForHold()
+                        val localDelta = point.movementForHold()
+                        val mapped = stableMapper(point.position)
+                        val delta = if (mapped != null) {
+                            val tracker = motion
+                            if (tracker == null) {
+                                motion = StableDragMotion(mapped)
+                                localDelta
+                            } else {
+                                tracker.sample(mapped)
+                            }
+                        } else {
+                            localDelta
+                        }
                         val shouldContinue = policy.observe(
                             delta.x, delta.y, event.changes.count { it.pressed }, point.pressed,
-                            point.isConsumed && delta != Offset.Zero
+                            isConsumedScrollMotion(point.isConsumed, delta, event.type)
                         )
                         if (!shouldContinue) return@withTimeoutOrNull true
                     }
@@ -90,30 +144,35 @@ internal fun Modifier.cardLongPressToEdit(
 internal inline fun <T> withStationaryDragHold(
     ownership: PanelGestureOwnership,
     epoch: Long,
+    requireIdleOwnership: Boolean = false,
     block: (confirmHold: () -> Unit) -> T
 ): T? {
     val owner = Any()
-    if (!ownership.claimHold(epoch, owner)) return null
+    val claimed = if (requireIdleOwnership) {
+        ownership.claimEditHold(epoch, owner)
+    } else {
+        ownership.claimHold(epoch, owner)
+    }
+    if (!claimed) return null
     try {
         return block { ownership.acquire(owner) }
     } finally {
-        ownership.release(owner)
-        ownership.releaseHold(owner)
+        ownership.releaseAll(owner)
     }
 }
 
-/** Samples host window-to-screen offset once per gesture instead of per MOVE event. */
+/** Samples host window-to-screen offset once per gesture; returns null when coordinates detach to prevent local-space jumps. */
 internal fun stableScreenPositionFactory(
     view: android.view.View,
     coordinates: () -> LayoutCoordinates?
-): () -> ((Offset) -> Offset) = {
+): () -> ((Offset) -> Offset?) = {
     val screen = IntArray(2)
     val window = IntArray(2)
     view.getLocationOnScreen(screen)
     view.getLocationInWindow(window)
     val offset = Offset((screen[0] - window[0]).toFloat(), (screen[1] - window[1]).toFloat())
-    val mapper: (Offset) -> Offset = { point ->
-        (coordinates()?.takeIf { it.isAttached }?.localToWindow(point) ?: point) + offset
+    val mapper: (Offset) -> Offset? = { point ->
+        coordinates()?.takeIf { it.isAttached }?.localToWindow(point)?.let { it + offset }
     }
     mapper
 }
@@ -121,6 +180,7 @@ internal fun stableScreenPositionFactory(
 /** Editing starts dragging only after the same stationary hold as entering edit. */
 internal suspend fun PointerInputScope.detectStationaryDragGestures(
     ownership: PanelGestureOwnership,
+    requireIdleOwnership: Boolean = false,
     onTap: () -> Unit = {},
     onDragStart: (Offset) -> Unit,
     onDragEnd: () -> Unit,
@@ -128,8 +188,8 @@ internal suspend fun PointerInputScope.detectStationaryDragGestures(
     onStationaryLongPress: (() -> Unit)? = null,
     onLongPressPreview: (() -> Unit)? = null,
     onLongPressCancel: (() -> Unit)? = null,
-    positionInStableSpace: ((Offset) -> Offset)? = null,
-    positionInStableSpaceFactory: (() -> ((Offset) -> Offset))? = null,
+    positionInStableSpace: ((Offset) -> Offset?)? = null,
+    positionInStableSpaceFactory: (() -> ((Offset) -> Offset?))? = null,
     dragPass: PointerEventPass = PointerEventPass.Main,
     onPointerDown: (() -> Unit)? = null,
     onDrag: (PointerInputChange, Offset) -> Unit
@@ -139,22 +199,36 @@ internal suspend fun PointerInputScope.detectStationaryDragGestures(
         onPointerDown?.invoke()
         // The same detector owns tap/hold/drag. A sibling tap detector must not consume
         // the DOWN or release while a parent background observer is waiting for a hold.
-        withStationaryDragHold(ownership, down.uptimeMillis) { confirmHold ->
+        withStationaryDragHold(ownership, down.uptimeMillis, requireIdleOwnership = requireIdleOwnership) { confirmHold ->
         val stableMapper = positionInStableSpaceFactory?.invoke() ?: positionInStableSpace
         val holdDrift = resolveHoldDriftPx(density, viewConfiguration.touchSlop)
-        val policy = StationaryHoldPolicy(holdDrift, holdDrift * 2.5f)
-        val tapPolicy = StationaryHoldPolicy(viewConfiguration.touchSlop, viewConfiguration.touchSlop * 2f)
+        val policy = StationaryHoldPolicy(holdDrift, scaleFiniteDistancePx(holdDrift, 2.5))
+        val tapPolicy = StationaryHoldPolicy(
+            viewConfiguration.touchSlop,
+            scaleFiniteDistancePx(viewConfiguration.touchSlop, 2.0)
+        )
         var previous = down.position
-        val motion = stableMapper?.let { StableDragMotion(it(down.position)) }
+        var motion = stableMapper?.invoke(down.position)?.let { StableDragMotion(it) }
+        fun sampleDelta(point: PointerInputChange, fallback: Offset): Offset {
+            if (stableMapper == null) return fallback
+            val mapped = stableMapper(point.position) ?: return Offset.Zero
+            val tracker = motion
+            return if (tracker == null) {
+                motion = StableDragMotion(mapped)
+                Offset.Zero
+            } else {
+                tracker.sample(mapped)
+            }
+        }
         val ended = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
             while (true) {
                 val event = awaitPointerEvent(PointerEventPass.Final)
+                if (requireIdleOwnership && ownership.active) return@withTimeoutOrNull true
                 val point = event.changes.firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull true
-                val delta = if (motion != null && stableMapper != null)
-                    motion.sample(stableMapper(point.position)) else point.movementForHold()
+                val delta = sampleDelta(point, point.movementForHold())
                 previous = point.position
                 val pressedCount = event.changes.count { it.pressed }
-                val consumedMove = point.isConsumed && delta != Offset.Zero
+                val consumedMove = isConsumedScrollMotion(point.isConsumed, delta, event.type)
                 if (!point.pressed) {
                     if (tapPolicy.observeRelease(delta.x, delta.y, event.changes.size, point.isConsumed)) onTap()
                     return@withTimeoutOrNull true
@@ -173,7 +247,8 @@ internal suspend fun PointerInputScope.detectStationaryDragGestures(
         var completed = false
         var started = onStationaryLongPress == null
         var previewShown = false
-        val heldMovement = HeldDragIntent(viewConfiguration.touchSlop * 0.5f)
+        // Full touchSlop after hold arming prevents haptic vibration micro-tremor from triggering drag.
+        val heldMovement = HeldDragIntent(viewConfiguration.touchSlop)
         try {
             if (!started && onLongPressPreview != null) {
                 previewShown = true
@@ -184,10 +259,8 @@ internal suspend fun PointerInputScope.detectStationaryDragGestures(
             }
             while (true) {
                 val event = awaitPointerEvent(dragPass)
-                val point = event.changes.firstOrNull { it.id == down.id }
-                if (point == null || event.changes.count { it.pressed } > 1) break
-                val delta = if (motion != null && stableMapper != null)
-                    motion.sample(stableMapper(point.position)) else point.positionChange()
+                val point = event.changes.firstOrNull { it.id == down.id } ?: break
+                val delta = sampleDelta(point, point.positionChange())
                 if (!point.pressed) {
                     // Compose represents ACTION_CANCEL as an already-consumed release.
                     val successful = isSuccessfulDragRelease(point.previousPressed, point.pressed, point.isConsumed)
@@ -272,6 +345,7 @@ internal fun Modifier.cardSlotDragGesture(
         .pointerInput(itemId, hasHoldMenu, isEditMode, dragPass) {
             detectStationaryDragGestures(
                 ownership = ownership,
+                requireIdleOwnership = !isEditMode,
                 dragPass = dragPass,
                 onPointerDown = { curCallbacks.onPointerDown() },
                 positionInStableSpaceFactory = stableScreenPositionFactory(hostView) { coordinatesHolder[0] },
@@ -315,11 +389,17 @@ internal fun Modifier.reserveHoldWhileFocused(enabled: Boolean): Modifier {
 }
 
 /** Movement intent after a stationary hold, independent of a card's screen position/height. */
-internal class HeldDragIntent(private val slop: Float) {
-    var x = 0f; private set
-    var y = 0f; private set
+internal class HeldDragIntent(slop: Float) {
+    private val safeSlop = slop.takeIf { it.isFinite() && it >= 0f }?.toDouble() ?: 0.0
+    private var accX = 0.0
+    private var accY = 0.0
+    val x: Float get() = accX.coerceIn(-Float.MAX_VALUE.toDouble(), Float.MAX_VALUE.toDouble()).toFloat()
+    val y: Float get() = accY.coerceIn(-Float.MAX_VALUE.toDouble(), Float.MAX_VALUE.toDouble()).toFloat()
     fun move(dx: Float, dy: Float): Boolean {
-        if (dx.isFinite() && dy.isFinite()) { x += dx; y += dy }
-        return x * x + y * y > slop.coerceAtLeast(0f) * slop.coerceAtLeast(0f)
+        if (dx.isFinite() && dy.isFinite()) {
+            accX = (accX + dx.toDouble()).coerceIn(-Float.MAX_VALUE.toDouble(), Float.MAX_VALUE.toDouble())
+            accY = (accY + dy.toDouble()).coerceIn(-Float.MAX_VALUE.toDouble(), Float.MAX_VALUE.toDouble())
+        }
+        return kotlin.math.hypot(accX, accY) > safeSlop
     }
 }

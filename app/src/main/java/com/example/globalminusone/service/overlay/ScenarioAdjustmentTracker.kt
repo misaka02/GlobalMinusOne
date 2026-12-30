@@ -107,7 +107,6 @@ internal class ScenarioAdjustmentTracker(
 
     fun hasPendingPersistedRestore(): Boolean = persistence?.load() != null
 
-    @Suppress("LongParameterList")
     fun apply(
         pkg: String,
         volumeTarget: Int,
@@ -141,7 +140,6 @@ internal class ScenarioAdjustmentTracker(
         syncPersistence()
     }
 
-    @Suppress("ReturnCount")
     private fun applyDimension(
         target: Int,
         owned: ScenarioDimensionOwnership?,
@@ -169,7 +167,6 @@ internal class ScenarioAdjustmentTracker(
         return (updated ?: fallbackOnFail) to false
     }
 
-    @Suppress("LongParameterList")
     private fun acquireOwnership(
         baseline: Int,
         previousApplied: Int,
@@ -207,7 +204,6 @@ internal class ScenarioAdjustmentTracker(
         return !lastRestoreFailed
     }
 
-    @Suppress("ReturnCount")
     fun recoverPendingOnStartup(
         readVolume: () -> Int?,
         writeVolume: (Int) -> Boolean,
@@ -221,7 +217,6 @@ internal class ScenarioAdjustmentTracker(
         return restoreAll(writeVolume, writeBrightness, readVolume, readBrightness)
     }
 
-    @Suppress("ReturnCount")
     private fun restoreDimension(
         owned: ScenarioDimensionOwnership?,
         read: (() -> Int?)?,

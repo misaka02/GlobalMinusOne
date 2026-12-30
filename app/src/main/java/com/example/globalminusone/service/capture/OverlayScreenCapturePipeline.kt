@@ -1,6 +1,7 @@
 package com.example.globalminusone.service.capture
 
 import android.accessibilityservice.AccessibilityService
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.screenassistant.AccessibilityScreenSnapshot
 import com.example.globalminusone.screenassistant.BreenoLaunchOutcome
 import com.example.globalminusone.screenassistant.ExtractedSubImageCandidate
@@ -131,7 +132,7 @@ private fun <T> dispatchBoundedWork(
 ): (() -> Unit)? = try {
     if (executor is ExecutorService) {
         val future = executor.submit(Runnable {
-            if (!abandoned.get()) resumeOnce(runCatching { block() }.getOrNull())
+            if (!abandoned.get()) resumeOnce(runCatchingCancellable { block() }.getOrNull())
         })
         val cancel: () -> Unit = { future.cancel(true); if (executor is ThreadPoolExecutor) executor.purge() }
         cancel

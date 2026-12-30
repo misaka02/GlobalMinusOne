@@ -2,6 +2,7 @@ package com.example.globalminusone.service.embedded
 
 import android.content.SharedPreferences
 import com.example.globalminusone.browser.EmbeddedContentViewport
+import com.example.globalminusone.core.async.runCatchingCancellable
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
@@ -18,11 +19,15 @@ internal data class SavedApplicationWindowState(
     fun toRect(screenWidth: Int, screenHeight: Int): ApplicationWindowRect {
         val sw = screenWidth.coerceAtLeast(1)
         val sh = screenHeight.coerceAtLeast(1)
+        val safeX = xFraction.takeIf(Float::isFinite)?.coerceIn(0f, 0.92f) ?: 0f
+        val safeY = yFraction.takeIf(Float::isFinite)?.coerceIn(0f, 0.92f) ?: 0f
+        val safeW = widthFraction.takeIf(Float::isFinite)?.coerceIn(0.20f, 1f) ?: ApplicationWindowPlacement.DEFAULT_WIDTH_FRACTION
+        val safeH = heightFraction.takeIf(Float::isFinite)?.coerceIn(0.18f, 1f) ?: ApplicationWindowPlacement.DEFAULT_HEIGHT_FRACTION
         return ApplicationWindowRect(
-            x = (xFraction.coerceIn(0f, 0.92f) * sw).roundToInt(),
-            y = (yFraction.coerceIn(0f, 0.92f) * sh).roundToInt(),
-            width = (widthFraction.coerceIn(0.20f, 1f) * sw).roundToInt(),
-            height = (heightFraction.coerceIn(0.18f, 1f) * sh).roundToInt()
+            x = (safeX * sw).roundToInt(),
+            y = (safeY * sh).roundToInt(),
+            width = (safeW * sw).roundToInt(),
+            height = (safeH * sh).roundToInt()
         )
     }
 
@@ -104,15 +109,16 @@ internal class ApplicationWindowGeometryStore(private val prefs: SharedPreferenc
 }
 
 /** Separate window/icon geometry: minimizing never overwrites the restored application's bounds. */
-internal class ApplicationWindowPlacement(width: Int, height: Int, private val unit: Float) {
+internal class ApplicationWindowPlacement(width: Int, height: Int, unit: Float) {
+    private val unit: Float = unit.takeIf { it.isFinite() && it > 0f } ?: 1f
     var screenWidth = width.coerceAtLeast(1); private set
     var screenHeight = height.coerceAtLeast(1); private set
     var mode = ApplicationWindowMode.WINDOW; private set
     var window = defaultCompactWindow(screenWidth, screenHeight); private set
     val iconSize get() = (56 * unit).roundToInt().coerceAtLeast(1).coerceAtMost(minOf(screenWidth, screenHeight))
     val edgeWidth get() = (32 * unit).roundToInt().coerceIn(1, iconSize)
-    var iconX = (width - iconSize).coerceAtLeast(0); private set
-    var iconY = ((height - iconSize) / 2).coerceAtLeast(0); private set
+    var iconX = (screenWidth - iconSize).coerceAtLeast(0); private set
+    var iconY = ((screenHeight - iconSize) / 2).coerceAtLeast(0); private set
     var aspectRatioLocked = false; private set
     var contentAspectRatio: Float? = null; private set
     var chromeWidthPx = 0; private set
@@ -376,7 +382,7 @@ internal class ApplicationWindowPlacement(width: Int, height: Int, private val u
 internal class ApplicationContentViewportStore(private val prefs: SharedPreferences?) {
     private val cache = mutableMapOf<String, EmbeddedContentViewport>()
     fun load(packageName: String): EmbeddedContentViewport = cache.getOrPut(packageName) {
-        decode(runCatching { prefs?.getString(key(packageName), null) }.getOrNull())
+        decode(runCatchingCancellable { prefs?.getString(key(packageName), null) }.getOrNull())
     }
     fun save(packageName: String, viewport: EmbeddedContentViewport) {
         val state = viewport.sanitized()

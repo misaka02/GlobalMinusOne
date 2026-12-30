@@ -1,7 +1,6 @@
 package com.example.globalminusone.ui.panel.cards
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -42,8 +41,9 @@ import com.example.globalminusone.data.operations.findComponent
 import com.example.globalminusone.data.operations.flattenComponents
 import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.panel.LocalPanelPalette
+import com.example.globalminusone.ui.panel.PanelOverlayRadii
 import com.example.globalminusone.ui.panel.PanelOverlayTokens
-import com.example.globalminusone.ui.panel.panelOverlayTokens
+import com.example.globalminusone.ui.panel.currentPanelOverlayTokens
 
 internal class InlineSubViewTarget(
     val label: String,
@@ -154,7 +154,7 @@ internal fun ColumnScope.AppCardInlineRenameBody(
     onRestoreName: () -> Unit
 ) {
     val palette = LocalPanelPalette.current
-    val tokens = panelOverlayTokens(palette)
+    val tokens = currentPanelOverlayTokens(palette)
     var nameDraft by remember(initialName) { mutableStateOf(initialName) }
     Text(
         if (isGlobalOverride) "仅修改负一屏中的显示名称，不改动系统应用。" else "仅修改当前卡片名称。",
@@ -162,7 +162,7 @@ internal fun ColumnScope.AppCardInlineRenameBody(
     )
     InlineInputBlock(
         title = "名称", value = nameDraft, placeholder = "输入显示名称", enabled = true,
-        saveEnabled = nameDraft.isNotBlank(), accent = palette.accent, tokens = tokens,
+        saveEnabled = nameDraft.isNotBlank(), accent = tokens.accent, tokens = tokens,
         onValueChange = { nameDraft = it.take(100) }, onSave = { onSave(nameDraft.trim()) },
         extraLabel = if (showRestoreName) "恢复原名" else null, onExtra = onRestoreName
     )
@@ -177,15 +177,14 @@ internal fun ColumnScope.AppCardInlineDestinationBody(
     onSelect: (pageId: String, containerId: String?) -> Unit
 ) {
     val palette = LocalPanelPalette.current
-    val tokens = panelOverlayTokens(palette)
+    val tokens = currentPanelOverlayTokens(palette)
     val excluded = pages.asSequence().mapNotNull { it.components.findComponent(excludedSubtreeId.orEmpty()) }.firstOrNull()
     val excludedIds = excluded?.let { listOf(it).flattenComponents().map { child -> child.id }.toSet() }.orEmpty()
     Text("点击目标页或容器即可放入末尾。", color = tokens.textSecondary, fontSize = 11.sp)
     pages.forEachIndexed { idx, page ->
-        val pageShape = RoundedCornerShape(10.dp)
+        val pageShape = RoundedCornerShape(PanelOverlayRadii.Well)
         Row(
-            Modifier.fillMaxWidth().clip(pageShape).background(palette.accent.copy(alpha = 0.12f))
-                .border(0.7.dp, palette.accent.copy(alpha = 0.25f), pageShape)
+            Modifier.fillMaxWidth().heightIn(min = 38.dp).clip(pageShape).background(tokens.accentSoft)
                 .clickable(enabled = !layoutLocked) { onSelect(page.id, null) }
                 .padding(horizontal = 10.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -196,21 +195,22 @@ internal fun ColumnScope.AppCardInlineDestinationBody(
                 fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
                 overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
             )
-            Text(page.layoutType.label, color = palette.accent, fontSize = 10.5.sp)
+            Text(page.layoutType.label, color = tokens.accentText, fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
         }
         page.components.flattenComponents().filter { it.type.isContainerType() && it.id !in excludedIds }.forEach { container ->
             val path = page.components.componentPath(container.id).orEmpty()
                 .map { id -> page.components.findComponent(id)?.title.orEmpty().ifBlank { "容器" } }
-            val containerShape = RoundedCornerShape(9.dp)
+            val containerShape = RoundedCornerShape(PanelOverlayRadii.Well)
             Box(
-                Modifier.fillMaxWidth().padding(start = 10.dp).clip(containerShape).background(tokens.cardBg)
-                    .border(0.6.dp, tokens.border, containerShape)
-                    .clickable(enabled = !layoutLocked) { onSelect(page.id, container.id) }
+                Modifier.fillMaxWidth().padding(start = 10.dp).heightIn(min = 36.dp)
+                    .clip(containerShape).background(tokens.surfaceCard)
+                    .clickable(enabled = !layoutLocked) { onSelect(page.id, container.id) },
+                contentAlignment = Alignment.CenterStart
             ) {
                 Text(
                     "↳ ${path.joinToString(" / ")}", color = tokens.textPrimary, fontSize = 11.5.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                 )
             }
         }
@@ -220,20 +220,20 @@ internal fun ColumnScope.AppCardInlineDestinationBody(
 @NonRestartableComposable
 @Composable
 internal fun ColumnScope.AppCardInlineLegacyIconBody(onSelectKey: (String) -> Unit) {
-    val tokens = panelOverlayTokens(LocalPanelPalette.current)
+    val tokens = currentPanelOverlayTokens(LocalPanelPalette.current)
     val options = listOf(
         Triple("bolt", "闪电", Icons.Bolt), Triple("dashboard", "仪表", Icons.Dashboard),
         Triple("settings", "设置", Icons.Settings), Triple("explore", "浏览", Icons.Explore),
         Triple("storage", "存储", Icons.Storage)
     )
-    val chipShape = RoundedCornerShape(10.dp)
+    val chipShape = RoundedCornerShape(PanelOverlayRadii.Well)
     options.chunked(2).forEach { pair ->
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             pair.forEach { (key, name, vector) ->
                 Row(
-                    Modifier.weight(1f).heightIn(min = 36.dp).clip(chipShape).background(tokens.cardBg)
-                        .border(0.6.dp, tokens.border, chipShape).clickable { onSelectKey(key) }
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    Modifier.weight(1f).heightIn(min = 38.dp).clip(chipShape).background(tokens.surfaceCard)
+                        .clickable { onSelectKey(key) }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Icon(vector, null, tint = tokens.textPrimary, modifier = Modifier.size(15.dp))
@@ -253,20 +253,20 @@ internal fun ColumnScope.AppCardInlineConfirmBody(
     onCancel: () -> Unit,
     onConfirm: () -> Unit
 ) {
-    val tokens = panelOverlayTokens(LocalPanelPalette.current)
-    val btnShape = RoundedCornerShape(10.dp)
+    val tokens = currentPanelOverlayTokens(LocalPanelPalette.current)
+    val btnShape = RoundedCornerShape(PanelOverlayRadii.Well)
     Text(message, color = tokens.textSecondary, fontSize = 11.5.sp)
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Box(
-            Modifier.weight(1f).heightIn(min = 36.dp).clip(btnShape).background(tokens.chipBg)
-                .border(0.6.dp, tokens.border, btnShape).clickable(onClick = onCancel),
+            Modifier.weight(1f).heightIn(min = 38.dp).clip(btnShape).background(tokens.surfaceControl)
+                .clickable(onClick = onCancel),
             contentAlignment = Alignment.Center
         ) { Text("取消", color = tokens.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium) }
         Box(
-            Modifier.weight(1f).heightIn(min = 36.dp).clip(btnShape).background(tokens.danger.copy(alpha = 0.14f))
-                .border(0.7.dp, tokens.danger.copy(alpha = 0.35f), btnShape).clickable(onClick = onConfirm),
+            Modifier.weight(1f).heightIn(min = 38.dp).clip(btnShape).background(tokens.destructiveSoft)
+                .clickable(onClick = onConfirm),
             contentAlignment = Alignment.Center
-        ) { Text(confirmLabel, color = tokens.danger, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+        ) { Text(confirmLabel, color = tokens.destructive, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
     }
 }
 
@@ -285,16 +285,16 @@ private fun InlineInputBlock(
     extraLabel: String? = null,
     onExtra: (() -> Unit)? = null
 ) {
-    val boxShape = RoundedCornerShape(9.dp)
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(title, color = tokens.textSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
+    val boxShape = RoundedCornerShape(PanelOverlayRadii.Well)
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(title, color = tokens.textSecondary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
-                Modifier.weight(1f).heightIn(min = 34.dp).clip(boxShape).background(tokens.chipBg)
-                    .border(0.6.dp, tokens.border, boxShape).padding(horizontal = 9.dp, vertical = 7.dp),
+                Modifier.weight(1f).heightIn(min = 38.dp).clip(boxShape).background(tokens.surfaceWell)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
                 contentAlignment = Alignment.CenterStart
             ) {
-                if (value.isEmpty()) Text(placeholder, color = tokens.textDisabled, fontSize = 11.5.sp, maxLines = 1)
+                if (value.isEmpty()) Text(placeholder, color = tokens.textMuted, fontSize = 11.5.sp, maxLines = 1)
                 BasicTextField(
                     value = value,
                     onValueChange = onValueChange,
@@ -307,14 +307,14 @@ private fun InlineInputBlock(
             }
             Box(
                 contentAlignment = Alignment.Center,
-                modifier = Modifier.heightIn(min = 34.dp).clip(boxShape)
-                    .background(if (saveEnabled) accent else tokens.chipBg)
-                    .clickable(enabled = saveEnabled, onClick = onSave).padding(horizontal = 10.dp)
+                modifier = Modifier.heightIn(min = 38.dp).clip(boxShape)
+                    .background(if (saveEnabled) tokens.ctaPrimaryBg else tokens.surfaceControl)
+                    .clickable(enabled = saveEnabled, onClick = onSave).padding(horizontal = 12.dp)
             ) {
                 Text(
                     "保存",
-                    color = if (saveEnabled) Color.White else tokens.textDisabled,
-                    fontSize = 11.sp,
+                    color = if (saveEnabled) tokens.ctaPrimaryFg else tokens.textMuted,
+                    fontSize = 11.5.sp,
                     fontWeight = FontWeight.SemiBold
                 )
             }
@@ -335,19 +335,19 @@ private fun InlinePillAction(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(PanelOverlayRadii.Well)
     Row(
-        modifier.fillMaxWidth().heightIn(min = 34.dp).clip(shape).background(tokens.cardBg)
-            .border(0.6.dp, tokens.border, shape).clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+        modifier.fillMaxWidth().heightIn(min = 38.dp).clip(shape).background(tokens.surfaceCard)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Icon(icon, null, tint = if (enabled) tokens.textPrimary else tokens.textDisabled, modifier = Modifier.size(14.dp))
+        Icon(icon, null, tint = if (enabled) tokens.textPrimary else tokens.textMuted, modifier = Modifier.size(14.dp))
         Text(
             label,
-            color = if (enabled) tokens.textPrimary else tokens.textDisabled,
-            fontSize = 11.sp,
+            color = if (enabled) tokens.textPrimary else tokens.textMuted,
+            fontSize = 11.5.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis

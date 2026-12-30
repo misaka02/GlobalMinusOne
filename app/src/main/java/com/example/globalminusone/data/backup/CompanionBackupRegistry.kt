@@ -2,6 +2,8 @@ package com.example.globalminusone.data.backup
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.data.operations.checkConfigurationJsonEnvelope
 import com.example.globalminusone.data.storage.AppPrefs
 import com.example.globalminusone.data.storage.AppPrefsSpec
@@ -36,7 +38,15 @@ internal object CompanionBackupRegistry {
 
     fun notifyPostRestore(context: Context) {
         val app = context.applicationContext ?: context
-        postRestoreListeners.forEach { listener -> runCatching { listener(app) } }
+        postRestoreListeners.forEach { listener ->
+            runCatching { listener(app) }.onFailure { err ->
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.BACKUP,
+                    "POST_RESTORE_LISTENER_FAIL",
+                    "恢复后回调通知异常：${err.message ?: err.javaClass.simpleName}"
+                )
+            }
+        }
     }
 
     fun captureCompanionPrefs(context: Context): Map<String, Map<String, BackupPreference>> {
@@ -94,7 +104,7 @@ internal object CompanionBackupRegistry {
                 require(pref.value.length <= spec.maxEntryBytes && pref.values.size <= 200) {
                     "附属设置内容过大：$prefsName/$key"
                 }
-                validatePreferenceValue(pref)
+                validateBackupPreferenceValue(pref)
                 if (prefsName == "gmo_transfer_stash_v1" && key == "items_json") {
                     require(pref.type == "string") { "中转站条目类型无效" }
                     val items = TransferStashOperations.decode(pref.value)
@@ -207,7 +217,10 @@ internal object CompanionBackupRegistry {
     }
 }
 
-private fun validatePreferenceValue(pref: BackupPreference) {
+internal fun validateBackupPreferenceValue(
+    pref: BackupPreference,
+    unsupportedMessage: String = "不支持的设置类型：${pref.type}"
+) {
     when (pref.type) {
         "string" -> Unit
         "boolean" -> require(pref.value == "true" || pref.value == "false")
@@ -215,7 +228,7 @@ private fun validatePreferenceValue(pref: BackupPreference) {
         "long" -> require(pref.value.toLongOrNull() != null)
         "float" -> require(pref.value.toFloatOrNull()?.isFinite() == true)
         "set" -> require(pref.values.all { it.length <= 8192 })
-        else -> error("不支持的设置类型：${pref.type}")
+        else -> error(unsupportedMessage)
     }
 }
 

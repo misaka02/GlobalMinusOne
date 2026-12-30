@@ -1,20 +1,22 @@
 package com.example.globalminusone.ui.panel.cards
 
 import android.os.Build
-import android.widget.Toast
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.material3.*
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import com.example.globalminusone.data.MinusOneRepository
-import com.example.globalminusone.service.OverlayService
-import com.example.globalminusone.system.*
+import androidx.compose.ui.unit.sp
+import com.example.globalminusone.theme.GmoTheme
 import com.example.globalminusone.ui.AppIcons as Icons
+import com.example.globalminusone.ui.shared.GmoButtonTone
+import com.example.globalminusone.ui.shared.GmoTextButton
+import com.example.globalminusone.ui.shared.GmoTonalButton
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.StateFlow
@@ -38,13 +40,6 @@ private fun rootLabel(status: RootStatus) = when (status) {
     RootStatus.Denied -> "Root未授权"
     RootStatus.TimedOut -> "Root授权超时"
     RootStatus.Error -> "Root操作失败"
-}
-
-@Composable
-internal fun RadioControlTile(kind: RadioKind, system: SystemController, repository: MinusOneRepository,
-    enabled: Boolean, onRequestClose: () -> Unit) {
-    RadioControlTileContent(kind, rememberRadioCardControl(system), rememberRadioAuthorizationActions(system),
-        { repository.isPanelExpanded }, enabled, onRequestClose)
 }
 
 @Composable
@@ -96,14 +91,27 @@ internal fun RadioControlTileContent(kind: RadioKind, control: RadioCardControl,
         active = state == RadioState.On, enabled = enabled && !busy,
         subtitle = if (busy) "正在切换…" else "$route · 点按切换", onClick = ::toggle)
     if (opened) PanelAlertDialog(onDismissRequest = { if (!busy) opened = false }, title = { Text("$name · 控制方式") },
-        text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("${radioLabel(state)} · $route")
-            Text("选定方式后，点按卡片直接操作；也可在卡片属性中更换控制方式。")
-            if (message.isNotBlank()) Text(message)
-            RadioControlSettingsContent(control, authorization)
-            if (busy) { LinearProgressIndicator(); TextButton(onClick = { pending?.cancel(); pending = null; busy = false; message = "已取消本次等待" }) { Text("取消操作") } }
-            TextButton(enabled = !busy, onClick = { pending = scope.launch { control.refresh(kind) } }) { Text("刷新状态") }
-        } }, confirmButton = { TextButton(enabled = !busy, onClick = { opened = false }) { Text("完成") } })
+        text = {
+            val gmo = GmoTheme.colors
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("${radioLabel(state)} · $route", color = gmo.textPrimary, fontSize = 13.sp)
+                Text("选定方式后，点按卡片直接操作；也可在卡片属性中更换控制方式。", color = gmo.textSecondary, fontSize = 12.sp)
+                if (message.isNotBlank()) Text(message, color = gmo.accentText, fontSize = 12.sp)
+                RadioControlSettingsContent(control, authorization)
+                if (busy) {
+                    LinearProgressIndicator(color = gmo.accent, trackColor = gmo.surfaceTrack, modifier = Modifier.fillMaxWidth())
+                    GmoTextButton(contentColor = gmo.destructive, onClick = { pending?.cancel(); pending = null; busy = false; message = "已取消本次等待" }) {
+                        Text("取消操作")
+                    }
+                }
+                GmoTextButton(enabled = !busy, contentColor = gmo.accentText, onClick = { pending = scope.launch { control.refresh(kind) } }) {
+                    Text("刷新状态")
+                }
+            }
+        },
+        confirmButton = {
+            GmoTonalButton(enabled = !busy, tone = GmoButtonTone.PRIMARY, onClick = { opened = false }) { Text("完成") }
+        })
 }
 
 /** Explicit permission choices, shared by card properties and the first-use prompt. */
@@ -114,6 +122,7 @@ internal fun RadioControlSettings(system: SystemController) {
 
 @Composable
 internal fun RadioControlSettingsContent(control: RadioCardControl, authorization: RadioAuthorizationActions) {
+    val gmo = GmoTheme.colors
     val backend by control.backend.collectAsState()
     val root by authorization.rootStatus.collectAsState()
     val authorizationPending by authorization.externalAuthorizationPending.collectAsState()
@@ -122,39 +131,62 @@ internal fun RadioControlSettingsContent(control: RadioCardControl, authorizatio
     var message by remember { mutableStateOf("") }
     val waiting = busy || authorizationPending
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("控制方式对 Wi-Fi 和蓝牙共同生效。系统控制无需 Root；新系统的面板内直接切换可使用 Shizuku 或 Root。已有授权会复用。")
-        TextButton(enabled = !waiting, onClick = {
-            control.selectBackend(RadioController.Backend.PUBLIC)
-            message = "已选择系统控制"
-        }) { Text(if (backend == RadioController.Backend.PUBLIC) "✓ 系统控制 · 无需 Root" else "系统控制 · 无需 Root") }
-        OutlinedButton(enabled = !waiting, onClick = {
-            control.selectBackend(RadioController.Backend.SHIZUKU)
-            if (control.hasShizukuAuthorization()) message = "已复用 Shizuku 授权"
-            else {
-                busy = true
-                pending = authorization.requestShizukuAuthorization { granted ->
-                    busy = false
-                    message = if (granted) "Shizuku 已授权，下次点按直接切换" else "Shizuku 尚未授权"
+        Text(
+            "控制方式对 Wi-Fi 和蓝牙共同生效。系统控制无需 Root；新系统的面板内直接切换可使用 Shizuku 或 Root。已有授权会复用。",
+            color = gmo.textSecondary,
+            fontSize = 12.sp
+        )
+        GmoTonalButton(
+            enabled = !waiting,
+            tone = if (backend == RadioController.Backend.PUBLIC) GmoButtonTone.ACCENT_SOFT else GmoButtonTone.NEUTRAL,
+            modifier = Modifier.fillMaxWidth(),
+            onClick = {
+                control.selectBackend(RadioController.Backend.PUBLIC)
+                message = "已选择系统控制"
+            }
+        ) { Text(if (backend == RadioController.Backend.PUBLIC) "✓ 系统控制 · 无需 Root" else "系统控制 · 无需 Root") }
+        GmoTonalButton(
+            enabled = !waiting,
+            tone = if (backend == RadioController.Backend.SHIZUKU) GmoButtonTone.ACCENT_SOFT else GmoButtonTone.NEUTRAL,
+            modifier = Modifier.fillMaxWidth(),
+            onClick = {
+                control.selectBackend(RadioController.Backend.SHIZUKU)
+                if (control.hasShizukuAuthorization()) message = "已复用 Shizuku 授权"
+                else {
+                    busy = true
+                    pending = authorization.requestShizukuAuthorization { granted ->
+                        busy = false
+                        message = if (granted) "Shizuku 已授权，下次点按直接切换" else "Shizuku 尚未授权"
+                    }
                 }
             }
-        }) { Text(if (backend == RadioController.Backend.SHIZUKU) "✓ Shizuku · 无需 Root" else "Shizuku · 无需 Root") }
-        OutlinedButton(enabled = !waiting, onClick = {
-            control.selectBackend(RadioController.Backend.ROOT)
-            if (root == RootStatus.Granted) message = "已复用 Root 会话"
-            else {
-                busy = true
-                pending = authorization.requestRootAuthorization { result -> busy = false; message = result.reason }
+        ) { Text(if (backend == RadioController.Backend.SHIZUKU) "✓ Shizuku · 无需 Root" else "Shizuku · 无需 Root") }
+        GmoTonalButton(
+            enabled = !waiting,
+            tone = if (backend == RadioController.Backend.ROOT) GmoButtonTone.ACCENT_SOFT else GmoButtonTone.NEUTRAL,
+            modifier = Modifier.fillMaxWidth(),
+            onClick = {
+                control.selectBackend(RadioController.Backend.ROOT)
+                if (root == RootStatus.Granted) message = "已复用 Root 会话"
+                else {
+                    busy = true
+                    pending = authorization.requestRootAuthorization { result -> busy = false; message = result.reason }
+                }
             }
-        }) { Text(if (backend == RadioController.Backend.ROOT) "✓ Root" else "Root") }
+        ) { Text(if (backend == RadioController.Backend.ROOT) "✓ Root" else "Root") }
         if (waiting) {
-            LinearProgressIndicator()
-            TextButton(onClick = { pending?.cancel(); pending = null; busy = false; message = "已取消本次等待" }) { Text("取消等待") }
+            LinearProgressIndicator(color = gmo.accent, trackColor = gmo.surfaceTrack, modifier = Modifier.fillMaxWidth())
+            GmoTextButton(contentColor = gmo.destructive, onClick = { pending?.cancel(); pending = null; busy = false; message = "已取消本次等待" }) {
+                Text("取消等待")
+            }
         }
-        if (root == RootStatus.Granted) TextButton(enabled = !waiting, onClick = {
-            authorization.cancelRootAuthorization()
-            control.selectBackend(RadioController.Backend.PUBLIC)
-            message = "Root 会话已结束"
-        }) { Text("结束 Root 会话") }
-        if (message.isNotBlank()) Text(message)
+        if (root == RootStatus.Granted) {
+            GmoTextButton(enabled = !waiting, contentColor = gmo.destructive, onClick = {
+                authorization.cancelRootAuthorization()
+                control.selectBackend(RadioController.Backend.PUBLIC)
+                message = "Root 会话已结束"
+            }) { Text("结束 Root 会话") }
+        }
+        if (message.isNotBlank()) Text(message, color = gmo.accentText, fontSize = 12.sp)
     }
 }

@@ -1,8 +1,19 @@
 package com.example.globalminusone.system.agent
 
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.GestureAction
 import com.example.globalminusone.data.LandscapeTriggerBehavior
 import com.example.globalminusone.data.MinusOneRepository
+import com.example.globalminusone.data.PANEL_EDGE_MARGIN_PERCENT_MAX
+import com.example.globalminusone.data.PANEL_EDGE_MARGIN_PERCENT_MIN
+import com.example.globalminusone.data.PANEL_HEIGHT_PERCENT_MAX
+import com.example.globalminusone.data.PANEL_HEIGHT_PERCENT_MIN
+import com.example.globalminusone.data.PANEL_HORIZONTAL_OFFSET_PERCENT_MAX
+import com.example.globalminusone.data.PANEL_HORIZONTAL_OFFSET_PERCENT_MIN
+import com.example.globalminusone.data.PANEL_VERTICAL_POSITION_PERCENT_MAX
+import com.example.globalminusone.data.PANEL_VERTICAL_POSITION_PERCENT_MIN
+import com.example.globalminusone.data.PANEL_WIDTH_PERCENT_MAX
+import com.example.globalminusone.data.PANEL_WIDTH_PERCENT_MIN
 import com.example.globalminusone.data.PageLayoutType
 import com.example.globalminusone.data.ShowSideMode
 import com.example.globalminusone.data.TriggerPosition
@@ -85,17 +96,29 @@ internal object SelfAgentTriggerSpotExecutors {
         enableThemeOverride: Boolean?
     ): SubPanelConfig {
         val bgHex = (args["panelBgColorHex"] as? JsonPrimitive)?.let { p ->
-            p.longOrNull ?: runCatching { parsePureColorLong(p.content) }.getOrNull() ?: parseRgbHexColor(p.content)
+            p.longOrNull ?: runCatchingCancellable { parsePureColorLong(p.content) }.getOrNull() ?: parseRgbHexColor(p.content)
         }
         return sp.copy(
             name = str(args, "title").ifBlank { sp.name },
             kind = nextKind ?: sp.kind,
             inheritGeometry = boolArg(args, "inheritGeometry") ?: sp.inheritGeometry,
-            panelWidthPercent = clampInt(args, "panelWidthPercent", 30, 100, sp.panelWidthPercent),
-            panelHeightPercent = clampInt(args, "panelHeightPercent", 30, 100, sp.panelHeightPercent),
-            panelHorizontalOffsetPercent = clampInt(args, "panelHorizontalOffsetPercent", 0, 50, sp.panelHorizontalOffsetPercent),
-            panelVerticalPositionPercent = clampInt(args, "panelVerticalPositionPercent", 0, 100, sp.panelVerticalPositionPercent),
-            edgeMarginPercent = clampInt(args, "edgeMarginPercent", 0, 15, sp.edgeMarginPercent),
+            panelWidthPercent = clampInt(args, "panelWidthPercent", PANEL_WIDTH_PERCENT_MIN, PANEL_WIDTH_PERCENT_MAX, sp.panelWidthPercent),
+            panelHeightPercent = clampInt(args, "panelHeightPercent", PANEL_HEIGHT_PERCENT_MIN, PANEL_HEIGHT_PERCENT_MAX, sp.panelHeightPercent),
+            panelHorizontalOffsetPercent = clampInt(
+                args, "panelHorizontalOffsetPercent",
+                PANEL_HORIZONTAL_OFFSET_PERCENT_MIN, PANEL_HORIZONTAL_OFFSET_PERCENT_MAX,
+                sp.panelHorizontalOffsetPercent
+            ),
+            panelVerticalPositionPercent = clampInt(
+                args, "panelVerticalPositionPercent",
+                PANEL_VERTICAL_POSITION_PERCENT_MIN, PANEL_VERTICAL_POSITION_PERCENT_MAX,
+                sp.panelVerticalPositionPercent
+            ),
+            edgeMarginPercent = clampInt(
+                args, "edgeMarginPercent",
+                PANEL_EDGE_MARGIN_PERCENT_MIN, PANEL_EDGE_MARGIN_PERCENT_MAX,
+                sp.edgeMarginPercent
+            ),
             inheritAppearance = boolArg(args, "inheritAppearance") ?: sp.inheritAppearance,
             isDarkMode = boolArg(args, "isDarkMode") ?: sp.isDarkMode,
             panelBgColorHex = bgHex ?: sp.panelBgColorHex,

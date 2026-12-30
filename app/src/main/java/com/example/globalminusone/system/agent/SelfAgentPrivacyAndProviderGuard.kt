@@ -1,6 +1,7 @@
 package com.example.globalminusone.system.agent
 
 import android.content.Context
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.ScenarioModeItem
 import com.example.globalminusone.data.agent.AgentChatUiMessage
@@ -56,7 +57,7 @@ internal fun buildOutboundProviderKey(
 ): String {
     val cleanUrl = baseUrl.trim().trimEnd('/').lowercase(Locale.ROOT)
     val cleanMode = apiMode.trim().lowercase(Locale.ROOT).ifBlank { "openai_chat" }
-    val endpointPart = runCatching {
+    val endpointPart = runCatchingCancellable {
         val uri = URI(cleanUrl)
         val host = uri.host?.lowercase(Locale.ROOT).orEmpty()
         if (host.isBlank()) null
@@ -177,16 +178,22 @@ internal fun resolveAgentTurnCredential(
     return Result.success(Triple(target.profile, target.model, apiKey))
 }
 
-internal fun loadAgentPrivacyPrefs(context: Context, prefsName: String): AgentPrivacySettings {
-    val p = com.example.globalminusone.data.storage.AppPrefs.openByRegisteredName(context, prefsName)
+internal fun loadAgentPrivacyPrefs(context: Context): AgentPrivacySettings {
+    val p = com.example.globalminusone.data.storage.AppPrefs.open(
+        context,
+        com.example.globalminusone.data.storage.AppPrefs.AI_AGENT_PRIVACY
+    )
     return AgentPrivacySettings(
         p.getBoolean("allow_notes", false), p.getBoolean("allow_clipboard", false),
         p.getBoolean("allow_todos", false), p.getBoolean("allow_stash", false)
     )
 }
 
-internal fun saveAgentPrivacyPrefs(context: Context, prefsName: String, next: AgentPrivacySettings) {
-    com.example.globalminusone.data.storage.AppPrefs.openByRegisteredName(context, prefsName).edit()
+internal fun saveAgentPrivacyPrefs(context: Context, next: AgentPrivacySettings) {
+    com.example.globalminusone.data.storage.AppPrefs.open(
+        context,
+        com.example.globalminusone.data.storage.AppPrefs.AI_AGENT_PRIVACY
+    ).edit()
         .putBoolean("allow_notes", next.allowReadNotes).putBoolean("allow_clipboard", next.allowReadClipboard)
         .putBoolean("allow_todos", next.allowReadTodos).putBoolean("allow_stash", next.allowReadStash).apply()
 }

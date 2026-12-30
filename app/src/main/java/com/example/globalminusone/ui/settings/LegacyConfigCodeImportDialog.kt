@@ -6,28 +6,26 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import com.example.globalminusone.data.GlobalMinusOneState
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.backup.DecodedNativeBackup
 import com.example.globalminusone.data.backup.NativeBackupStore
+import com.example.globalminusone.data.state.RestoreGuardSlice
+import com.example.globalminusone.data.state.toBackupHostDimensions
 import com.example.globalminusone.ui.collectStateSlice
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.example.globalminusone.ui.shared.WorkspaceDialogFrame
 
 /** Legacy codes remain supported, sharing full cross-form-factor & selective restore confirmation. */
 @Composable
 internal fun LegacyConfigCodeImportDialog(repository: MinusOneRepository, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val store = remember(repository) { NativeBackupStore(context, repository) }
-    val (editMode, layoutLocked, compareState) = repository.collectStateSlice {
-        Triple(
-            it.editMode,
-            it.advancedConfig.layoutLocked,
-            GlobalMinusOneState(pages = it.pages, themeConfig = it.themeConfig, advancedConfig = it.advancedConfig)
-        )
-    }.value
+    val restoreGuard by repository.collectStateSlice { RestoreGuardSlice(it.editMode, it.advancedConfig.layoutLocked) }
+    val editMode = restoreGuard.editMode
+    val layoutLocked = restoreGuard.layoutLocked
     val scope = rememberCoroutineScope()
     var code by remember { mutableStateOf("") }
     var pending by remember { mutableStateOf<DecodedNativeBackup?>(null) }
@@ -51,8 +49,9 @@ internal fun LegacyConfigCodeImportDialog(repository: MinusOneRepository, onDism
         return
     }
     pending?.let { preview ->
+        val hostDimensions by repository.collectStateSlice { it.toBackupHostDimensions() }
         BackupRestoreOptionsDialog(
-            backup = preview, currentState = compareState, busy = busy, restoreAllowed = !layoutLocked && !editMode,
+            backup = preview, hostDimensions = hostDimensions, busy = busy, restoreAllowed = !layoutLocked && !editMode,
             onDismiss = { if (!busy) pending = null },
             onConfirm = { selection ->
                 runIo("恢复未完成，请检查恢复前备份") {
@@ -84,21 +83,38 @@ private fun LegacyConfigCodeInputDialog(
         subtitle = "粘贴旧版 JSON 配置码，校验后进入跨设备适配与恢复确认",
         onDismiss = onDismiss,
         dismissOnClickOutside = !busy,
+        scrollableContent = true,
         confirmButton = {
-            FilledTonalButton(enabled = !busy && !blocked && code.isNotBlank(), onClick = onConfirm) {
+            com.example.globalminusone.ui.shared.GmoTonalButton(
+                enabled = !busy && !blocked && code.isNotBlank(),
+                tone = com.example.globalminusone.ui.shared.GmoButtonTone.PRIMARY,
+                onClick = onConfirm
+            ) {
                 Text(if (busy) "正在校验…" else "检查配置")
             }
         },
-        dismissButton = { TextButton(enabled = !busy, onClick = onDismiss) { Text("取消") } }
+        dismissButton = {
+            com.example.globalminusone.ui.shared.GmoTextButton(
+                enabled = !busy,
+                contentColor = com.example.globalminusone.theme.GmoTheme.colors.textSecondary,
+                onClick = onDismiss
+            ) { Text("取消") }
+        }
     ) {
+        val gmo = com.example.globalminusone.theme.GmoTheme.colors
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(
-                code, onCodeChange, enabled = !busy,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 260.dp),
-                label = { Text("JSON 配置码") }
+            com.example.globalminusone.ui.shared.GmoTextField(
+                value = code,
+                onValueChange = onCodeChange,
+                enabled = !busy,
+                minLines = 6,
+                maxLines = 12,
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("JSON 配置码") },
+                colors = gmo
             )
-            if (blocked) Text("请先解锁布局，并保存或取消面板编辑后再导入。", color = MaterialTheme.colorScheme.error)
-            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            if (blocked) Text("请先解锁布局，并保存或取消面板编辑后再导入。", color = gmo.destructive)
+            error?.let { Text(it, color = gmo.destructive) }
         }
     }
 }

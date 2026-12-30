@@ -106,7 +106,6 @@ object ScreenFormFactorPolicy {
     }
 
     /** Guardrail for edge trigger thickness on large screens while leaving phone screens unchanged. */
-    @Suppress("LongParameterList")
     fun resolveEdgeTriggerThicknessPx(
         axisLengthPx: Int,
         widthPercent: Int,

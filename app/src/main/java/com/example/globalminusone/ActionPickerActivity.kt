@@ -1,7 +1,10 @@
 package com.example.globalminusone
 
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import com.example.globalminusone.core.ports.ActionPickerKind
+import com.example.globalminusone.core.ports.ActionPickerRequest
 import android.content.pm.LauncherApps
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -40,9 +43,30 @@ import com.example.globalminusone.data.MinusOneRepository
 
 private data class ActivityChoice(val component: ComponentName, val label: String, val app: String)
 
+internal fun ActionPickerRequest.toActionPickerIntent(context: Context): Intent =
+    Intent(context, ActionPickerActivity::class.java)
+        .putExtra(ActionPickerRequest.KIND, kind.name)
+        .putExtra(ActionPickerRequest.PAGE, pageId)
+        .putExtra(ActionPickerRequest.CONTAINER, containerId)
+        .putExtra(ActionPickerRequest.BEFORE, beforeComponentId)
+        .putExtra(ActionPickerRequest.SHORTCUT_COMPONENT, shortcutComponent)
+        .putExtra(ActionPickerRequest.GRID_COL, targetGridCol)
+        .putExtra(ActionPickerRequest.GRID_ROW, targetGridRow)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
+
+internal fun readActionPickerRequest(intent: Intent): ActionPickerRequest? = ActionPickerRequest.fromLegacy(
+    intent.getStringExtra(ActionPickerRequest.KIND),
+    intent.getStringExtra(ActionPickerRequest.PAGE),
+    intent.getStringExtra(ActionPickerRequest.CONTAINER),
+    intent.getStringExtra(ActionPickerRequest.BEFORE),
+    intent.getStringExtra(ActionPickerRequest.SHORTCUT_COMPONENT),
+    intent.getIntExtra(ActionPickerRequest.GRID_COL, -1),
+    intent.getIntExtra(ActionPickerRequest.GRID_ROW, -1)
+)
+
 /** Single contact/explicit exported activity selection. No contacts database permission or Root. */
 class ActionPickerActivity : ComponentActivity() {
-    private val request by lazy { ActionPickerRequest.read(intent) }
+    private val request by lazy { readActionPickerRequest(intent) }
     private val repository by lazy { MinusOneRepository.getInstance(this) }
     private val contacts = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val uri = result.data?.data

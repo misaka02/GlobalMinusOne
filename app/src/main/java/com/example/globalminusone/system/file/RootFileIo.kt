@@ -7,6 +7,7 @@ import java.io.File
 import java.util.UUID
 import kotlinx.serialization.Serializable
 import com.example.globalminusone.system.privilege.RootFileSnapshot
+import com.example.globalminusone.system.privilege.RootMutationRequest
 import com.example.globalminusone.system.privilege.RootReadRequest
 import com.example.globalminusone.system.privilege.RootWritePolicy
 import com.example.globalminusone.system.privilege.UserRootSession

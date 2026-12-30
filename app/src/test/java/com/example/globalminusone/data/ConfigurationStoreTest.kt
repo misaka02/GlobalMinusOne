@@ -1,7 +1,7 @@
 package com.example.globalminusone.data
 
 import android.content.SharedPreferences
-import com.example.globalminusone.MemoryPreferences
+import com.example.globalminusone.testsupport.MemoryPreferences
 import org.junit.Assert.*
 import org.junit.Test
 import com.example.globalminusone.data.storage.ConfigurationCodec
@@ -180,11 +180,11 @@ class ConfigurationStoreTest {
         val before = repository.state.value
         prefs.failNextStateCommit = true
         val target = ConfigurationCodec.encode(fixture("imported"))
-        assertFalse(repository.importConfigCode(target))
+        assertTrue(repository.importConfigCodeResult(target).isFailure)
         assertSame(before, repository.state.value)
         assertFalse(prefs.disk.contains(key))
         assertNotNull(repository.persistenceError.value)
-        assertTrue(repository.importConfigCode(target))
+        assertTrue(repository.importConfigCodeResult(target).isSuccess)
         assertEquals("imported", repository.state.value.noteText)
         assertNull(repository.persistenceError.value)
     }

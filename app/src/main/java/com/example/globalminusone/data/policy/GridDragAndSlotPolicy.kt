@@ -39,7 +39,6 @@ class GridRowBands(
 fun computeGridRowBands(layoutResult: PageGridLayoutResult, visualRows: Int): GridRowBands {
     val rows = visualRows.coerceAtLeast(1)
     val metrics = layoutResult.metrics
-    val pitchY = (metrics.cellHeightDp + metrics.rowGapDp).coerceAtLeast(8f)
     val rowStarts = FloatArray(rows) { Float.NaN }
     val singleRowHeights = FloatArray(rows) { metrics.cellHeightDp }
     for (p in layoutResult.placements) {
@@ -110,10 +109,11 @@ fun resolveGridDropCellWithHysteresis(
     deadbandFraction: Float = 0.18f,
     maxRow: Int = 64
 ): Pair<Int, Int> {
-    val pitchX = (metrics.cellWidthDp + metrics.itemGapDp).coerceAtLeast(16f)
+    val safeDeadband = deadbandFraction.sanitizeFiniteIn(0f, 0.45f, 0.18f)
+    val pitchX = (metrics.cellWidthDp + metrics.itemGapDp).sanitizeFiniteAtLeast(16f, 48f)
     val maxCol = (metrics.columns - spanX.coerceAtLeast(1)).coerceAtLeast(0)
     val rawColFrac = if (xDp.isFinite()) xDp / pitchX else 0f
-    val col = if (previousCell == null || abs(rawColFrac - previousCell.first) >= 0.5f + deadbandFraction) {
+    val col = if (previousCell == null || abs(rawColFrac - previousCell.first) >= 0.5f + safeDeadband) {
         rawColFrac.roundToInt()
     } else {
         previousCell.first
@@ -133,7 +133,7 @@ fun resolveGridDropCellWithHysteresis(
     val row = if (previousCell != null && bestRow != previousCell.second) {
         val prevTop = rowBands.topOf(previousCell.second)
         val prevPitch = (rowBands.heightOf(previousCell.second) + rowBands.rowGapDp).coerceAtLeast(16f)
-        if (abs(safeY - prevTop) < prevPitch * (0.5f + deadbandFraction)) previousCell.second else bestRow
+        if (abs(safeY - prevTop) < prevPitch * (0.5f + safeDeadband)) previousCell.second else bestRow
     } else {
         bestRow
     }.coerceIn(0, maxRow)
@@ -256,14 +256,14 @@ fun resolveLinearDragOrder(
     hysteresisFraction: Float = 0.15f
 ): List<String> {
     val currentIndex = order.indexOf(movingId)
-    if (currentIndex < 0) return order
-    val deadband = hysteresisFraction.coerceIn(0f, 0.35f)
+    if (currentIndex < 0 || !draggedCenterY.isFinite()) return order
+    val deadband = hysteresisFraction.sanitizeFiniteIn(0f, 0.35f, 0.15f)
     var targetIndex = currentIndex
 
     for (i in currentIndex + 1 until order.size) {
         val otherId = order[i]
-        val top = starts[otherId] ?: continue
-        val h = (heights[otherId] ?: 1f).coerceAtLeast(1f)
+        val top = starts[otherId]?.takeIf { it.isFinite() } ?: continue
+        val h = (heights[otherId] ?: 1f).sanitizeFiniteAtLeast(1f, 1f)
         if (draggedCenterY > top + h * (0.5f + deadband)) {
             targetIndex = i
         } else {
@@ -273,8 +273,8 @@ fun resolveLinearDragOrder(
     if (targetIndex == currentIndex) {
         for (i in currentIndex - 1 downTo 0) {
             val otherId = order[i]
-            val top = starts[otherId] ?: continue
-            val h = (heights[otherId] ?: 1f).coerceAtLeast(1f)
+            val top = starts[otherId]?.takeIf { it.isFinite() } ?: continue
+            val h = (heights[otherId] ?: 1f).sanitizeFiniteAtLeast(1f, 1f)
             if (draggedCenterY < top + h * (0.5f - deadband)) {
                 targetIndex = i
             } else {

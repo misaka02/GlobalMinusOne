@@ -48,7 +48,7 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
  */
 public final class SystemViewCaptureHook implements IXposedHookLoadPackage {
     public static final int TRANSACTION_CODE = 0x474D4F56; // 'GMOV'
-    public static final String DESCRIPTOR = "com.example.globalminusone.xposed.ISystemViewCapture";
+    public static final String DESCRIPTOR = BuildConfig.APPLICATION_ID + ".xposed.ISystemViewCapture";
     public static final int PROTOCOL_VERSION = 1;
 
     public static final int OP_PING = 1;

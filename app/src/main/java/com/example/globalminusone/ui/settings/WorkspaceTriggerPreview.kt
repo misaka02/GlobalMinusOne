@@ -1,177 +1,481 @@
 package com.example.globalminusone.ui.settings
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.NonRestartableComposable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.SuspensionBallConfig
 import com.example.globalminusone.data.TriggerConfig
 import com.example.globalminusone.data.TriggerPosition
 import com.example.globalminusone.data.TriggerWay
-import kotlin.math.roundToInt
+import com.example.globalminusone.data.policy.DEFAULT_BALL_ALPHA
+import com.example.globalminusone.data.policy.DEFAULT_BALL_POS_X_PERCENT
+import com.example.globalminusone.data.policy.DEFAULT_BALL_POS_Y_PERCENT
+import com.example.globalminusone.data.policy.DEFAULT_TOUCH_ALPHA
+import com.example.globalminusone.data.policy.MAX_BALL_ALPHA
+import com.example.globalminusone.data.policy.MAX_BALL_RADIUS_DP
+import com.example.globalminusone.data.policy.MAX_TOUCH_ALPHA
+import com.example.globalminusone.data.policy.MAX_TOUCH_HEIGHT_PERCENT
+import com.example.globalminusone.data.policy.MAX_TOUCH_OFFSET_PERCENT
+import com.example.globalminusone.data.policy.MAX_TOUCH_WIDTH_PERCENT
+import com.example.globalminusone.data.policy.MIN_BALL_ALPHA
+import com.example.globalminusone.data.policy.MIN_BALL_RADIUS_DP
+import com.example.globalminusone.data.policy.MIN_TOUCH_ALPHA
+import com.example.globalminusone.data.policy.MIN_TOUCH_HEIGHT_PERCENT
+import com.example.globalminusone.data.policy.MIN_TOUCH_OFFSET_PERCENT
+import com.example.globalminusone.data.policy.MIN_TOUCH_WIDTH_PERCENT
+import com.example.globalminusone.data.policy.TriggerModeProfilePolicy
+import com.example.globalminusone.data.policy.TriggerSpotConfig
+import com.example.globalminusone.data.policy.TriggerSpotType
+import com.example.globalminusone.data.policy.expandEdgeSpotPositions
+import com.example.globalminusone.data.policy.resolveSidePullEdgeInsetPx
+import com.example.globalminusone.data.policy.sanitizeFiniteIn
+import com.example.globalminusone.data.policy.spotToSuspensionBallConfig
+import com.example.globalminusone.data.policy.spotToTriggerConfig
+import com.example.globalminusone.data.style.GmoMetricsDp
+import com.example.globalminusone.theme.GmoTheme
+import com.example.globalminusone.theme.GmoTypography
 
-@NonRestartableComposable @Composable
-internal fun TriggerEdgeLivePreview(config: TriggerConfig, modifier: Modifier = Modifier) {
-    val primary = MaterialTheme.colorScheme.primary
-    val stripColor = if (config.touchVisible) primary.copy(alpha = config.touchAlpha.coerceIn(0.15f, 1f))
-    else primary.copy(alpha = 0.25f)
+internal val TRIGGER_HIGHLIGHT_COLOR_CHOICES: List<Pair<String, Long>> = listOf(
+    "柔雾白" to 0xFFDFDFDDL,
+    "雾蓝" to 0xFF6EA3E8L,
+    "鼠尾草" to 0xFF64B5A0L,
+    "琥珀金" to 0xFFE5A95CL,
+    "暖炭灰" to 0xFF4A4D56L
+)
+
+private const val PREVIEW_REF_PHONE_WIDTH_DP = 360f
+private const val PREVIEW_DEFAULT_ASPECT_RATIO = 9f / 20f
+
+internal data class TriggerPreviewFrameDp(
+    val widthDp: Float,
+    val heightDp: Float,
+    val refScreenWidthDp: Float
+)
+
+/**
+ * Scales the trigger preview miniature to match the real device aspect ratio (portrait phone,
+ * tall 20:9 screen, landscape, or tablet) within compact card bounds while guarding against
+ * zero, negative, or non-finite dimensions.
+ */
+internal fun resolvePreviewPhoneFrameDp(
+    screenWidthDp: Float,
+    screenHeightDp: Float,
+    maxWidthDp: Float = 112f,
+    maxHeightDp: Float = 156f
+): TriggerPreviewFrameDp {
+    val safeMaxW = (maxWidthDp.takeIf { it.isFinite() } ?: 112f).coerceIn(56f, 200f)
+    val safeMaxH = (maxHeightDp.takeIf { it.isFinite() } ?: 156f).coerceIn(72f, 240f)
+    val validScreen = screenWidthDp.isFinite() && screenHeightDp.isFinite() &&
+        screenWidthDp > 1f && screenHeightDp > 1f
+    val ratio = if (validScreen) {
+        (screenWidthDp / screenHeightDp).coerceIn(0.38f, 2.2f)
+    } else {
+        PREVIEW_DEFAULT_ASPECT_RATIO
+    }
+    val refWidth = if (validScreen) screenWidthDp.coerceIn(240f, 1600f) else PREVIEW_REF_PHONE_WIDTH_DP
+    val byHeightW = safeMaxH * ratio
+    val (frameW, frameH) = if (byHeightW <= safeMaxW) {
+        byHeightW to safeMaxH
+    } else {
+        safeMaxW to (safeMaxW / ratio)
+    }
+    return TriggerPreviewFrameDp(
+        widthDp = frameW.coerceIn(56f, safeMaxW),
+        heightDp = frameH.coerceIn(64f, safeMaxH),
+        refScreenWidthDp = refWidth
+    )
+}
+
+internal fun resolvePreviewSidePullInsetFraction(
+    position: TriggerPosition,
+    customOffsetDp: Int,
+    refScreenWidthDp: Float = PREVIEW_REF_PHONE_WIDTH_DP
+): Float {
+    val safeRefW = (refScreenWidthDp.takeIf { it.isFinite() } ?: PREVIEW_REF_PHONE_WIDTH_DP).coerceAtLeast(180f)
+    val insetDp = resolveSidePullEdgeInsetPx(
+        position = if (position == TriggerPosition.RIGHT) TriggerPosition.RIGHT else TriggerPosition.LEFT,
+        leftInsetPx = 24,
+        rightInsetPx = 24,
+        customOffsetDp = customOffsetDp,
+        density = 1f
+    ).toFloat()
+    return (insetDp / safeRefW).coerceIn(0f, 0.44f)
+}
+
+internal fun resolveTriggerPreviewColor(touchColorHex: Long, fallback: Color): Color {
+    val rgb = touchColorHex and 0x00FFFFFFL
+    return if (touchColorHex == 0L) fallback else Color(rgb or 0xFF000000L)
+}
+
+@NonRestartableComposable
+@Composable
+internal fun TriggerEdgeLivePreview(
+    config: TriggerConfig,
+    modifier: Modifier = Modifier,
+    effectiveSpots: List<TriggerSpotConfig> = emptyList(),
+    baseBallConfig: SuspensionBallConfig = SuspensionBallConfig()
+) {
+    val colors = GmoTheme.colors
+    val configuration = LocalConfiguration.current
+    val enabledSpots = remember(effectiveSpots) { effectiveSpots.filter { it.enabled } }
+    val activePos = TriggerModeProfilePolicy.effectiveTriggerPosition(config)
+    val frame = remember(configuration.screenWidthDp, configuration.screenHeightDp) {
+        resolvePreviewPhoneFrameDp(
+            screenWidthDp = configuration.screenWidthDp.toFloat(),
+            screenHeightDp = configuration.screenHeightDp.toFloat()
+        )
+    }
+
     Surface(
-        modifier = modifier.fillMaxWidth().height(126.dp),
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant)
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(GmoMetricsDp.CARD_RADIUS.dp),
+        color = colors.surfaceCard
     ) {
-        BoxWithConstraints(Modifier.fillMaxSize().padding(10.dp)) {
-            val wPx = constraints.maxWidth.toFloat()
-            val hPx = constraints.maxHeight.toFloat()
-            TriggerPreviewStrips(config, wPx, hPx, stripColor)
-            TriggerPreviewCenterText(config, Modifier.align(Alignment.Center))
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            TriggerPreviewPhoneFrame(
+                frame = frame,
+                config = config,
+                activePos = activePos,
+                enabledSpots = enabledSpots,
+                baseBallConfig = baseBallConfig
+            )
+            TriggerPreviewInfoColumn(
+                config = config,
+                activePos = activePos,
+                enabledSpotCount = enabledSpots.size,
+                modifier = Modifier.weight(1f)
+            )
         }
     }
 }
 
-@NonRestartableComposable @Composable
-private fun TriggerPreviewStrips(config: TriggerConfig, wPx: Float, hPx: Float, stripColor: Color) {
-    val pos = config.triggerPosition
-    val showHorizontal = config.triggerWay != TriggerWay.SIDE_PULLDOWN &&
-        (pos == TriggerPosition.TOP || pos == TriggerPosition.BOTTOM)
-    if (showHorizontal) {
-        TriggerPreviewHorizontalStrip(pos == TriggerPosition.TOP, config, wPx, hPx, stripColor)
+@NonRestartableComposable
+@Composable
+private fun TriggerPreviewPhoneFrame(
+    frame: TriggerPreviewFrameDp,
+    config: TriggerConfig,
+    activePos: TriggerPosition,
+    enabledSpots: List<TriggerSpotConfig>,
+    baseBallConfig: SuspensionBallConfig
+) {
+    val colors = GmoTheme.colors
+    val dashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(6f, 5f), 0f) }
+    Box(
+        modifier = Modifier
+            .width(frame.widthDp.dp)
+            .height(frame.heightDp.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(colors.surfaceWell)
+            .padding(3.dp)
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            drawPreviewSpotsOrFallback(
+                enabledSpots = enabledSpots,
+                config = config,
+                activePos = activePos,
+                baseBallConfig = baseBallConfig,
+                accent = colors.accent,
+                accentFg = colors.accentFg,
+                dashEffect = dashEffect,
+                refScreenWidthDp = frame.refScreenWidthDp
+            )
+        }
+    }
+}
+
+private fun DrawScope.drawPreviewSpotsOrFallback(
+    enabledSpots: List<TriggerSpotConfig>,
+    config: TriggerConfig,
+    activePos: TriggerPosition,
+    baseBallConfig: SuspensionBallConfig,
+    accent: Color,
+    accentFg: Color,
+    dashEffect: PathEffect,
+    refScreenWidthDp: Float
+) {
+    if (enabledSpots.isEmpty()) {
+        if (config.triggerWay == TriggerWay.SUSPENSION_BALL) {
+            drawPreviewBall(baseBallConfig, accent, accentFg, refScreenWidthDp)
+            return
+        }
+        val edges = if (activePos == TriggerPosition.BOTH) listOf(TriggerPosition.LEFT, TriggerPosition.RIGHT) else listOf(activePos)
+        edges.forEach { edge -> drawPreviewEdgeBar(edge, config, accent, dashEffect, refScreenWidthDp) }
         return
     }
-    if (pos == TriggerPosition.LEFT || pos == TriggerPosition.BOTH) {
-        TriggerPreviewVerticalStrip(true, config, wPx, hPx, stripColor)
-    }
-    if (pos == TriggerPosition.RIGHT || pos == TriggerPosition.BOTH) {
-        TriggerPreviewVerticalStrip(false, config, wPx, hPx, stripColor)
-    }
-}
-
-@NonRestartableComposable @Composable
-private fun TriggerPreviewCenterText(config: TriggerConfig, modifier: Modifier = Modifier) {
-    val modeHint = if (config.touchVisible) "触发条可见" else "隐形触发区"
-    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        Text("${config.triggerWay.label} · ${config.triggerPosition.label}", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurface)
-        Text("$modeHint · 阈值 ${config.minimumSwipeDistanceDp}dp", fontSize = 11.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
+    enabledSpots.forEach { spot ->
+        if (spot.spotType == TriggerSpotType.FLOATING_BALL) {
+            drawPreviewBall(spotToSuspensionBallConfig(spot, baseBallConfig), accent, accentFg, refScreenWidthDp)
+        } else {
+            val projected = spotToTriggerConfig(spot, config)
+            expandEdgeSpotPositions(spot).forEach { edge ->
+                drawPreviewEdgeBar(edge, projected, accent, dashEffect, refScreenWidthDp)
+            }
+        }
     }
 }
 
-@NonRestartableComposable @Composable
-private fun TriggerPreviewVerticalStrip(
-    left: Boolean,
+internal data class PreviewEdgeBarRect(
+    val left: Float,
+    val top: Float,
+    val width: Float,
+    val height: Float
+)
+
+internal data class PreviewBallGeometry(
+    val centerX: Float,
+    val centerY: Float,
+    val radius: Float,
+    val innerDotRadius: Float,
+    val alpha: Float
+)
+
+private fun safeCoerceRange(value: Float, minVal: Float, maxVal: Float): Float {
+    val hi = maxVal.takeIf { it.isFinite() }?.coerceAtLeast(0f) ?: 0f
+    val lo = (minVal.takeIf { it.isFinite() } ?: 0f).coerceIn(0f, hi)
+    val safeVal = value.takeIf { it.isFinite() } ?: lo
+    return safeVal.coerceIn(lo, hi)
+}
+
+internal fun computePreviewEdgeBarRect(
+    edge: TriggerPosition,
     config: TriggerConfig,
-    wPx: Float,
-    hPx: Float,
-    color: Color
+    canvasWidth: Float,
+    canvasHeight: Float,
+    refScreenWidthDp: Float = PREVIEW_REF_PHONE_WIDTH_DP
+): PreviewEdgeBarRect? {
+    if (!canvasWidth.isFinite() || !canvasHeight.isFinite() || canvasWidth <= 1f || canvasHeight <= 1f) {
+        return null
+    }
+    val w = canvasWidth
+    val h = canvasHeight
+    val widthPct = config.touchWidthPercent.coerceIn(MIN_TOUCH_WIDTH_PERCENT, MAX_TOUCH_WIDTH_PERCENT)
+    val heightPct = config.touchHeightPercent.coerceIn(MIN_TOUCH_HEIGHT_PERCENT, MAX_TOUCH_HEIGHT_PERCENT)
+    val offsetPct = config.touchOffsetPercent.coerceIn(MIN_TOUCH_OFFSET_PERCENT, MAX_TOUCH_OFFSET_PERCENT)
+    val isHoriz = config.triggerWay != TriggerWay.SIDE_PULLDOWN &&
+        (edge == TriggerPosition.TOP || edge == TriggerPosition.BOTTOM)
+    return if (isHoriz) {
+        val len = safeCoerceRange(w * (heightPct / 100f), 10f, w)
+        val thick = safeCoerceRange(h * (widthPct / 100f), 3.5f, h * 0.2f)
+        val x = (w - len).coerceAtLeast(0f) * (offsetPct / 100f)
+        val y = if (edge == TriggerPosition.TOP) 0f else (h - thick).coerceAtLeast(0f)
+        PreviewEdgeBarRect(left = x, top = y, width = len, height = thick)
+    } else {
+        val thick = safeCoerceRange(w * (widthPct / 100f), 3.5f, w * 0.25f)
+        val len = safeCoerceRange(h * (heightPct / 100f), 12f, h)
+        val inset = if (config.triggerWay == TriggerWay.SIDE_PULLDOWN) {
+            w * resolvePreviewSidePullInsetFraction(edge, config.sidePullHorizontalOffsetDp, refScreenWidthDp)
+        } else {
+            0f
+        }
+        val maxX = (w - thick).coerceAtLeast(0f)
+        val x = if (edge == TriggerPosition.RIGHT) {
+            (w - thick - inset).coerceIn(0f, maxX)
+        } else {
+            inset.coerceIn(0f, maxX)
+        }
+        val y = (h - len).coerceAtLeast(0f) * (offsetPct / 100f)
+        PreviewEdgeBarRect(left = x, top = y, width = thick, height = len)
+    }
+}
+
+internal fun computePreviewBallGeometry(
+    ball: SuspensionBallConfig,
+    canvasWidth: Float,
+    canvasHeight: Float,
+    minRadiusPx: Float,
+    refScreenWidthDp: Float = PREVIEW_REF_PHONE_WIDTH_DP
+): PreviewBallGeometry? {
+    if (!canvasWidth.isFinite() || !canvasHeight.isFinite() || canvasWidth <= 1f || canvasHeight <= 1f) {
+        return null
+    }
+    val safeRefW = (refScreenWidthDp.takeIf { it.isFinite() } ?: PREVIEW_REF_PHONE_WIDTH_DP).coerceAtLeast(180f)
+    val maxRadius = (minOf(canvasWidth, canvasHeight) * 0.48f).coerceAtMost(canvasWidth * 0.22f).coerceAtLeast(0.5f)
+    val rawRadius = canvasWidth * (ball.radiusDp.coerceIn(MIN_BALL_RADIUS_DP, MAX_BALL_RADIUS_DP) / safeRefW)
+    val radius = safeCoerceRange(rawRadius, minRadiusPx.coerceAtLeast(0.5f), maxRadius)
+    val spanX = (canvasWidth - radius * 2f).coerceAtLeast(0f)
+    val spanY = (canvasHeight - radius * 2f).coerceAtLeast(0f)
+    val posX = ball.posXPercent.sanitizeFiniteIn(0f, 1f, DEFAULT_BALL_POS_X_PERCENT)
+    val posY = ball.posYPercent.sanitizeFiniteIn(0f, 1f, DEFAULT_BALL_POS_Y_PERCENT)
+    val cx = radius + spanX * posX
+    val cy = radius + spanY * posY
+    val alpha = ball.alpha.sanitizeFiniteIn(MIN_BALL_ALPHA, MAX_BALL_ALPHA, DEFAULT_BALL_ALPHA)
+    val innerDotRadius = safeCoerceRange(radius * 0.22f, 1.5f, radius)
+    return PreviewBallGeometry(centerX = cx, centerY = cy, radius = radius, innerDotRadius = innerDotRadius, alpha = alpha)
+}
+
+@NonRestartableComposable
+@Composable
+private fun TriggerPreviewInfoColumn(
+    config: TriggerConfig,
+    activePos: TriggerPosition,
+    enabledSpotCount: Int,
+    modifier: Modifier = Modifier
 ) {
-    val density = LocalDensity.current
-    val thickPx = (wPx * (config.touchWidthPercent.coerceIn(1, 20) / 100f))
-        .coerceIn(with(density) { 4.dp.toPx() }, wPx * 0.25f)
-    val lengthPx = (hPx * (config.touchHeightPercent.coerceIn(5, 100) / 100f))
-        .coerceIn(with(density) { 14.dp.toPx() }, hPx)
-    val spanPx = (hPx - lengthPx).coerceAtLeast(0f)
-    val insetPx = if (config.triggerWay == TriggerWay.SIDE_PULLDOWN && config.sidePullHorizontalOffsetDp >= 0) {
-        with(density) { (config.sidePullHorizontalOffsetDp / 3f).dp.toPx() }.coerceIn(0f, wPx * 0.25f)
-    } else 0f
-    val xPx = if (left) insetPx else (wPx - thickPx - insetPx).coerceAtLeast(0f)
-    val yPx = spanPx * (config.touchOffsetPercent.coerceIn(0, 100) / 100f)
-    Box(
-        Modifier
-            .offset { IntOffset(xPx.roundToInt(), yPx.roundToInt()) }
-            .size(with(density) { thickPx.toDp() }, with(density) { lengthPx.toDp() })
-            .clip(RoundedCornerShape(999.dp))
-            .background(color)
+    val colors = GmoTheme.colors
+    val safeTouchAlpha = config.touchAlpha.sanitizeFiniteIn(MIN_TOUCH_ALPHA, MAX_TOUCH_ALPHA, DEFAULT_TOUCH_ALPHA)
+    val visText = if (config.touchVisible) "可见 · ${(safeTouchAlpha * 100).toInt()}%" else "隐形热区（虚线示意）"
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("${config.triggerWay.label} · ${activePos.label}", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
+        Text("$visText · 阈值 ${config.minimumSwipeDistanceDp}dp", style = GmoTypography.hint, color = colors.textSecondary)
+        Text(
+            "厚 ${config.touchWidthPercent}% · 长 ${config.touchHeightPercent}% · 位 ${config.touchOffsetPercent}%",
+            style = GmoTypography.numericValueCompact,
+            fontWeight = FontWeight.Normal,
+            color = colors.textMuted
+        )
+        if (config.triggerWay == TriggerWay.SIDE_PULLDOWN) {
+            val insetLabel = if (config.sidePullHorizontalOffsetDp < 0) "自动避让系统返回" else "内缩 ${config.sidePullHorizontalOffsetDp}dp"
+            Text("侧滑内缩：$insetLabel", fontSize = 11.sp, color = colors.textMuted)
+        }
+        if (enabledSpotCount > 1) {
+            Text("多呼出口生效中：共 $enabledSpotCount 个启用入口", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = colors.accentText)
+        }
+    }
+}
+
+private fun DrawScope.drawPreviewEdgeBar(
+    edge: TriggerPosition,
+    config: TriggerConfig,
+    fallbackAccent: Color,
+    dashEffect: PathEffect,
+    refScreenWidthDp: Float
+) {
+    val rect = computePreviewEdgeBarRect(edge, config, size.width, size.height, refScreenWidthDp) ?: return
+    val baseColor = resolveTriggerPreviewColor(config.touchColorHex, fallbackAccent)
+    val rectTopLeft = Offset(rect.left, rect.top)
+    val rectSize = Size(rect.width, rect.height)
+    val corner = CornerRadius(minOf(rect.width, rect.height) / 2f)
+    if (config.touchVisible) {
+        val alpha = config.touchAlpha
+            .sanitizeFiniteIn(MIN_TOUCH_ALPHA, MAX_TOUCH_ALPHA, DEFAULT_TOUCH_ALPHA)
+            .coerceAtLeast(0.12f)
+        drawRoundRect(
+            color = baseColor.copy(alpha = alpha),
+            topLeft = rectTopLeft,
+            size = rectSize,
+            cornerRadius = corner
+        )
+    } else {
+        drawRoundRect(
+            color = fallbackAccent.copy(alpha = 0.7f),
+            topLeft = rectTopLeft,
+            size = rectSize,
+            cornerRadius = corner,
+            style = Stroke(width = 1.4.dp.toPx(), pathEffect = dashEffect)
+        )
+    }
+}
+
+private fun DrawScope.drawPreviewBall(
+    ball: SuspensionBallConfig,
+    accent: Color,
+    accentFg: Color,
+    refScreenWidthDp: Float
+) {
+    val geom = computePreviewBallGeometry(ball, size.width, size.height, 4.dp.toPx(), refScreenWidthDp) ?: return
+    val center = Offset(geom.centerX, geom.centerY)
+    drawCircle(color = accent.copy(alpha = geom.alpha), radius = geom.radius, center = center)
+    drawCircle(
+        color = accentFg.copy(alpha = geom.alpha * 0.85f),
+        radius = geom.innerDotRadius,
+        center = center
     )
 }
 
-@NonRestartableComposable @Composable
-private fun TriggerPreviewHorizontalStrip(
-    top: Boolean,
-    config: TriggerConfig,
-    wPx: Float,
-    hPx: Float,
-    color: Color
-) {
-    val density = LocalDensity.current
-    val lengthPx = (wPx * (config.touchHeightPercent.coerceIn(5, 100) / 100f))
-        .coerceIn(with(density) { 20.dp.toPx() }, wPx)
-    val thickPx = (hPx * (config.touchWidthPercent.coerceIn(1, 20) / 100f))
-        .coerceIn(with(density) { 4.dp.toPx() }, hPx * 0.25f)
-    val spanPx = (wPx - lengthPx).coerceAtLeast(0f)
-    val xPx = spanPx * (config.touchOffsetPercent.coerceIn(0, 100) / 100f)
-    val yPx = if (top) 0f else (hPx - thickPx).coerceAtLeast(0f)
-    Box(
-        Modifier
-            .offset { IntOffset(xPx.roundToInt(), yPx.roundToInt()) }
-            .size(with(density) { lengthPx.toDp() }, with(density) { thickPx.toDp() })
-            .clip(RoundedCornerShape(999.dp))
-            .background(color)
-    )
-}
-
-@NonRestartableComposable @Composable
+@NonRestartableComposable
+@Composable
 internal fun SuspensionBallLivePreview(config: SuspensionBallConfig, modifier: Modifier = Modifier) {
-    val primary = MaterialTheme.colorScheme.primary
-    val ballDp = (config.radiusDp * 0.72f).coerceIn(14f, 44f).dp
+    val colors = GmoTheme.colors
+    val safeRadius = config.radiusDp.coerceIn(MIN_BALL_RADIUS_DP, MAX_BALL_RADIUS_DP)
+    val safeAlpha = config.alpha.sanitizeFiniteIn(MIN_BALL_ALPHA, MAX_BALL_ALPHA, DEFAULT_BALL_ALPHA)
+    val ballDp = (safeRadius * 0.95f).coerceIn(18f, 46f).dp
     Surface(
-        modifier = modifier.fillMaxWidth().height(116.dp),
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant)
+        modifier = modifier.fillMaxWidth().height(112.dp),
+        shape = RoundedCornerShape(GmoMetricsDp.CARD_RADIUS.dp),
+        color = colors.surfaceCard
     ) {
         Row(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+            modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(56.dp)
+                    .size(58.dp)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerLowest)
-                    .border(0.7.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp)),
+                    .background(colors.surfaceWell),
                 contentAlignment = Alignment.Center
             ) {
                 Box(
-                    Modifier
+                    modifier = Modifier
                         .size(ballDp)
                         .clip(CircleShape)
-                        .background(primary.copy(alpha = config.alpha.coerceIn(0.15f, 1f)))
-                        .border(1.2.dp, MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.7f), CircleShape)
-                )
+                        .background(colors.accent.copy(alpha = safeAlpha)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Canvas(Modifier.fillMaxSize()) {
+                        val cx = size.width / 2f
+                        val cy = size.height / 2f
+                        val dotColor = colors.accentFg.copy(alpha = safeAlpha)
+                        if (config.showIcon) {
+                            val d = (size.minDimension * 0.14f).coerceAtLeast(2.dp.toPx())
+                            val r = (size.minDimension * 0.075f).coerceAtLeast(1.4.dp.toPx())
+                            drawCircle(dotColor, r, Offset(cx - d, cy - d))
+                            drawCircle(dotColor, r, Offset(cx + d, cy - d))
+                            drawCircle(dotColor, r, Offset(cx - d, cy + d))
+                            drawCircle(dotColor, r, Offset(cx + d, cy + d))
+                        } else {
+                            drawCircle(dotColor, (size.minDimension * 0.11f).coerceAtLeast(2.dp.toPx()), Offset(cx, cy))
+                        }
+                    }
+                }
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("悬浮球半径 ${config.radiusDp}dp · ${(config.alpha * 100).toInt()}%",
-                    fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
-                Text(formatBallPreviewTags(config), fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    "悬浮球半径 ${safeRadius}dp · ${(safeAlpha * 100).toInt()}%",
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.textPrimary
+                )
+                Text(
+                    formatBallPreviewTags(config),
+                    fontSize = 11.5.sp,
+                    color = colors.textSecondary
+                )
             }
         }
     }
@@ -180,6 +484,7 @@ internal fun SuspensionBallLivePreview(config: SuspensionBallConfig, modifier: M
 private fun formatBallPreviewTags(config: SuspensionBallConfig): String = buildList {
     add(config.interactionMode.label)
     add(if (config.positionLocked) "位置已锁定" else if (config.snapToEdge) "长按可拖·贴边" else "长按可拖·自由")
+    add(if (config.showIcon) "四点图标" else "单点极简")
     if (config.breatheMode) add("呼吸 ${config.breatheFrequencySeconds.coerceIn(1, 5)}s")
     if (config.autoFadeSeconds > 0) add("渐隐 ${config.autoFadeSeconds}s")
     if (config.mouseMode) add("鼠标 ${config.mouseSpeed}")

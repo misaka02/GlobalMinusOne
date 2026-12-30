@@ -6,6 +6,9 @@ import androidx.annotation.UiThread
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import com.example.globalminusone.core.async.runCatchingCancellable
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.data.storage.AppPrefs
 import java.util.UUID
 
@@ -16,7 +19,7 @@ internal class PrivateWebProfile(context: Context) {
     var activeName: String? = null
         private set
 
-    fun supported(): Boolean = runCatching {
+    fun supported(): Boolean = runCatchingCancellable {
         WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
     }.getOrDefault(false)
 
@@ -27,13 +30,20 @@ internal class PrivateWebProfile(context: Context) {
         val prefs = AppPrefs.open(appContext, AppPrefs.PRIVATE_WEB_PROFILES)
         // Register first so a crash between profile creation and attachment remains recoverable.
         if (!prefs.edit().putStringSet(KEY_PENDING, pendingNames(appContext) + name).commit()) return false
-        return runCatching {
+        return runCatchingCancellable {
             ProfileStore.getInstance().getOrCreateProfile(name)
             lifecycle = PrivateProfileLifecycle()
             activeNames.add(name)
             activeName = name
             true
-        }.getOrDefault(false)
+        }.getOrElse { failure ->
+            AppRuntimeLogStore.warn(
+                RuntimeLogCategory.BROWSER,
+                "PRIVATE_PROFILE_START_FAIL",
+                "${failure.javaClass.simpleName}: ${failure.message.orEmpty().take(120)}"
+            )
+            false
+        }
     }
 
     @UiThread fun bind(view: WebView) {
@@ -42,7 +52,7 @@ internal class PrivateWebProfile(context: Context) {
     }
 
     @UiThread fun applyThirdPartyCookiePolicy(view: WebView) {
-        val manager = runCatching {
+        val manager = runCatchingCancellable {
             activeName?.let { ProfileStore.getInstance().getProfile(it)?.cookieManager }
         }.getOrNull() ?: android.webkit.CookieManager.getInstance()
         manager.setAcceptThirdPartyCookies(view, false)
@@ -59,10 +69,17 @@ internal class PrivateWebProfile(context: Context) {
     /** Returns true only after the provider confirms deletion. Never touches the default profile. */
     private fun deleteActive(): Boolean {
         val name = activeName ?: return false
-        val deleted = runCatching {
+        val deleted = runCatchingCancellable {
             supported() && (ProfileStore.getInstance().getProfile(name) == null ||
                 ProfileStore.getInstance().deleteProfile(name))
-        }.getOrDefault(false)
+        }.getOrElse { failure ->
+            AppRuntimeLogStore.warn(
+                RuntimeLogCategory.BROWSER,
+                "PRIVATE_PROFILE_DELETE_FAIL",
+                "${failure.javaClass.simpleName}: ${failure.message.orEmpty().take(120)}"
+            )
+            false
+        }
         activeNames.remove(name)
         activeName = null
         if (deleted) removePending(appContext, name)
@@ -70,7 +87,6 @@ internal class PrivateWebProfile(context: Context) {
     }
 
     companion object {
-        private const val PREFS = "private_web_profiles"
         private const val KEY_PENDING = "pending_profile_names"
         private const val PREFIX = "globalminusone_ephemeral_"
         private val activeNames = mutableSetOf<String>()
@@ -93,11 +109,12 @@ internal class PrivateWebProfile(context: Context) {
         @UiThread fun cleanupStaleOnStartup(context: Context): Boolean {
             val pending = pendingNames(context)
             if (pending.isEmpty()) return true
-            if (!runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) }.getOrDefault(false)) return false
-            val store = runCatching { ProfileStore.getInstance() }.getOrNull() ?: return false
+            if (!runCatchingCancellable { WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) }.getOrDefault(false)) return false
+            val store = runCatchingCancellable { ProfileStore.getInstance() }.getOrNull() ?: return false
             for (name in pending) {
                 if (name in activeNames) continue
-                val deleted = runCatching { store.getProfile(name) == null || store.deleteProfile(name) }.getOrDefault(false)
+                val deleted = runCatchingCancellable { store.getProfile(name) == null || store.deleteProfile(name) }
+                    .getOrDefault(false)
                 if (deleted) removePending(context, name)
             }
             return pendingNames(context).all { it in activeNames }

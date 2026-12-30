@@ -37,38 +37,36 @@ import com.example.globalminusone.data.policy.COMPACT_CONTAINER_PADDING_DP
 import com.example.globalminusone.data.policy.CONTAINER_VIEWPORT_MAX_DP
 import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.ContainerLayoutType
-import com.example.globalminusone.data.GlobalMinusOneState
-import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.QuickActionItem
 import com.example.globalminusone.data.policy.compactContainerAddRowHeightDp
 import com.example.globalminusone.data.policy.compactContainerHeaderHeightDp
 import com.example.globalminusone.data.policy.containerRowGapDp
+import com.example.globalminusone.data.style.ResolvedContainerStyle
+import com.example.globalminusone.data.style.ThemeStyleResolver
 import com.example.globalminusone.ui.panel.cards.CardColorPalette
 import com.example.globalminusone.ui.panel.cards.CardLayoutActions
 import com.example.globalminusone.ui.panel.cards.CardLayoutSnapshot
 import com.example.globalminusone.ui.panel.editor.CardPropertyEditors
 import com.example.globalminusone.ui.panel.cards.LegacyContainerActions
 import com.example.globalminusone.ui.panel.cards.LocalCardColors
+import com.example.globalminusone.ui.panel.cards.LocalCloseContainerPopup
 import com.example.globalminusone.ui.panel.cards.LocalLayoutLocked
+import com.example.globalminusone.ui.panel.cards.LocalResolvedCardStyle
+import com.example.globalminusone.ui.panel.cards.resolveLiveContainer
+import com.example.globalminusone.ui.panel.cards.resolveLiveEffectivePageIndex
+import com.example.globalminusone.ui.panel.FolderReturnState
+import com.example.globalminusone.ui.panel.LocalContainerPopupId
+import com.example.globalminusone.ui.panel.LocalFolderReturnState
 import com.example.globalminusone.ui.panel.LocalPanelActions
 import com.example.globalminusone.ui.panel.LocalPanelPalette
+import com.example.globalminusone.ui.panel.LocalResolvedContainerStyle
+import com.example.globalminusone.ui.panel.currentResolvedPageStyle
 import com.example.globalminusone.ui.panel.gesture.LocalPanelScrollTarget
-import com.example.globalminusone.ui.panel.cards.cardLayoutSnapshot
 import com.example.globalminusone.ui.panel.gesture.containerPanelScroll
 import com.example.globalminusone.ui.panel.cards.getQuickActionIcon
 import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
-import com.example.globalminusone.ui.panel.cards.rememberCardLayoutActions
-import com.example.globalminusone.ui.panel.editor.rememberCardPropertyEditors
 import com.example.globalminusone.ui.panel.gesture.ContainerScrollRoute
 import com.example.globalminusone.ui.panel.gesture.rememberContainerScrollRoute
-import com.example.globalminusone.ui.panel.cards.rememberLegacyContainerActions
-
-private fun resolveCompactBubbleSurface(item: ComponentItem, theme: ThemeConfig): Pair<Color, Int> {
-    val alphaPct = com.example.globalminusone.data.policy.resolveCardBackgroundAlphaPercent(item, theme)
-    val rgb = ((item.bgColorHex ?: theme.defaultCardBgColorHex) and 0x00FFFFFFL) or 0xFF000000L
-    val radius = if (item.cornerRadiusDp >= 0) item.cornerRadiusDp else theme.cardCornerRadiusDp
-    return Color(rgb).copy(alpha = (alphaPct / 100f).coerceIn(0f, 1f)) to radius
-}
 
 @NonRestartableComposable
 @Composable
@@ -85,26 +83,74 @@ private fun CompactContainerCurtainEffect(curtain: CompactCurtainState, animMs: 
 
 @Composable
 internal fun CompactContainerContent(
-    item: ComponentItem, state: CardLayoutSnapshot, layoutActions: CardLayoutActions?,
+    item: ComponentItem, layoutActions: CardLayoutActions?,
     propertyEditors: CardPropertyEditors?, legacyActions: LegacyContainerActions, eyeProtectionEnabled: Boolean,
     isEditMode: Boolean, onRequestClose: () -> Unit, onOpenMainApp: () -> Unit, pageIndex: Int,
-    nestedContent: (@Composable () -> Unit)?
+    nestedContent: (@Composable (CardLayoutSnapshot) -> Unit)?
 ) {
     val colors = LocalCardColors.current
     val theme = LocalPanelPalette.current.themeConfig
     val locked = LocalLayoutLocked.current
+    val pageStyle = currentResolvedPageStyle()
+    val parentContainerStyle = LocalResolvedContainerStyle.current
+    val resolvedCardStyle = LocalResolvedCardStyle.current ?: ThemeStyleResolver.resolveCardStyle(
+        item = item,
+        pageStyle = pageStyle,
+        containerStyle = parentContainerStyle
+    )
+    val childContainerStyle = remember(
+        item.bgColorHex,
+        item.bgAlphaPercent,
+        item.cornerRadiusDp,
+        pageStyle,
+        parentContainerStyle
+    ) {
+        ThemeStyleResolver.resolveContainerStyle(item, pageStyle, parentContainerStyle)
+    }
     val presentation = LocalContainerPresentation.current ?: remember { ContainerPresentation() }
     val curtain = remember(presentation, item.id) { presentation.curtain(item.id) }
     CompactContainerCurtainEffect(curtain, theme.resolvedContainerPopupMs())
     val showCurtainContent by remember(curtain) { derivedStateOf { curtain.progress.value > 0f } }
     val route = rememberContainerScrollRoute(rememberScrollState())
     var actionToEdit by remember(item.id) { mutableStateOf<QuickActionItem?>(null) }
-    val editTarget = actionToEdit
-    if (editTarget != null && layoutActions != null) {
-        propertyEditors?.LegacyAction(pageIndex, item.id, editTarget) { actionToEdit = null }
+    val liveState = layoutActions?.observe() ?: CardLayoutSnapshot(
+        pages = emptyList(), editMode = isEditMode, layoutLocked = locked,
+        selectedComponentId = null, gridColumns = 32, heightUnitDp = 0, animationDurationMs = 0
+    )
+    val effectiveLocked = liveState.layoutLocked
+    val liveContainer = resolveLiveContainer(liveState.pages, pageIndex, item.id, layoutActions != null)
+    val effectivePageIndex = liveContainer.effectivePageIndex
+    val containerAccessible = liveContainer.accessible
+    LaunchedEffect(containerAccessible, effectiveLocked) {
+        if (!containerAccessible) {
+            curtain.expanded = false
+            actionToEdit = null
+        } else if (effectiveLocked) {
+            actionToEdit = null
+        }
     }
-    val (background, radius) = resolveCompactBubbleSurface(item, theme)
+    val editTarget = actionToEdit
+    if (editTarget != null && layoutActions != null && containerAccessible && !effectiveLocked) {
+        propertyEditors?.LegacyAction(effectivePageIndex, item.id, editTarget) { actionToEdit = null }
+    }
+    val background = Color(resolvedCardStyle.bgArgb)
+    val radius = resolvedCardStyle.cornerRadiusDp
     val hasChildren = item.containerActions.isNotEmpty() || item.containerComponents.isNotEmpty()
+    val folderReturn = LocalFolderReturnState.current
+    val enclosingFolderId = LocalContainerPopupId.current
+    val folderEditing = LocalFolderEditing.current
+    val closeEnclosingPopup = LocalCloseContainerPopup.current
+    val safeAdd = guardedContainerAddChild(
+        panelAdd = LocalPanelActions.current.addToContainer,
+        layoutActions = layoutActions,
+        sourcePageId = liveContainer.sourcePageId,
+        effectivePageIndex = effectivePageIndex,
+        containerAccessible = containerAccessible,
+        enclosingFolderId = enclosingFolderId,
+        folderEditing = folderEditing,
+        folderReturn = folderReturn,
+        closeEnclosingPopup = closeEnclosingPopup
+    )
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -113,14 +159,84 @@ internal fun CompactContainerContent(
         border = BorderStroke(1.dp, colors.trackColor.copy(alpha = 0.24f))
     ) {
         Column(Modifier.fillMaxSize().clipToBounds()) {
-            CompactContainerHeader(item, pageIndex, isEditMode, locked, curtain, colors, layoutActions)
-            if (showCurtainContent) {
+            CompactContainerHeader(
+                item = item,
+                pageIndex = effectivePageIndex,
+                isEditMode = isEditMode,
+                locked = effectiveLocked,
+                containerAccessible = containerAccessible,
+                curtain = curtain,
+                colors = colors,
+                layoutActions = layoutActions,
+                add = safeAdd
+            )
+            if (showCurtainContent && containerAccessible) {
                 CompactContainerCurtain(
-                    item, curtain, route, colors, state, layoutActions, legacyActions, eyeProtectionEnabled,
-                    isEditMode, hasChildren, onRequestClose, onOpenMainApp, pageIndex, { actionToEdit = it }, nestedContent
+                    item, curtain, route, colors, childContainerStyle, liveState, layoutActions, legacyActions, eyeProtectionEnabled,
+                    isEditMode, hasChildren, onRequestClose, onOpenMainApp, effectivePageIndex, safeAdd, { actionToEdit = it }, nestedContent
                 )
             }
         }
+    }
+}
+
+internal fun canDispatchContainerAddChild(
+    layoutActions: CardLayoutActions?,
+    sourcePageId: String?,
+    effectivePageIndex: Int,
+    containerId: String
+): Boolean {
+    if (layoutActions == null) return true
+    val current = layoutActions.current
+    if (current.layoutLocked) return false
+    return resolveLiveEffectivePageIndex(current.pages, sourcePageId, effectivePageIndex, containerId) >= 0
+}
+
+internal fun dispatchContainerAddChild(
+    containerId: String,
+    panelAdd: ((String) -> Unit)?,
+    layoutActions: CardLayoutActions?,
+    sourcePageId: String?,
+    effectivePageIndex: Int,
+    enclosingFolderId: String?,
+    folderEditing: Boolean,
+    folderReturn: FolderReturnState?,
+    closeEnclosingPopup: (() -> Unit)?
+): Boolean {
+    if (panelAdd == null) return false
+    if (!canDispatchContainerAddChild(layoutActions, sourcePageId, effectivePageIndex, containerId)) return false
+    if (!enclosingFolderId.isNullOrBlank()) {
+        folderReturn?.markPending(enclosingFolderId, restoreEditing = folderEditing)
+        closeEnclosingPopup?.invoke()
+    }
+    panelAdd(containerId)
+    return true
+}
+
+private fun guardedContainerAddChild(
+    panelAdd: ((String) -> Unit)?,
+    layoutActions: CardLayoutActions?,
+    sourcePageId: String?,
+    effectivePageIndex: Int,
+    containerAccessible: Boolean,
+    enclosingFolderId: String?,
+    folderEditing: Boolean,
+    folderReturn: FolderReturnState?,
+    closeEnclosingPopup: (() -> Unit)?
+): ((String) -> Unit)? {
+    if (!containerAccessible || panelAdd == null) return null
+    return { targetId ->
+        dispatchContainerAddChild(
+            containerId = targetId,
+            panelAdd = panelAdd,
+            layoutActions = layoutActions,
+            sourcePageId = sourcePageId,
+            effectivePageIndex = effectivePageIndex,
+            enclosingFolderId = enclosingFolderId,
+            folderEditing = folderEditing,
+            folderReturn = folderReturn,
+            closeEnclosingPopup = closeEnclosingPopup
+        )
     }
 }
 
@@ -131,12 +247,13 @@ private fun CompactContainerHeader(
     pageIndex: Int,
     isEditMode: Boolean,
     locked: Boolean,
+    containerAccessible: Boolean,
     curtain: CompactCurtainState,
     colors: CardColorPalette,
-    layoutActions: CardLayoutActions?
+    layoutActions: CardLayoutActions?,
+    add: ((String) -> Unit)?
 ) {
     val folderEdit = LocalFolderEditAction.current
-    val add = LocalPanelActions.current.addToContainer
     val headerHeight = compactContainerHeaderHeightDp(LocalDensity.current.fontScale).dp
     val itemCount = item.containerActions.size + item.containerComponents.size
     val hasChildren = itemCount > 0
@@ -145,7 +262,7 @@ private fun CompactContainerHeader(
         modifier = Modifier
             .fillMaxWidth()
             .height(headerHeight)
-            .clickable {
+            .clickable(enabled = containerAccessible) {
                 if (!isEditMode) curtain.expanded = !curtain.expanded else layoutActions?.selectComponent(item.id)
             }
             .padding(end = headerPadEnd)
@@ -173,12 +290,11 @@ private fun CompactContainerHeader(
         }
         if (!curtain.expanded && !isEditMode && hasChildren) CollapsedChildPreviewStrip(item = item, colors = colors)
         CompactContainerHeaderActions(
-            item, pageIndex, isEditMode, locked, folderEdit != null, hasChildren, curtain, colors, layoutActions, add
+            item, pageIndex, isEditMode, locked, folderEdit != null, hasChildren, containerAccessible, curtain, colors, layoutActions, add
         )
     }
 }
 
-@Suppress("LongParameterList")
 @NonRestartableComposable
 @Composable
 private fun CompactContainerHeaderActions(
@@ -188,13 +304,14 @@ private fun CompactContainerHeaderActions(
     locked: Boolean,
     inFolder: Boolean,
     hasChildren: Boolean,
+    containerAccessible: Boolean,
     curtain: CompactCurtainState,
     colors: CardColorPalette,
     layoutActions: CardLayoutActions?,
     add: ((String) -> Unit)?
 ) {
-    val showQuickLayout = isEditMode && !locked && !inFolder
-    val showAddPill = !showQuickLayout && curtain.expanded && !locked && add != null && hasChildren
+    val showQuickLayout = isEditMode && !locked && !inFolder && containerAccessible
+    val showAddPill = !showQuickLayout && curtain.expanded && !locked && containerAccessible && add != null && hasChildren
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (showQuickLayout) {
             ContainerQuickLayoutContent(item, pageIndex, layoutActions, onAddChild = add?.let { cb -> { cb(item.id) } })
@@ -205,7 +322,7 @@ private fun CompactContainerHeaderActions(
             }
         }
         Surface(shape = CircleShape, color = colors.trackColor.copy(alpha = 0.36f),
-            modifier = Modifier.size(28.dp).clip(CircleShape).clickable { curtain.expanded = !curtain.expanded }) {
+            modifier = Modifier.size(28.dp).clip(CircleShape).clickable(enabled = containerAccessible) { curtain.expanded = !curtain.expanded }) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(Icons.KeyboardArrowDown, if (curtain.expanded) "收起容器" else "展开容器",
                     Modifier.size(18.dp).graphicsLayer { rotationZ = curtain.progress.value * 180f }, tint = colors.textSecondary)
@@ -214,7 +331,6 @@ private fun CompactContainerHeaderActions(
     }
 }
 
-@Suppress("LongParameterList")
 @NonRestartableComposable
 @Composable
 private fun ColumnScope.CompactContainerCurtain(
@@ -222,6 +338,7 @@ private fun ColumnScope.CompactContainerCurtain(
     curtain: CompactCurtainState,
     route: ContainerScrollRoute,
     colors: CardColorPalette,
+    containerStyle: ResolvedContainerStyle,
     state: CardLayoutSnapshot,
     layoutActions: CardLayoutActions?,
     legacyActions: LegacyContainerActions,
@@ -231,12 +348,12 @@ private fun ColumnScope.CompactContainerCurtain(
     onRequestClose: () -> Unit,
     onOpenMainApp: () -> Unit,
     pageIndex: Int,
+    add: ((String) -> Unit)?,
     onEditAction: (QuickActionItem) -> Unit,
-    nestedContent: (@Composable () -> Unit)?
+    nestedContent: (@Composable (CardLayoutSnapshot) -> Unit)?
 ) {
-    val locked = LocalLayoutLocked.current
-    val add = LocalPanelActions.current.addToContainer
-    val gapDp = if (item.containerLayout == ContainerLayoutType.GRID) containerRowGapDp(item).dp else COMPACT_CONTAINER_GAP_DP.dp
+    val locked = state.layoutLocked
+    val gapDp = resolveContainerChildrenGapDp(item, COMPACT_CONTAINER_GAP_DP.toInt()).dp
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -246,7 +363,10 @@ private fun ColumnScope.CompactContainerCurtain(
                 if (a > 0f) drawRect(colors.trackColor.copy(alpha = a))
             }
     )
-    CompositionLocalProvider(LocalPanelScrollTarget provides route.target) {
+    CompositionLocalProvider(
+        LocalPanelScrollTarget provides route.target,
+        LocalResolvedContainerStyle provides containerStyle
+    ) {
         Box(modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
             Column(
                 modifier = Modifier
@@ -260,15 +380,28 @@ private fun ColumnScope.CompactContainerCurtain(
                         layout(constraints.maxWidth, layoutH) { placeable.placeRelative(0, 0) }
                     }
                     .graphicsLayer { alpha = ((curtain.progress.value - 0.08f) / 0.92f).coerceIn(0f, 1f) }
+                    .ownPanelScrollGestures(
+                        enabled = !isEditMode,
+                        canScrollVertically = { dy -> if (dy < 0f) route.layout.canScrollForward else route.layout.canScrollBackward }
+                    )
                     .containerPanelScroll(route, !isEditMode)
-                    .ownPanelScrollGestures(!isEditMode)
                     .padding(horizontal = COMPACT_CONTAINER_HORIZONTAL_PADDING_DP.dp, vertical = COMPACT_CONTAINER_PADDING_DP.dp),
                 verticalArrangement = Arrangement.spacedBy(gapDp)
             ) {
                 if (hasChildren) {
-                    CompactContainerCurtainChildren(
-                        item, pageIndex, state, eyeProtectionEnabled, layoutActions,
-                        legacyActions, isEditMode, colors, onRequestClose, onOpenMainApp, onEditAction, nestedContent
+                    ContainerChildrenList(
+                        item = item,
+                        pageIndex = pageIndex,
+                        layoutLocked = state.layoutLocked,
+                        eyeProtectionEnabled = eyeProtectionEnabled,
+                        layoutActions = layoutActions,
+                        legacyActions = legacyActions,
+                        editing = isEditMode,
+                        onRequestClose = onRequestClose,
+                        onOpenMainApp = onOpenMainApp,
+                        onEditLegacyAction = onEditAction,
+                        nestedContent = nestedContent?.let { renderNested -> { renderNested(state) } },
+                        freeGapDp = COMPACT_CONTAINER_GAP_DP.toInt()
                     )
                 } else {
                     CompactContainerEmptyPlaceholder(item.id, locked, add, colors)
@@ -276,34 +409,6 @@ private fun ColumnScope.CompactContainerCurtain(
             }
         }
     }
-}
-
-@Suppress("LongParameterList")
-@NonRestartableComposable
-@Composable
-private fun CompactContainerCurtainChildren(
-    item: ComponentItem,
-    pageIndex: Int,
-    state: CardLayoutSnapshot,
-    eyeProtectionEnabled: Boolean,
-    layoutActions: CardLayoutActions?,
-    legacyActions: LegacyContainerActions,
-    isEditMode: Boolean,
-    colors: CardColorPalette,
-    onRequestClose: () -> Unit,
-    onOpenMainApp: () -> Unit,
-    onEditAction: (QuickActionItem) -> Unit,
-    nestedContent: (@Composable () -> Unit)?
-) {
-    if (item.containerActions.isNotEmpty() && layoutActions != null) {
-        LegacyContainerGridContent(
-            item, pageIndex, state.layoutLocked, eyeProtectionEnabled,
-            layoutActions, legacyActions, isEditMode, onRequestClose, onOpenMainApp, onEditAction
-        )
-    } else if (layoutActions == null) {
-        item.containerActions.forEach { Text(it.title, color = colors.textPrimary) }
-    }
-    if (item.containerComponents.isNotEmpty()) nestedContent?.invoke()
 }
 
 @NonRestartableComposable

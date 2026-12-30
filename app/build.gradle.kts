@@ -25,13 +25,33 @@ android {
         return "\"$escaped\""
     }
 
+    val baseApplicationId = "com.example.globalminusone"
+    val configuredAppIdSuffix = providers.gradleProperty("gmo.applicationIdSuffix").orNull?.trim().orEmpty()
+    require(configuredAppIdSuffix.isEmpty() || Regex("^(\\.[a-z][a-z0-9_]*)+$").matches(configuredAppIdSuffix)) {
+        "Invalid gmo.applicationIdSuffix='$configuredAppIdSuffix': must be empty or dot-prefixed lowercase segments (e.g. .dev)"
+    }
+    val resolvedApplicationId = baseApplicationId + configuredAppIdSuffix
+    val appLabelSuffix = if (configuredAppIdSuffix.isNotEmpty()) {
+        " " + configuredAppIdSuffix.trimStart('.').split('.').joinToString(" ") { seg ->
+            seg.replaceFirstChar { ch -> ch.uppercase() }
+        }
+    } else {
+        ""
+    }
+
     defaultConfig {
-        applicationId = "com.example.globalminusone"
+        applicationId = resolvedApplicationId
         minSdk = 26
         targetSdk = 37
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 202
-        versionName = "2.43.5"
+        versionCode = 203
+        versionName = "3.0.0"
+        resValue("string", "app_name", "全局负一屏$appLabelSuffix")
+        resValue("string", "accessibility_service_label", "全局负一屏增强服务$appLabelSuffix")
+        resValue("string", "tile_label", "全局负一屏$appLabelSuffix")
+        resValue("string", "shortcut_settings_long", "打开全局负一屏设置$appLabelSuffix")
+        resValue("string", "share_to_stash_label", "暂存到负一屏中转站$appLabelSuffix")
+        resValue("string", "media_listener_label", "全局负一屏媒体信息读取$appLabelSuffix")
         buildConfigField(
             "String",
             "GITHUB_DEFAULT_CLIENT_ID",
@@ -123,6 +143,7 @@ android {
         compose = true
         aidl = false
         buildConfig = true
+        resValues = true
         shaders = false
     }
 
@@ -185,6 +206,7 @@ dependencies {
     implementation(files("libs/re2j-1.8.jar"))
     // Compile-only Xposed API 82 ABI stub (provided at runtime by LSPosed; never packaged).
     compileOnly(files("libs/xposed-api-82-stub.jar"))
+    testImplementation(files("libs/xposed-api-82-stub.jar"))
 
     // Pinned upstream sources/artifacts and reproducible local libsu build; see third_party/.
     implementation(fileTree("../third_party/shizuku-13.1.5") { include("*.aar") })

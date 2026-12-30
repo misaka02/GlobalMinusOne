@@ -5,7 +5,10 @@ import android.content.Context
 import android.content.Intent
 import android.provider.Settings
 import android.util.Log
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.MinusOneRepository
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.system.accessibility.AccessibilityKeepAliveManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -40,7 +43,11 @@ class BootReceiver : BroadcastReceiver() {
         val repo = MinusOneRepository.getInstance(context)
         val configDegraded = repo.isStartupConfigDegraded
         if (configDegraded) {
-            Log.w("BootReceiver", "Skipping boot auto-start because configuration load was degraded")
+            AppRuntimeLogStore.warn(
+                RuntimeLogCategory.OVERLAY,
+                "BOOT_SKIP_DEGRADED",
+                "跳过开机自启：配置加载处于降级状态"
+            )
             return
         }
         val triggerCfg = repo.state.value.triggerConfig
@@ -59,7 +66,7 @@ class BootReceiver : BroadcastReceiver() {
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 withTimeoutOrNull(8_000L) {
-                    runCatching {
+                    runCatchingCancellable {
                         AccessibilityKeepAliveManager.ensureAccessibilityAliveIfOptedIn(
                             context = appContext,
                             serviceEnabled = triggerCfg.serviceEnabled,
@@ -67,7 +74,11 @@ class BootReceiver : BroadcastReceiver() {
                             allowZombiePulse = true
                         )
                     }.onFailure { err ->
-                        Log.w("BootReceiver", "Accessibility keep-alive failed", err)
+                        AppRuntimeLogStore.warn(
+                            RuntimeLogCategory.OVERLAY,
+                            "BOOT_A11Y_KEEPALIVE_FAIL",
+                            "${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}"
+                        )
                     }
                 }
             } finally {

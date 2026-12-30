@@ -1,5 +1,6 @@
 package com.example.globalminusone.system.file
 
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.panels.SafeZipReader
 import java.io.File
 import java.io.InputStream
@@ -125,10 +126,10 @@ object FilePreviewFormats {
             }
             val factory = SAXParserFactory.newInstance().apply {
                 isNamespaceAware = true
-                runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+                runCatchingCancellable { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
                 // Standard XML parser security feature URIs (disable external entities / XXE).
-                runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) } // NOSONAR
-                runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) } // NOSONAR
+                runCatchingCancellable { setFeature("http://xml.org/sax/features/external-general-entities", false) } // NOSONAR
+                runCatchingCancellable { setFeature("http://xml.org/sax/features/external-parameter-entities", false) } // NOSONAR
             }
             factory.newSAXParser().xmlReader.apply {
                 contentHandler = handler

@@ -10,10 +10,8 @@ import com.example.globalminusone.system.file.FileCategoryUsage
 import com.example.globalminusone.system.file.FileScanResult
 import com.example.globalminusone.system.file.bookmark
 import com.example.globalminusone.system.file.location
-internal fun validatedFileName(name: String): String = name.trim().also {
-    require(it.isNotBlank() && it !in setOf(".", "..") && '/' !in it && '\\' !in it && '\u0000' !in it) { "名称不能为空或包含路径分隔符" }
-    require(it.length <= 255) { "名称过长" }
-}
+internal fun validatedFileName(name: String): String =
+    com.example.globalminusone.data.policy.validatedFileName(name)
 
 internal fun FileCategoryUsage.including(size: Long?): FileCategoryUsage {
     val known = size?.takeIf { it >= 0 }
@@ -358,6 +356,48 @@ internal fun computeStreamChecksums(
         crc32.update(buffer, 0, read)
         onProgress(total)
     }
+    fun ByteArray.toHex(): String = joinToString("") { "%02x".format(java.util.Locale.ROOT, it) }
+    FileChecksums(
+        md5 = md5.digest().toHex(),
+        sha1 = sha1.digest().toHex(),
+        sha256 = sha256.digest().toHex(),
+        crc32 = "%08x".format(java.util.Locale.ROOT, crc32.value),
+        byteCount = total
+    )
+}
+
+internal suspend fun computeStreamChecksumsSuspend(
+    stream: java.io.InputStream,
+    maxBytes: Long = 512L * 1024 * 1024,
+    progressStepBytes: Long = 1024L * 1024,
+    checkCancelled: () -> Unit = {},
+    onProgress: suspend (Long) -> Unit = {}
+): FileChecksums = stream.use { input ->
+    val md5 = java.security.MessageDigest.getInstance("MD5") // NOSONAR - file checksum display tool
+    val sha1 = java.security.MessageDigest.getInstance("SHA-1") // NOSONAR - file checksum display tool
+    val sha256 = java.security.MessageDigest.getInstance("SHA-256")
+    val crc32 = java.util.zip.CRC32()
+    val buffer = ByteArray(64 * 1024)
+    var total = 0L
+    var lastReported = 0L
+    val step = progressStepBytes.coerceAtLeast(64L * 1024)
+    while (true) {
+        checkCancelled()
+        val read = input.read(buffer)
+        if (read < 0) break
+        if (read == 0) continue
+        total += read
+        check(total <= maxBytes) { "文件超过 512 MB 校验上限" }
+        md5.update(buffer, 0, read)
+        sha1.update(buffer, 0, read)
+        sha256.update(buffer, 0, read)
+        crc32.update(buffer, 0, read)
+        if (total - lastReported >= step) {
+            lastReported = total
+            onProgress(total)
+        }
+    }
+    if (total != lastReported || total == 0L) onProgress(total)
     fun ByteArray.toHex(): String = joinToString("") { "%02x".format(java.util.Locale.ROOT, it) }
     FileChecksums(
         md5 = md5.digest().toHex(),

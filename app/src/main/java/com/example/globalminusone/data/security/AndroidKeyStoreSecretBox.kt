@@ -4,7 +4,6 @@ import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
-import android.util.Log
 import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
 import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import java.io.IOException
@@ -96,7 +95,6 @@ internal class AndroidKeyStoreSecretBox(
     }
 
     private fun reportFailure(op: String, err: Throwable) {
-        runCatching { Log.w(logTag, "Keystore $op failed for $alias", err) }
         val detail = "$logTag $op ($alias): ${err.javaClass.simpleName}"
         AppRuntimeLogStore.warn(logCategory, "KEYSTORE_${op.uppercase()}_FAIL", detail)
     }

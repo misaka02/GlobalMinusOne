@@ -8,12 +8,27 @@ internal class EmbeddedViewportResizeQueue {
         private set
     val hasFailed: Boolean get() = failed != null
     var hostGestureActive = false
-    /** Distinguish a new size from repeated layouts of the same target. */
+    /** Distinguish a new valid size from repeated or invalid layouts of the same target. */
     fun offer(viewport: EmbeddedAppViewportPolicy.Viewport): Boolean {
+        if (!isValidViewport(viewport)) return false
         if (desired == viewport) return false
         desired = viewport
         if (inFlight == null && viewport != failed) failed = null
         return true
+    }
+
+    private fun isValidViewport(viewport: EmbeddedAppViewportPolicy.Viewport): Boolean {
+        if (viewport.width !in MIN_EDGE..MAX_EDGE || viewport.height !in MIN_EDGE..MAX_EDGE) return false
+        if (viewport.densityDpi !in MIN_DENSITY..MAX_DENSITY) return false
+        return viewport.width.toLong() * viewport.height <= MAX_PIXELS
+    }
+
+    companion object {
+        private const val MIN_EDGE = 64
+        private const val MAX_EDGE = 4096
+        private const val MIN_DENSITY = 72
+        private const val MAX_DENSITY = 640
+        private const val MAX_PIXELS = 8_388_608L
     }
     /** TextureView overwrites the buffer default with host pixels on each size
      * change. Always restore remote pixels, including during an in-flight IPC. */
@@ -59,4 +74,123 @@ internal class EmbeddedPresentationState {
     fun disposed() { suspended = false; closed() }
     fun shouldHeartbeat(opened: Boolean, shown: Boolean) = opened && shown && !suspended
     fun keepOnHostLoss(awaitingAuthorization: Boolean) = suspended || awaitingAuthorization
+}
+
+internal enum class EmbeddedResizeReplyKind {
+    COMMITTED,
+    CLOSED,
+    OUTPUT_UNAVAILABLE
+}
+
+internal fun classifyEmbeddedResizeReply(reply: String): EmbeddedResizeReplyKind = when {
+    reply.startsWith("closed") -> EmbeddedResizeReplyKind.CLOSED
+    reply.startsWith("output_unavailable:") -> EmbeddedResizeReplyKind.OUTPUT_UNAVAILABLE
+    else -> EmbeddedResizeReplyKind.COMMITTED
+}
+
+internal fun EmbeddedViewportResizeQueue.handleCompletion(
+    target: EmbeddedAppViewportPolicy.Viewport,
+    result: Result<String>,
+    onCommitted: (String) -> Unit,
+    onClosed: (String) -> Unit,
+    onOutputUnavailable: (String) -> Unit,
+    onFailure: (Throwable) -> Unit
+): EmbeddedResizeReplyKind? {
+    val reply = result.getOrElse { failure ->
+        complete(target, success = false)
+        onFailure(failure)
+        return null
+    }
+    return when (classifyEmbeddedResizeReply(reply)) {
+        EmbeddedResizeReplyKind.CLOSED -> {
+            complete(target, success = false)
+            onClosed(reply)
+            EmbeddedResizeReplyKind.CLOSED
+        }
+        EmbeddedResizeReplyKind.OUTPUT_UNAVAILABLE -> {
+            complete(target, success = false)
+            onOutputUnavailable(reply)
+            EmbeddedResizeReplyKind.OUTPUT_UNAVAILABLE
+        }
+        EmbeddedResizeReplyKind.COMMITTED -> {
+            complete(target, success = true)
+            onCommitted(reply)
+            EmbeddedResizeReplyKind.COMMITTED
+        }
+    }
+}
+
+/**
+ * Tracks live vs. destroying output textures by reference identity so a `SurfaceTexture` handed
+ * to async cleanup in `onSurfaceTextureDestroyed` can never be revived via `TextureView.surfaceTexture`
+ * before a fresh `onSurfaceTextureAvailable` arrives.
+ */
+internal class EmbeddedSurfaceTextureTracker<T : Any> {
+    private val lock = Any()
+    @Volatile
+    private var active: T? = null
+    @Volatile
+    private var awaitingFreshAvailable: Boolean = false
+    private val destroyed = ArrayList<java.lang.ref.WeakReference<T>>()
+
+    private fun isDestroyedLocked(texture: T): Boolean {
+        var matched = false
+        val iter = destroyed.iterator()
+        while (iter.hasNext()) {
+            val ref = iter.next().get()
+            if (ref == null) iter.remove()
+            else if (ref === texture) matched = true
+        }
+        return matched
+    }
+
+    fun onAvailable(texture: T): Boolean = synchronized(lock) {
+        if (isDestroyedLocked(texture)) return false
+        awaitingFreshAvailable = false
+        active = texture
+        true
+    }
+
+    fun onSizeChanged(texture: T): Boolean = synchronized(lock) {
+        if (isDestroyedLocked(texture) || awaitingFreshAvailable) return false
+        active = texture
+        true
+    }
+
+    fun onDestroyed(texture: T) = synchronized(lock) {
+        if (!isDestroyedLocked(texture)) {
+            destroyed.add(java.lang.ref.WeakReference(texture))
+        }
+        if (active === texture) active = null
+        awaitingFreshAvailable = true
+    }
+
+    fun clearOnRelease() = synchronized(lock) {
+        active?.let { cur ->
+            if (!isDestroyedLocked(cur)) destroyed.add(java.lang.ref.WeakReference(cur))
+        }
+        active = null
+        awaitingFreshAvailable = true
+    }
+
+    fun current(fallback: T?): T? = synchronized(lock) {
+        active?.let { cur ->
+            if (!isDestroyedLocked(cur)) return cur
+            active = null
+        }
+        if (awaitingFreshAvailable || fallback == null || isDestroyedLocked(fallback)) {
+            return null
+        }
+        fallback
+    }
+
+    fun acquire(fallback: T?): T? = synchronized(lock) {
+        val resolved = current(fallback) ?: return null
+        active = resolved
+        resolved
+    }
+
+    fun activeOnly(): T? = synchronized(lock) {
+        active?.takeUnless { isDestroyedLocked(it) }
+    }
 }

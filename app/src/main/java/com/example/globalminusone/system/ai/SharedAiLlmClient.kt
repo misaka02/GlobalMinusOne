@@ -1,5 +1,7 @@
 package com.example.globalminusone.system.ai
 
+import com.example.globalminusone.core.async.CancellableHttpDisconnect
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.ai.AiGenerationParams
 import com.example.globalminusone.data.ai.AiModelPoolPolicy
 import com.example.globalminusone.data.ai.AiTokenUsage
@@ -30,6 +32,7 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 data class AiToolCallChunk(val id: String, val name: String, val argumentsJson: String)
 
@@ -90,10 +93,13 @@ internal object SharedAiLlmClient {
         try {
             val endpoint = AiModelPoolPolicy.resolveModelsEndpoint(baseUrl)
             val parsed = AiModelPoolPolicy.validateEndpointForConnect(endpoint, resolver).getOrThrow()
-            val raw = executeHttp(parsed, method = "GET", apiKey = apiKey, body = null, timeoutMs = timeoutMs).getOrThrow()
+            val raw = executeHttp(parsed, method = "GET", apiKey = apiKey, body = null, timeoutMs = timeoutMs, ioDispatcher = ioDispatcher)
+                .getOrThrow()
             Result.success(parseModelsWithMetadata(raw, providerLabel))
         } catch (c: CancellationException) { throw c
         } catch (e: IOException) { Result.failure(e)
+        } catch (e: SecurityException) { Result.failure(e)
+        } catch (e: GeneralSecurityException) { Result.failure(e)
         } catch (e: IllegalStateException) { Result.failure(e)
         } catch (e: IllegalArgumentException) { Result.failure(e)
         } catch (e: SerializationException) { Result.failure(e) }
@@ -109,10 +115,12 @@ internal object SharedAiLlmClient {
             val parsed = AiModelPoolPolicy.validateEndpointForConnect(endpoint, resolver).getOrThrow()
             executeWithCompatRetry(request) { flags ->
                 val payload = buildChatPayload(request, stream = false, flags = flags).toString()
-                executeHttp(parsed, "POST", request.apiKey, payload, request.timeoutMs).map(::parseChatResponse)
+                executeHttp(parsed, "POST", request.apiKey, payload, request.timeoutMs, ioDispatcher).map(::parseChatResponse)
             }
         } catch (c: CancellationException) { throw c
         } catch (e: IOException) { Result.failure(e)
+        } catch (e: SecurityException) { Result.failure(e)
+        } catch (e: GeneralSecurityException) { Result.failure(e)
         } catch (e: IllegalStateException) { Result.failure(e)
         } catch (e: IllegalArgumentException) { Result.failure(e)
         } catch (e: SerializationException) { Result.failure(e) }
@@ -133,6 +141,8 @@ internal object SharedAiLlmClient {
             }
         } catch (c: CancellationException) { throw c
         } catch (e: IOException) { Result.failure(e)
+        } catch (e: SecurityException) { Result.failure(e)
+        } catch (e: GeneralSecurityException) { Result.failure(e)
         } catch (e: IllegalStateException) { Result.failure(e)
         } catch (e: IllegalArgumentException) { Result.failure(e)
         } catch (e: SerializationException) { Result.failure(e) }
@@ -234,6 +244,69 @@ internal object SharedAiLlmClient {
     internal fun parseSseResponseForTest(rawSse: String): AiChatResponse =
         readSseCompletion(rawSse.byteInputStream(Charsets.UTF_8), json, {}) { true }
 
+    private suspend fun <T> executeCancellableHttp(
+        ioDispatcher: CoroutineDispatcher,
+        block: (connRef: AtomicReference<HttpURLConnection?>, isStillActive: () -> Boolean) -> Result<T>
+    ): Result<T> {
+        val connRef = AtomicReference<HttpURLConnection?>(null)
+        return suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation {
+                val activeConn = connRef.getAndSet(null) ?: return@invokeOnCancellation
+                CancellableHttpDisconnect.disconnectAsync(activeConn)
+            }
+            val task = Runnable { deliverCancellableHttpOutcome(cont, connRef, block) }
+            if (ioDispatcher.isDispatchNeeded(EmptyCoroutineContext)) {
+                ioDispatcher.dispatch(EmptyCoroutineContext, task)
+            } else {
+                task.run()
+            }
+        }
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    private fun <T> deliverCancellableHttpOutcome(
+        cont: kotlinx.coroutines.CancellableContinuation<Result<T>>,
+        connRef: AtomicReference<HttpURLConnection?>,
+        block: (connRef: AtomicReference<HttpURLConnection?>, isStillActive: () -> Boolean) -> Result<T>
+    ) {
+        try {
+            val res = block(connRef) { cont.isActive }
+            if (cont.isActive) cont.resume(res)
+        } catch (c: CancellationException) {
+            if (cont.isActive) cont.cancel(c)
+        } catch (err: Throwable) {
+            // Bridge fatal Errors and unexpected Throwables back to the suspended caller coroutine
+            // instead of leaving suspendCancellableCoroutine hung on the IO worker thread.
+            if (cont.isActive) cont.resumeWithException(err)
+        }
+    }
+
+    private fun <T> runBlockingHttpCall(
+        connRef: AtomicReference<HttpURLConnection?>,
+        isStillActive: () -> Boolean,
+        cancelLabel: String,
+        body: () -> Result<T>
+    ): Result<T> = try {
+        body()
+    } catch (c: CancellationException) {
+        throw c
+    } catch (e: IOException) {
+        if (!isStillActive()) throw CancellationException(cancelLabel, e)
+        Result.failure(e)
+    } catch (e: SecurityException) {
+        Result.failure(e)
+    } catch (e: GeneralSecurityException) {
+        Result.failure(e)
+    } catch (e: IllegalArgumentException) {
+        Result.failure(e)
+    } catch (e: SerializationException) {
+        Result.failure(e)
+    } catch (e: IllegalStateException) {
+        Result.failure(e)
+    } finally {
+        runCatchingCancellable { connRef.getAndSet(null)?.disconnect() }
+    }
+
     private suspend fun executeStreamingPost(
         parsedUrl: URL,
         apiKey: String,
@@ -241,23 +314,8 @@ internal object SharedAiLlmClient {
         timeoutMs: Int,
         ioDispatcher: CoroutineDispatcher,
         onDelta: (AiStreamDelta) -> Unit
-    ): Result<AiChatResponse> {
-        val connRef = AtomicReference<HttpURLConnection?>(null)
-        return suspendCancellableCoroutine { cont ->
-            cont.invokeOnCancellation {
-                val activeConn = connRef.getAndSet(null)
-                if (activeConn != null) {
-                    runCatching { ioDispatcher.dispatch(EmptyCoroutineContext, Runnable { runCatching { activeConn.disconnect() } }) }
-                        .onFailure { runCatching { activeConn.disconnect() } }
-                }
-            }
-            ioDispatcher.dispatch(EmptyCoroutineContext, Runnable {
-                val res = executeStreamingBlocking(
-                    parsedUrl, apiKey, body, timeoutMs, connRef, onDelta
-                ) { cont.isActive }
-                if (cont.isActive) cont.resume(res)
-            })
-        }
+    ): Result<AiChatResponse> = executeCancellableHttp(ioDispatcher) { connRef, isStillActive ->
+        executeStreamingBlocking(parsedUrl, apiKey, body, timeoutMs, connRef, onDelta, isStillActive)
     }
 
     private fun executeStreamingBlocking(
@@ -268,7 +326,7 @@ internal object SharedAiLlmClient {
         connRef: AtomicReference<HttpURLConnection?>,
         onDelta: (AiStreamDelta) -> Unit,
         isStillActive: () -> Boolean
-    ): Result<AiChatResponse> = try {
+    ): Result<AiChatResponse> = runBlockingHttpCall(connRef, isStillActive, "Streaming cancelled") {
         val conn = openHttpConnection(
             parsedUrl, "POST", apiKey, timeoutMs,
             accept = "text/event-stream, application/json", hasBody = true
@@ -277,36 +335,21 @@ internal object SharedAiLlmClient {
         if (!isStillActive()) throw CancellationException("Streaming cancelled")
         conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
         val code = conn.responseCode
+        val ctype = conn.contentType.orEmpty()
         if (code !in 200..299) {
-            val err = readBoundedUtf8(conn.errorStream)
-            Result.failure(IllegalStateException("HTTP $code: ${err.take(220)}"))
+            Result.failure(classifyAiHttpFailure(code, readBoundedUtf8(conn.errorStream), ctype))
         } else {
-            val ctype = conn.contentType.orEmpty().lowercase(Locale.ROOT)
             val stream = conn.inputStream
-            if (!ctype.contains("text/event-stream")) {
-                val parsed = parseChatResponse(readBoundedUtf8(stream))
+            if (!ctype.lowercase(Locale.ROOT).contains("text/event-stream")) {
+                val raw = readBoundedUtf8(stream)
+                ensureJsonBodyNotHtml(raw, ctype)
+                val parsed = parseChatResponse(raw)
                 onDelta(AiStreamDelta(parsed.reasoning, parsed.text, isThinking = false))
                 Result.success(parsed)
             } else {
                 Result.success(readSseCompletion(stream, json, onDelta, isStillActive))
             }
         }
-    } catch (e: IOException) {
-        Result.failure(e)
-    } catch (e: SecurityException) {
-        Result.failure(e)
-    } catch (e: GeneralSecurityException) {
-        Result.failure(e)
-    } catch (e: IllegalArgumentException) {
-        Result.failure(e)
-    } catch (e: CancellationException) {
-        Result.failure(e)
-    } catch (e: SerializationException) {
-        Result.failure(e)
-    } catch (e: IllegalStateException) {
-        Result.failure(e)
-    } finally {
-        runCatching { connRef.getAndSet(null)?.disconnect() }
     }
 
     private fun openHttpConnection(
@@ -329,34 +372,98 @@ internal object SharedAiLlmClient {
         }
     }
 
-    private fun executeHttp(
+    private suspend fun executeHttp(
         parsedUrl: URL,
         method: String,
         apiKey: String,
         body: String?,
-        timeoutMs: Int
-    ): Result<String> {
-        var conn: HttpURLConnection? = null
-        return try {
-            conn = openHttpConnection(parsedUrl, method, apiKey, timeoutMs, "application/json", body != null)
-            if (body != null) conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val text = readBoundedUtf8(stream)
-            if (code !in 200..299) Result.failure(IllegalStateException("HTTP $code: ${text.take(220)}"))
-            else Result.success(text)
-        } catch (e: IOException) {
-            Result.failure(e)
-        } catch (e: SecurityException) {
-            Result.failure(e)
-        } catch (e: GeneralSecurityException) {
-            Result.failure(e)
-        } catch (e: IllegalArgumentException) {
-            Result.failure(e)
-        } finally {
-            conn?.disconnect()
+        timeoutMs: Int,
+        ioDispatcher: CoroutineDispatcher
+    ): Result<String> = executeCancellableHttp(ioDispatcher) { connRef, isStillActive ->
+        executeHttpBlocking(parsedUrl, method, apiKey, body, timeoutMs, connRef, isStillActive)
+    }
+
+    private fun executeHttpBlocking(
+        parsedUrl: URL,
+        method: String,
+        apiKey: String,
+        body: String?,
+        timeoutMs: Int,
+        connRef: AtomicReference<HttpURLConnection?>,
+        isStillActive: () -> Boolean
+    ): Result<String> = runBlockingHttpCall(connRef, isStillActive, "HTTP request cancelled") {
+        val conn = openHttpConnection(parsedUrl, method, apiKey, timeoutMs, "application/json", body != null)
+        connRef.set(conn)
+        if (!isStillActive()) throw CancellationException("HTTP request cancelled")
+        if (body != null) conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+        val code = conn.responseCode
+        val ctype = conn.contentType.orEmpty()
+        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+        val text = readBoundedUtf8(stream)
+        if (code !in 200..299) {
+            Result.failure(classifyAiHttpFailure(code, text, ctype))
+        } else {
+            ensureJsonBodyNotHtml(text, ctype)
+            Result.success(text)
         }
     }
+
+    internal fun classifyAiHttpFailure(
+        code: Int,
+        rawBody: String,
+        contentType: String? = null
+    ): IllegalStateException {
+        val statusHint = aiHttpStatusHint(code)
+        val detail = extractHttpFailureDetail(rawBody.trim(), contentType)
+        val bodyPart = when {
+            statusHint.isNotEmpty() && detail.isNotEmpty() -> "$statusHint（$detail）"
+            statusHint.isNotEmpty() -> statusHint
+            else -> detail
+        }
+        return IllegalStateException("HTTP $code: $bodyPart")
+    }
+
+    private fun aiHttpStatusHint(code: Int): String = when (code) {
+        401 -> "鉴权失败，请检查 API Key"
+        403 -> "拒绝访问，请检查权限或地区/代理限制"
+        404 -> "接口路径或模型不存在"
+        429 -> "请求过于频繁或额度不足"
+        in 500..599 -> "服务端暂时不可用"
+        else -> ""
+    }
+
+    private fun extractHttpFailureDetail(cleanBody: String, contentType: String?): String {
+        val isHtml = contentType?.contains("text/html", ignoreCase = true) == true || looksLikeHtmlDocument(cleanBody)
+        if (isHtml) {
+            val title = extractHtmlTitle(cleanBody)
+            return if (title.isNotEmpty()) "代理/网关返回 HTML 错误页（$title）" else "代理/网关返回 HTML 错误页"
+        }
+        if (cleanBody.startsWith("{")) {
+            val apiErr = runCatchingCancellable {
+                val obj = json.parseToJsonElement(cleanBody) as? JsonObject
+                obj?.let { AiClientCompatPolicy.extractApiErrorMessage(it) }
+            }.getOrNull()
+            if (apiErr != null) return apiErr
+        }
+        return cleanBody.take(220)
+    }
+
+    internal fun ensureJsonBodyNotHtml(rawBody: String, contentType: String? = null) {
+        val trimmed = rawBody.trimStart()
+        val isHtml = contentType?.contains("text/html", ignoreCase = true) == true || looksLikeHtmlDocument(trimmed)
+        if (isHtml) {
+            val title = extractHtmlTitle(trimmed)
+            val suffix = if (title.isNotEmpty()) "（$title）" else ""
+            throw IllegalStateException("接口返回了 HTML 网页而非 JSON$suffix，请检查接口地址、代理或认证配置")
+        }
+    }
+
+    private fun extractHtmlTitle(html: String): String {
+        val match = HTML_TITLE_REGEX.find(html) ?: return ""
+        return match.groupValues[1].replace(Regex("\\s+"), " ").trim().take(80)
+    }
+
+    private val HTML_TITLE_REGEX = Regex("<title[^>]*>(.*?)</title>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
 
     private fun readBoundedUtf8(stream: java.io.InputStream?): String = stream?.use { input ->
         val out = ByteArrayOutputStream()

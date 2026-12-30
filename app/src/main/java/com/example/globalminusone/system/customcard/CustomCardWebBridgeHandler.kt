@@ -1,13 +1,13 @@
 package com.example.globalminusone.system.customcard
 
 import android.content.Context
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.customcard.CustomCardManifest
 import com.example.globalminusone.data.customcard.CustomCardPackageStore
 import com.example.globalminusone.data.customcard.CustomCardPermission
+import com.example.globalminusone.data.customcard.CustomCardStorageReadResult
 import com.example.globalminusone.data.customcard.DeclarativeHttpSource
 import com.example.globalminusone.system.media.MediaSessionMetadataBridge
-import java.net.URI
-import java.util.Locale
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -77,7 +77,7 @@ internal object CustomCardWebBridgeHandler {
             "metrics" -> withContext(ioDispatcher) { handleMetrics(context, manifest, callbacks) }
             "storage.get", "storage.set", "storage.remove", "storage.clear" ->
                 withContext(ioDispatcher) { handleStorage(op, store, manifest.id, perms, payload, previewStorage) }
-            "fetch" -> handleFetch(manifest, perms, payload)
+            "fetch" -> handleFetch(manifest, perms, payload, ioDispatcher)
             "stashList", "notes.get", "notes.set", "todos.list", "todos.add", "todos.toggle", "todos.delete" ->
                 dispatchWorkspaceData(op, perms, payload, callbacks, context, ioDispatcher)
             "apps.list", "apps.launch", "usage.today" ->
@@ -122,39 +122,61 @@ internal object CustomCardWebBridgeHandler {
         val key = payload["key"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         return when (op) {
             "storage.get" -> {
-                val all = if (previewStorage != null) {
-                    synchronized(previewStorage) { previewStorage.toMap() }
-                } else {
-                    store?.readStorage(cardId).orEmpty()
-                }
+                val all = readBridgeStorageSnapshot(store, cardId, previewStorage)
                 if (key.isEmpty()) JsonObject(all.mapValues { JsonPrimitive(it.value) })
                 else all[key]?.let(::JsonPrimitive) ?: JsonNull
             }
             "storage.set" -> {
                 require(key.isNotEmpty()) { "storage.set 缺少 key" }
                 val value = payload["value"]?.jsonPrimitive?.contentOrNull ?: ""
-                if (previewStorage != null) synchronized(previewStorage) { previewStorage[key] = value }
-                else store?.mutateStorage(cardId) { it[key] = value }?.getOrThrow()
+                mutateBridgeStorage(store, cardId, previewStorage) { it[key] = value }
                 JsonPrimitive(true)
             }
             "storage.clear" -> {
-                if (previewStorage != null) synchronized(previewStorage) { previewStorage.clear() }
-                else store?.mutateStorage(cardId) { it.clear() }?.getOrThrow()
+                mutateBridgeStorage(store, cardId, previewStorage) { it.clear() }
                 JsonPrimitive(true)
             }
             else -> {
                 require(key.isNotEmpty()) { "storage.remove 缺少 key" }
-                if (previewStorage != null) synchronized(previewStorage) { previewStorage.remove(key) }
-                else store?.mutateStorage(cardId) { it.remove(key) }?.getOrThrow()
+                mutateBridgeStorage(store, cardId, previewStorage) { it.remove(key) }
                 JsonPrimitive(true)
             }
         }
     }
 
+    private fun readBridgeStorageSnapshot(
+        store: CustomCardPackageStore?,
+        cardId: String,
+        previewStorage: MutableMap<String, String>?
+    ): Map<String, String> {
+        if (previewStorage != null) return synchronized(previewStorage) { previewStorage.toMap() }
+        val activeStore = store ?: error("卡片存储不可用")
+        return when (val read = activeStore.readStorageResult(cardId)) {
+            CustomCardStorageReadResult.Missing -> emptyMap()
+            is CustomCardStorageReadResult.Available -> read.values
+            is CustomCardStorageReadResult.Corrupt -> error("卡片私有存储已损坏：${read.reason}")
+        }
+    }
+
+    private fun mutateBridgeStorage(
+        store: CustomCardPackageStore?,
+        cardId: String,
+        previewStorage: MutableMap<String, String>?,
+        mutator: (MutableMap<String, String>) -> Unit
+    ) {
+        if (previewStorage != null) {
+            synchronized(previewStorage) { mutator(previewStorage) }
+            return
+        }
+        val activeStore = store ?: error("卡片存储不可用")
+        activeStore.mutateStorage(cardId, mutator).getOrThrow()
+    }
+
     private suspend fun handleFetch(
         manifest: CustomCardManifest,
         perms: Set<CustomCardPermission>,
-        payload: JsonObject
+        payload: JsonObject,
+        ioDispatcher: CoroutineDispatcher
     ): JsonObject {
         require(CustomCardPermission.NETWORK in perms) { "缺少 network 权限" }
         val url = payload["url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
@@ -169,7 +191,8 @@ internal object CustomCardWebBridgeHandler {
         val resp = CustomCardHostGateway.fetchHttpsText(
             source = DeclarativeHttpSource(url = url, method = method, headers = headers, timeoutSec = timeoutSec, body = body),
             manifest = manifest,
-            resolvedUrl = url
+            resolvedUrl = url,
+            ioDispatcher = ioDispatcher
         ).getOrThrow()
         return buildJsonObject {
             put("ok", true)
@@ -241,8 +264,11 @@ internal object CustomCardWebBridgeHandler {
         }
         "apps.launch" -> {
             require(CustomCardPermission.APPS_LAUNCH in perms) { "缺少 apps.launch 权限" }
-            val pkg = payload["packageName"]?.jsonPrimitive?.contentOrNull.orEmpty()
-            val launched = context?.let { CustomCardHostDataProviders.launchInstalledApp(it, pkg) } == true
+            val pkg = payload["packageName"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            require(pkg.isNotEmpty()) { "apps.launch 缺少 packageName" }
+            val launched = context?.let {
+                withContext(ioDispatcher) { CustomCardHostDataProviders.launchInstalledApp(it, pkg) }
+            } == true
             if (launched) callbacks.onExternalNavigationLaunched()
             JsonPrimitive(launched)
         }
@@ -310,9 +336,9 @@ internal object CustomCardWebBridgeHandler {
         "openUri" -> {
             require(CustomCardPermission.OPEN_URI in perms) { "缺少 open.uri 权限" }
             val target = payload["url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-            val scheme = runCatching { URI(target).scheme?.lowercase(Locale.ROOT) }.getOrNull()
-            require(scheme == "https" || scheme == "http") { "仅允许打开 http/https 链接" }
+            validateExternalHttpUri(target)
             require(callbacks.openUri(target)) { "无法打开目标链接" }
+            callbacks.onExternalNavigationLaunched()
             JsonPrimitive(true)
         }
         "toast" -> {

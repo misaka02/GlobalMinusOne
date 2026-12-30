@@ -1,6 +1,5 @@
 package com.example.globalminusone.ui.panel.agent
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -18,7 +17,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -39,6 +37,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.agent.AgentChatUiMessage
+import com.example.globalminusone.data.style.GmoMetricsDp
+import com.example.globalminusone.theme.GmoTheme
 import com.example.globalminusone.ui.AppIcons as Icons
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -49,15 +49,15 @@ internal fun ThinkingChainCard(
     onCopyReasoning: () -> Unit,
     onOpenReader: () -> Unit
 ) {
+    val gmo = GmoTheme.colors
     var expanded by remember(msg.id) { mutableStateOf<Boolean?>(null) }
     val streamingKeepOpen = msg.isStreaming && msg.text.isBlank()
     val isExpanded = expanded ?: (msg.isThinkingNow || streamingKeepOpen)
     val secText = if (msg.thinkingDurationMs > 0L) String.format(Locale.ROOT, "%.1fs", msg.thinkingDurationMs / 1000f) else ""
     val title = resolveThinkingTitle(msg.isThinkingNow, secText, msg.reasoning.length)
     Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
+        shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp),
+        color = gmo.surfaceWell
     ) {
         Column(Modifier.fillMaxWidth()) {
             ThinkingChainHeaderRow(title, msg.isThinkingNow, isExpanded) { expanded = !isExpanded }
@@ -76,6 +76,7 @@ private fun ThinkingChainHeaderRow(
     isExpanded: Boolean,
     onToggle: () -> Unit
 ) {
+    val gmo = GmoTheme.colors
     Row(
         modifier = Modifier.fillMaxWidth().clickable(onClick = onToggle).padding(horizontal = 10.dp, vertical = 7.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -86,17 +87,17 @@ private fun ThinkingChainHeaderRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (isThinkingNow) CircularProgressIndicator(Modifier.size(11.dp), strokeWidth = 1.6.dp)
+            if (isThinkingNow) CircularProgressIndicator(Modifier.size(11.dp), strokeWidth = 1.6.dp, color = gmo.accent)
             Text(
                 text = title,
                 style = TextStyle(
                     fontSize = 11.sp, fontWeight = FontWeight.Medium,
-                    fontFeatureSettings = "tnum", color = MaterialTheme.colorScheme.onSurfaceVariant
+                    fontFeatureSettings = "tnum", color = gmo.textSecondary
                 ),
                 maxLines = 1, overflow = TextOverflow.Ellipsis
             )
         }
-        Text(if (isExpanded) "收起 ▴" else "展开 ▾", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.primary)
+        Text(if (isExpanded) "收起 ▴" else "展开 ▾", fontSize = 10.5.sp, color = gmo.accentText)
     }
 }
 
@@ -107,6 +108,7 @@ private fun ThinkingChainBody(
     onCopyReasoning: () -> Unit,
     onOpenReader: () -> Unit
 ) {
+    val gmo = GmoTheme.colors
     val scrollState = rememberScrollState()
     val scope = rememberCoroutineScope()
     var fullInline by remember(reasoning.hashCode()) { mutableStateOf(false) }
@@ -118,7 +120,7 @@ private fun ThinkingChainBody(
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(
                 Modifier.width(2.5.dp).height(20.dp).clip(RoundedCornerShape(2.dp))
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+                    .background(gmo.accentRing)
             )
             val boxMod = when {
                 useStreamingBox -> Modifier.weight(1f).heightIn(max = 200.dp).verticalScroll(scrollState)
@@ -127,7 +129,7 @@ private fun ThinkingChainBody(
             }
             Box(boxMod) {
                 SelectionContainer {
-                    Text(reasoning, fontSize = 11.5.sp, lineHeight = 17.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(reasoning, fontSize = 11.5.sp, lineHeight = 17.sp, color = gmo.textSecondary)
                 }
             }
         }
@@ -143,7 +145,6 @@ private fun ThinkingChainBody(
     }
 }
 
-@Suppress("LongParameterList")
 @NonRestartableComposable
 @Composable
 private fun ThinkingChainFooterBar(

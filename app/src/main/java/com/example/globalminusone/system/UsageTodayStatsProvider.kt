@@ -6,7 +6,8 @@ import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.os.Build
 import android.os.Process
-import android.os.SystemClock
+import com.example.globalminusone.core.async.runCatchingCancellable
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import java.util.Calendar
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -58,14 +59,15 @@ internal class ForegroundSessionTracker {
     }
 
     private fun closeByClass(pkg: String, cls: String, isStopEvent: Boolean): Boolean {
-        if (isStopEvent) {
-            if (consumePendingPause(pkg, cls)) return false
-        } else {
+        if (isStopEvent && consumePendingPause(pkg, cls)) return false
+        val counts = classCounts[pkg] ?: return false
+        val current = counts[cls] ?: return false
+        if (current <= 0) return false
+        if (!isStopEvent) {
             val pauses = pendingPauses.getOrPut(pkg) { mutableMapOf() }
             pauses[cls] = (pauses[cls] ?: 0) + 1
         }
-        val counts = classCounts[pkg] ?: return false
-        val next = (counts[cls] ?: 0) - 1
+        val next = current - 1
         if (next <= 0) counts.remove(cls) else counts[cls] = next
         if (counts.isEmpty()) classCounts.remove(pkg)
         return isEmpty(pkg)
@@ -82,11 +84,15 @@ internal class ForegroundSessionTracker {
     fun clearPackage(pkg: String) {
         instanceKeys.remove(pkg)
         classCounts.remove(pkg)
+        // Intentionally preserve pendingPauses[pkg] across a normal package close so a delayed
+        // ACTIVITY_STOPPED from the just-paused activity cannot prematurely close a rapid re-resume
+        // of the same package (see cr_r2_01). Screen-off/shutdown resets pendingPauses in clearAll().
     }
 
     fun clearAll() {
         instanceKeys.clear()
         classCounts.clear()
+        pendingPauses.clear()
     }
 
     private fun isEmpty(pkg: String): Boolean =
@@ -153,7 +159,7 @@ internal object UsageTodayStatsProvider {
     ): TodayUsageSnapshot = withContext(Dispatchers.IO) {
         cacheMutex.withLock {
             val granted = hasUsagePermission(context)
-            val now = SystemClock.elapsedRealtime()
+            val now = monotonicSystemNowMs()
             val todayKey = localDayKey()
             val prev = cached
             if (prev != null && canUseCachedSnapshot(forceRefresh, prev, granted, todayKey, now)) {
@@ -164,7 +170,7 @@ internal object UsageTodayStatsProvider {
                 cached = fresh
                 cachedPerm = granted
                 cachedDayKey = todayKey
-                cachedAtMs = SystemClock.elapsedRealtime()
+                cachedAtMs = monotonicSystemNowMs()
             }
             fresh
         }
@@ -179,12 +185,16 @@ internal object UsageTodayStatsProvider {
             set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0)
             set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
         }.timeInMillis
-        val queryResult = runCatching { manager.queryEvents(midnight - 48L * 3_600_000L, now) }
-        val query = queryResult.getOrNull() ?: return TodayUsageSnapshot(
-            granted = true,
-            queryFailed = true,
-            errorMessage = queryResult.exceptionOrNull()?.message ?: "使用统计事件流为空"
-        )
+        val queryResult = runCatchingCancellable { manager.queryEvents(midnight - 48L * 3_600_000L, now) }
+        val query = queryResult.getOrNull() ?: run {
+            val err = queryResult.exceptionOrNull()
+            SystemDiagnostics.warnThrottled(RuntimeLogCategory.OVERLAY, "USAGE_STATS_QUERY_FAIL", "查询使用统计事件失败", err)
+            return TodayUsageSnapshot(
+                granted = true,
+                queryFailed = true,
+                errorMessage = err?.message ?: "使用统计事件流为空"
+            )
+        }
         val event = UsageEvents.Event()
         val transitions = mutableListOf<TodayUsageTransition>()
         while (query.hasNextEvent()) {
@@ -208,6 +218,7 @@ internal object UsageTodayStatsProvider {
         startMs: Long,
         endMs: Long
     ): TodayUsageSnapshot {
+        if (endMs <= startMs) return TodayUsageSnapshot(granted = true)
         val tracker = ForegroundSessionTracker()
         val activeStartedAt = mutableMapOf<String, Long>()
         val totals = mutableMapOf<String, Long>()
@@ -229,17 +240,20 @@ internal object UsageTodayStatsProvider {
         }
 
         events.asSequence().filter { it.time <= endMs }.sortedBy { it.time }.forEach { ev ->
-            val pkg = ev.packageName
+            val rawPkg = ev.packageName
             when {
-                pkg == null -> {
+                rawPkg == null -> {
                     activeStartedAt.forEach { (p, from) -> record(p, from, ev.time) }
                     tracker.clearAll(); activeStartedAt.clear()
                 }
+                rawPkg.isBlank() -> Unit
                 ev.foreground -> {
+                    val pkg = rawPkg.trim()
                     tracker.open(pkg, ev.className.orEmpty(), ev.instanceId)
                     activeStartedAt.putIfAbsent(pkg, ev.time)
                 }
                 else -> {
+                    val pkg = rawPkg.trim()
                     if (tracker.close(pkg, ev.className, ev.instanceId, ev.isStopEvent)) {
                         closePkg(pkg, ev.time)
                     }

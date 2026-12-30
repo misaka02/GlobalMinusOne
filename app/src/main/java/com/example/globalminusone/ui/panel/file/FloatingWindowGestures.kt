@@ -12,22 +12,16 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 
-internal object FloatingWindowGestures {
-    fun noop() = Unit
-}
-
 @Stable
 internal class FloatingWindowGeometryState(w: Float, h: Float, x: Float, y: Float) {
     var widthFraction by mutableFloatStateOf(w)
     var heightFraction by mutableFloatStateOf(h)
     var xFraction by mutableFloatStateOf(x)
     var yFraction by mutableFloatStateOf(y)
-    var collapsed by mutableStateOf(false)
     var activelyManipulating by mutableStateOf(false)
     var dragTranslation by mutableStateOf(Offset.Zero)
 }
 
-@Suppress("LongParameterList")
 internal fun Modifier.floatingWindowDrag(
     state: FloatingWindowGeometryState,
     title: String,
@@ -71,7 +65,6 @@ internal fun Modifier.floatingWindowDrag(
         }
     }
 
-@Suppress("LongParameterList")
 internal fun Modifier.floatingWindowResize(
     state: FloatingWindowGeometryState,
     title: String,
@@ -119,7 +112,6 @@ private fun FloatingWindowGeometryState.restoreSnapshot(original: FloatArray?) {
     yFraction = original[3]
 }
 
-@Suppress("LongParameterList")
 private fun commitDragPosition(
     state: FloatingWindowGeometryState,
     availableW: Float,
@@ -143,7 +135,6 @@ private fun commitDragPosition(
     state.dragTranslation = Offset.Zero
 }
 
-@Suppress("LongParameterList")
 private fun applyDragStep(
     state: FloatingWindowGeometryState,
     amount: Offset,

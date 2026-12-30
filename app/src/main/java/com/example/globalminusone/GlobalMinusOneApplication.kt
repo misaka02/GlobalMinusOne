@@ -4,13 +4,23 @@ import android.app.Application
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
+import com.example.globalminusone.core.async.runCatchingCancellable
+import com.example.globalminusone.core.ports.ActivityEntryRequests
+import com.example.globalminusone.core.ports.ActivityEntryRequestsOwner
 import com.example.globalminusone.data.backup.PanelBackupPageImportBridge
 import com.example.globalminusone.data.customcard.CustomCardPanelImportBridge
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.service.OverlayService
 import com.example.globalminusone.service.GlobalAccessibilityService
+import com.example.globalminusone.service.overlay.OverlayHostBridge
+import com.example.globalminusone.service.overlay.OverlayHostBridgeOwner
 import com.example.globalminusone.system.AppAndIntentLauncher
 import com.example.globalminusone.system.SystemAccessibilityActions
 import com.example.globalminusone.system.SystemAccessibilityActionsOwner
@@ -23,6 +33,36 @@ import com.example.globalminusone.ui.panel.cards.UserIconCache
 import com.example.globalminusone.ui.panel.tools.trimTransferStashThumbCache
 import androidx.compose.foundation.ComposeFoundationFlags
 import androidx.compose.foundation.ExperimentalFoundationApi
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+
+private const val APP_STARTUP_LOG_TAG = "GmoAppStartup"
+
+/**
+ * Runs a non-fatal startup task while logging [Exception] failures to [AppRuntimeLogStore]
+ * without ever swallowing JVM [Error]s (e.g. `OutOfMemoryError`, `LinkageError`).
+ */
+internal inline fun runStartupTaskSafely(
+    taskName: String,
+    logFailure: (String, Exception) -> Unit = { name, ex ->
+        val detail = "$name: ${ex.javaClass.simpleName}: ${ex.message.orEmpty().take(120)}"
+        runCatchingCancellable {
+            AppRuntimeLogStore.warn(RuntimeLogCategory.STORAGE, "APP_STARTUP_TASK_FAIL", detail)
+        }.onFailure {
+            Log.w(APP_STARTUP_LOG_TAG, detail, ex)
+        }
+    },
+    block: () -> Unit
+): Boolean {
+    val result = runCatchingCancellable(block)
+    val failure = result.exceptionOrNull() as? Exception ?: return result.isSuccess
+    logFailure(taskName, failure)
+    return false
+}
 
 internal enum class MemoryTrimAction { NONE, SOFT_TRIM, SEVERE_TRIM }
 
@@ -37,7 +77,22 @@ internal fun resolveMemoryTrimAction(level: Int): MemoryTrimAction = when {
     else -> MemoryTrimAction.NONE
 }
 
-class GlobalMinusOneApplication : Application(), PanelVisibilityRequestsOwner, SystemAccessibilityActionsOwner, ScreenToolRequestsOwner {
+class GlobalMinusOneApplication :
+    Application(),
+    PanelVisibilityRequestsOwner,
+    SystemAccessibilityActionsOwner,
+    ScreenToolRequestsOwner,
+    OverlayHostBridgeOwner,
+    ActivityEntryRequestsOwner {
+
+    private val hostBridge by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { AppOverlayHostBridge(this) }
+    private val startupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val startupReadyDeferred = CompletableDeferred<Unit>()
+    val startupReady: Deferred<Unit> get() = startupReadyDeferred
+
+    override val overlayHostBridge: OverlayHostBridge get() = hostBridge
+
+    override val activityEntryRequests: ActivityEntryRequests get() = hostBridge
     override val panelVisibilityRequests: PanelVisibilityRequests = object : PanelVisibilityRequests {
         override fun open(context: Context) {
             OverlayService.start(context, OverlayService.ACTION_OPEN_PANEL)
@@ -80,8 +135,14 @@ class GlobalMinusOneApplication : Application(), PanelVisibilityRequestsOwner, S
         // Select the library's suspending detector before any Activity/overlay
         // creates nodes. Native scrolling, nested scroll and decay are unchanged.
         ComposeFoundationFlags.isNonSuspendingPointerInputInDraggableEnabled = false
-        runCatching { com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.initDiskPersistence(this) }
-        runCatching { com.example.globalminusone.system.file.RootFileIo.initPersistence(this) }
+        // Install crash hook early; initDiskPersistence dispatches its disk load onto its own IO scope.
+        runStartupTaskSafely("runtime_log_init") { AppRuntimeLogStore.initDiskPersistence(this) }
+        com.example.globalminusone.data.MinusOneRepository.onStatePersistedGlobalHook = { ctx ->
+            com.example.globalminusone.data.backup.WebDavAutoSyncCoordinator.onRepositoryStateCommitted(ctx)
+        }
+        com.example.globalminusone.data.MinusOneRepository.onPanelEditFinishedGlobalHook = { ctx ->
+            com.example.globalminusone.data.backup.WebDavAutoSyncCoordinator.reconcilePendingOnStartup(ctx)
+        }
         com.example.globalminusone.data.customcard.CustomCardStoreRegistry.onCardsMutatedHook = {
             com.example.globalminusone.data.backup.WebDavAutoSyncCoordinator.onExternalDataCommitted(this)
         }
@@ -92,16 +153,45 @@ class GlobalMinusOneApplication : Application(), PanelVisibilityRequestsOwner, S
                 replacePending = false
             )
         }
-        runCatching { com.example.globalminusone.data.backup.WebDavAutoSyncCoordinator.reconcilePendingOnStartup(this) }
-        // No WebView initialization when no private profile is registered. A previous
-        // crash is cleaned at the process entry shared by activities and services.
-        runCatching { com.example.globalminusone.browser.PrivateWebProfile.cleanupStaleOnStartup(this) }
-        runCatching { com.example.globalminusone.ui.panel.tools.initGlobalCountdownTimerRuntime(this) }
-        publishDynamicShortcuts()
+        runStartupTaskSafely("countdown_timer_init") {
+            com.example.globalminusone.ui.panel.tools.initGlobalCountdownTimerRuntime(this)
+        }
+        // Launch tiny UI appearance preload in its own idempotent IO deferred so Theme.kt can await
+        // it immediately without lock contention or head-of-line blocking behind heavier startup IO.
+        val appearancePreload = com.example.globalminusone.data.storage.UiAppearanceStore.preloadAsync(
+            context = this,
+            scope = startupScope
+        )
+        // Offload remaining disk & IPC startup tasks off the main thread and signal readiness on completion.
+        startupScope.launch {
+            try {
+                runStartupTaskSafely("root_file_io_init") {
+                    com.example.globalminusone.system.file.RootFileIo.initPersistence(this@GlobalMinusOneApplication)
+                }
+                runStartupTaskSafely("webdav_reconcile_startup") {
+                    com.example.globalminusone.data.backup.WebDavAutoSyncCoordinator.reconcilePendingOnStartup(
+                        this@GlobalMinusOneApplication
+                    )
+                }
+                publishDynamicShortcuts()
+                runStartupTaskSafely("ui_appearance_load") {
+                    appearancePreload.await()
+                }
+            } finally {
+                startupReadyDeferred.complete(Unit)
+            }
+        }
+        // No WebView initialization when no private profile is registered; defer to main looper
+        // after onCreate returns because PrivateWebProfile requires @UiThread.
+        Handler(Looper.getMainLooper()).post {
+            runStartupTaskSafely("private_web_profile_cleanup") {
+                com.example.globalminusone.browser.PrivateWebProfile.cleanupStaleOnStartup(this)
+            }
+        }
     }
 
     private fun publishDynamicShortcuts() {
-        runCatching {
+        runStartupTaskSafely("publish_dynamic_shortcuts") {
             val icon = IconCompat.createWithResource(this, R.mipmap.ic_launcher)
             val mainIntent = Intent(this, MainActivity::class.java)
                 .setAction(Intent.ACTION_VIEW)
@@ -150,8 +240,10 @@ class GlobalMinusOneApplication : Application(), PanelVisibilityRequestsOwner, S
         UserIconCache.trimMemory(clearAll = severe)
         AppAndIntentLauncher.trimMemoryCaches(severe = severe)
         trimTransferStashThumbCache(clearAll = severe)
+        com.example.globalminusone.system.customcard.CustomCardImageLoader.trimMemory(clearAll = severe)
         com.example.globalminusone.ui.panel.keyboard.KeyboardSharedAppIndexCache.clear()
         if (severe) {
+            com.example.globalminusone.ui.panel.cards.clearIndexedDrawerMemoryCache()
             PanelBackupPageImportBridge.clear()
             CustomCardPanelImportBridge.clear()
             com.example.globalminusone.system.ai.ScreenCaptureAiBridge.clearAll()

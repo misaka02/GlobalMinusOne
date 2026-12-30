@@ -1,5 +1,6 @@
 package com.example.globalminusone.ui.panel.cards
 
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.Image
@@ -29,9 +30,16 @@ fun nextPhotoCubeIndex(index: Int, count: Int): Int = if (count <= 0) 0 else (in
 
 /** Composition visibility is controlled by the panel owner; inactive cards release their bitmap. */
 @Composable
-fun PhotoCubeCard(item: ComponentItem, active: Boolean, onChoose: () -> Unit, onIntervalChange: (Int) -> Unit = {},
-    playing: Boolean = active) {
+fun PhotoCubeCard(
+    item: ComponentItem,
+    active: Boolean,
+    onChoose: () -> Unit,
+    onIntervalChange: (Int) -> Boolean = { true },
+    playing: Boolean = active,
+    isEditMode: Boolean = false
+) {
     val context = LocalContext.current
+    val effectiveEditMode = isEditMode || LocalIsEditMode.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var resumed by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
     DisposableEffect(lifecycle) {
@@ -96,16 +104,18 @@ fun PhotoCubeCard(item: ComponentItem, active: Boolean, onChoose: () -> Unit, on
     }
     var menuOpen by remember { mutableStateOf(false) }
     val panelOpen = LocalPanelOpen.current
-    LaunchedEffect(panelOpen) { if (!panelOpen) menuOpen = false }
+    LaunchedEffect(panelOpen, effectiveEditMode) {
+        if (!panelOpen || effectiveEditMode) menuOpen = false
+    }
     AppContextActionSheetHost(
-        visible = menuOpen,
+        visible = menuOpen && !effectiveEditMode,
         model = AppContextSheetModel(
             title = "图片魔方",
             subtitle = "${uris.size} 张图片 · 每 ${interval} 秒切换",
             primaryTiles = listOf(
                 AppContextSheetAction("选择图片", Icons.Rounded.Image) {
                     menuOpen = false
-                    onChoose()
+                    if (!effectiveEditMode) onChoose()
                 }
             ),
             secondaryActions = emptyList(),
@@ -115,9 +125,12 @@ fun PhotoCubeCard(item: ComponentItem, active: Boolean, onChoose: () -> Unit, on
                     title = "轮播间隔",
                     options = listOf(2, 5, 10, 30).map { seconds ->
                         AppContextSheetSegment("${seconds}秒", interval == seconds) {
-                            interval = seconds
-                            onIntervalChange(seconds)
-                            menuOpen = false
+                            if (onIntervalChange(seconds)) {
+                                interval = seconds
+                                menuOpen = false
+                            } else {
+                                Toast.makeText(context, "保存轮播间隔失败，请检查布局锁定或稍后重试", Toast.LENGTH_SHORT).show()
+                            }
                         }
                     }
                 )
@@ -126,7 +139,7 @@ fun PhotoCubeCard(item: ComponentItem, active: Boolean, onChoose: () -> Unit, on
         onDismiss = { menuOpen = false }
     )
     Box(Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxSize().clickable {
+        Box(Modifier.fillMaxSize().clickable(enabled = !effectiveEditMode) {
             if (uris.isEmpty() || failed.size == uris.size) onChoose()
             else if (uris.size > 1) index = nextPhotoCubeIndex(index, uris.size)
         }, contentAlignment = Alignment.Center) {
@@ -141,7 +154,7 @@ fun PhotoCubeCard(item: ComponentItem, active: Boolean, onChoose: () -> Unit, on
                 .size(28.dp)
                 .clip(CircleShape)
                 .background(Color.Black.copy(alpha = 0.38f))
-                .clickable { menuOpen = true },
+                .clickable(enabled = !effectiveEditMode) { menuOpen = true },
             contentAlignment = Alignment.Center
         ) {
             Icon(Icons.MoreVert, "图片魔方设置", tint = Color.White, modifier = Modifier.size(16.dp))
@@ -165,7 +178,9 @@ fun PhotoCubeCard(item: ComponentItem, active: Boolean, onChoose: () -> Unit, on
                         .size(28.dp)
                         .clip(CircleShape)
                         .background(Color.Black.copy(alpha = 0.42f))
-                        .clickable(enabled = active) { if (active) index = nextPhotoCubeIndex(index, uris.size) },
+                        .clickable(enabled = active && !effectiveEditMode) {
+                            if (active && !effectiveEditMode) index = nextPhotoCubeIndex(index, uris.size)
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(Icons.ArrowForward, "下一张图片", tint = Color.White, modifier = Modifier.size(15.dp))

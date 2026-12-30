@@ -157,7 +157,7 @@ internal object WebDavEncryptedArchiveCodec {
         ) {
             return Result.failure(IllegalStateException("已拦截 WebDAV 跨源重定向（不允许向第三方发送凭据）"))
         }
-        if (!next.userInfo.isNullOrBlank()) {
+        if (next.userInfo != null) {
             return Result.failure(IllegalStateException("已拦截含凭据的 WebDAV 重定向地址"))
         }
         return EndpointUrlPolicy.verifyForConnect(next, PUBLIC_WEBDAV_HTTPS_MSG, resolver)
@@ -188,7 +188,6 @@ internal fun captureStrictSnapshotBytes(
     return strict.payload to baos.toByteArray()
 }
 
-@Suppress("LongParameterList")
 internal fun prepareUploadPrecondition(
     targetUrl: URL,
     config: WebDavSyncConfig,
@@ -232,7 +231,7 @@ internal fun canonicalWebDavUrlKey(url: URL): String {
     return "${url.protocol.lowercase()}://$host:$port$rawPath"
 }
 
-@Suppress("LongParameterList", "ReturnCount", "CyclomaticComplexMethod")
+@Suppress("CyclomaticComplexMethod")
 private fun resolveUploadPrecondition(
     targetUrl: URL,
     config: WebDavSyncConfig,
@@ -287,7 +286,6 @@ private fun resolveStrongEtagOverwrite(
     return RemoteProbe(true, expectedRemoteEtag, expectedRemoteEtag, resolvedUrl = effective) to null
 }
 
-@Suppress("ReturnCount")
 private fun resolveValidatorOverwrite(
     targetUrl: URL,
     config: WebDavSyncConfig,

@@ -1,10 +1,8 @@
 package com.example.globalminusone.data.policy
 
-import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.ComponentType
 import com.example.globalminusone.data.GlobalMinusOneState
-
-internal object ScenarioPodPolicy
+import com.example.globalminusone.data.operations.flattenComponents
 
 internal data class ScenarioPodChoice(
     val componentId: String,
@@ -12,11 +10,14 @@ internal data class ScenarioPodChoice(
     val label: String
 )
 
-internal fun buildScenarioPodChoices(state: GlobalMinusOneState): List<ScenarioPodChoice> = buildList {
+internal fun buildScenarioPodChoices(state: GlobalMinusOneState): List<ScenarioPodChoice> =
+    buildScenarioPodChoices(state.pages)
+
+internal fun buildScenarioPodChoices(pages: List<com.example.globalminusone.data.PageConfig>): List<ScenarioPodChoice> = buildList {
     val seen = HashSet<String>()
-    state.pages.forEach { page ->
+    pages.forEach { page ->
         val pageName = page.name.ifBlank { "页面" }
-        flattenScenarioComponents(page.components).forEach { comp ->
+        page.components.flattenComponents().forEach { comp ->
             val eligible = comp.type in POPOUT_CAPABLE_CARD_TYPES && comp.type != ComponentType.APP_KEYBOARD_LAUNCHER
             if (eligible && seen.add(comp.id)) {
                 val cardTitle = comp.title.ifBlank { comp.type.label }
@@ -37,7 +38,7 @@ internal fun resolveScenarioAutoOpenPodId(
         ?.takeIf { it.isNotBlank() }
         ?: return null
     val exists = state.pages.any { page ->
-        flattenScenarioComponents(page.components).any { it.id == podId }
+        page.components.flattenComponents().any { it.id == podId }
     }
     return if (exists) podId else null
 }
@@ -45,13 +46,6 @@ internal fun resolveScenarioAutoOpenPodId(
 internal fun findPageIdHostingScenarioComponent(state: GlobalMinusOneState, componentId: String): String? {
     if (componentId.isBlank()) return null
     return state.pages.firstOrNull { page ->
-        flattenScenarioComponents(page.components).any { it.id == componentId }
+        page.components.flattenComponents().any { it.id == componentId }
     }?.id
-}
-
-private fun flattenScenarioComponents(items: List<ComponentItem>): List<ComponentItem> = buildList {
-    items.forEach { item ->
-        add(item)
-        if (item.containerComponents.isNotEmpty()) addAll(flattenScenarioComponents(item.containerComponents))
-    }
 }

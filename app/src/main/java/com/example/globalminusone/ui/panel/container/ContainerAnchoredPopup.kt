@@ -10,7 +10,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,8 +37,7 @@ import com.example.globalminusone.data.policy.containerPopupBounds
 import com.example.globalminusone.data.policy.containerPopupHeightDp
 import com.example.globalminusone.data.policy.containerPopupPosition
 import com.example.globalminusone.data.policy.containerPopupWidthDp
-import com.example.globalminusone.data.policy.resolveContainerPopupBackground
-import com.example.globalminusone.data.policy.resolveFolderCornerRadiusDp
+import com.example.globalminusone.data.style.ThemeStyleResolver
 import com.example.globalminusone.ui.motion.MotionTokens
 import com.example.globalminusone.ui.motion.blockClosingTouches
 import kotlin.math.roundToInt
@@ -49,23 +47,25 @@ import com.example.globalminusone.ui.panel.cards.LocalCardColors
 import com.example.globalminusone.ui.panel.cards.LocalCloseContainerPopup
 import com.example.globalminusone.ui.panel.editor.LocalEditDragViewport
 import com.example.globalminusone.ui.panel.cards.LocalIsEditMode
-import com.example.globalminusone.ui.panel.layout.LocalPageViewportActive
-import com.example.globalminusone.ui.panel.gesture.LocalPanelFlingCalibration
+import com.example.globalminusone.ui.panel.LocalContainerPopupChain
+import com.example.globalminusone.ui.panel.LocalContainerPopupId
+import com.example.globalminusone.ui.panel.LocalFolderReturnState
+import com.example.globalminusone.ui.panel.LocalPageViewportActive
 import com.example.globalminusone.ui.panel.gesture.LocalPanelGestureOwnership
 import com.example.globalminusone.ui.panel.LocalPanelOverlayPortal
 import com.example.globalminusone.ui.panel.LocalPanelPalette
+import com.example.globalminusone.ui.panel.LocalResolvedContainerStyle
+import com.example.globalminusone.ui.panel.LocalResolvedPageStyle
+import com.example.globalminusone.ui.panel.currentResolvedPageStyle
 import com.example.globalminusone.ui.panel.gesture.LocalPanelScrollTarget
 import com.example.globalminusone.ui.panel.gesture.PanelGestureOwnership
-import com.example.globalminusone.ui.panel.PanelModalBackHandler
+import com.example.globalminusone.core.back.OverlayBackRegistry
+import com.example.globalminusone.ui.panel.LocalOverlayBackRegistry
 import com.example.globalminusone.ui.panel.gesture.containerPanelScroll
-import com.example.globalminusone.ui.panel.gesture.observePanelReleaseVelocity
 import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
 import com.example.globalminusone.ui.panel.gesture.rememberContainerScrollRoute
-import com.example.globalminusone.ui.panel.gesture.rememberPanelFlingCalibration
 import com.example.globalminusone.ui.panel.layout.resolveTransitionCompositingStrategy
 import com.example.globalminusone.ui.panel.gesture.strictPanelBackgroundTap
-
-internal val LocalContainerPopupId = staticCompositionLocalOf<String?> { null }
 
 private class FolderPopupPlacement {
     var position: IntOffset? = null
@@ -102,8 +102,16 @@ internal fun ContainerAnchoredPopup(
         val folderOpenProperties = LocalFolderOpenProperties.current
         val folderGridSpacing = LocalFolderGridSpacing.current
         val folderIconSizeDp = LocalFolderIconSizeDp.current
+        val folderReturnState = LocalFolderReturnState.current
+        val containerPopupId = LocalContainerPopupId.current
+        val containerPopupChain = LocalContainerPopupChain.current
+        val overlayBackRegistry = LocalOverlayBackRegistry.current
+        val containerPresentation = LocalContainerPresentation.current
+        val panelPalette = LocalPanelPalette.current
         val pageViewportActive = LocalPageViewportActive.current
         val editDragViewport = LocalEditDragViewport.current
+        val resolvedPageStyle = currentResolvedPageStyle()
+        val parentContainerStyle = LocalResolvedContainerStyle.current
         val latestLayer by rememberUpdatedState<@Composable () -> Unit>({
             CompositionLocalProvider(
                 LocalCardColors provides cardColors,
@@ -115,8 +123,16 @@ internal fun ContainerAnchoredPopup(
                 LocalFolderOpenProperties provides folderOpenProperties,
                 LocalFolderGridSpacing provides folderGridSpacing,
                 LocalFolderIconSizeDp provides folderIconSizeDp,
+                LocalFolderReturnState provides folderReturnState,
+                LocalContainerPopupId provides containerPopupId,
+                LocalContainerPopupChain provides containerPopupChain,
+                LocalOverlayBackRegistry provides overlayBackRegistry,
+                LocalContainerPresentation provides containerPresentation,
+                LocalPanelPalette provides panelPalette,
                 LocalPageViewportActive provides pageViewportActive,
-                LocalEditDragViewport provides editDragViewport
+                LocalEditDragViewport provides editDragViewport,
+                LocalResolvedPageStyle provides resolvedPageStyle,
+                LocalResolvedContainerStyle provides parentContainerStyle
             ) {
                 ContainerAnchoredPopupBody(
                     item = item,
@@ -168,9 +184,14 @@ internal fun ContainerAnchoredPopup(
             ): IntOffset = IntOffset(windowLeft, windowTop)
         }
     }
+    val backRegistry = LocalOverlayBackRegistry.current
     Popup(
         popupPositionProvider = position,
-        onDismissRequest = { if (!PanelModalBackHandler.handleBack()) onDismiss() },
+        onDismissRequest = {
+            if (backRegistry?.dispatchBack(minPriority = OverlayBackRegistry.PRIORITY_FOLDER_BASE) != true) {
+                onDismiss()
+            }
+        },
         properties = PopupProperties(focusable = true, clippingEnabled = false)
     ) {
         com.example.globalminusone.ui.Android12WindowKeyGuard()
@@ -251,16 +272,35 @@ private fun ContainerAnchoredPopupBody(
     val heightModifier = if (item.containerPopupHeightDp > 0) Modifier.height(maxHeight) else Modifier.heightIn(max = maxHeight)
 
     val popupOwnership = remember(item.id) { PanelGestureOwnership() }
-    val flingCalibration = rememberPanelFlingCalibration()
     val scroll = rememberScrollState()
     val route = rememberContainerScrollRoute(scroll, parent = null)
     val placement = remember(item.id) { FolderPopupPlacement() }
-    val portalOriginState = remember(item.id) { mutableStateOf(fallbackOrigin) }
+    val initialPortalOrigin = remember(item.id, usePortalWindow, fallbackOrigin) {
+        if (!usePortalWindow) {
+            fallbackOrigin
+        } else {
+            val loc = IntArray(2)
+            view.getLocationInWindow(loc)
+            IntOffset(loc[0], loc[1])
+        }
+    }
+    val portalOriginState = remember(item.id, usePortalWindow) { mutableStateOf(initialPortalOrigin) }
+    val portalOriginReady = remember(item.id, usePortalWindow) { mutableStateOf(!usePortalWindow) }
     val progress = remember(item.id) { Animatable(if (animMs <= 0) 1f else 0.24f) }
     val latestOnDismissAnimationEnd by rememberUpdatedState(onDismissAnimationEnd)
 
-    LaunchedEffect(expanded, animMs) {
+    LaunchedEffect(item.id, usePortalWindow, expanded) {
+        if (usePortalWindow && expanded && !portalOriginReady.value) {
+            kotlinx.coroutines.delay(PORTAL_ORIGIN_FALLBACK_DELAY_MS)
+            if (!portalOriginReady.value) {
+                portalOriginReady.value = true
+            }
+        }
+    }
+
+    LaunchedEffect(expanded, animMs, portalOriginReady.value) {
         if (expanded) {
+            if (!portalOriginReady.value) return@LaunchedEffect
             if (animMs <= 0) {
                 progress.snapTo(1f)
             } else {
@@ -277,17 +317,30 @@ private fun ContainerAnchoredPopupBody(
         }
     }
 
-    val panelTheme = LocalPanelPalette.current.themeConfig
-    val popupSurface = resolveContainerPopupBackground(item, panelTheme)
-    val popupBgColor = Color(popupSurface.opaqueRgbHex).copy(alpha = (popupSurface.alphaPercent / 100f).coerceIn(0f, 1f))
-    val popupHasSurface = popupBgColor.alpha >= 0.05f
-    val folderShape = remember(item.cornerRadiusDp, panelTheme.cardCornerRadiusDp) {
-        RoundedCornerShape(resolveFolderCornerRadiusDp(item, panelTheme).dp)
+    val pageStyle = currentResolvedPageStyle()
+    val parentContainerStyle = LocalResolvedContainerStyle.current
+    val containerStyle = remember(
+        item.bgColorHex,
+        item.bgAlphaPercent,
+        item.cornerRadiusDp,
+        pageStyle,
+        parentContainerStyle
+    ) {
+        ThemeStyleResolver.resolveContainerStyle(item, pageStyle, parentContainerStyle)
+    }
+    val popupBgColor = Color(containerStyle.popupBgArgb)
+    val popupHasSurface = containerStyle.popupAlpha >= 0.05f
+    val folderShape = remember(containerStyle.cornerRadiusDp) {
+        RoundedCornerShape(containerStyle.cornerRadiusDp.dp)
     }
     val rootModifier = if (usePortalWindow) {
         Modifier.fillMaxSize().imePadding().onGloballyPositioned { coords ->
+            if (!coords.isAttached) return@onGloballyPositioned
             val r = coords.boundsInWindow()
-            portalOriginState.value = IntOffset(r.left.roundToInt(), r.top.roundToInt())
+            sanitizePortalOrigin(r.left, r.top)?.let { origin ->
+                portalOriginState.value = origin
+                if (!portalOriginReady.value) portalOriginReady.value = true
+            }
         }
     } else {
         Modifier.fillMaxSize()
@@ -304,12 +357,20 @@ private fun ContainerAnchoredPopupBody(
                     }
                     .then(if (expanded) Modifier.strictPanelBackgroundTap(onDismiss) else Modifier)
             )
+            val parentPopupChain = LocalContainerPopupChain.current
+            val currentPopupChain = remember(parentPopupChain, item.id) {
+                appendContainerPopupChain(parentPopupChain, item.id)
+            }
             Layout(modifier = Modifier.fillMaxSize(), content = {
                 Surface(
                     Modifier
                         .width(width)
                         .then(heightModifier)
                         .graphicsLayer {
+                            if (!portalOriginReady.value) {
+                                alpha = 0f
+                                return@graphicsLayer
+                            }
                             val p = progress.value.coerceIn(0f, 1f)
                             val s = 0.28f + 0.72f * p
                             val popupAlpha = (p * 1.45f).coerceIn(0f, 1f)
@@ -323,7 +384,6 @@ private fun ContainerAnchoredPopupBody(
                             shadowElevation = if (popupHasSurface) p * 8.dp.toPx() else 0f
                             compositingStrategy = resolveTransitionCompositingStrategy(popupAlpha)
                         }
-                        .observePanelReleaseVelocity(flingCalibration)
                         // Hit-test barrier blocks scrim taps behind blank card space without consuming UP for child detectors.
                         .pointerInput(expanded) {
                             if (!expanded) return@pointerInput
@@ -340,19 +400,23 @@ private fun ContainerAnchoredPopupBody(
                 ) {
                     CompositionLocalProvider(
                         LocalContainerPopupId provides item.id,
+                        LocalContainerPopupChain provides currentPopupChain,
+                        LocalResolvedContainerStyle provides containerStyle,
                         LocalPanelGestureOwnership provides popupOwnership,
-                        LocalPanelFlingCalibration provides flingCalibration,
                         LocalPanelScrollTarget provides route.target
                     ) {
-                        Column(Modifier.fillMaxWidth().padding(12.dp).blockClosingTouches(!expanded)) {
+                        Column(Modifier.fillMaxWidth().blockClosingTouches(!expanded).padding(12.dp)) {
                             header()
                             Spacer(Modifier.height(8.dp))
                             Column(
                                 Modifier
                                     .fillMaxWidth()
                                     .weight(1f, fill = false)
-                                    .containerPanelScroll(route, true)
-                                    .ownPanelScrollGestures(true),
+                                    .ownPanelScrollGestures(
+                                        enabled = true,
+                                        canScrollVertically = { dy -> if (dy < 0f) scroll.canScrollForward else scroll.canScrollBackward }
+                                    )
+                                    .containerPanelScroll(route, true),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                                 content = content
                             )
@@ -367,10 +431,11 @@ private fun ContainerAnchoredPopupBody(
                     bounds.left, bounds.top, bounds.right, bounds.bottom,
                     gap, panelBounds
                 )
-                if (!popupOwnership.active || placement.position == null) {
-                    placement.position = IntOffset(preferred.x, preferred.y)
+                val stable = if (!popupOwnership.active || placement.position == null) {
+                    IntOffset(preferred.x, preferred.y).also { placement.position = it }
+                } else {
+                    placement.position ?: IntOffset(preferred.x, preferred.y)
                 }
-                val stable = placement.position!!
                 if (folder.width > 0 && folder.height > 0 && anchorBounds != IntRect.Zero) {
                     val anchorCenterX = (anchorBounds.left + anchorBounds.right) * 0.5f
                     val anchorCenterY = (anchorBounds.top + anchorBounds.bottom) * 0.5f
@@ -385,9 +450,22 @@ private fun ContainerAnchoredPopupBody(
                     folder.place(stable.x - origin.x, stable.y - origin.y)
                 }
             }
-            Box(Modifier.blockClosingTouches(!expanded)) {
-                overlay()
+            CompositionLocalProvider(
+                LocalContainerPopupId provides item.id,
+                LocalContainerPopupChain provides currentPopupChain,
+                LocalResolvedContainerStyle provides containerStyle
+            ) {
+                Box(Modifier.blockClosingTouches(!expanded)) {
+                    overlay()
+                }
             }
         }
     }
+}
+
+private const val PORTAL_ORIGIN_FALLBACK_DELAY_MS = 48L
+
+internal fun sanitizePortalOrigin(left: Float, top: Float): IntOffset? {
+    if (!left.isFinite() || !top.isFinite()) return null
+    return IntOffset(left.roundToInt(), top.roundToInt())
 }

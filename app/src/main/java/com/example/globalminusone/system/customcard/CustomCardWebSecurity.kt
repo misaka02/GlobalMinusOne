@@ -1,5 +1,6 @@
 package com.example.globalminusone.system.customcard
 
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.customcard.CustomCardManifestValidator
 import java.net.URI
 import java.util.Locale
@@ -42,7 +43,7 @@ internal object CustomCardWebSecurity {
 
     fun isAllowedCardDocumentUrl(url: String?, cardId: String): Boolean {
         if (url.isNullOrBlank() || !CustomCardManifestValidator.ID_REGEX.matches(cardId)) return false
-        val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return false
+        val uri = runCatchingCancellable { URI(url.trim()) }.getOrNull() ?: return false
         val host = uri.host?.lowercase(Locale.ROOT) ?: return false
         val validOrigin = uri.scheme.equals("https", ignoreCase = true) &&
             host == VIRTUAL_HOST &&
@@ -62,7 +63,7 @@ internal object CustomCardWebSecurity {
 
     fun extractRelativeAssetPath(url: String?, cardId: String): String? {
         if (!isAllowedCardDocumentUrl(url, cardId)) return null
-        val path = runCatching { URI(url!!.trim()).path }.getOrNull() ?: return null
+        val path = runCatchingCancellable { URI(url!!.trim()).path }.getOrNull() ?: return null
         val rel = path.removePrefix("/cards/$cardId/")
         if (rel.isEmpty() || rel.endsWith('/') || rel.contains("..")) return null
         val lower = rel.lowercase(Locale.ROOT)

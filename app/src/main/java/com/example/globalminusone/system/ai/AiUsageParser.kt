@@ -1,5 +1,6 @@
 package com.example.globalminusone.system.ai
 
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.ai.AiCostSource
 import com.example.globalminusone.data.ai.AiPricingCatalog
 import com.example.globalminusone.data.ai.AiTokenUsage
@@ -127,7 +128,7 @@ internal object AiUsageParser {
         completionText: String,
         imageCount: Int = 0
     ): AiTokenUsage {
-        val parsed = runCatching {
+        val parsed = runCatchingCancellable {
             val root = lenientJson.parseToJsonElement(rawBody).jsonObject
             parseUsageFromJson(root)
         }.getOrNull()
@@ -143,7 +144,6 @@ internal object AiUsageParser {
         )
     }
 
-    @Suppress("LongParameterList")
     fun formatCompactMessageUsage(
         usage: AiTokenUsage,
         costAmount: Double,

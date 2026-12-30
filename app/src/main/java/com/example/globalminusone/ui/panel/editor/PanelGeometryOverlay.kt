@@ -33,7 +33,6 @@ import com.example.globalminusone.ui.panel.gesture.LocalPanelGestureOwnership
 import com.example.globalminusone.ui.panel.LocalPanelPalette
 
 /** Only the five explicit handles participate in hit testing; the border never covers card input. */
-@Suppress("LongParameterList")
 @Composable
 internal fun PanelGeometryOverlay(
     theme: ThemeConfig,
@@ -94,7 +93,6 @@ private fun geometryHandleMeta(handle: PanelGeometryHandle): Pair<String, String
     PanelGeometryHandle.BOTTOM_RIGHT -> "缩放面板右下角" to "↘"
 }
 
-@Suppress("LongParameterList")
 @Composable
 private fun PanelGeometryHandleBox(
     handle: PanelGeometryHandle,
@@ -142,7 +140,6 @@ private fun PanelGeometryHandleBox(
     }
 }
 
-@Suppress("LongParameterList")
 @Composable
 private fun Modifier.geometryDragHandle(
     handle: PanelGeometryHandle,
@@ -203,7 +200,6 @@ private fun Modifier.geometryDragHandle(
     }
 }
 
-@Suppress("LongParameterList")
 private suspend fun AwaitPointerEventScope.trackGeometryHandleDrag(
     pointerId: PointerId,
     origin: Offset,

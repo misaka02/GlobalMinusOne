@@ -1,9 +1,12 @@
 package com.example.globalminusone.system.agent
 
 import android.content.Context
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.agent.AgentChatUiMessage
 import com.example.globalminusone.data.agent.AgentSessionSummary
 import com.example.globalminusone.data.agent.PersistedAgentSession
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -79,7 +82,6 @@ internal object SelfAgentSessionPersistQueue {
         }
     }
 
-    @Suppress("LongParameterList")
     suspend fun persistOrdered(
         context: Context,
         sessionId: String,
@@ -111,7 +113,6 @@ internal object SelfAgentSessionPersistQueue {
         }
     }
 
-    @Suppress("LongParameterList")
     suspend fun persistConfirmResult(
         context: Context,
         sessionId: String,
@@ -124,7 +125,14 @@ internal object SelfAgentSessionPersistQueue {
     ) {
         if (foregroundPersist != null) {
             persistOrdered(
-                context, sessionId, foregroundPersist.messages, foregroundPersist.ticket, sessionsFlow, ioDispatcher
+                context = context,
+                sessionId = sessionId,
+                messages = foregroundPersist.messages,
+                ticket = foregroundPersist.ticket,
+                sessionsFlow = sessionsFlow,
+                ioDispatcher = ioDispatcher,
+                lastOutboundProviderKey = foregroundPersist.lastOutboundProviderKey,
+                providerIsolationCutoffMessageId = foregroundPersist.providerIsolationCutoffMessageId
             )
         } else if (appendToBackground) {
             appendNoticeToBackgroundSession(
@@ -133,7 +141,6 @@ internal object SelfAgentSessionPersistQueue {
         }
     }
 
-    @Suppress("LongParameterList")
     suspend fun appendNoticeToBackgroundSession(
         context: Context,
         sessionId: String,
@@ -145,16 +152,24 @@ internal object SelfAgentSessionPersistQueue {
         val appCtx = context.applicationContext
         persistMutex.withLock {
             if (isTombstoned(sessionId)) return@withLock
-            synchronized(seqLock) {
-                backgroundNoticeIdsBySession.getOrPut(sessionId) { LinkedHashSet() }.add(notice.id)
-                if (rollbackConfirmedMessageId != null) {
-                    rollbackConfirmedIdsBySession.getOrPut(sessionId) { LinkedHashSet() }.add(rollbackConfirmedMessageId)
-                }
-            }
-            runCatching {
+            runCatchingCancellable {
                 val next = mergeBackgroundNoticeOnDisk(appCtx, sessionId, notice, rollbackConfirmedMessageId) ?: return@withLock
                 val saved = SelfAgentSessionStore.saveSession(appCtx, sessionId, next, updateActiveId = false)
+                synchronized(seqLock) {
+                    if (sessionId !in tombstonedSessions) {
+                        backgroundNoticeIdsBySession.getOrPut(sessionId) { LinkedHashSet() }.add(notice.id)
+                        if (rollbackConfirmedMessageId != null) {
+                            rollbackConfirmedIdsBySession.getOrPut(sessionId) { LinkedHashSet() }.add(rollbackConfirmedMessageId)
+                        }
+                    }
+                }
                 sessionsFlow.value = SelfAgentSessionStore.toSummaries(saved)
+            }.onFailure { err ->
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.AI_AGENT,
+                    "AGENT_SESSION_BG_NOTICE_FAIL",
+                    "${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}"
+                )
             }
         }
     }
@@ -172,7 +187,6 @@ internal object SelfAgentSessionPersistQueue {
         return if (extra.isEmpty()) base else base + extra
     }
 
-    @Suppress("LongParameterList")
     fun enqueuePrivacyRevocation(
         context: Context,
         activeSessionId: String,
@@ -187,7 +201,6 @@ internal object SelfAgentSessionPersistQueue {
         }
     }
 
-    @Suppress("LongParameterList")
     suspend fun recordPrivacyRevocationOrdered(
         context: Context,
         activeSessionId: String,
@@ -199,21 +212,41 @@ internal object SelfAgentSessionPersistQueue {
         val appCtx = context.applicationContext
         return persistMutex.withLock {
             if (pending != null) {
-                persistUnderMutex(appCtx, pending.sessionId, pending.messages, pending.ticket, sessionsFlow)
+                persistUnderMutex(
+                    context = appCtx,
+                    sessionId = pending.sessionId,
+                    messages = pending.messages,
+                    ticket = pending.ticket,
+                    sessionsFlow = sessionsFlow,
+                    lastOutboundProviderKey = pending.lastOutboundProviderKey,
+                    providerIsolationCutoffMessageId = pending.providerIsolationCutoffMessageId
+                )
             }
             val tombstoned = synchronized(seqLock) { tombstonedSessions.toSet() }
-            val revokedAt = runCatching {
+            val revokedAt = runCatchingCancellable {
                 SelfAgentSessionStore.recordPrivacyRevocation(
                     appCtx, activeSessionId, activeLastMessageId, nowMs, excludeSessionIds = tombstoned
                 )
+            }.onFailure { err ->
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.AI_AGENT,
+                    "AGENT_PRIVACY_REVOKE_PERSIST_FAIL",
+                    "${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}"
+                )
             }.getOrDefault(nowMs.coerceAtLeast(1L))
-            val refreshed = runCatching { SelfAgentSessionStore.loadState(appCtx).second }.getOrNull()
+            val refreshed = runCatchingCancellable { SelfAgentSessionStore.loadState(appCtx).second }
+                .onFailure { err ->
+                    AppRuntimeLogStore.warn(
+                        RuntimeLogCategory.AI_AGENT,
+                        "AGENT_SESSION_RELOAD_FAIL",
+                        "${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}"
+                    )
+                }.getOrNull()
             if (refreshed != null) sessionsFlow.value = SelfAgentSessionStore.toSummaries(refreshed)
             revokedAt
         }
     }
 
-    @Suppress("LongParameterList")
     private fun persistUnderMutex(
         context: Context,
         sessionId: String,
@@ -231,7 +264,7 @@ internal object SelfAgentSessionPersistQueue {
         }
         val (shouldWrite, preservedIds, rolledBackIds) = snapshotState
         if (!shouldWrite) return
-        runCatching {
+        runCatchingCancellable {
             val finalMsgs = resolveMessagesToPersist(context, sessionId, messages, preservedIds, rolledBackIds)
             val saved = SelfAgentSessionStore.saveSession(
                 context = context,
@@ -243,6 +276,12 @@ internal object SelfAgentSessionPersistQueue {
             )
             prunePersistedIds(sessionId, finalMsgs, rolledBackIds)
             sessionsFlow.value = SelfAgentSessionStore.toSummaries(saved)
+        }.onFailure { err ->
+            AppRuntimeLogStore.warn(
+                RuntimeLogCategory.AI_AGENT,
+                "AGENT_SESSION_PERSIST_FAIL",
+                "${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}"
+            )
         }
     }
 

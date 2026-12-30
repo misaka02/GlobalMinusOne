@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -40,12 +41,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -55,6 +60,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.globalminusone.core.async.runCatchingCancellable
+import com.example.globalminusone.data.policy.BoundedImageInputStream
+import com.example.globalminusone.data.policy.computeBoundedImageSampleSize
 import com.example.globalminusone.data.storage.StashWriteOutcome
 import com.example.globalminusone.data.storage.TransferStashItem
 import com.example.globalminusone.data.storage.TransferStashKind
@@ -66,18 +74,25 @@ import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.panel.LocalPanelActions
 import com.example.globalminusone.ui.panel.cards.ClipboardTextAccess
 import com.example.globalminusone.ui.panel.cards.LocalCardColors
+import com.example.globalminusone.ui.panel.cards.LocalIsEditMode
 import com.example.globalminusone.ui.panel.gesture.PanelGestureAxis
+import androidx.compose.foundation.gestures.Orientation
 import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
 import com.example.globalminusone.ui.panel.gesture.rememberPanelFlingBehavior
+import com.example.globalminusone.ui.panel.gesture.shouldEnableChildHorizontalScroll
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.example.globalminusone.ui.panel.PanelConfirmDialog
+import com.example.globalminusone.ui.shared.GmoConfirmSpec
 import java.io.File
 import java.io.InputStream
 import kotlin.math.roundToInt
 
 private const val STASH_THUMBNAIL_PX = 96
+private const val STASH_THUMB_DECODE_MAX_EDGE_PX = STASH_THUMBNAIL_PX * 2
+private const val MAX_STASH_THUMB_CACHE_BYTES = 2 * 1024 * 1024
 
 @Composable
 internal fun TransferStashCardContent(clipboardAccess: ClipboardTextAccess) {
@@ -104,14 +119,18 @@ internal fun TransferStashCardContent(clipboardAccess: ClipboardTextAccess) {
             withContext(Dispatchers.IO) { TransferStashStore.pruneExpiredIfNeeded(context) }
         }
     }
+    var confirmClearUnpinned by remember { mutableStateOf(false) }
+    var pendingDeletePinned by remember { mutableStateOf<TransferStashItem?>(null) }
+    val unpinnedCount = remember(items) { items.count { !it.pinned } }
+
     Column(modifier = Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         StashHeaderActions(
             burnAfterRead = burnAfterRead, autoExpireDays = autoExpireDays,
-            hasItems = items.isNotEmpty(), accent = palette.accent, textPrimary = palette.textPrimary,
+            hasItems = unpinnedCount > 0, accent = palette.accent, textPrimary = palette.textPrimary,
             onGrabClipboard = { grabClipboardIntoStash(context, clipboardAccess, scope) },
             onToggleBurn = { TransferStashStore.setBurnAfterRead(context, !burnAfterRead) },
             onCycleExpire = { TransferStashStore.setAutoExpireDays(context, nextExpireDays(autoExpireDays)) },
-            onClear = { TransferStashStore.clearUnpinned(context) }
+            onClear = { confirmClearUnpinned = true }
         )
         if (items.isEmpty()) {
             Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -121,9 +140,18 @@ internal fun TransferStashCardContent(clipboardAccess: ClipboardTextAccess) {
                 )
             }
         } else {
+            val stashListState = rememberLazyListState()
             LazyColumn(
+                state = stashListState,
+                userScrollEnabled = true,
                 modifier = Modifier.weight(1f).fillMaxWidth()
-                    .ownPanelScrollGestures(enabled = true, axis = PanelGestureAxis.Vertical),
+                    .ownPanelScrollGestures(
+                        enabled = true,
+                        axis = PanelGestureAxis.Vertical,
+                        canScrollVertically = { dy ->
+                            if (dy < 0f) stashListState.canScrollForward else stashListState.canScrollBackward
+                        }
+                    ),
                 flingBehavior = rememberPanelFlingBehavior(),
                 verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
@@ -134,11 +162,38 @@ internal fun TransferStashCardContent(clipboardAccess: ClipboardTextAccess) {
                         onUse = { dispatchStashEntry(context, entry, clipboardAccess) },
                         onLongPressDrag = { startStashCrossAppDrag(hostView, context, entry, collapsePanel) },
                         onPin = { TransferStashStore.togglePin(context, entry.id) },
-                        onDelete = { TransferStashStore.remove(context, entry.id) }
+                        onDelete = {
+                            if (entry.pinned) pendingDeletePinned = entry
+                            else TransferStashStore.remove(context, entry.id)
+                        }
                     )
                 }
             }
         }
+    }
+    if (confirmClearUnpinned) {
+        PanelConfirmDialog(
+            spec = GmoConfirmSpec(
+                title = "清空未置顶中转站条目？",
+                message = "将删除 $unpinnedCount 条未置顶内容，已钉住的条目会保留。",
+                confirmLabel = "确认清空",
+                destructive = true,
+                onConfirm = { TransferStashStore.clearUnpinned(context) }
+            ),
+            onDismiss = { confirmClearUnpinned = false }
+        )
+    }
+    pendingDeletePinned?.let { target ->
+        PanelConfirmDialog(
+            spec = GmoConfirmSpec(
+                title = "移除已置顶中转站条目？",
+                message = "「${target.title.take(60)}」处于已钉住状态，确定要移除吗？",
+                confirmLabel = "确认移除",
+                destructive = true,
+                onConfirm = { TransferStashStore.remove(context, target.id) }
+            ),
+            onDismiss = { pendingDeletePinned = null }
+        )
     }
 }
 
@@ -164,11 +219,27 @@ private fun nextExpireDays(current: Int): Int = when (current) {
 }
 
 private class StashCapsuleDragShadowBuilder(
-    private val label: String,
-    private val density: Float
+    label: String,
+    density: Float
 ) : View.DragShadowBuilder() {
     private val widthPx = (164f * density).roundToInt().coerceAtLeast(120)
     private val heightPx = (40f * density).roundToInt().coerceAtLeast(36)
+    private val radius = heightPx / 2f
+    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xE6222831.toInt() }
+    private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.5f * density
+        color = 0x99FFFFFF.toInt()
+    }
+    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFFFFFFF.toInt()
+        textSize = 12f * density
+        isFakeBoldText = true
+        textAlign = Paint.Align.CENTER
+    }
+    private val rect = RectF(1f, 1f, widthPx - 1f, heightPx - 1f)
+    private val clippedLabel = if (label.length > 12) "${label.take(11)}…" else label
+    private val textY = heightPx / 2f - (textPaint.descent() + textPaint.ascent()) / 2f
 
     override fun onProvideShadowMetrics(outShadowSize: Point, outShadowTouchPoint: Point) {
         outShadowSize.set(widthPx, heightPx)
@@ -176,25 +247,9 @@ private class StashCapsuleDragShadowBuilder(
     }
 
     override fun onDrawShadow(canvas: Canvas) {
-        val radius = heightPx / 2f
-        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xE6222831.toInt() }
-        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = 1.5f * density
-            color = 0x99FFFFFF.toInt()
-        }
-        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFFFFFFFF.toInt()
-            textSize = 12f * density
-            isFakeBoldText = true
-            textAlign = Paint.Align.CENTER
-        }
-        val rect = RectF(1f, 1f, widthPx - 1f, heightPx - 1f)
         canvas.drawRoundRect(rect, radius, radius, bgPaint)
         canvas.drawRoundRect(rect, radius, radius, borderPaint)
-        val clipped = if (label.length > 12) "${label.take(11)}…" else label
-        val textY = heightPx / 2f - (textPaint.descent() + textPaint.ascent()) / 2f
-        canvas.drawText(clipped, widthPx / 2f, textY, textPaint)
+        canvas.drawText(clippedLabel, widthPx / 2f, textY, textPaint)
     }
 }
 
@@ -228,15 +283,6 @@ private fun startStashCrossAppDrag(
     } else {
         Toast.makeText(context, "当前悬浮窗环境不支持跨应用拖拽，请点按复制或分享", Toast.LENGTH_SHORT).show()
     }
-}
-
-internal fun dispatchStashTextCopy(
-    copyAction: () -> Boolean,
-    onSuccess: () -> Unit
-): Boolean {
-    if (!copyAction()) return false
-    onSuccess()
-    return true
 }
 
 internal fun dispatchStashTextCopyStatus(
@@ -300,8 +346,17 @@ private fun StashHeaderActions(
     onCycleExpire: () -> Unit,
     onClear: () -> Unit
 ) {
+    val headerScroll = rememberScrollState()
+    val isEditMode = LocalIsEditMode.current
+    val canScrollHeader = shouldEnableChildHorizontalScroll(!isEditMode, headerScroll.maxValue)
     Row(
-        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        modifier = Modifier.fillMaxWidth()
+            .ownPanelScrollGestures(enabled = canScrollHeader, axis = PanelGestureAxis.Horizontal)
+            .horizontalScroll(
+                headerScroll,
+                enabled = canScrollHeader,
+                flingBehavior = rememberPanelFlingBehavior(Orientation.Horizontal)
+            ),
         horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         StashChip("收剪贴板", accent.copy(alpha = 0.16f), accent, onGrabClipboard)
@@ -334,7 +389,12 @@ private fun StashChip(label: String, bg: Color, fg: Color, onClick: () -> Unit) 
     }
 }
 
-private val stashThumbCache = android.util.LruCache<String, Bitmap>(24)
+private data class CachedStashThumb(val bitmap: Bitmap, val imageBitmap: ImageBitmap)
+
+private val stashThumbCache = object : android.util.LruCache<String, CachedStashThumb>(MAX_STASH_THUMB_CACHE_BYTES) {
+    override fun sizeOf(key: String, value: CachedStashThumb): Int =
+        value.bitmap.allocationByteCount.coerceAtLeast(1)
+}
 
 private val stashDropListenerRegistered: Boolean by lazy {
     com.example.globalminusone.data.storage.TransferStashStore.registerDropListener { ids ->
@@ -347,7 +407,7 @@ internal fun trimTransferStashThumbCache(clearAll: Boolean) {
     if (clearAll) {
         stashThumbCache.evictAll()
     } else {
-        stashThumbCache.trimToSize(stashThumbCache.size() / 2)
+        stashThumbCache.trimToSize((stashThumbCache.maxSize() / 2).coerceAtLeast(1))
     }
 }
 
@@ -361,7 +421,7 @@ internal fun evictTransferStashThumbnails(droppedIds: Set<String>) {
 }
 
 @Composable
-private fun rememberStashThumbnail(entry: TransferStashItem): Bitmap? {
+private fun rememberStashThumbnail(entry: TransferStashItem): ImageBitmap? {
     stashDropListenerRegistered
     val context = LocalContext.current
     val isImage = entry.kind == TransferStashKind.URI && (
@@ -370,37 +430,37 @@ private fun rememberStashThumbnail(entry: TransferStashItem): Bitmap? {
             entry.title.endsWith(".jpeg", true) || entry.title.endsWith(".webp", true)
         )
     val cacheKey = "${entry.id}:${entry.localCachePath}:${entry.uriString}:$STASH_THUMBNAIL_PX"
-    val thumb by produceState<Bitmap?>(initialValue = stashThumbCache.get(cacheKey), cacheKey) {
+    val thumb by produceState<ImageBitmap?>(initialValue = stashThumbCache.get(cacheKey)?.imageBitmap, cacheKey) {
         if (!isImage) {
             value = null
             return@produceState
         }
         val cached = stashThumbCache.get(cacheKey)
         if (cached != null) {
-            value = cached
+            value = cached.imageBitmap
             return@produceState
         }
         val decoded = withContext(Dispatchers.IO) { decodeSampledThumbnail(context, entry) }
-        if (decoded != null) stashThumbCache.put(cacheKey, decoded)
-        value = decoded
+        val wrapped = decoded?.let { bmp ->
+            runCatchingCancellable { CachedStashThumb(bmp, bmp.asImageBitmap()) }.getOrNull()
+        }
+        if (wrapped != null) stashThumbCache.put(cacheKey, wrapped)
+        value = wrapped?.imageBitmap
     }
     return thumb
 }
 
-private fun decodeSampledThumbnail(context: Context, entry: TransferStashItem): Bitmap? = runCatching {
+private fun decodeSampledThumbnail(context: Context, entry: TransferStashItem): Bitmap? = runCatchingCancellable {
     fun openSource(): InputStream? {
         val local = entry.localCachePath.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.isFile }
-        if (local != null) return local.inputStream()
+        if (local != null) return BoundedImageInputStream(local.inputStream())
         val uri = runCatching { Uri.parse(entry.uriString) }.getOrNull() ?: return null
-        return context.contentResolver.openInputStream(uri)
+        return context.contentResolver.openInputStream(uri)?.let { BoundedImageInputStream(it) }
     }
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    openSource()?.use { BitmapFactory.decodeStream(it, null, bounds) } ?: return@runCatching null
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
-    var sample = 1
-    while (bounds.outWidth / (sample * 2) >= STASH_THUMBNAIL_PX && bounds.outHeight / (sample * 2) >= STASH_THUMBNAIL_PX) {
-        sample *= 2
-    }
+    openSource()?.use { BitmapFactory.decodeStream(it, null, bounds) } ?: return@runCatchingCancellable null
+    val sample = computeBoundedImageSampleSize(bounds.outWidth, bounds.outHeight, STASH_THUMB_DECODE_MAX_EDGE_PX)
+        ?: return@runCatchingCancellable null
     val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
     openSource()?.use { BitmapFactory.decodeStream(it, null, decodeOpts) }
 }.getOrNull()
@@ -431,7 +491,7 @@ private fun TransferStashRow(
     ) {
         if (thumbnail != null) {
             Image(
-                bitmap = thumbnail.asImageBitmap(),
+                bitmap = thumbnail,
                 contentDescription = entry.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.size(30.dp).clip(RoundedCornerShape(5.dp))

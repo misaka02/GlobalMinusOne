@@ -1,17 +1,21 @@
 package com.example.globalminusone.system.ai
 
 import android.content.Context
-import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
 import android.widget.Toast
-import com.example.globalminusone.FileAccessActivity
-import com.example.globalminusone.system.file.fileAccessPickerFlags
-import com.example.globalminusone.system.file.queryDocumentDisplayName
-import com.example.globalminusone.system.file.readBoundedDocumentBytes
+import com.example.globalminusone.core.async.runCatchingCancellable
+import com.example.globalminusone.data.policy.BoundedImageInputStream
+import com.example.globalminusone.core.ports.ActivityEntryRequestsOwner
+import com.example.globalminusone.core.ports.FileAccessRequest
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
+import com.example.globalminusone.system.panelVisibilityRequests
+import com.example.globalminusone.system.queryDocumentDisplayName
+import com.example.globalminusone.system.readBoundedDocumentBytes
 import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
@@ -138,39 +142,13 @@ internal fun exifOrientationTransform(orientation: Int): Pair<Float, Boolean> = 
     else -> 0f to false
 }
 
-internal class BoundedImageInputStream(
-    delegate: InputStream,
-    private val maxBytes: Long = AI_ATTACHMENT_MAX_IMAGE_BYTES.toLong()
-) : FilterInputStream(delegate) {
-    private var totalRead = 0L
-
-    override fun markSupported(): Boolean = false
-
-    override fun read(): Int {
-        val b = super.read()
-        if (b >= 0) advance(1L)
-        return b
-    }
-
-    override fun read(b: ByteArray, off: Int, len: Int): Int {
-        val n = super.read(b, off, len)
-        if (n > 0) advance(n.toLong())
-        return n
-    }
-
-    private fun advance(count: Long) {
-        totalRead += count
-        if (totalRead > maxBytes) throw IOException("图片超过 16 MB 大小上限")
-    }
-}
-
 private fun openBoundedImageStream(context: Context, uri: Uri): InputStream {
     val raw = context.contentResolver.openInputStream(uri) ?: throw IOException("无法读取所选图片")
     return BoundedImageInputStream(raw, AI_ATTACHMENT_MAX_IMAGE_BYTES.toLong())
 }
 
 private fun ensureImageSizeWithinLimit(context: Context, uri: Uri) {
-    val declaredSize = runCatching {
+    val declaredSize = runCatchingCancellable {
         context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
     }.getOrDefault(-1L)
     if (declaredSize > AI_ATTACHMENT_MAX_IMAGE_BYTES) throw IllegalArgumentException("图片超过 16 MB 大小上限")
@@ -230,7 +208,7 @@ internal fun importAiAttachmentFromUri(
     preferImage: Boolean,
     targetSessionId: String = "",
     requestId: Long = 0L
-): Result<CapturedScreenAttachment> = runCatching {
+): Result<CapturedScreenAttachment> = runCatchingCancellable {
     require(uri.scheme == "content") { "系统返回的文件地址无效" }
     val name = queryDocumentDisplayName(context, uri, if (preferImage) "image.jpg" else "file.txt")
     val mime = context.contentResolver.getType(uri)
@@ -277,23 +255,45 @@ internal fun launchAiAttachmentPicker(
     isImage: Boolean,
     returnTarget: AiCaptureReturnTarget,
     targetSessionId: String = ""
-) {
+): Boolean {
     val mode = if (isImage) AiCaptureMode.LOCAL_IMAGE else AiCaptureMode.LOCAL_FILE
     val req = ScreenCaptureAiBridge.requestCapture(mode, returnTarget, targetSessionId = targetSessionId)
-    runCatching {
-        context.startActivity(Intent(context, FileAccessActivity::class.java).apply {
-            action = if (isImage) FileAccessActivity.ACTION_PICK_AI_IMAGE else FileAccessActivity.ACTION_PICK_AI_FILE
-            addFlags(fileAccessPickerFlags())
-            putExtra(FileAccessActivity.EXTRA_AI_RETURN_TARGET, returnTarget.name)
-        })
-    }.onFailure {
+    val requests = (context.applicationContext as? ActivityEntryRequestsOwner)?.activityEntryRequests
+        ?: (context as? ActivityEntryRequestsOwner)?.activityEntryRequests
+    val launched = if (requests != null) {
+        runCatchingCancellable {
+            requests.openFileAccess(
+                FileAccessRequest.PickAiAttachment(
+                    isImage = isImage,
+                    returnTargetName = returnTarget.name
+                )
+            )
+        }.onFailure { err ->
+            AppRuntimeLogStore.warn(
+                RuntimeLogCategory.AI_AGENT,
+                "AI_ATTACHMENT_PICKER_LAUNCH_FAIL",
+                "${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}"
+            )
+        }.getOrDefault(false)
+    } else {
+        AppRuntimeLogStore.warn(
+            RuntimeLogCategory.AI_AGENT,
+            "AI_ATTACHMENT_PICKER_LAUNCH_FAIL",
+            "ActivityEntryRequestsOwner 未绑定，无法打开 AI 附件选择器"
+        )
+        false
+    }
+    if (!launched) {
         ScreenCaptureAiBridge.consumePendingRequest(expectedRequestId = req.requestId, clearPreserveContext = true)
         if (returnTarget == AiCaptureReturnTarget.PANEL_AI_POD) {
             ScreenCaptureAiBridge.requestReopenPanelPod()
-            com.example.globalminusone.system.file.PanelFileBrowser.completeAccess(context, "", returnToBrowser = false)
+            runCatchingCancellable { context.panelVisibilityRequests().open(context) }
         } else if (returnTarget == AiCaptureReturnTarget.PANEL_SUB_AI) {
-            com.example.globalminusone.system.file.PanelFileBrowser.completeAccess(context, "", returnToBrowser = false)
+            runCatchingCancellable { context.panelVisibilityRequests().open(context) }
         }
-        Toast.makeText(context.applicationContext, "无法打开系统选择器", Toast.LENGTH_SHORT).show()
+        runCatchingCancellable {
+            Toast.makeText(context.applicationContext ?: context, "无法打开系统选择器", Toast.LENGTH_SHORT).show()
+        }
     }
+    return launched
 }

@@ -68,6 +68,7 @@ import com.example.globalminusone.ui.panel.cards.AppMenuEnvironment
 import com.example.globalminusone.ui.panel.cards.CardColorPalette
 import com.example.globalminusone.ui.panel.cards.rememberDirectClipboardTextAccess
 import com.example.globalminusone.ui.panel.gesture.PanelGestureAxis
+import androidx.compose.foundation.gestures.Orientation
 import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
 import com.example.globalminusone.ui.panel.gesture.rememberPanelFlingBehavior
 import com.example.globalminusone.ui.panel.tools.LiveSystemMonitorPod
@@ -376,7 +377,7 @@ internal fun UnifiedSearchResultsStrip(
             .fillMaxWidth()
             .height(34.dp)
             .ownPanelScrollGestures(enabled = true, axis = PanelGestureAxis.Horizontal),
-        flingBehavior = rememberPanelFlingBehavior(),
+        flingBehavior = rememberPanelFlingBehavior(Orientation.Horizontal),
         contentPadding = PaddingValues(horizontal = 2.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically

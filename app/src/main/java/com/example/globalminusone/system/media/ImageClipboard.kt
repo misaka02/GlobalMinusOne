@@ -4,8 +4,10 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
-import android.util.Log
 import androidx.core.content.FileProvider
+import com.example.globalminusone.core.async.runCatchingCancellable
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
+import com.example.globalminusone.system.SystemDiagnostics
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
@@ -48,8 +50,10 @@ internal object ImageClipboard {
                 staged?.let { file ->
                     if (published) {
                         // If marker IO fails, retain all images rather than break a published URI.
-                        runCatching { files.retainPublished(file) }
-                            .onFailure { Log.w("ImageClipboard", "Could not update retained image marker", it) }
+                        runCatchingCancellable { files.retainPublished(file) }
+                            .onFailure {
+                                SystemDiagnostics.warn(RuntimeLogCategory.OVERLAY, "CLIPBOARD_IMAGE_RETAIN_FAIL", "更新剪贴板图片保留标记失败", it)
+                            }
                     } else file.delete()
                 }
             }

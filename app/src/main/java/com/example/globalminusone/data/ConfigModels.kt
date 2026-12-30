@@ -125,7 +125,7 @@ data class TriggerConfig(
     val touchOffsetPercent: Int = 70,
     @SettingMeta("trigger", "显示可见触发条", "是否显示半透明边缘热区线", 'B')
     val touchVisible: Boolean = true,
-    @SettingMeta("trigger", "触发条透明度", "可见边缘触发条的不透明度", 'F', 0f, 1f)
+    @SettingMeta("trigger", "触发条透明度", "可见边缘触发条的不透明度", 'F', 0.05f, 1f)
     val touchAlpha: Float = 0.45f,
     @SettingMeta("trigger", "触发条指示颜色", "可见边缘触发条的颜色", 'C')
     val touchColorHex: Long = 0xFFDFDFDD,
@@ -135,11 +135,11 @@ data class TriggerConfig(
     val useSystemVibrate: Boolean = false,
     @SettingMeta("trigger", "输入法避让", "键盘弹出时隐藏或抬升触发条", 'B')
     val avoidInputMethod: Boolean = true,
-    @SettingMeta("trigger", "最小滑动判定距离", "防止轻触误触发的滑动 dp", 'I', 12f, 140f)
+    @SettingMeta("trigger", "最小滑动判定距离", "防止轻触误触发的滑动 dp", 'I', 16f, 160f)
     val minimumSwipeDistanceDp: Int = 48,
     @SettingMeta("trigger", "二次滑出等待时间窗", "二次滑出模式有效等待毫秒", 'I', 400f, 4000f)
     val secondSlideTimeoutMs: Int = 1200,
-    @SettingMeta("trigger", "侧边下滑水平距边距", "-1自动避让系统返回区或0..120 dp", 'I', -1f, 120f)
+    @SettingMeta("trigger", "侧边下滑水平距边距", "-1自动避让系统返回区或0..160 dp", 'I', -1f, 160f)
     val sidePullHorizontalOffsetDp: Int = -1,
     @SettingMeta("trigger", "触发条单击动作", "边栏热区单击动作", 'E', enumCode = "GA")
     val singleTapAction: GestureAction = GestureAction.NONE,
@@ -184,7 +184,8 @@ data class TriggerConfig(
     val landscapeBehavior: LandscapeTriggerBehavior? = null,
     @SettingMeta("trigger", "开机自启动常驻服务", "重启/更新后自动恢复悬浮窗", 'B')
     val autoStartOnBoot: Boolean = true,
-    @SettingMeta("trigger", "边缘触发应用黑名单", "在前台命中包名时屏蔽边栏触发", 'L')
+    // 兼容 state_json_v5 旧字段；运行时与 UI 均以 AdvancedConfig.blacklistPackages 为唯一真相源，
+    // 并在 AdvancedConfig 更新及解码时自动镜像同步。
     val blacklistPackages: List<String> = emptyList(),
     val modeProfiles: Map<String, EdgeTriggerModeProfile> = emptyMap()
 ) {
@@ -388,7 +389,7 @@ data class ScreenAssistantConfig(
     val visionLlmModel: String = "gpt-4o-mini",
     @SettingMeta("screen_assistant", "自定义 HTTP OCR URL", "局域网或自建 OCR 地址", 'S')
     val customOcrUrl: String = "",
-    @SettingMeta("screen_assistant", "小布失败转内置", "小布超时时回退内置识屏", 'B')
+    /** Legacy v5 deserialization slot; Breeno and built-in Screen Assistant stay strictly independent. */
     val breenoAutoFallbackToBuiltin: Boolean = false,
     @SettingMeta("screen_assistant", "特权拉起小布", "优先特权触发小布磁贴", 'B', permission = "Shizuku/Root")
     val breenoUsePrivilegedShell: Boolean = false,

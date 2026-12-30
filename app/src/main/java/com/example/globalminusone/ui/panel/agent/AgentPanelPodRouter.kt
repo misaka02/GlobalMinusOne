@@ -91,7 +91,6 @@ internal fun rememberAgentPanelPodLauncher(
     }
 }
 
-@Suppress("LongParameterList")
 internal fun dispatchAgentPanelPodTarget(
     context: Context,
     repository: MinusOneRepository,
@@ -120,7 +119,6 @@ internal fun dispatchAgentPanelPodTarget(
     onClosePanel = onClosePanel
 ).status != PodDispatchStatus.REJECTED
 
-@Suppress("LongParameterList")
 internal fun dispatchAgentPanelPodDetailed(
     context: Context,
     repository: MinusOneRepository,
@@ -167,7 +165,6 @@ internal fun dispatchAgentPanelPodDetailed(
     }
 }
 
-@Suppress("LongParameterList", "ReturnCount")
 private fun resolvePodOpener(
     clean: String,
     context: Context,
@@ -219,7 +216,6 @@ private val STASH_POD_SPEC = QuickPodSpec(
     "中转站", Icons.Rounded.SwapHoriz, 312f, 280f
 )
 
-@Suppress("LongParameterList")
 private fun publishQuickPanelPod(
     context: Context,
     repository: MinusOneRepository,

@@ -9,6 +9,8 @@ import android.net.Uri
 import com.example.globalminusone.data.GlobalMinusOneState
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.WidgetHostContract
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.data.storage.AppPrefs
 import kotlinx.serialization.encodeToString
 import java.io.File
@@ -18,8 +20,6 @@ import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.UUID
-
-internal const val INDEPENDENT_BROWSER_PREFS_NAME = "independent_browser_prefs"
 
 /** Call from Dispatchers.IO. Reads only this app's configuration, browser preferences and images. */
 class NativeBackupStore(context: Context, private val repository: MinusOneRepository) {
@@ -262,6 +262,12 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
                     BackupRecoveryCleanup.pruneOldRecoveryArtifacts(
                         context.filesDir, repository.state.value, protectedAssetDirs = setOf(assetDir.name)
                     )
+                }.onFailure { err ->
+                    AppRuntimeLogStore.warn(
+                        RuntimeLogCategory.BACKUP,
+                        "POST_RESTORE_PRUNE_WARN",
+                        "恢复后清理历史恢复产物失败：${err.message ?: err.javaClass.simpleName}"
+                    )
                 }
             }
             return@synchronized recovery
@@ -286,10 +292,30 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
                     RestoreTransactionJournal.markRollbackFailed(
                         context.filesDir, journalEntry, failure.message.orEmpty()
                     )
+                }.onFailure { journalErr ->
+                    AppRuntimeLogStore.error(
+                        RuntimeLogCategory.BACKUP,
+                        "ROLLBACK_JOURNAL_WRITE_FAIL",
+                        "写入回滚失败事务日志异常（recovery=$recoveryName）：${journalErr.message ?: journalErr.javaClass.simpleName}"
+                    )
                 }
             } else {
                 runCatching { RestoreTransactionJournal.completeAndClear(context.filesDir, journalEntry.txId) }
+                    .onFailure { clearErr ->
+                        AppRuntimeLogStore.warn(
+                            RuntimeLogCategory.BACKUP,
+                            "RESTORE_JOURNAL_CLEAR_WARN",
+                            "清理失败恢复事务日志异常：${clearErr.message ?: clearErr.javaClass.simpleName}"
+                        )
+                    }
                 runCatching { assetDir.deleteRecursively() }
+                    .onFailure { cleanErr ->
+                        AppRuntimeLogStore.warn(
+                            RuntimeLogCategory.BACKUP,
+                            "RESTORE_ASSET_ROLLBACK_CLEAN_WARN",
+                            "清理未提交图片目录 ${assetDir.name} 失败：${cleanErr.message ?: cleanErr.javaClass.simpleName}"
+                        )
+                    }
             }
         }
         throw IllegalStateException("恢复失败：${failure.message}。恢复前备份保留在 $recoveryName", failure)
@@ -315,15 +341,25 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
                 Files.move(tmp.toPath(), recovery.toPath(), StandardCopyOption.REPLACE_EXISTING)
             }
             runCatching { BackupRecoveryCleanup.pruneOldRecoveryZips(context.filesDir) }
+                .onFailure { err ->
+                    AppRuntimeLogStore.warn(
+                        RuntimeLogCategory.BACKUP,
+                        "PRE_RESTORE_PRUNE_WARN",
+                        "清理过期恢复前快照失败：${err.message ?: err.javaClass.simpleName}"
+                    )
+                }
         } catch (failure: Exception) {
-            runCatching { tmp.delete() }
-            runCatching { recovery.delete() }
+            runCatching { tmp.delete() }.onFailure { err ->
+                AppRuntimeLogStore.warn(RuntimeLogCategory.BACKUP, "RECOVERY_TMP_CLEAN_WARN", "清理临时恢复文件失败：${err.message}")
+            }
+            runCatching { recovery.delete() }.onFailure { err ->
+                AppRuntimeLogStore.warn(RuntimeLogCategory.BACKUP, "RECOVERY_PARTIAL_CLEAN_WARN", "清理未完成恢复包失败：${err.message}")
+            }
             throw failure
         }
         return recovery
     }
 
-    @Suppress("LongParameterList")
     private fun commitRestoreTransaction(
         state: GlobalMinusOneState,
         expectedStateRevision: Long,

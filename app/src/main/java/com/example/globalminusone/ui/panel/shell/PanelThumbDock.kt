@@ -1,5 +1,6 @@
 package com.example.globalminusone.ui.panel.shell
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -12,18 +13,18 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -46,15 +47,18 @@ import com.example.globalminusone.data.PageConfig
 import com.example.globalminusone.data.TriggerSide
 import com.example.globalminusone.data.policy.DockVisualStyle
 import com.example.globalminusone.data.policy.resolveDockVisualStyle
+import com.example.globalminusone.data.resolvedModalMenuMs
+import com.example.globalminusone.theme.GmoTypography
 import com.example.globalminusone.ui.AppIcons as Icons
-import com.example.globalminusone.ui.panel.PanelOverlayRadii
+import com.example.globalminusone.ui.motion.MotionTokens
 import com.example.globalminusone.ui.panel.PanelOverlayTokens
 import com.example.globalminusone.ui.panel.PanelPalette
-import com.example.globalminusone.ui.panel.panelOverlayTokens
+import com.example.globalminusone.ui.panel.currentPanelOverlayTokens
+import com.example.globalminusone.ui.shared.MicroHintBanner
+import com.example.globalminusone.ui.shared.clickableWithHint
+import com.example.globalminusone.ui.shared.rememberLongPressHintState
 
 /** Unified bottom thumb-zone dock replacing the legacy top bar and tiny footer page pill. */
-@Suppress("LongParameterList")
-@NonRestartableComposable
 @Composable
 internal fun PanelThumbDock(
     currentPageProvider: () -> Int,
@@ -64,7 +68,7 @@ internal fun PanelThumbDock(
     quickToolsExpanded: Boolean,
     onQuickToolsToggle: (Boolean) -> Unit,
     palette: PanelPalette,
-    chromeAlpha: Float,
+    chromeAlphaProvider: () -> Float,
     onOpenCommandSheet: () -> Unit,
     onOpenBrowser: () -> Unit,
     onOpenFiles: () -> Unit,
@@ -72,11 +76,12 @@ internal fun PanelThumbDock(
     onEnterEditMode: () -> Unit,
     onOpenAiAgent: () -> Unit = {}
 ) {
-    val baseTokens = panelOverlayTokens(palette)
+    val baseTokens = currentPanelOverlayTokens(palette)
     val (dockStyle, tokens) = rememberDockTokens(palette, baseTokens)
+    val hintState = rememberLongPressHintState()
     val latestQuickToolsToggle by rememberUpdatedState(onQuickToolsToggle)
-    val dockReady by rememberUpdatedState(chromeAlpha >= 0.85f)
-    fun guarded(action: () -> Unit): () -> Unit = { if (dockReady) action() }
+    val latestChromeAlpha by rememberUpdatedState(chromeAlphaProvider)
+    fun guarded(action: () -> Unit): () -> Unit = { if (latestChromeAlpha() >= 0.85f) action() }
     val realPage by remember(currentPageProvider, pages.size) {
         derivedStateOf { currentPageProvider().coerceIn(0, (pages.size - 1).coerceAtLeast(0)) }
     }
@@ -85,7 +90,7 @@ internal fun PanelThumbDock(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 8.dp, vertical = 4.dp)
-            .graphicsLayer { alpha = chromeAlpha }
+            .graphicsLayer { alpha = latestChromeAlpha() }
     ) {
         val compactPrimary = computeThumbDockCompactPrimary(maxWidth.value)
         val inlineTools = !compactPrimary && computeThumbDockShowsInlineTools(maxWidth.value)
@@ -93,22 +98,37 @@ internal fun PanelThumbDock(
         LaunchedEffect(inlineTools, quickToolsExpanded) {
             if (inlineTools && quickToolsExpanded) latestQuickToolsToggle(false)
         }
+        val animMs = palette.themeConfig.resolvedModalMenuMs()
         Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (!inlineTools && quickToolsExpanded) {
+            AnimatedVisibility(
+                visible = !inlineTools && quickToolsExpanded,
+                enter = MotionTokens.expandFadeEnter(animMs),
+                exit = MotionTokens.shrinkFadeExit(animMs)
+            ) {
                 NarrowPanelQuickToolsPopup(
                     mirrored = mirrored,
                     includeAddAndEdit = compactPrimary,
                     layoutLocked = layoutLocked,
-                    accent = palette.accent,
+                    accent = tokens.accent,
                     tokens = tokens,
                     onDismiss = { onQuickToolsToggle(false) },
                     onOpenAiAgent = guarded { onQuickToolsToggle(false); onOpenAiAgent() },
                     onOpenBrowser = guarded { onQuickToolsToggle(false); onOpenBrowser() },
                     onOpenFiles = guarded { onQuickToolsToggle(false); onOpenFiles() },
                     onOpenAdd = guarded { onQuickToolsToggle(false); onOpenAddComponent() },
-                    onEnterEdit = guarded { onQuickToolsToggle(false); onEnterEditMode() }
+                    onEnterEdit = guarded { onQuickToolsToggle(false); onEnterEditMode() },
+                    onShowHint = hintState::show
                 )
             }
+            MicroHintBanner(
+                activeHint = hintState.active,
+                animMs = animMs,
+                containerColor = tokens.surfaceCard.copy(alpha = 0.96f),
+                borderColor = tokens.accentRing,
+                iconTint = tokens.accent,
+                textColor = tokens.textPrimary,
+                onDismiss = hintState::dismiss
+            )
             ThumbDockBarSurface(
                 realPage = realPage,
                 pages = pages,
@@ -117,7 +137,7 @@ internal fun PanelThumbDock(
                 inlineTools = inlineTools,
                 quickToolsExpanded = quickToolsExpanded,
                 layoutLocked = layoutLocked,
-                accent = palette.accent,
+                accent = tokens.accent,
                 dockStyle = dockStyle,
                 tokens = tokens,
                 onOpenCommandSheet = guarded { onQuickToolsToggle(false); onOpenCommandSheet() },
@@ -126,7 +146,8 @@ internal fun PanelThumbDock(
                 onOpenFiles = guarded { onQuickToolsToggle(false); onOpenFiles() },
                 onTogglePopup = guarded { onQuickToolsToggle(!quickToolsExpanded) },
                 onOpenAddComponent = guarded { onQuickToolsToggle(false); onOpenAddComponent() },
-                onEnterEditMode = guarded { onQuickToolsToggle(false); onEnterEditMode() }
+                onEnterEditMode = guarded { onQuickToolsToggle(false); onEnterEditMode() },
+                onShowHint = hintState::show
             )
         }
     }
@@ -140,7 +161,7 @@ private fun rememberDockTokens(
     val style = remember(palette.themeConfig, baseTokens, palette.isDark, palette.textPrimary) {
         resolveDockVisualStyle(
             theme = palette.themeConfig,
-            fallbackSurfaceArgb = baseTokens.elevatedSurface.toArgb().toLong() and 0xFFFFFFFFL,
+            fallbackSurfaceArgb = baseTokens.surfaceCard.toArgb().toLong() and 0xFFFFFFFFL,
             isDarkPanel = palette.isDark,
             panelTextArgb = palette.textPrimary.toArgb().toLong() and 0xFFFFFFFFL
         )
@@ -149,7 +170,7 @@ private fun rememberDockTokens(
         baseTokens.copy(
             elevatedSurface = Color(style.popupSurfaceArgb),
             chipBg = Color(style.pillBgArgb),
-            border = Color(style.borderArgb),
+            border = Color(style.pillBorderArgb),
             divider = Color(style.popupDividerArgb),
             textPrimary = Color(style.textPrimaryArgb),
             textSecondary = Color(style.textSecondaryArgb),
@@ -160,7 +181,6 @@ private fun rememberDockTokens(
     return style to tokens
 }
 
-@Suppress("LongParameterList")
 @NonRestartableComposable @Composable
 private fun ThumbDockBarSurface(
     realPage: Int,
@@ -179,14 +199,20 @@ private fun ThumbDockBarSurface(
     onOpenFiles: () -> Unit,
     onTogglePopup: () -> Unit,
     onOpenAddComponent: () -> Unit,
-    onEnterEditMode: () -> Unit
+    onEnterEditMode: () -> Unit,
+    onShowHint: (String) -> Unit
 ) {
-    val buttonSize = if (compactPrimary) 30.dp else 36.dp
+    val buttonSize = 36.dp
+    val surfaceBorder = if (dockStyle.showBorder && !dockStyle.isDarkDock) {
+        BorderStroke(0.5.dp, tokens.cardBorder)
+    } else {
+        null
+    }
     Surface(
-        modifier = Modifier.fillMaxWidth().height(if (compactPrimary) 44.dp else 48.dp),
+        modifier = Modifier.fillMaxWidth().height(48.dp),
         shape = RoundedCornerShape(dockStyle.cornerRadiusDp.dp),
         color = Color(dockStyle.surfaceArgb),
-        border = if (dockStyle.showBorder) BorderStroke(0.8.dp, Color(dockStyle.borderArgb)) else null,
+        border = surfaceBorder,
         shadowElevation = dockStyle.shadowElevationDp.dp
     ) {
         Row(
@@ -196,32 +222,33 @@ private fun ThumbDockBarSurface(
         ) {
             if (mirrored) {
                 ThumbPrimaryActionCluster(
-                    layoutLocked, compactPrimary, buttonSize, tokens, onOpenAddComponent, onEnterEditMode, onOpenCommandSheet
+                    layoutLocked, compactPrimary, buttonSize, tokens,
+                    onOpenAddComponent, onEnterEditMode, onOpenCommandSheet, onShowHint
                 )
                 Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                     ThumbDockPagePill(realPage, pages, layoutLocked, compactPrimary, accent, tokens, onOpenCommandSheet)
                 }
                 ThumbQuickToolsCluster(
                     inlineTools, quickToolsExpanded, buttonSize, accent, tokens,
-                    onOpenAiAgent, onOpenBrowser, onOpenFiles, onTogglePopup
+                    onOpenAiAgent, onOpenBrowser, onOpenFiles, onTogglePopup, onShowHint
                 )
             } else {
                 ThumbQuickToolsCluster(
                     inlineTools, quickToolsExpanded, buttonSize, accent, tokens,
-                    onOpenAiAgent, onOpenBrowser, onOpenFiles, onTogglePopup
+                    onOpenAiAgent, onOpenBrowser, onOpenFiles, onTogglePopup, onShowHint
                 )
                 Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                     ThumbDockPagePill(realPage, pages, layoutLocked, compactPrimary, accent, tokens, onOpenCommandSheet)
                 }
                 ThumbPrimaryActionCluster(
-                    layoutLocked, compactPrimary, buttonSize, tokens, onOpenAddComponent, onEnterEditMode, onOpenCommandSheet
+                    layoutLocked, compactPrimary, buttonSize, tokens,
+                    onOpenAddComponent, onEnterEditMode, onOpenCommandSheet, onShowHint
                 )
             }
         }
     }
 }
 
-@Suppress("LongParameterList")
 @NonRestartableComposable
 @Composable
 private fun ThumbDockPagePill(
@@ -241,7 +268,7 @@ private fun ThumbDockPagePill(
     Surface(
         onClick = { latestMenu() },
         modifier = Modifier
-            .height(34.dp)
+            .height(36.dp)
             .pointerInput(Unit) {
                 var distance = 0f
                 detectVerticalDragGestures(
@@ -259,7 +286,7 @@ private fun ThumbDockPagePill(
             .semantics { contentDescription = "页面控制，当前第${realPage + 1}页，共${pages.size}页" },
         shape = RoundedCornerShape(999.dp),
         color = tokens.chipBg,
-        border = BorderStroke(0.6.dp, tokens.border)
+        border = null
     ) {
         Row(
             modifier = Modifier.padding(horizontal = hPad),
@@ -275,7 +302,7 @@ private fun ThumbDockPagePill(
             Text(
                 text = pillLabel,
                 color = tokens.textPrimary,
-                fontSize = 11.5.sp,
+                style = GmoTypography.numericValueCompact,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -307,7 +334,6 @@ private fun ThumbDockPageDots(realPage: Int, count: Int, accent: Color, tokens: 
     }
 }
 
-@Suppress("LongParameterList")
 @NonRestartableComposable @Composable
 private fun ThumbQuickToolsCluster(
     inlineTools: Boolean,
@@ -318,26 +344,28 @@ private fun ThumbQuickToolsCluster(
     onOpenAiAgent: () -> Unit,
     onOpenBrowser: () -> Unit,
     onOpenFiles: () -> Unit,
-    onTogglePopup: () -> Unit
+    onTogglePopup: () -> Unit,
+    onShowHint: (String) -> Unit
 ) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
         if (inlineTools) {
-            DockIconAction(Icons.Rounded.AutoAwesome, "AI 管家", accent, buttonSize, onOpenAiAgent)
-            DockIconAction(Icons.Rounded.Language, "浏览器", accent, buttonSize, onOpenBrowser)
-            DockIconAction(Icons.Rounded.Folder, "文件浏览", accent, buttonSize, onOpenFiles)
+            DockIconAction(Icons.Rounded.AutoAwesome, "AI 管家", "AI 管家：快速对话、诊断与执行面板指令", accent, buttonSize, onOpenAiAgent, onShowHint)
+            DockIconAction(Icons.Rounded.Language, "浏览器", "独立浏览器：在面板内开启轻量网页浮窗", accent, buttonSize, onOpenBrowser, onShowHint)
+            DockIconAction(Icons.Rounded.Folder, "文件浏览", "文件工作区：面板内浏览、搜索与预览本机文件", accent, buttonSize, onOpenFiles, onShowHint)
         } else {
             DockIconAction(
                 icon = Icons.Rounded.MoreHoriz,
                 contentDesc = "更多工具",
+                hint = "展开快捷工具栏（AI 管家、浏览器、文件浏览）",
                 tint = if (quickToolsExpanded) accent else tokens.textPrimary,
                 buttonSize = buttonSize,
-                onClick = onTogglePopup
+                onClick = onTogglePopup,
+                onShowHint = onShowHint
             )
         }
     }
 }
 
-@Suppress("LongParameterList")
 @NonRestartableComposable @Composable
 private fun ThumbPrimaryActionCluster(
     layoutLocked: Boolean,
@@ -346,15 +374,18 @@ private fun ThumbPrimaryActionCluster(
     tokens: PanelOverlayTokens,
     onOpenAdd: () -> Unit,
     onEdit: () -> Unit,
-    onMenu: () -> Unit
+    onMenu: () -> Unit,
+    onShowHint: (String) -> Unit
 ) {
     val editTint = if (layoutLocked) tokens.textDisabled else tokens.textPrimary
+    val addHint = if (layoutLocked) "布局已锁定，请先在控制中心解锁后再添加组件" else "添加组件：向当前页新增应用、工具、文件夹或小部件"
+    val editHint = if (layoutLocked) "布局已锁定，请先在控制中心解锁后再编辑" else "编辑布局：拖动卡片、调网格列数或调整面板尺寸"
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
         if (!compactPrimary) {
-            DockIconAction(Icons.Rounded.Add, "添加组件", editTint, buttonSize, onOpenAdd)
-            DockIconAction(Icons.Rounded.Edit, "编辑布局", editTint, buttonSize, onEdit)
+            DockIconAction(Icons.Rounded.Add, "添加组件", addHint, editTint, buttonSize, onOpenAdd, onShowHint, enabled = !layoutLocked)
+            DockIconAction(Icons.Rounded.Edit, "编辑布局", editHint, editTint, buttonSize, onEdit, onShowHint, enabled = !layoutLocked)
         }
-        DockIconAction(Icons.Rounded.Menu, "控制中心", tokens.textPrimary, buttonSize, onMenu)
+        DockIconAction(Icons.Rounded.Menu, "控制中心", "控制中心：快速切页、改排版、锁定布局或打开设置", tokens.textPrimary, buttonSize, onMenu, onShowHint)
     }
 }
 
@@ -363,16 +394,25 @@ private fun ThumbPrimaryActionCluster(
 private fun DockIconAction(
     icon: ImageVector,
     contentDesc: String,
+    hint: String,
     tint: Color,
     buttonSize: androidx.compose.ui.unit.Dp,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onShowHint: (String) -> Unit,
+    enabled: Boolean = true
 ) {
-    IconButton(onClick = onClick, modifier = Modifier.size(buttonSize)) {
-        Icon(icon, contentDescription = contentDesc, tint = tint, modifier = Modifier.size(18.dp))
+    Box(
+        modifier = Modifier
+            .size(buttonSize)
+            .clip(CircleShape)
+            .clickableWithHint(hint = hint, onShowHint = onShowHint, enabled = enabled, onClick = onClick)
+            .semantics { contentDescription = contentDesc },
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
     }
 }
 
-@Suppress("LongParameterList")
 @Composable
 private fun NarrowPanelQuickToolsPopup(
     mirrored: Boolean,
@@ -385,10 +425,11 @@ private fun NarrowPanelQuickToolsPopup(
     onOpenBrowser: () -> Unit,
     onOpenFiles: () -> Unit,
     onOpenAdd: () -> Unit,
-    onEnterEdit: () -> Unit
+    onEnterEdit: () -> Unit,
+    onShowHint: (String) -> Unit
 ) {
-    val editTint = if (layoutLocked) tokens.textDisabled else accent
     val align = if (mirrored) Arrangement.End else Arrangement.Start
+    val popupBorder = if (tokens.isDark) null else BorderStroke(0.5.dp, tokens.cardBorder)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -398,28 +439,60 @@ private fun NarrowPanelQuickToolsPopup(
         Surface(
             modifier = Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
             shape = RoundedCornerShape(14.dp),
-            color = tokens.elevatedSurface.copy(alpha = 0.96f),
-            border = BorderStroke(0.8.dp, tokens.divider),
-            shadowElevation = 6.dp
+            color = tokens.elevatedSurface.copy(alpha = 0.97f),
+            border = popupBorder,
+            shadowElevation = 8.dp
         ) {
             if (includeAddAndEdit) {
-                Column(Modifier.padding(horizontal = 6.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    NarrowToolChip(Icons.Rounded.AutoAwesome, "AI 管家", accent, tokens, onOpenAiAgent)
-                    NarrowToolChip(Icons.Rounded.Language, "浏览器", accent, tokens, onOpenBrowser)
-                    NarrowToolChip(Icons.Rounded.Folder, "文件", accent, tokens, onOpenFiles)
-                    NarrowToolChip(Icons.Rounded.Add, "添加", editTint, tokens, onOpenAdd)
-                    NarrowToolChip(Icons.Rounded.Edit, "编辑", editTint, tokens, onEnterEdit)
-                }
+                NarrowQuickToolsStackedColumn(
+                    layoutLocked, accent, tokens, onOpenAiAgent, onOpenBrowser, onOpenFiles, onOpenAdd, onEnterEdit, onShowHint
+                )
             } else {
-                Row(Modifier.padding(horizontal = 6.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    NarrowToolChip(Icons.Rounded.AutoAwesome, "AI 管家", accent, tokens, onOpenAiAgent)
-                    Box(Modifier.width(0.8.dp).height(20.dp).align(Alignment.CenterVertically).background(tokens.divider))
-                    NarrowToolChip(Icons.Rounded.Language, "浏览器", accent, tokens, onOpenBrowser)
-                    Box(Modifier.width(0.8.dp).height(20.dp).align(Alignment.CenterVertically).background(tokens.divider))
-                    NarrowToolChip(Icons.Rounded.Folder, "文件", accent, tokens, onOpenFiles)
-                }
+                NarrowQuickToolsInlineRow(accent, tokens, onOpenAiAgent, onOpenBrowser, onOpenFiles, onShowHint)
             }
         }
+    }
+}
+
+@NonRestartableComposable @Composable
+private fun NarrowQuickToolsStackedColumn(
+    layoutLocked: Boolean,
+    accent: Color,
+    tokens: PanelOverlayTokens,
+    onOpenAiAgent: () -> Unit,
+    onOpenBrowser: () -> Unit,
+    onOpenFiles: () -> Unit,
+    onOpenAdd: () -> Unit,
+    onEnterEdit: () -> Unit,
+    onShowHint: (String) -> Unit
+) {
+    val editTint = if (layoutLocked) tokens.textDisabled else accent
+    val addHint = if (layoutLocked) "布局已锁定，请先解锁" else "向当前页添加新组件"
+    val editHint = if (layoutLocked) "布局已锁定，请先解锁" else "进入布局与样式编辑模式"
+    Column(Modifier.padding(horizontal = 6.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        NarrowToolChip(Icons.Rounded.AutoAwesome, "AI 管家", "AI 管家：对话问答与运行诊断", accent, tokens, onOpenAiAgent, onShowHint)
+        NarrowToolChip(Icons.Rounded.Language, "浏览器", "独立浏览器：面板内嵌轻浏览", accent, tokens, onOpenBrowser, onShowHint)
+        NarrowToolChip(Icons.Rounded.Folder, "文件", "文件工作区：浏览与预览本机文件", accent, tokens, onOpenFiles, onShowHint)
+        NarrowToolChip(Icons.Rounded.Add, "添加", addHint, editTint, tokens, onOpenAdd, onShowHint, enabled = !layoutLocked)
+        NarrowToolChip(Icons.Rounded.Edit, "编辑", editHint, editTint, tokens, onEnterEdit, onShowHint, enabled = !layoutLocked)
+    }
+}
+
+@NonRestartableComposable @Composable
+private fun NarrowQuickToolsInlineRow(
+    accent: Color,
+    tokens: PanelOverlayTokens,
+    onOpenAiAgent: () -> Unit,
+    onOpenBrowser: () -> Unit,
+    onOpenFiles: () -> Unit,
+    onShowHint: (String) -> Unit
+) {
+    Row(Modifier.padding(horizontal = 6.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        NarrowToolChip(Icons.Rounded.AutoAwesome, "AI 管家", "AI 管家：对话问答与运行诊断", accent, tokens, onOpenAiAgent, onShowHint)
+        Box(Modifier.width(1.dp).height(18.dp).align(Alignment.CenterVertically).background(tokens.hairline))
+        NarrowToolChip(Icons.Rounded.Language, "浏览器", "独立浏览器：面板内嵌轻浏览", accent, tokens, onOpenBrowser, onShowHint)
+        Box(Modifier.width(1.dp).height(18.dp).align(Alignment.CenterVertically).background(tokens.hairline))
+        NarrowToolChip(Icons.Rounded.Folder, "文件", "文件工作区：浏览与预览本机文件", accent, tokens, onOpenFiles, onShowHint)
     }
 }
 
@@ -427,16 +500,28 @@ private fun NarrowPanelQuickToolsPopup(
 private fun NarrowToolChip(
     icon: ImageVector,
     label: String,
+    hint: String,
     accent: Color,
     tokens: PanelOverlayTokens,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onShowHint: (String) -> Unit,
+    enabled: Boolean = true
 ) {
     Row(
-        modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 6.dp),
+        modifier = Modifier
+            .heightIn(min = 36.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickableWithHint(hint = hint, onShowHint = onShowHint, enabled = enabled, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         Icon(icon, null, tint = accent, modifier = Modifier.size(15.dp))
-        Text(label, color = tokens.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+        Text(
+            label,
+            color = if (enabled) tokens.textPrimary else tokens.textDisabled,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium
+        )
     }
 }

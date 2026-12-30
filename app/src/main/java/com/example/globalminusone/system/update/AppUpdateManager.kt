@@ -10,6 +10,7 @@ import android.provider.Settings
 import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
 import com.example.globalminusone.BuildConfig
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.backup.GitHubAuthStore
 import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
 import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
@@ -18,6 +19,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
@@ -49,14 +52,16 @@ object AppUpdateManager {
     internal const val KEY_CACHED_TAG = "cached_latest_tag"
     private const val DAILY_CHECK_INTERVAL_MS = 24L * 60L * 60L * 1000L
     internal const val STALE_APK_MIN_AGE_MS = 2L * 60L * 60L * 1000L
+    internal const val STALE_APK_FUTURE_SKEW_TOLERANCE_MS = 60_000L
     private const val UPDATE_CACHE_SUBDIR = "app-updates"
+    private val downloadMutex = Mutex()
     internal val channelEpoch = java.util.concurrent.atomic.AtomicLong(0L)
 
     fun loadPreferences(context: Context): AppUpdatePreferences {
         val sp = AppPrefs.open(context, AppPrefs.APP_UPDATE_PREFS)
         val rawCh = sp.getString(KEY_CHANNEL, AppUpdateChannel.STABLE.name).orEmpty()
         val channel = AppUpdateChannel.entries.firstOrNull { it.name == rawCh } ?: AppUpdateChannel.STABLE
-        val mirror = runCatching {
+        val mirror = runCatchingCancellable {
             GitHubReleaseApiClient.normalizeMirrorPrefix(sp.getString(KEY_MIRROR_PREFIX, "").orEmpty())
         }.getOrDefault("")
         return AppUpdatePreferences(
@@ -103,6 +108,17 @@ object AppUpdateManager {
         }
     }
 
+    internal fun isStaleUpdateApk(
+        lastModifiedMs: Long,
+        minAgeMs: Long,
+        nowMs: Long
+    ): Boolean {
+        if (minAgeMs <= 0L) return true
+        if (lastModifiedMs <= 0L) return true
+        if (lastModifiedMs - nowMs > STALE_APK_FUTURE_SKEW_TOLERANCE_MS) return true
+        return (nowMs - lastModifiedMs) >= minAgeMs
+    }
+
     fun cleanupStaleUpdateApks(
         context: Context,
         minAgeMs: Long = STALE_APK_MIN_AGE_MS,
@@ -111,8 +127,9 @@ object AppUpdateManager {
         val dir = File(context.cacheDir, UPDATE_CACHE_SUBDIR)
         if (!dir.isDirectory) return
         dir.listFiles()?.forEach { file ->
-            val expired = minAgeMs <= 0L || (nowMs - file.lastModified()) >= minAgeMs
-            if (file.isFile && expired) runCatching { file.delete() }
+            if (file.isFile && isStaleUpdateApk(file.lastModified(), minAgeMs, nowMs)) {
+                runCatchingCancellable { file.delete() }
+            }
         }
     }
 
@@ -122,10 +139,13 @@ object AppUpdateManager {
         http: GitHubHttpClient = GitHubReleaseApiClient
     ): String? {
         val prefs = loadPreferences(context)
-        if (!prefs.autoCheckDaily || (nowMs - prefs.lastCheckMs) < DAILY_CHECK_INTERVAL_MS) {
+        val withinDailyWindow = prefs.lastCheckMs > 0L &&
+            nowMs >= prefs.lastCheckMs &&
+            (nowMs - prefs.lastCheckMs) < DAILY_CHECK_INTERVAL_MS
+        if (!prefs.autoCheckDaily || withinDailyWindow) {
             return hasCachedNewerVersion(context)
         }
-        return runCatching {
+        return runCatchingCancellable {
             when (val res = checkForUpdate(context, http = http)) {
                 is AppUpdateCheckResult.UpdateAvailable -> res.release.versionName
                 is AppUpdateCheckResult.UpToDate -> null
@@ -143,7 +163,7 @@ object AppUpdateManager {
         val startEpoch = channelEpoch.get()
         val prefs = loadPreferences(context)
         val token = authToken?.trim().orEmpty().ifBlank {
-            runCatching { GitHubAuthStore.load(context).accessToken.trim() }.getOrDefault("")
+            runCatchingCancellable { GitHubAuthStore.load(context).accessToken.trim() }.getOrDefault("")
         }
         val authHeader = token.takeIf { it.isNotEmpty() }?.let { "Bearer $it" }
         val parsed = fetchReleaseWithFallback(
@@ -168,53 +188,106 @@ object AppUpdateManager {
     internal fun buildCandidateDownloadUrls(officialUrl: String, mirrorPrefix: String): List<String> = buildList {
         val clean = mirrorPrefix.trim()
         if (clean.isNotEmpty() && officialUrl.startsWith("https://github.com/")) {
-            runCatching { GitHubReleaseApiClient.applyMirrorPrefix(officialUrl, clean) }
+            runCatchingCancellable { GitHubReleaseApiClient.applyMirrorPrefix(officialUrl, clean) }
                 .getOrNull()?.takeIf { it != officialUrl }?.let(::add)
         }
         add(officialUrl)
     }.distinct()
+
+    internal fun resolveSafeUpdateApkTarget(cacheDir: File, apkAssetName: String): File {
+        val name = apkAssetName.trim()
+        require(
+            name.isNotEmpty() &&
+                name.endsWith(".apk", ignoreCase = true) &&
+                name !in setOf(".", "..") &&
+                '/' !in name &&
+                '\\' !in name &&
+                !name.contains("..") &&
+                name.none { it.code < 32 || it.code == 127 }
+        ) { "非法的更新包文件名" }
+        val dir = File(cacheDir, UPDATE_CACHE_SUBDIR).apply { mkdirs() }
+        val target = File(dir, name)
+        require(target.canonicalFile.parentFile == dir.canonicalFile) { "更新包路径越界，已拒绝写入" }
+        return target
+    }
 
     suspend fun downloadAndVerifyApk(
         context: Context,
         release: AppUpdateRelease,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> }
     ): File = withContext(Dispatchers.IO) {
-        cleanupStaleUpdateApks(context, minAgeMs = 0L)
-        val dir = File(context.cacheDir, UPDATE_CACHE_SUBDIR).apply { mkdirs() }
-        val target = File(dir, release.apkAssetName)
         val urls = buildCandidateDownloadUrls(release.apkDownloadUrl, loadPreferences(context).mirrorPrefix)
-        var actualSha = ""
-        var lastError: IOException? = null
-        for (url in urls) {
-            currentCoroutineContext().ensureActive()
-            try {
-                actualSha = streamApkAttempt(url, target, release, onProgress)
-                lastError = null
-                break
-            } catch (c: CancellationException) {
-                runCatching { target.delete() }; throw c
-            } catch (e: IOException) {
-                runCatching { target.delete() }; lastError = e
+        downloadAndVerifyApkWithRunner(
+            cacheDir = context.cacheDir,
+            release = release,
+            candidateUrls = urls,
+            cleanupStale = { cleanupStaleUpdateApks(context, minAgeMs = 0L) },
+            downloadAttempt = { url, target -> streamApkAttempt(url, target, release, onProgress) },
+            verifyTarget = { target, actualSha ->
+                verifyDownloadedApkFile(context, target, actualSha, release.expectedSha256)
             }
+        )
+    }
+
+    internal suspend fun downloadAndVerifyApkWithRunner(
+        cacheDir: File,
+        release: AppUpdateRelease,
+        candidateUrls: List<String>,
+        cleanupStale: () -> Unit = {},
+        downloadAttempt: suspend (url: String, target: File) -> String,
+        verifyTarget: (target: File, actualSha256: String) -> Unit
+    ): File = downloadMutex.withLock {
+        val target = resolveSafeUpdateApkTarget(cacheDir, release.apkAssetName)
+        cleanupStale()
+        require(candidateUrls.isNotEmpty()) { "缺少可用的更新包下载地址" }
+        var lastError: Throwable? = null
+        for ((index, url) in candidateUrls.withIndex()) {
+            currentCoroutineContext().ensureActive()
+            val error = runSingleDownloadAndVerifyAttempt(url, target, downloadAttempt, verifyTarget)
+                ?: return@withLock target
+            lastError = error
+            if (index < candidateUrls.lastIndex) logMirrorCandidateFallback(error)
         }
-        if (lastError != null) {
-            AppRuntimeLogStore.error(
-                RuntimeLogCategory.STORAGE,
-                "UPDATE_DOWNLOAD_FAIL",
-                "下载更新包 ${release.apkAssetName} 失败：${lastError.message.orEmpty()}"
-            )
-            throw lastError
-        }
-        try {
-            verifyDownloadedApkFile(context, target, actualSha, release.expectedSha256)
-            target
+        val finalError = lastError ?: IOException("下载更新包 ${release.apkAssetName} 失败")
+        val logCode = if (finalError is IOException) "UPDATE_DOWNLOAD_FAIL" else "UPDATE_VERIFY_FAIL"
+        AppRuntimeLogStore.error(
+            RuntimeLogCategory.UPDATE,
+            logCode,
+            "下载或校验更新包 ${release.apkAssetName} 失败：${finalError.message.orEmpty()}"
+        )
+        throw finalError
+    }
+
+    private suspend fun runSingleDownloadAndVerifyAttempt(
+        url: String,
+        target: File,
+        downloadAttempt: suspend (url: String, target: File) -> String,
+        verifyTarget: (target: File, actualSha256: String) -> Unit
+    ): Throwable? {
+        var verified = false
+        return try {
+            val actualSha = downloadAttempt(url, target)
+            verifyTarget(target, actualSha)
+            verified = true
+            null
+        } catch (e: IOException) {
+            e
         } catch (e: IllegalArgumentException) {
-            AppRuntimeLogStore.error(RuntimeLogCategory.STORAGE, "UPDATE_VERIFY_FAIL", e.message ?: "APK 校验失败")
-            runCatching { target.delete() }; throw e
+            e
         } catch (e: IllegalStateException) {
-            AppRuntimeLogStore.error(RuntimeLogCategory.STORAGE, "UPDATE_VERIFY_FAIL", e.message ?: "APK 校验失败")
-            runCatching { target.delete() }; throw e
+            e
+        } finally {
+            if (!verified) runCatchingCancellable { target.delete() }
         }
+    }
+
+    private fun logMirrorCandidateFallback(error: Throwable) {
+        val (code, reason) = if (error is IOException) {
+            "UPDATE_MIRROR_DOWNLOAD_FALLBACK" to "镜像下载失败（${error.message.orEmpty().take(120)}），自动回退下一候选源"
+        } else {
+            "UPDATE_MIRROR_VERIFY_FALLBACK" to "镜像安装包校验未通过（${error.message.orEmpty().take(120)}），自动回退官方源"
+        }
+        AppRuntimeLogStore.warn(RuntimeLogCategory.UPDATE, code, reason)
     }
 
     private suspend fun streamApkAttempt(
@@ -242,6 +315,14 @@ object AppUpdateManager {
     }
 
     @Suppress("DEPRECATION")
+    internal fun archiveSigningFlagsForSdk(sdkInt: Int): Int =
+        if (sdkInt >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
+        } else {
+            PackageManager.GET_SIGNATURES
+        }
+
+    @Suppress("DEPRECATION")
     private fun verifyDownloadedApkFile(
         context: Context,
         apkFile: File,
@@ -249,17 +330,13 @@ object AppUpdateManager {
         expectedSha256: String
     ) {
         val pm = context.packageManager
-        val sigFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
-        } else {
-            PackageManager.GET_SIGNATURES
-        }
+        val sigFlags = archiveSigningFlagsForSdk(Build.VERSION.SDK_INT)
         val archiveInfo = when {
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
                 pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.PackageInfoFlags.of(sigFlags.toLong()))
             else -> pm.getPackageArchiveInfo(apkFile.absolutePath, sigFlags)
         } ?: error("无法解析下载的安装包，文件可能已损坏")
-        val selfInfo = runCatching {
+        val selfInfo = runCatchingCancellable {
             when {
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
                     pm.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(sigFlags.toLong()))
@@ -275,7 +352,8 @@ object AppUpdateManager {
             archiveVersionCode = PackageInfoCompat.getLongVersionCode(archiveInfo),
             currentVersionCode = BuildConfig.VERSION_CODE.toLong(),
             archiveSignerSha256s = extractSignerSha256Set(archiveInfo),
-            expectedCertSha256 = expectedCert
+            expectedCertSha256 = expectedCert,
+            expectedPackageName = context.packageName
         )
     }
 
@@ -317,7 +395,6 @@ internal fun resolveEffectiveSignerSha256s(
     return effective.map { GitHubReleaseApiClient.sha256Hex(it) }.toSet()
 }
 
-@Suppress("LongParameterList")
 internal fun fetchReleaseWithFallback(
     channel: AppUpdateChannel,
     currentVersion: String,
@@ -326,21 +403,21 @@ internal fun fetchReleaseWithFallback(
     http: GitHubHttpClient,
     authHeader: String? = null
 ): AppUpdateRelease? {
-    val apiError: IOException = try {
-        return fetchLatestMatchingRelease(channel, currentVersion, currentIsPrerelease, http, authHeader)
-    } catch (e: IOException) {
-        AppRuntimeLogStore.warn(
-            RuntimeLogCategory.STORAGE,
-            "UPDATE_API_FALLBACK",
-            "GitHub API 查询失败（${e.message.orEmpty()}），自动降级为 releases.atom"
-        )
-        e
+    val apiResult = runCatchingCancellable {
+        fetchLatestMatchingRelease(channel, currentVersion, currentIsPrerelease, http, authHeader)
     }
+    if (apiResult.isSuccess) return apiResult.getOrNull()
+    val apiError = apiResult.exceptionOrNull()!!
+    AppRuntimeLogStore.warn(
+        RuntimeLogCategory.UPDATE,
+        "UPDATE_API_FALLBACK",
+        "GitHub API 查询失败（${apiError.message.orEmpty()}），自动降级为 releases.atom"
+    )
     return try {
         fetchLatestFromAtom(channel, currentVersion, currentIsPrerelease, mirrorPrefix, http)
     } catch (fallbackErr: IOException) {
         AppRuntimeLogStore.error(
-            RuntimeLogCategory.STORAGE,
+            RuntimeLogCategory.UPDATE,
             "UPDATE_CHECK_FAIL",
             "在线检查更新失败：API(${apiError.message.orEmpty()}) / Atom(${fallbackErr.message.orEmpty()})"
         )
@@ -369,7 +446,7 @@ private fun fetchLatestMatchingRelease(
             AppUpdatePolicy.MAX_RELEASES_JSON_BYTES,
             authHeader
         )
-        check(resp.code == 200) { "检查更新失败（HTTP ${resp.code}）" }
+        if (resp.code != 200) throw GitHubHttpException(resp.code, "检查更新失败（HTTP ${resp.code}）")
         val result = AppUpdatePolicy.parseReleasesPage(
             resp.body.decodeToString(throwOnInvalidSequence = true),
             channel,
@@ -409,7 +486,7 @@ private fun fetchLatestFromAtom(
     if (candidates.isEmpty()) return null
     for (cand in candidates.take(MAX_ATOM_CANDIDATES_TO_PROBE)) {
         val sumsUrl = "$GITHUB_OFFICIAL_RELEASES_BASE/download/${cand.tagName}/${AppUpdatePolicy.SHA256SUMS_ASSET_NAME}"
-        val sumsText = runCatching {
+        val sumsText = runCatchingCancellable {
             fetchFirstTextOrThrow(
                 AppUpdateManager.buildCandidateDownloadUrls(sumsUrl, mirrorPrefix),
                 "text/plain",
@@ -488,7 +565,7 @@ private fun writeCacheIfChannelUnchanged(
 private fun resolveShaFromSums(release: AppUpdateRelease, mirrorPrefix: String, http: GitHubHttpClient): String {
     if (release.sha256SumsUrl.isBlank()) return ""
     val urls = AppUpdateManager.buildCandidateDownloadUrls(release.sha256SumsUrl, mirrorPrefix)
-    val text = runCatching {
+    val text = runCatchingCancellable {
         fetchFirstTextOrThrow(urls, "text/plain", AppUpdatePolicy.MAX_SHA256SUMS_BYTES, http)
     }.getOrNull() ?: return ""
     return AppUpdatePolicy.parseSha256Sums(text, release.apkAssetName).orEmpty()

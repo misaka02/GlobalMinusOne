@@ -1,6 +1,5 @@
 package com.example.globalminusone.ui.panel
 
-import android.content.ComponentName
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.runtime.Immutable
@@ -8,7 +7,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.LayoutMutationResult
 
-internal data class EmbeddedApplicationTarget(val component: ComponentName, val label: String)
+internal typealias EmbeddedApplicationTarget = com.example.globalminusone.browser.EmbeddedApplicationTarget
 
 /** Consolidated panel-level UI actions injected once by MinusOneOverlayContainer. */
 @Immutable

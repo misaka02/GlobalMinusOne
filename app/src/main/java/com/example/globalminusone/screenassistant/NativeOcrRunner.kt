@@ -4,215 +4,37 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.ScreenAssistantConfig
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.system.privilege.RootStatus
 import com.example.globalminusone.system.privilege.UserRootSession
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.add
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.buildJsonArray
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.longOrNull
-import kotlinx.serialization.json.put
 import java.io.BufferedReader
 import java.io.BufferedWriter
 import java.io.Closeable
 import java.io.File
 import java.io.InputStreamReader
-import java.io.OutputStream
 import java.io.OutputStreamWriter
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.util.UUID
-import java.util.concurrent.Callable
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.TimeoutException
-import java.util.concurrent.atomic.AtomicReference
-
-/** Wire codec for the ARM64 `gmo-ocr-native` JSON-Lines protocol and `GMOR` RGB24 image framing. */
-internal object NativeOcrWireCodec {
-    private const val MAX_REPLY_BYTES = 128 * 1024
-
-    data class ParsedReply(
-        val id: String,
-        val ok: Boolean,
-        val error: String,
-        val elapsedMs: Long,
-        val engine: String,
-        val blocks: List<ScreenTextBlock>
-    )
-
-    fun encodeGmorRgb24(argbPixels: IntArray, width: Int, height: Int, out: OutputStream) {
-        require(width in 1..8192 && height in 1..8192 && argbPixels.size >= width * height) {
-            "Invalid GMOR dimensions"
-        }
-        val hdr = ByteBuffer.allocate(16)
-            .order(ByteOrder.LITTLE_ENDIAN)
-            .put('G'.code.toByte())
-            .put('M'.code.toByte())
-            .put('O'.code.toByte())
-            .put('R'.code.toByte())
-            .putInt(width)
-            .putInt(height)
-            .putInt(2)
-        out.write(hdr.array())
-        val rowBuf = ByteArray(width * 3)
-        for (y in 0 until height) {
-            val rowOff = y * width
-            var bi = 0
-            for (x in 0 until width) {
-                val c = argbPixels[rowOff + x]
-                rowBuf[bi++] = ((c ushr 16) and 0xFF).toByte()
-                rowBuf[bi++] = ((c ushr 8) and 0xFF).toByte()
-                rowBuf[bi++] = (c and 0xFF).toByte()
-            }
-            out.write(rowBuf)
-        }
-        out.flush()
-    }
-
-    fun buildPrewarmJson(
-        id: String,
-        detPath: String,
-        recPath: String,
-        dictPath: String = "",
-        threads: Int = 4
-    ): String = buildJsonObject {
-        put("id", singleLine(id))
-        put("cmd", "prewarm")
-        put("detPath", singleLine(detPath))
-        put("recPath", singleLine(recPath))
-        if (dictPath.isNotBlank()) put("dictPath", singleLine(dictPath))
-        put("threads", threads.coerceIn(1, 6))
-    }.toString()
-
-    fun buildRecognizeJson(
-        id: String,
-        imagePath: String,
-        detPath: String,
-        recPath: String,
-        dictPath: String = "",
-        detMaxSide: Int = 1024,
-        threads: Int = 4,
-        skipBoxes: IntArray? = null
-    ): String = buildJsonObject {
-        put("id", singleLine(id))
-        put("cmd", "recognize")
-        put("imagePath", singleLine(imagePath))
-        put("detPath", singleLine(detPath))
-        put("recPath", singleLine(recPath))
-        if (dictPath.isNotBlank()) put("dictPath", singleLine(dictPath))
-        put("detMaxSide", detMaxSide.coerceIn(256, 1280))
-        put("threads", threads.coerceIn(1, 6))
-        if (skipBoxes != null && skipBoxes.size >= 4) {
-            put("skipBoxes", buildJsonArray { skipBoxes.forEach { add(it) } })
-        }
-    }.toString()
-
-    fun parseResponseJson(
-        rawLine: String,
-        frameWidth: Int,
-        frameHeight: Int,
-        originalWidth: Int,
-        originalHeight: Int
-    ): ParsedReply {
-        require(rawLine.toByteArray(Charsets.UTF_8).size <= MAX_REPLY_BYTES) { "原生 OCR 回复过大" }
-        val root = Json.parseToJsonElement(rawLine).jsonObject
-        val id = root.str("id")
-        val ok = (root["ok"] as? JsonPrimitive)?.booleanOrNull ?: false
-        val error = root.str("error")
-        val elapsedMs = ((root["elapsedMs"] as? JsonPrimitive)?.longOrNull ?: 0L).coerceAtLeast(0L)
-        val engine = root.str("engine", "arm64-cpu")
-        if (!ok) {
-            return ParsedReply(id, false, error.ifBlank { "原生 OCR 执行失败" }, elapsedMs, engine, emptyList())
-        }
-        val rows = root["blocks"] as? JsonArray ?: return ParsedReply(id, true, "", elapsedMs, engine, emptyList())
-        require(rows.size <= 512) { "原生 OCR 返回文字块过多" }
-        val blocks = rows.mapIndexedNotNull { idx, elem ->
-            val row = elem as? JsonObject ?: return@mapIndexedNotNull null
-            val rawText = row.str("text")
-            val leadTrim = rawText.indexOfFirst { !it.isWhitespace() }.coerceAtLeast(0)
-            val text = rawText.trim().take(8192).takeIf { it.isNotBlank() } ?: return@mapIndexedNotNull null
-            val rect = OcrExtensionGeometry.rescaleRect(
-                row.intVal("left"),
-                row.intVal("top"),
-                row.intVal("right"),
-                row.intVal("bottom"),
-                frameWidth,
-                frameHeight,
-                originalWidth,
-                originalHeight
-            ) ?: return@mapIndexedNotNull null
-            val rawSpans = row["s"] as? JsonArray
-            val parsedSpans = if (rawSpans != null && rawSpans.size >= 6) {
-                buildList {
-                    var i = 0
-                    while (i + 5 < rawSpans.size) {
-                        val sIdx = (rawSpans.intAt(i) - leadTrim).coerceIn(0, text.length)
-                        val eIdx = (rawSpans.intAt(i + 1) - leadTrim).coerceIn(sIdx, text.length)
-                        if (eIdx > sIdx) {
-                            OcrExtensionGeometry.rescaleRect(
-                                rawSpans.intAt(i + 2),
-                                rawSpans.intAt(i + 3),
-                                rawSpans.intAt(i + 4),
-                                rawSpans.intAt(i + 5),
-                                frameWidth,
-                                frameHeight,
-                                originalWidth,
-                                originalHeight
-                            )?.let { sr -> add(TextCharSpan(sIdx, eIdx, sr.left, sr.top, sr.right, sr.bottom)) }
-                        }
-                        i += 6
-                    }
-                }
-            } else {
-                emptyList()
-            }
-            ScreenTextBlock(
-                id = "native_$idx",
-                text = text,
-                leftPx = rect.left,
-                topPx = rect.top,
-                rightPx = rect.right,
-                bottomPx = rect.bottom,
-                sourceTag = "原生加速 OCR",
-                charSpans = parsedSpans
-            )
-        }
-        return ParsedReply(id, true, "", elapsedMs, engine, blocks)
-    }
-
-    private fun JsonObject.str(key: String, default: String = ""): String =
-        (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: default
-
-    private fun JsonObject.intVal(key: String): Int =
-        (this[key] as? JsonPrimitive)?.intOrNull ?: 0
-
-    private fun JsonArray.intAt(idx: Int): Int =
-        (this[idx] as? JsonPrimitive)?.intOrNull ?: 0
-
-    private fun singleLine(v: String): String {
-        require('\n' !in v && '\r' !in v) { "Single-line wire argument violation" }
-        return v
-    }
-}
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.resume
 
 /**
  * Coordinates the ARM64 `gmo-ocr-native` daemon over Root (`su -c` persistent daemon + `runBoundedCommand`
@@ -221,33 +43,82 @@ internal object NativeOcrWireCodec {
 internal object NativeOcrRunner {
     const val MAX_FRAME_SIDE_PX = 1440
     const val MAX_FRAME_PIXELS = 1_650_000L
+    internal const val ROOT_RPC_TIMEOUT_MS = 12_000L
+    internal const val ROOT_OUTER_TIMEOUT_MS = 18_000L
+    internal const val SHIZUKU_ASSET_SYNC_TIMEOUT_MS = 45_000L
+    internal const val SHIZUKU_FALLBACK_ASSET_SYNC_TIMEOUT_MS = 25_000L
+    internal const val SHIZUKU_RPC_TIMEOUT_MS = 18_000L
     private const val ROOT_STAGE_DIR = NativeOcrStageCommand.ROOT_STAGE_DIR
     private val SHA256_RE = Regex("^[a-f0-9]{64}$")
     private val SAFE_PATH_RE = Regex("^[A-Za-z0-9_./:-]{1,256}$")
 
-    private val gate = Mutex()
+    internal val gate = Mutex()
     private val prewarmScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val ioPool = ThreadPoolExecutor(2, 2, 30L, TimeUnit.SECONDS, LinkedBlockingQueue()) { r ->
         Thread(r, "gmo-native-ocr-io").apply { isDaemon = true }
     }.apply { allowCoreThreadTimeOut(true) }
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
-    private var rootProcess: Process? = null
-    private var rootWriter: BufferedWriter? = null
-    private var rootReader: BufferedReader? = null
-    private var rootEpoch: Long = -1L
-    private var rootRevokeHandle: Closeable? = null
-    private var rootDiagSnapshot: (() -> String)? = null
+    private val daemonLock = Any()
+    private var activeDaemon: RootDaemonHandle? = null
+    private var daemonGeneration: Long = 0L
+    private var shutdownEpoch: Long = 0L
     private var stagedEpoch: Long = -1L
     private var stagedStamp: String = ""
+    private var stagedShutdownEpoch: Long = -1L
     private val idleLock = Any()
+
+    internal fun recordDiagnosticIfIdle(message: String): Boolean {
+        if (!gate.tryLock()) return false
+        return try {
+            lastDiagnostic = message
+            true
+        } finally {
+            gate.unlock()
+        }
+    }
+
+    internal fun setTestStageState(epoch: Long, stamp: String, stageShutdownEpoch: Long = shutdownEpoch) {
+        synchronized(daemonLock) {
+            stagedEpoch = epoch
+            stagedStamp = stamp
+            stagedShutdownEpoch = stageShutdownEpoch
+        }
+    }
+
+    internal fun currentTestStageStamp(): String = synchronized(daemonLock) { stagedStamp }
+
     @Volatile
     private var idleShutdownRunnable: Runnable? = null
-    private val idleEpoch = java.util.concurrent.atomic.AtomicLong(0L)
+    internal val idleEpoch = java.util.concurrent.atomic.AtomicLong(0L)
 
     @Volatile
     var lastDiagnostic: String = ""
         private set
+
+    internal class RootDaemonHandle(
+        val generation: Long,
+        val epoch: Long,
+        val shutdownEpoch: Long,
+        val process: Process,
+        val writer: BufferedWriter,
+        val reader: BufferedReader,
+        val diagSnapshot: () -> String
+    ) {
+        var revokeHandle: Closeable? = null
+    }
+
+    internal data class RootRpcOutcome(
+        val reply: String? = null,
+        val inferenceTimedOut: Boolean = false,
+        val diagnostic: String = ""
+    )
+
+    internal data class FallbackRpcOutcome(
+        val reply: String? = null,
+        val usedShizuku: Boolean = false,
+        val diagnostic: String = ""
+    )
 
     data class NativeOcrRunResult(val blocks: List<ScreenTextBlock>, val engineUsed: String, val elapsedMs: Long)
 
@@ -265,12 +136,14 @@ internal object NativeOcrRunner {
         val sx = frameWidth.toFloat() / srcWidth
         val sy = frameHeight.toFloat() / srcHeight
         val coords = ArrayList<Int>(minOf(blocks.size, 96) * 4)
-        val maxL = (frameWidth - 2).coerceAtLeast(0); val maxT = (frameHeight - 2).coerceAtLeast(0)
+        val maxL = (frameWidth - 2).coerceAtLeast(0)
+        val maxT = (frameHeight - 2).coerceAtLeast(0)
         for (b in blocks) {
             if (coords.size >= 384) break
             val l = (b.leftPx * sx).toInt().coerceIn(0, maxL)
             val t = (b.topPx * sy).toInt().coerceIn(0, maxT)
-            coords.add(l); coords.add(t)
+            coords.add(l)
+            coords.add(t)
             coords.add((b.rightPx * sx).toInt().coerceIn(minOf(l + 2, frameWidth), frameWidth))
             coords.add((b.bottomPx * sy).toInt().coerceIn(minOf(t + 2, frameHeight), frameHeight))
         }
@@ -288,7 +161,7 @@ internal object NativeOcrRunner {
         if (gate.isLocked) return
         val app = context.applicationContext
         prewarmScope.launch {
-            runCatching {
+            runCatchingCancellable {
                 val store = OcrModelStore(app)
                 val bins = store.resolveVerifiedNativeBinaries() ?: return@launch
                 val packId = listOf(config.wasmOcrPackId, config.ppOcrLangPack)
@@ -297,9 +170,10 @@ internal object NativeOcrRunner {
                     ?: return@launch
                 val routes = store.resolveModelRoutes(packId) ?: return@launch
                 if (!gate.tryLock()) return@launch
-                val idleToken = idleEpoch.incrementAndGet()
-                cancelIdleShutdown()
+                var idleToken = idleEpoch.get()
                 try {
+                    idleToken = idleEpoch.incrementAndGet()
+                    cancelIdleShutdown()
                     withTimeoutOrNull(8_000L) {
                         val priv = resolvePrivilege(allowRootAutoConnect) ?: return@withTimeoutOrNull
                         if (priv == PrivMode.ROOT) {
@@ -331,6 +205,12 @@ internal object NativeOcrRunner {
                     scheduleIdleShutdown(idleToken)
                     gate.unlock()
                 }
+            }.onFailure { err ->
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.OCR,
+                    "NATIVE_OCR_PREWARM_FAIL",
+                    err.message ?: err.javaClass.simpleName
+                )
             }
         }
     }
@@ -342,9 +222,8 @@ internal object NativeOcrRunner {
         skipNativeBlocks: List<ScreenTextBlock> = emptyList(),
         allowRootAutoConnect: Boolean = false
     ): NativeOcrRunResult? {
-        lastDiagnostic = ""
         if (bitmap.isRecycled || !OcrModelStore.validModelId(packId)) {
-            lastDiagnostic = "无效输入图像或模型 ID"
+            recordDiagnosticIfIdle("无效输入图像或模型 ID")
             return null
         }
         val app = context.applicationContext
@@ -353,15 +232,16 @@ internal object NativeOcrRunner {
             store.resolveVerifiedNativeBinaries() to store.resolveModelRoutes(packId)
         }
         if (bins == null) {
-            lastDiagnostic = "ARM64 原生加速包未安装或校验失败"
+            recordDiagnosticIfIdle("ARM64 原生加速包未安装或校验失败")
             return null
         }
         if (routes == null) {
-            lastDiagnostic = "未检测到已就绪的模型 ($packId)"
+            recordDiagnosticIfIdle("未检测到已就绪的模型 ($packId)")
             return null
         }
 
         return gate.withLock {
+            lastDiagnostic = ""
             val idleToken = idleEpoch.incrementAndGet()
             cancelIdleShutdown()
             var activePriv = resolvePrivilege(allowRootAutoConnect) ?: run {
@@ -372,105 +252,56 @@ internal object NativeOcrRunner {
             val skipBoxes = encodeSkipBoxes(skipNativeBlocks, bitmap.width, bitmap.height, frameW, frameH)
             val reqFile = File(app.cacheDir, "gmo_native_req_${UUID.randomUUID()}.raw")
             try {
-                withContext(Dispatchers.IO) {
-                    val target = if (frameW == bitmap.width && frameH == bitmap.height) {
-                        bitmap
-                    } else {
-                        Bitmap.createScaledBitmap(bitmap, frameW, frameH, true)
-                    }
-                    try {
-                        val px = IntArray(frameW * frameH).also {
-                            target.getPixels(it, 0, frameW, 0, 0, frameW, frameH)
-                        }
-                        reqFile.outputStream().buffered(65536).use {
-                            NativeOcrWireCodec.encodeGmorRgb24(px, frameW, frameH, it)
-                        }
-                        reqFile.setReadable(true, false)
-                    } finally {
-                        if (target !== bitmap && !target.isRecycled) target.recycle()
-                    }
-                }
+                writeFrameToTempFile(bitmap, frameW, frameH, reqFile)
+                currentCoroutineContext().ensureActive()
                 val reqId = UUID.randomUUID().toString()
                 var shizukuRoutes: Triple<String, String, String>? = null
                 if (activePriv == PrivMode.SHIZUKU) {
-                    shizukuRoutes = withTimeoutOrNull(45_000L) {
+                    shizukuRoutes = withTimeoutOrNull(SHIZUKU_ASSET_SYNC_TIMEOUT_MS) {
                         ensureShizukuAssets(app, bins, routes)
                     } ?: run {
-                        if (lastDiagnostic.isBlank()) lastDiagnostic = "Shizuku 同步 OCR 模型超时或失败"
+                        lastDiagnostic = "Shizuku 同步 OCR 模型超时或失败"
                         return@withLock null
                     }
                 }
-                val replyLine = withTimeoutOrNull(18_000L) {
-                    if (activePriv == PrivMode.ROOT) {
-                        val reqJson = NativeOcrWireCodec.buildRecognizeJson(
-                            reqId,
-                            reqFile.absolutePath,
-                            routes.detFile.absolutePath,
-                            routes.recFile.absolutePath,
-                            routes.dictFile?.absolutePath.orEmpty(),
-                            detMaxSide = 1024,
-                            skipBoxes = skipBoxes
-                        )
-                        runRootRpc(bins, reqJson, 12_000L) ?: if (!lastDiagnostic.contains("超时") && ScreenCaptureHub.shizukuAuthorized()) {
-                            val rootDiag = lastDiagnostic.ifBlank { "Root 原生守护进程无响应" }
-                            val sp = withTimeoutOrNull(25_000L) { ensureShizukuAssets(app, bins, routes) }
-                            if (sp != null) {
-                                activePriv = PrivMode.SHIZUKU
-                                val (sr, sd) = ScreenCaptureHub.shizukuOcrRpc(
-                                    app,
-                                    reqFile,
-                                    NativeOcrWireCodec.buildRecognizeJson(
-                                        reqId,
-                                        ScreenCaptureHub.shizukuWorkReqPath(),
-                                        sp.first,
-                                        sp.second,
-                                        sp.third,
-                                        detMaxSide = 1024,
-                                        skipBoxes = skipBoxes
-                                    )
-                                )
-                                if (sr == null) lastDiagnostic = "$rootDiag；$sd"
-                                sr
-                            } else {
-                                lastDiagnostic = "$rootDiag；Shizuku 资源同步失败"
-                                null
-                            }
-                        } else {
-                            null
-                        }
-                    } else {
-                        val sp = shizukuRoutes ?: return@withTimeoutOrNull null
-                        val (sr, sd) = ScreenCaptureHub.shizukuOcrRpc(
-                            app,
-                            reqFile,
-                            NativeOcrWireCodec.buildRecognizeJson(
-                                reqId,
-                                ScreenCaptureHub.shizukuWorkReqPath(),
-                                sp.first,
-                                sp.second,
-                                sp.third,
-                                detMaxSide = 1024,
-                                skipBoxes = skipBoxes
-                            )
-                        )
-                        if (sr == null && sd.isNotBlank()) lastDiagnostic = sd
-                        sr
-                    }
-                } ?: run {
-                    if (lastDiagnostic.isBlank()) lastDiagnostic = "原生 OCR 识别超时（18s）"
+                val rpcOutcome = executeRecognizeRpc(
+                    app = app,
+                    activePriv = activePriv,
+                    bins = bins,
+                    routes = routes,
+                    shizukuRoutes = shizukuRoutes,
+                    reqFile = reqFile,
+                    reqId = reqId,
+                    skipBoxes = skipBoxes
+                )
+                activePriv = rpcOutcome.usedPriv
+                val replyLine = rpcOutcome.replyLine
+                if (replyLine == null) {
+                    lastDiagnostic = rpcOutcome.diagnostic.ifBlank { "原生 OCR 识别超时（18s）" }
+                    AppRuntimeLogStore.warn(RuntimeLogCategory.OCR, "NATIVE_OCR_EMPTY", lastDiagnostic)
                     return@withLock null
                 }
 
-                val parsed = withContext(Dispatchers.Default) {
-                    NativeOcrWireCodec.parseResponseJson(replyLine, frameW, frameH, bitmap.width, bitmap.height)
+                val parsedRes = withContext(Dispatchers.Default) {
+                    runCatchingCancellable {
+                        NativeOcrWireCodec.parseResponseJson(replyLine, frameW, frameH, bitmap.width, bitmap.height)
+                    }
+                }
+                val parsed = parsedRes.getOrElse { err ->
+                    resetActiveDaemon(activePriv)
+                    lastDiagnostic = err.message ?: "原生 OCR 响应解析失败"
+                    AppRuntimeLogStore.warn(RuntimeLogCategory.OCR, "NATIVE_OCR_PARSE_FAIL", lastDiagnostic)
+                    return@withLock null
                 }
                 if (parsed.id != reqId) {
-                    if (activePriv == PrivMode.ROOT) destroyRootDaemon() else ScreenCaptureHub.shutdownShizuku()
+                    resetActiveDaemon(activePriv)
                     lastDiagnostic = "原生 OCR 响应序号不匹配"
+                    AppRuntimeLogStore.warn(RuntimeLogCategory.OCR, "NATIVE_OCR_SEQ_MISMATCH", lastDiagnostic)
                     return@withLock null
                 }
                 if (!parsed.ok) {
                     lastDiagnostic = "原生引擎错误: ${parsed.error}"
+                    AppRuntimeLogStore.warn(RuntimeLogCategory.OCR, "NATIVE_OCR_ENGINE_ERR", lastDiagnostic)
                     return@withLock null
                 }
                 NativeOcrRunResult(
@@ -485,11 +316,180 @@ internal object NativeOcrRunner {
         }
     }
 
+    private suspend fun writeFrameToTempFile(bitmap: Bitmap, frameW: Int, frameH: Int, reqFile: File) {
+        withContext(Dispatchers.IO) {
+            val target = if (frameW == bitmap.width && frameH == bitmap.height) {
+                bitmap
+            } else {
+                Bitmap.createScaledBitmap(bitmap, frameW, frameH, true)
+            }
+            try {
+                val px = IntArray(frameW * frameH).also {
+                    target.getPixels(it, 0, frameW, 0, 0, frameW, frameH)
+                }
+                reqFile.outputStream().buffered(65536).use {
+                    NativeOcrWireCodec.encodeGmorRgb24(px, frameW, frameH, it)
+                }
+                reqFile.setReadable(true, false)
+            } finally {
+                if (target !== bitmap && !target.isRecycled) target.recycle()
+            }
+        }
+    }
+
+    private data class RecognizeRpcOutcome(
+        val replyLine: String?,
+        val usedPriv: PrivMode,
+        val diagnostic: String
+    )
+
+    private suspend fun executeRecognizeRpc(
+        app: Context,
+        activePriv: PrivMode,
+        bins: OcrModelStore.VerifiedNativeBinaries,
+        routes: OcrModelStore.ModelRoutes,
+        shizukuRoutes: Triple<String, String, String>?,
+        reqFile: File,
+        reqId: String,
+        skipBoxes: IntArray?
+    ): RecognizeRpcOutcome {
+        if (activePriv == PrivMode.ROOT) {
+            val reqJson = NativeOcrWireCodec.buildRecognizeJson(
+                reqId,
+                reqFile.absolutePath,
+                routes.detFile.absolutePath,
+                routes.recFile.absolutePath,
+                routes.dictFile?.absolutePath.orEmpty(),
+                detMaxSide = 1024,
+                skipBoxes = skipBoxes
+            )
+            val inferenceStarted = AtomicBoolean(false)
+            val fallbackOutcome = executeRootWithShizukuFallback(
+                shizukuAuthorized = ScreenCaptureHub::shizukuAuthorized,
+                inferenceStarted = { inferenceStarted.get() },
+                runRoot = { runRootRpc(bins, reqJson, ROOT_RPC_TIMEOUT_MS, inferenceStarted) },
+                syncShizukuAssets = { ensureShizukuAssets(app, bins, routes) },
+                runShizukuRpc = { sp ->
+                    ScreenCaptureHub.shizukuOcrRpc(
+                        app,
+                        reqFile,
+                        NativeOcrWireCodec.buildRecognizeJson(
+                            reqId,
+                            ScreenCaptureHub.shizukuWorkReqPath(),
+                            sp.first,
+                            sp.second,
+                            sp.third,
+                            detMaxSide = 1024,
+                            skipBoxes = skipBoxes
+                        )
+                    )
+                }
+            )
+            return RecognizeRpcOutcome(
+                replyLine = fallbackOutcome.reply,
+                usedPriv = if (fallbackOutcome.usedShizuku) PrivMode.SHIZUKU else PrivMode.ROOT,
+                diagnostic = fallbackOutcome.diagnostic
+            )
+        }
+        val sp = shizukuRoutes ?: return RecognizeRpcOutcome(null, PrivMode.SHIZUKU, "Shizuku OCR 模型路由缺失")
+        val shizukuRes = withTimeoutOrNull(SHIZUKU_RPC_TIMEOUT_MS) {
+            ScreenCaptureHub.shizukuOcrRpc(
+                app,
+                reqFile,
+                NativeOcrWireCodec.buildRecognizeJson(
+                    reqId,
+                    ScreenCaptureHub.shizukuWorkReqPath(),
+                    sp.first,
+                    sp.second,
+                    sp.third,
+                    detMaxSide = 1024,
+                    skipBoxes = skipBoxes
+                )
+            )
+        } ?: return RecognizeRpcOutcome(null, PrivMode.SHIZUKU, "Shizuku OCR 识别超时（${SHIZUKU_RPC_TIMEOUT_MS / 1000}s）")
+        val (sr, sd) = shizukuRes
+        return RecognizeRpcOutcome(sr, PrivMode.SHIZUKU, if (sr == null) sd else "")
+    }
+
+    internal suspend fun executeRootWithShizukuFallback(
+        rootOuterTimeoutMs: Long = ROOT_OUTER_TIMEOUT_MS,
+        shizukuSyncTimeoutMs: Long = SHIZUKU_FALLBACK_ASSET_SYNC_TIMEOUT_MS,
+        shizukuRpcTimeoutMs: Long = SHIZUKU_RPC_TIMEOUT_MS,
+        shizukuAuthorized: () -> Boolean,
+        inferenceStarted: () -> Boolean = { true },
+        runRoot: suspend () -> RootRpcOutcome,
+        syncShizukuAssets: suspend () -> Triple<String, String, String>?,
+        runShizukuRpc: suspend (Triple<String, String, String>) -> Pair<String?, String>
+    ): FallbackRpcOutcome {
+        val rootOutcome = withTimeoutOrNull(rootOuterTimeoutMs) { runRoot() }
+            ?: run {
+                val duringInference = inferenceStarted()
+                RootRpcOutcome(
+                    reply = null,
+                    inferenceTimedOut = duringInference,
+                    diagnostic = if (duringInference) {
+                        "Root 原生引擎识别超时(${rootOuterTimeoutMs / 1000}s)"
+                    } else {
+                        "Root 原生守护进程建连/部署超时(${rootOuterTimeoutMs / 1000}s)"
+                    }
+                )
+            }
+        if (rootOutcome.reply != null) {
+            return FallbackRpcOutcome(reply = rootOutcome.reply, usedShizuku = false, diagnostic = rootOutcome.diagnostic)
+        }
+        val rootDiag = rootOutcome.diagnostic.ifBlank { "Root 原生守护进程无响应" }
+        if (rootOutcome.inferenceTimedOut || !shizukuAuthorized()) {
+            return FallbackRpcOutcome(reply = null, usedShizuku = false, diagnostic = rootDiag)
+        }
+        val sp = withTimeoutOrNull(shizukuSyncTimeoutMs) { syncShizukuAssets() }
+            ?: return FallbackRpcOutcome(reply = null, usedShizuku = false, diagnostic = "$rootDiag；Shizuku 资源同步超时或失败")
+        val shizukuRes = withTimeoutOrNull(shizukuRpcTimeoutMs) { runShizukuRpc(sp) }
+            ?: return FallbackRpcOutcome(
+                reply = null,
+                usedShizuku = true,
+                diagnostic = "$rootDiag；Shizuku OCR 识别超时（${shizukuRpcTimeoutMs / 1000}s）"
+            )
+        val (sr, sd) = shizukuRes
+        val diag = if (sr == null) "$rootDiag；${sd.ifBlank { "Shizuku OCR 无响应" }}" else ""
+        return FallbackRpcOutcome(reply = sr, usedShizuku = true, diagnostic = diag)
+    }
+
+    private fun resetActiveDaemon(mode: PrivMode) {
+        if (mode == PrivMode.ROOT) destroyRootDaemon() else ScreenCaptureHub.shutdownShizuku()
+    }
+
     fun shutdown() {
         cancelIdleShutdown()
-        val onMain = runCatching { Looper.getMainLooper()?.thread === Thread.currentThread() }.getOrDefault(false)
-        if (onMain) prewarmScope.launch(Dispatchers.IO) { destroyRootDaemon(); ScreenCaptureHub.shutdownShizuku() }
-        else { destroyRootDaemon(); ScreenCaptureHub.shutdownShizuku() }
+        idleEpoch.incrementAndGet()
+        val targetShutdownEpoch = synchronized(daemonLock) { ++shutdownEpoch }
+        val onMain = runCatchingCancellable { Looper.getMainLooper()?.thread === Thread.currentThread() }.getOrDefault(false)
+        if (!onMain && gate.tryLock()) {
+            try {
+                destroyRootDaemon(maxShutdownEpochExclusive = targetShutdownEpoch, clearStage = true)
+                ScreenCaptureHub.shutdownShizuku()
+            } finally {
+                gate.unlock()
+            }
+            return
+        }
+        prewarmScope.launch(Dispatchers.IO) {
+            gate.withLock {
+                destroyRootDaemon(maxShutdownEpochExclusive = targetShutdownEpoch, clearStage = true)
+                ScreenCaptureHub.shutdownShizuku()
+            }
+        }
+    }
+
+    suspend fun shutdownAndAwait() {
+        cancelIdleShutdown()
+        idleEpoch.incrementAndGet()
+        val targetShutdownEpoch = synchronized(daemonLock) { ++shutdownEpoch }
+        withContext(Dispatchers.IO) {
+            gate.withLock {
+                destroyRootDaemon(maxShutdownEpochExclusive = targetShutdownEpoch, clearStage = true)
+                ScreenCaptureHub.shutdownShizuku()
+            }
+        }
     }
 
     private enum class PrivMode { ROOT, SHIZUKU }
@@ -525,7 +525,10 @@ internal object NativeOcrRunner {
         val stamp = "v2:${bins.execSha256}:${bins.ortSha256}"
         require(SHA256_RE.matches(bins.execSha256) && SHA256_RE.matches(bins.ortSha256))
         require(SAFE_PATH_RE.matches(bins.execFile.absolutePath) && SAFE_PATH_RE.matches(bins.ortLibFile.absolutePath))
-        if (!forceRestage && stagedEpoch == epoch && stagedStamp == stamp) return true
+        val alreadyStaged = synchronized(daemonLock) {
+            !forceRestage && stagedEpoch == epoch && stagedStamp == stamp
+        }
+        if (alreadyStaged) return true
         val stageCmd = NativeOcrStageCommand.buildStageCommand(
             bins.execFile.absolutePath,
             bins.ortLibFile.absolutePath,
@@ -535,179 +538,335 @@ internal object NativeOcrRunner {
         )
         val res = UserRootSession.runBoundedCommand(stageCmd, 4096, 8_000L)
         if (!res.leaseCurrent || res.timedOut || res.exitCode != 0) {
-            stagedEpoch = -1L
-            stagedStamp = ""
+            synchronized(daemonLock) {
+                stagedEpoch = -1L
+                stagedStamp = ""
+                stagedShutdownEpoch = -1L
+            }
             return false
         }
-        stagedEpoch = epoch
-        stagedStamp = stamp
+        synchronized(daemonLock) {
+            stagedEpoch = epoch
+            stagedStamp = stamp
+            stagedShutdownEpoch = shutdownEpoch
+        }
         return true
+    }
+
+    private data class BlockingIoOutcome<T>(val value: T?, val timedOut: Boolean, val error: Exception?)
+
+    private suspend fun <T> awaitBlockingIoCancellable(
+        timeoutMs: Long,
+        onAbort: () -> Unit,
+        block: () -> T
+    ): BlockingIoOutcome<T> {
+        currentCoroutineContext().ensureActive()
+        val res = withTimeoutOrNull(timeoutMs) {
+            suspendCancellableCoroutine<Result<T>> { cont ->
+                val cancelled = AtomicBoolean(false)
+                cont.invokeOnCancellation {
+                    cancelled.set(true)
+                    onAbort()
+                }
+                dispatchBlockingIoTask(cont, cancelled, block)
+            }
+        }
+        if (res == null) {
+            onAbort()
+            return BlockingIoOutcome(null, timedOut = true, error = null)
+        }
+        return res.fold(
+            onSuccess = { BlockingIoOutcome(it, timedOut = false, error = null) },
+            onFailure = { BlockingIoOutcome(null, timedOut = false, error = it as? Exception) }
+        )
+    }
+
+    private fun <T> dispatchBlockingIoTask(
+        cont: kotlinx.coroutines.CancellableContinuation<Result<T>>,
+        cancelled: AtomicBoolean,
+        block: () -> T
+    ) {
+        try {
+            ioPool.execute {
+                if (cancelled.get() || !cont.isActive) return@execute
+                val result = runCatchingCancellable(block)
+                if (cont.isActive && !cancelled.get()) cont.resume(result)
+            }
+        } catch (rejected: RejectedExecutionException) {
+            if (cont.isActive && !cancelled.get()) cont.resume(Result.failure(rejected))
+        }
+    }
+
+    private data class RootConnectResult(
+        val handle: RootDaemonHandle? = null,
+        val diagnostic: String = ""
+    )
+
+    private fun currentLiveRootDaemon(currentEpoch: Long): RootDaemonHandle? = synchronized(daemonLock) {
+        activeDaemon?.takeIf { it.epoch == currentEpoch && isAlive(it.process) }
     }
 
     private suspend fun ensureRootDaemonConnected(
         bins: OcrModelStore.VerifiedNativeBinaries,
         currentEpoch: Long
-    ): Boolean {
-        if (rootProcess != null && rootEpoch == currentEpoch && isAlive(rootProcess)) return true
+    ): RootConnectResult {
+        currentLiveRootDaemon(currentEpoch)?.let { return RootConnectResult(handle = it) }
         val errors = mutableListOf<String>()
         for (attemptIdx in 0..1) {
-            val useInteractive = attemptIdx == 0
-            destroyRootDaemon()
-            if (!ensureRootStaged(bins, currentEpoch, forceRestage = !useInteractive)) {
-                errors += "stage 失败"
-                continue
-            }
-            val proc = if (useInteractive) {
-                UserRootSession.openInteractiveSuProcess(currentEpoch)
-            } else {
-                val daemonCmd = NativeOcrStageCommand.buildDaemonExecCommand()
-                UserRootSession.openDirectSuProcess(daemonCmd, currentEpoch)
-            }
-            if (proc == null) {
-                errors += if (useInteractive) "su 启动返回空" else "su -c 启动返回空"
-                continue
-            }
-            val stderrBuf = StringBuilder(256)
-            val stderrReaderRef = AtomicReference<Thread?>(null)
-            val t = Thread({
-                runCatching {
-                    BufferedReader(InputStreamReader(proc.errorStream, Charsets.UTF_8)).use { er ->
-                        val buf = CharArray(256)
-                        while (true) {
-                            val n = er.read(buf)
-                            if (n < 0) break
-                            synchronized(stderrBuf) {
-                                if (stderrBuf.length < 512) stderrBuf.append(buf, 0, minOf(n, 512 - stderrBuf.length))
-                            }
-                        }
-                    }
-                }
-            }, "gmo-root-ocr-err").apply {
-                isDaemon = true
-                start()
-            }
-            stderrReaderRef.set(t)
-            val diagSnap = {
-                synchronized(stderrBuf) { stderrBuf.toString().replace('\n', ' ').trim() }
-            }
-            val writer = BufferedWriter(OutputStreamWriter(proc.outputStream, Charsets.UTF_8))
-            val reader = BufferedReader(InputStreamReader(proc.inputStream, Charsets.UTF_8))
-            val err = withContext(Dispatchers.IO) {
-                val fut = ioPool.submit(Callable<String?> {
-                    if (useInteractive) {
-                        writer.write(
-                            "cd $ROOT_STAGE_DIR\n" +
-                                "export LD_LIBRARY_PATH=$ROOT_STAGE_DIR\n" +
-                                "printf '__sh__\\n'\n" +
-                                "exec $ROOT_STAGE_DIR/gmo-ocr-native\n"
-                        )
-                        writer.flush()
-                        var ready = false
-                        while (true) {
-                            val line = reader.readLine() ?: break
-                            if (line.trim() == "__sh__") {
-                                ready = true
-                                break
-                            }
-                        }
-                        if (!ready) {
-                            val snap = diagSnap().take(180)
-                            return@Callable if (snap.isNotBlank()) "交互shell退出: $snap" else "交互shell无响应(EOF)"
-                        }
-                    }
-                    handshakeRootDaemon(reader, writer, diagSnap)
-                })
-                try {
-                    fut.get(4_000L, TimeUnit.MILLISECONDS)
-                } catch (c: CancellationException) {
-                    runCatching { proc.destroyForcibly() }
-                    fut.cancel(true)
-                    throw c
-                } catch (ex: Exception) {
-                    runCatching { proc.destroyForcibly() }
-                    fut.cancel(true)
-                    val snap = diagSnap().take(160)
-                    "握手异常(${ex.message ?: ex.javaClass.simpleName})${if (snap.isNotBlank()) ": $snap" else ""}"
-                }
-            }
-            if (err == null && isAlive(proc)) {
-                rootEpoch = currentEpoch
-                rootProcess = proc
-                rootWriter = writer
-                rootReader = reader
-                rootDiagSnapshot = diagSnap
-                rootRevokeHandle?.let { runCatching { it.close() } }
-                rootRevokeHandle = UserRootSession.registerRevocationListener {
-                    stagedEpoch = -1L
-                    stagedStamp = ""
-                    destroyRootDaemon()
-                }
-                return true
-            }
-            val snap = diagSnap().take(160)
-            val label = if (useInteractive) "su" else "su -c"
-            errors += "$label: ${err ?: "进程已退出"}${if (snap.isNotBlank()) " [$snap]" else ""}"
-            runCatching { proc.destroyForcibly() }
+            currentCoroutineContext().ensureActive()
+            val attempt = connectRootDaemonAttempt(bins, currentEpoch, useInteractive = attemptIdx == 0)
+            if (attempt.handle != null) return attempt
+            errors += attempt.diagnostic
         }
-        lastDiagnostic = "Root守护进程连接失败[${errors.joinToString(" | ")}]"
-        return false
+        val diag = "Root守护进程连接失败[${errors.joinToString(" | ")}]"
+        AppRuntimeLogStore.warn(RuntimeLogCategory.OCR, "ROOT_OCR_CONNECT_FAIL", diag)
+        return RootConnectResult(diagnostic = diag)
     }
+
+    private suspend fun connectRootDaemonAttempt(
+        bins: OcrModelStore.VerifiedNativeBinaries,
+        currentEpoch: Long,
+        useInteractive: Boolean
+    ): RootConnectResult {
+        destroyRootDaemon()
+        val expectedShutdown = synchronized(daemonLock) { shutdownEpoch }
+        if (!ensureRootStaged(bins, currentEpoch, forceRestage = !useInteractive)) {
+            return RootConnectResult(diagnostic = "stage 失败")
+        }
+        val proc = openRootOcrProcess(useInteractive, currentEpoch)
+            ?: return RootConnectResult(diagnostic = if (useInteractive) "su 启动返回空" else "su -c 启动返回空")
+        val diagSnap = startRootStderrCapture(proc)
+        val writer = BufferedWriter(OutputStreamWriter(proc.outputStream, Charsets.UTF_8))
+        val reader = BufferedReader(InputStreamReader(proc.inputStream, Charsets.UTF_8))
+        val handshake = performRootHandshake(proc, useInteractive, writer, reader, diagSnap)
+        if (handshake == null && isAlive(proc)) {
+            val installed = installRootDaemon(expectedShutdown, currentEpoch, proc, writer, reader, diagSnap)
+            if (installed != null) return RootConnectResult(handle = installed)
+            return RootConnectResult(diagnostic = "守护进程安装前已被关闭或会话撤销")
+        }
+        val snap = diagSnap().take(160)
+        val label = if (useInteractive) "su" else "su -c"
+        val err = "$label: ${handshake ?: "进程已退出"}${if (snap.isNotBlank()) " [$snap]" else ""}"
+        terminateProcessNonBlocking(proc, writer, reader)
+        return RootConnectResult(diagnostic = err)
+    }
+
+    private suspend fun openRootOcrProcess(useInteractive: Boolean, currentEpoch: Long): Process? =
+        if (useInteractive) {
+            UserRootSession.openInteractiveSuProcess(currentEpoch)
+        } else {
+            UserRootSession.openDirectSuProcess(NativeOcrStageCommand.buildDaemonExecCommand(), currentEpoch)
+        }
+
+    private fun startRootStderrCapture(proc: Process): () -> String {
+        val stderrBuf = StringBuilder(256)
+        Thread({
+            runCatchingCancellable {
+                BufferedReader(InputStreamReader(proc.errorStream, Charsets.UTF_8)).use { er ->
+                    val buf = CharArray(256)
+                    while (true) {
+                        val n = er.read(buf)
+                        if (n < 0) break
+                        synchronized(stderrBuf) {
+                            if (stderrBuf.length < 512) stderrBuf.append(buf, 0, minOf(n, 512 - stderrBuf.length))
+                        }
+                    }
+                }
+            }
+        }, "gmo-root-ocr-err").apply {
+            isDaemon = true
+            start()
+        }
+        return { synchronized(stderrBuf) { stderrBuf.toString().replace('\n', ' ').trim() } }
+    }
+
+    private suspend fun performRootHandshake(
+        proc: Process,
+        useInteractive: Boolean,
+        writer: BufferedWriter,
+        reader: BufferedReader,
+        diagSnap: () -> String
+    ): String? {
+        val outcome = awaitBlockingIoCancellable(
+            timeoutMs = 4_000L,
+            onAbort = { terminateProcessNonBlocking(proc, writer, reader) }
+        ) {
+            if (useInteractive) {
+                prepareInteractiveShell(writer, reader, diagSnap)?.let { return@awaitBlockingIoCancellable it }
+            }
+            handshakeRootDaemon(reader, writer, diagSnap)
+        }
+        val snap = diagSnap().take(160)
+        val suffix = if (snap.isNotBlank()) ": $snap" else ""
+        return when {
+            outcome.timedOut -> "握手超时(4s)$suffix"
+            outcome.error != null -> "握手异常(${outcome.error.message ?: outcome.error.javaClass.simpleName})$suffix"
+            else -> outcome.value
+        }
+    }
+
+    private fun prepareInteractiveShell(
+        writer: BufferedWriter,
+        reader: BufferedReader,
+        diagSnap: () -> String
+    ): String? {
+        writer.write(
+            "cd $ROOT_STAGE_DIR\n" +
+                "export LD_LIBRARY_PATH=$ROOT_STAGE_DIR\n" +
+                "printf '__sh__\\n'\n" +
+                "exec $ROOT_STAGE_DIR/gmo-ocr-native\n"
+        )
+        writer.flush()
+        while (true) {
+            val line = reader.readLine() ?: break
+            if (line.trim() == "__sh__") return null
+        }
+        val snap = diagSnap().take(180)
+        return if (snap.isNotBlank()) "交互shell退出: $snap" else "交互shell无响应(EOF)"
+    }
+
+    private fun installRootDaemon(
+        expectedShutdownEpoch: Long,
+        currentEpoch: Long,
+        proc: Process,
+        writer: BufferedWriter,
+        reader: BufferedReader,
+        diagSnap: () -> String
+    ): RootDaemonHandle? {
+        val displaced: RootDaemonHandle?
+        val installed: RootDaemonHandle?
+        synchronized(daemonLock) {
+            if (shutdownEpoch != expectedShutdownEpoch || UserRootSession.authorizedEpoch() != currentEpoch) {
+                displaced = null
+                installed = null
+            } else {
+                displaced = activeDaemon
+                val gen = ++daemonGeneration
+                val handle = RootDaemonHandle(gen, currentEpoch, expectedShutdownEpoch, proc, writer, reader, diagSnap)
+                activeDaemon = handle
+                installed = handle
+            }
+        }
+        if (displaced != null) cleanupDaemonHandle(displaced)
+        if (installed == null) {
+            terminateProcessNonBlocking(proc, writer, reader)
+            return null
+        }
+        val revoke = UserRootSession.registerRevocationListener {
+            destroyRootDaemon(
+                expectedGeneration = installed.generation,
+                expectedEpoch = currentEpoch,
+                clearStage = true
+            )
+        }
+        val stillActive = synchronized(daemonLock) {
+            if (activeDaemon === installed) {
+                installed.revokeHandle = revoke
+                true
+            } else {
+                false
+            }
+        }
+        if (!stillActive) {
+            runCatchingCancellable { revoke.close() }
+            return null
+        }
+        return installed
+    }
+
+    internal fun installTestRootDaemon(
+        epoch: Long,
+        process: Process,
+        writer: BufferedWriter,
+        reader: BufferedReader,
+        revokeHandle: Closeable? = null
+    ): Long {
+        val (gen, prev) = synchronized(daemonLock) {
+            val old = activeDaemon
+            val nextGen = ++daemonGeneration
+            val handle = RootDaemonHandle(nextGen, epoch, shutdownEpoch, process, writer, reader) { "" }
+            handle.revokeHandle = revokeHandle
+            activeDaemon = handle
+            nextGen to old
+        }
+        prev?.let { cleanupDaemonHandle(it) }
+        return gen
+    }
+
+    internal fun activeRootDaemonGeneration(): Long? = synchronized(daemonLock) { activeDaemon?.generation }
 
     private suspend fun runRootRpc(
         bins: OcrModelStore.VerifiedNativeBinaries,
         jsonLine: String,
-        timeoutMs: Long
-    ): String? {
-        var rpcTimedOut = false
+        timeoutMs: Long,
+        inferenceStarted: AtomicBoolean = AtomicBoolean(false)
+    ): RootRpcOutcome {
+        var lastDaemonDiag = ""
         for (attempt in 0..1) {
+            currentCoroutineContext().ensureActive()
             val currentEpoch = UserRootSession.authorizedEpoch() ?: run {
                 destroyRootDaemon()
-                lastDiagnostic = "Root会话未授权(${UserRootSession.status.value})"
-                return null
+                return RootRpcOutcome(diagnostic = "Root会话未授权(${UserRootSession.status.value})")
             }
-            val hadLive = rootProcess != null && rootEpoch == currentEpoch && isAlive(rootProcess)
-            if (ensureRootDaemonConnected(bins, currentEpoch)) {
-                val writer = rootWriter
-                val reader = rootReader
-                val diagSnap = rootDiagSnapshot
-                if (writer != null && reader != null) {
-                    val reply = withContext(Dispatchers.IO) {
-                        val fut = ioPool.submit(Callable<String?> {
-                            writer.write(jsonLine)
-                            writer.write("\n")
-                            writer.flush()
-                            reader.readLine()
-                        })
-                        try {
-                            fut.get(timeoutMs, TimeUnit.MILLISECONDS)
-                        } catch (c: CancellationException) {
-                            fut.cancel(true)
-                            destroyRootDaemon()
-                            throw c
-                        } catch (_: TimeoutException) {
-                            fut.cancel(true)
-                            rpcTimedOut = true
-                            val errTail = diagSnap?.invoke().orEmpty().take(120)
-                            lastDiagnostic = "Root 原生引擎推理超时(${timeoutMs / 1000}s)${if (errTail.isNotBlank()) ": $errTail" else ""}"
-                            destroyRootDaemon()
-                            null
-                        } catch (ex: Exception) {
-                            fut.cancel(true)
-                            lastDiagnostic = "Root RPC 异常(${ex.message}): ${diagSnap?.invoke().orEmpty().take(160)}"
-                            destroyRootDaemon()
-                            null
-                        }
-                    }
-                    if (reply != null) return reply
-                    if (rpcTimedOut) return null
-                }
-            }
+            val hadLive = currentLiveRootDaemon(currentEpoch) != null
+            val attemptRes = executeDaemonRpcOnce(bins, currentEpoch, jsonLine, timeoutMs, inferenceStarted)
+            if (attemptRes.reply != null) return attemptRes
+            if (attemptRes.diagnostic.isNotBlank()) lastDaemonDiag = attemptRes.diagnostic
+            if (attemptRes.inferenceTimedOut) return attemptRes
             destroyRootDaemon()
-            if (!hadLive || rpcTimedOut) break
+            if (!hadLive) break
         }
-        val daemonDiag = lastDiagnostic
-        val currentEpoch = UserRootSession.authorizedEpoch() ?: return null
-        if (!ensureRootStaged(bins, currentEpoch, forceRestage = false)) return null
+        return runRootOneShotFallback(bins, jsonLine, timeoutMs, lastDaemonDiag, inferenceStarted)
+    }
+
+    private suspend fun executeDaemonRpcOnce(
+        bins: OcrModelStore.VerifiedNativeBinaries,
+        currentEpoch: Long,
+        jsonLine: String,
+        timeoutMs: Long,
+        inferenceStarted: AtomicBoolean
+    ): RootRpcOutcome {
+        val conn = ensureRootDaemonConnected(bins, currentEpoch)
+        val handle = conn.handle ?: return RootRpcOutcome(diagnostic = conn.diagnostic)
+        inferenceStarted.set(true)
+        val outcome = awaitBlockingIoCancellable(
+            timeoutMs = timeoutMs,
+            onAbort = { destroyRootDaemon(expectedGeneration = handle.generation) }
+        ) {
+            handle.writer.write(jsonLine)
+            handle.writer.write("\n")
+            handle.writer.flush()
+            handle.reader.readLine()
+        }
+        return when {
+            outcome.timedOut -> {
+                val errTail = handle.diagSnapshot().take(120)
+                val diag = "Root 原生引擎推理超时(${timeoutMs / 1000}s)${if (errTail.isNotBlank()) ": $errTail" else ""}"
+                destroyRootDaemon(expectedGeneration = handle.generation)
+                RootRpcOutcome(inferenceTimedOut = true, diagnostic = diag)
+            }
+            outcome.error != null -> {
+                val diag = "Root RPC 异常(${outcome.error.message}): ${handle.diagSnapshot().take(160)}"
+                destroyRootDaemon(expectedGeneration = handle.generation)
+                RootRpcOutcome(diagnostic = diag)
+            }
+            else -> RootRpcOutcome(reply = outcome.value)
+        }
+    }
+
+    private suspend fun runRootOneShotFallback(
+        bins: OcrModelStore.VerifiedNativeBinaries,
+        jsonLine: String,
+        timeoutMs: Long,
+        daemonDiag: String,
+        inferenceStarted: AtomicBoolean
+    ): RootRpcOutcome {
+        val currentEpoch = UserRootSession.authorizedEpoch()
+            ?: return RootRpcOutcome(diagnostic = daemonDiag.ifBlank { "Root会话未授权(${UserRootSession.status.value})" })
+        if (!ensureRootStaged(bins, currentEpoch, forceRestage = false)) {
+            return RootRpcOutcome(diagnostic = daemonDiag.ifBlank { "Root 临时部署失败" })
+        }
+        inferenceStarted.set(true)
         val quotedReq = "'" + jsonLine.replace("'", "'\"'\"'") + "'"
         val cmd = "cd $ROOT_STAGE_DIR && export LD_LIBRARY_PATH=$ROOT_STAGE_DIR && " +
             "{ printf '%s\\n' $quotedReq; printf '{\"id\":\"bye\",\"cmd\":\"quit\"}\\n'; } | " +
@@ -715,10 +874,10 @@ internal object NativeOcrRunner {
         val res = UserRootSession.runBoundedCommand(cmd, 256 * 1024, timeoutMs, preserveSessionOnTimeout = true)
         val outText = res.bytes.toString(Charsets.UTF_8)
         val jsonLineOut = outText.lineSequence().map { it.trim() }.firstOrNull { it.startsWith("{") && it.endsWith("}") }
-        if (jsonLineOut != null) return jsonLineOut
+        if (jsonLineOut != null) return RootRpcOutcome(reply = jsonLineOut)
         val oneShotDiag = res.diagnostic.ifBlank { outText.trim().take(200) }
-        lastDiagnostic = listOf(daemonDiag, oneShotDiag).filter { it.isNotBlank() }.distinct().joinToString(" | ")
-        return null
+        val mergedDiag = listOf(daemonDiag, oneShotDiag).filter { it.isNotBlank() }.distinct().joinToString(" | ")
+        return RootRpcOutcome(inferenceTimedOut = res.timedOut, diagnostic = mergedDiag)
     }
 
     private suspend fun ensureShizukuAssets(
@@ -737,28 +896,86 @@ internal object NativeOcrRunner {
             val dictName = "dict_${routes.pack.dictAsset.sha256.take(12)}.txt"
             if (!syncIfNeeded(app, "models", dictName, routes.pack.dictAsset.sha256, false, routes.dictFile)) return null
             "$modelsBase/$dictName"
-        } else ""
+        } else {
+            ""
+        }
         return Triple("$modelsBase/$detName", "$modelsBase/$recName", dictRemote)
     }
 
     private suspend fun syncIfNeeded(
-        app: Context, subDir: String, name: String, sha256: String, exec: Boolean, file: File
+        app: Context,
+        subDir: String,
+        name: String,
+        sha256: String,
+        exec: Boolean,
+        file: File
     ): Boolean = ScreenCaptureHub.shizukuOcrHasFile(app, subDir, name, sha256) ||
         ScreenCaptureHub.shizukuOcrSyncFile(app, subDir, name, sha256, exec, file)
 
     internal fun terminateProcessNonBlocking(process: Process?, writer: Closeable?, reader: Closeable?) {
-        runCatching { process?.destroyForcibly() }; runCatching { writer?.close() }; runCatching { reader?.close() }
+        runCatchingCancellable { process?.destroyForcibly() }
+        runCatchingCancellable { writer?.close() }
+        runCatchingCancellable { reader?.close() }
     }
 
-    private fun destroyRootDaemon() {
-        val proc = rootProcess; val w = rootWriter; val r = rootReader; val revoke = rootRevokeHandle
-        rootProcess = null; rootWriter = null; rootReader = null; rootEpoch = -1L
-        rootDiagSnapshot = null; rootRevokeHandle = null
-        terminateProcessNonBlocking(proc, w, r); runCatching { revoke?.close() }
+    private fun clearStageLocked() {
+        stagedEpoch = -1L
+        stagedStamp = ""
+        stagedShutdownEpoch = -1L
+    }
+
+    private fun matchesDaemonGuardsLocked(
+        cur: RootDaemonHandle,
+        expectedGeneration: Long?,
+        expectedEpoch: Long?,
+        maxShutdownEpochExclusive: Long?
+    ): Boolean = (expectedGeneration == null || cur.generation == expectedGeneration) &&
+        (expectedEpoch == null || cur.epoch == expectedEpoch) &&
+        (maxShutdownEpochExclusive == null || cur.shutdownEpoch < maxShutdownEpochExclusive)
+
+    internal fun destroyRootDaemon(
+        expectedGeneration: Long? = null,
+        expectedEpoch: Long? = null,
+        maxShutdownEpochExclusive: Long? = null,
+        clearStage: Boolean = false
+    ): Boolean {
+        val victim = synchronized(daemonLock) {
+            val cur = activeDaemon
+            if (cur == null) {
+                val canClearIdleStage = clearStage &&
+                    expectedGeneration == null &&
+                    expectedEpoch == null &&
+                    (maxShutdownEpochExclusive == null || stagedShutdownEpoch < maxShutdownEpochExclusive)
+                if (canClearIdleStage) clearStageLocked()
+                return@synchronized null
+            }
+            if (!matchesDaemonGuardsLocked(cur, expectedGeneration, expectedEpoch, maxShutdownEpochExclusive)) {
+                return@synchronized null
+            }
+            if (clearStage) clearStageLocked()
+            activeDaemon = null
+            cur
+        }
+        if (victim == null) return false
+        cleanupDaemonHandle(victim)
+        return true
+    }
+
+    private fun cleanupDaemonHandle(handle: RootDaemonHandle) {
+        val revoke = synchronized(daemonLock) {
+            handle.revokeHandle.also { handle.revokeHandle = null }
+        }
+        terminateProcessNonBlocking(handle.process, handle.writer, handle.reader)
+        runCatchingCancellable { revoke?.close() }
     }
 
     private fun isAlive(p: Process?): Boolean =
-        p != null && try { p.exitValue(); false } catch (_: IllegalThreadStateException) { true }
+        p != null && try {
+            p.exitValue()
+            false
+        } catch (_: IllegalThreadStateException) {
+            true
+        }
 
     private fun cancelIdleShutdown() {
         val prev = synchronized(idleLock) {
@@ -767,11 +984,31 @@ internal object NativeOcrRunner {
         prev?.let { mainHandler.removeCallbacks(it) }
     }
 
+    internal fun tryIdleShutdown(expectedEpoch: Long): Boolean {
+        if (idleEpoch.get() != expectedEpoch) return false
+        if (!gate.tryLock()) return false
+        return try {
+            if (idleEpoch.get() != expectedEpoch) {
+                false
+            } else {
+                destroyRootDaemon()
+                ScreenCaptureHub.shutdownShizuku()
+                true
+            }
+        } finally {
+            gate.unlock()
+        }
+    }
+
     private fun scheduleIdleShutdown(expectedEpoch: Long) {
         mainHandler.post {
             cancelIdleShutdown()
             if (idleEpoch.get() != expectedEpoch) return@post
-            val t = Runnable { if (idleEpoch.get() == expectedEpoch && !gate.isLocked) shutdown() }
+            val t = Runnable {
+                if (idleEpoch.get() == expectedEpoch) {
+                    prewarmScope.launch(Dispatchers.IO) { tryIdleShutdown(expectedEpoch) }
+                }
+            }
             val old = synchronized(idleLock) {
                 idleShutdownRunnable.also { idleShutdownRunnable = t }
             }

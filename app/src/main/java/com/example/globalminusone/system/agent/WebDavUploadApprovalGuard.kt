@@ -1,6 +1,7 @@
 package com.example.globalminusone.system.agent
 
 import android.content.Context
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.backup.WebDavSyncConfig
 import com.example.globalminusone.data.backup.WebDavSyncCredentialsStore
 import com.example.globalminusone.data.backup.WebDavTargetMetadata
@@ -20,7 +21,7 @@ internal object WebDavUploadApprovalGuard {
     private const val KEY_APPROVED_GEN = "_approvedConfigGen"
 
     fun attachApprovedTarget(context: Context?, args: JsonObject): JsonObject {
-        val meta = context?.let { ctx -> runCatching { WebDavSyncCredentialsStore.loadTargetMetadataFast(ctx) }.getOrNull() }
+        val meta = context?.let { ctx -> runCatchingCancellable { WebDavSyncCredentialsStore.loadTargetMetadataFast(ctx) }.getOrNull() }
         return attachApprovedTarget(meta, args)
     }
 

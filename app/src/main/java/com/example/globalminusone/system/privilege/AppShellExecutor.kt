@@ -3,9 +3,12 @@ package com.example.globalminusone.system.privilege
 import android.content.Context
 import android.os.IBinder
 import android.os.Parcel
-import android.os.SystemClock
+import com.example.globalminusone.core.async.runCatchingCancellable
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.data.policy.ShellExecutionMode
 import com.example.globalminusone.system.ShizukuShellService
+import com.example.globalminusone.system.SystemDiagnostics
+import com.example.globalminusone.system.monotonicSystemNowMs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -56,9 +59,30 @@ internal object AppShellExecutor {
     internal const val LOCAL_DISPLAY_LIMIT_BYTES = 16_384
     private val shizukuGate = Mutex()
 
-    private fun monotonicNowMs(): Long =
-        runCatching { SystemClock.elapsedRealtime() }.getOrDefault(0L)
-            .let { if (it > 0L) it else System.nanoTime() / 1_000_000L }
+    private fun monotonicNowMs(): Long = monotonicSystemNowMs()
+
+    internal fun mapRootCommandResultToShellResult(
+        result: RootCommandResult,
+        elapsedMs: Long
+    ): AppShellResult {
+        val combinedOutput = buildString {
+            if (result.stdout.isNotBlank()) append(result.stdout.trimEnd())
+            if (result.stderr.isNotBlank()) {
+                if (isNotEmpty()) append('\n')
+                append(result.stderr.trimEnd())
+            }
+            if (isEmpty() && result.reason.isNotBlank()) {
+                append(result.reason)
+            }
+        }
+        return AppShellResult(
+            exitCode = result.exitCode,
+            output = combinedOutput,
+            timedOut = result.status == RootStatus.TimedOut,
+            elapsedMs = elapsedMs.coerceAtLeast(0L),
+            modeUsed = ShellExecutionMode.ROOT
+        )
+    }
 
     suspend fun execute(
         context: Context,
@@ -105,7 +129,7 @@ internal object AppShellExecutor {
             hitTimeout = awaitProcessWithTimeout(process, startedAtMs, timeoutMs, limitExceeded)
             reader.join(500)
             if (reader.isAlive) {
-                runCatching { process.inputStream.close() }
+                runCatchingCancellable { process.inputStream.close() }
                 reader.join(200)
             }
             buildBoundedLocalResult(
@@ -119,7 +143,7 @@ internal object AppShellExecutor {
         } finally {
             withContext(NonCancellable) {
                 if (process.isAlive) process.destroyForcibly()
-                runCatching { process.inputStream.close() }
+                runCatchingCancellable { process.inputStream.close() }
                 reader.join(200)
             }
         }
@@ -250,23 +274,7 @@ internal object AppShellExecutor {
         startedAt: Long
     ): AppShellResult {
         val result = UserRootSession.runShellCardCommand(command, timeoutSec * 1000L)
-        val combinedOutput = buildString {
-            if (result.stdout.isNotBlank()) append(result.stdout.trimEnd())
-            if (result.stderr.isNotBlank()) {
-                if (isNotEmpty()) append('\n')
-                append(result.stderr.trimEnd())
-            }
-            if (isEmpty() && result.reason.isNotBlank()) {
-                append(result.reason)
-            }
-        }
-        return AppShellResult(
-            exitCode = result.exitCode,
-            output = combinedOutput,
-            timedOut = result.status == RootStatus.TimedOut,
-            elapsedMs = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0L),
-            modeUsed = ShellExecutionMode.ROOT
-        )
+        return mapRootCommandResultToShellResult(result, monotonicNowMs() - startedAt)
     }
 
     private suspend fun executeViaShizuku(
@@ -280,7 +288,7 @@ internal object AppShellExecutor {
                 exitCode = null,
                 output = "Shizuku 服务未运行：请先启动 Shizuku 并授权本应用后重试。",
                 timedOut = false,
-                elapsedMs = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0L),
+                elapsedMs = (monotonicNowMs() - startedAt).coerceAtLeast(0L),
                 modeUsed = ShellExecutionMode.SHIZUKU
             )
         }
@@ -290,7 +298,7 @@ internal object AppShellExecutor {
                 exitCode = null,
                 output = "尚未授予 Shizuku 权限：请在弹窗中允许后重试。",
                 timedOut = false,
-                elapsedMs = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0L),
+                elapsedMs = (monotonicNowMs() - startedAt).coerceAtLeast(0L),
                 modeUsed = ShellExecutionMode.SHIZUKU
             )
         }
@@ -308,13 +316,67 @@ internal object AppShellExecutor {
                     exitCode = null,
                     output = "连接 Shizuku Shell 子服务失败，请确认 Shizuku 正在运行。",
                     timedOut = false,
-                    elapsedMs = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0L),
+                    elapsedMs = (monotonicNowMs() - startedAt).coerceAtLeast(0L),
                     modeUsed = ShellExecutionMode.SHIZUKU
                 )
             }
-            withContext(Dispatchers.IO) { transactShizukuShell(remote, command, timeoutSec, startedAt) }
+            runCatchingCancellable {
+                withContext(Dispatchers.IO) { transactShizukuShell(remote, command, timeoutSec, startedAt) }
+            }.getOrElse { failure ->
+                SystemDiagnostics.warn(RuntimeLogCategory.PRIVILEGE, "SHIZUKU_SHELL_TRANSACT_FAIL", "Shizuku Shell 事务失败", failure)
+                AppShellResult(
+                    exitCode = null,
+                    output = "Shizuku Shell 执行失败：${failure.message ?: failure.javaClass.simpleName}",
+                    timedOut = false,
+                    elapsedMs = (monotonicNowMs() - startedAt).coerceAtLeast(0L),
+                    modeUsed = ShellExecutionMode.SHIZUKU,
+                    status = ShellExecutionStatus.ERROR
+                )
+            }
         }
     }
+}
+
+internal interface ShizukuReplyParcelReader {
+    fun dataAvail(): Int
+    fun readInt(): Int
+    fun readString(): String?
+}
+
+internal fun Parcel.asReplyReader(): ShizukuReplyParcelReader = object : ShizukuReplyParcelReader {
+    override fun dataAvail(): Int = this@asReplyReader.dataAvail()
+    override fun readInt(): Int = this@asReplyReader.readInt()
+    override fun readString(): String? = this@asReplyReader.readString()
+}
+
+internal fun parseShizukuShellReply(
+    reader: ShizukuReplyParcelReader,
+    elapsedMs: Long
+): AppShellResult {
+    check(reader.dataAvail() >= 4) { "Shizuku Shell 响应为空或已截断（缺少超时标记）" }
+    val timedOutInt = reader.readInt()
+    check(timedOutInt == 0 || timedOutInt == 1) { "Shizuku Shell 响应超时标记无效($timedOutInt)" }
+    val timedOut = timedOutInt == 1
+    check(reader.dataAvail() >= 4) { "Shizuku Shell 响应已截断（缺少退出码）" }
+    val exit = reader.readInt()
+    check(reader.dataAvail() >= 4) { "Shizuku Shell 响应已截断（缺少输出内容）" }
+    val text = reader.readString() ?: error("Shizuku Shell 响应缺少输出文本")
+    val truncated = if (reader.dataAvail() >= 4) reader.readInt() == 1 else text.endsWith("\n（输出已截断）")
+    val effectiveTimedOut = timedOut && !truncated
+    val resolvedExit = if (effectiveTimedOut || truncated) null else exit
+    return AppShellResult(
+        exitCode = resolvedExit,
+        output = text,
+        timedOut = effectiveTimedOut,
+        elapsedMs = elapsedMs.coerceAtLeast(0L),
+        modeUsed = ShellExecutionMode.SHIZUKU,
+        status = if (truncated) {
+            ShellExecutionStatus.OUTPUT_LIMIT_EXCEEDED
+        } else {
+            inferShellStatus(resolvedExit, effectiveTimedOut)
+        },
+        outputTruncated = truncated
+    )
 }
 
 private fun transactShizukuShell(
@@ -332,23 +394,9 @@ private fun transactShizukuShell(
         val ok = remote.transact(IBinder.FIRST_CALL_TRANSACTION, data, reply, 0)
         check(ok) { "Shizuku shell card transact failed" }
         reply.readException()
-        val timedOut = reply.readInt() == 1
-        val exit = reply.readInt()
-        val text = reply.readString().orEmpty()
-        val truncated = if (reply.dataAvail() > 0) reply.readInt() == 1 else text.endsWith("\n（输出已截断）")
-        val effectiveTimedOut = timedOut && !truncated
-        val resolvedExit = if (effectiveTimedOut || truncated) null else exit
-        AppShellResult(
-            exitCode = resolvedExit,
-            output = text,
-            timedOut = effectiveTimedOut,
-            elapsedMs = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0L),
-            modeUsed = ShellExecutionMode.SHIZUKU,
-            status = if (truncated) {
-                ShellExecutionStatus.OUTPUT_LIMIT_EXCEEDED
-            } else {
-                inferShellStatus(resolvedExit, effectiveTimedOut)
-            }
+        parseShizukuShellReply(
+            reader = reply.asReplyReader(),
+            elapsedMs = (monotonicSystemNowMs() - startedAt).coerceAtLeast(0L)
         )
     } finally {
         data.recycle()

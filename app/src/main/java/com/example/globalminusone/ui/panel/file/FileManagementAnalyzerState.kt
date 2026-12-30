@@ -33,17 +33,18 @@ internal class FileManagementAnalyzerState {
     fun searchOwner() = FileManagementSearchOwner(rootKey, query.value.trim(), category.value)
 
     fun publishSearch(owner: FileManagementSearchOwner, value: FileSearchResult) {
-        if (owner == searchOwner()) results.value = value
+        if (owner != searchOwner()) return
+        val distinctEntries = deduplicateAnalyzerEntries(value.entries)
+        results.value = if (distinctEntries.size == value.entries.size) value else value.copy(entries = distinctEntries)
     }
 
     fun appendSearch(owner: FileManagementSearchOwner, next: FileSearchResult) {
         if (owner != searchOwner()) return
         val existing = results.value ?: run {
-            results.value = next
+            publishSearch(owner, next)
             return
         }
-        val seenKeys = existing.entries.mapTo(HashSet()) { it.location.key }
-        val merged = existing.entries + next.entries.filter { seenKeys.add(it.location.key) }
+        val merged = deduplicateAnalyzerEntries(existing.entries + next.entries)
         results.value = next.copy(entries = merged)
     }
 

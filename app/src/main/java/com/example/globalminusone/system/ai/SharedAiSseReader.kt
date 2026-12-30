@@ -1,5 +1,6 @@
 package com.example.globalminusone.system.ai
 
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.ai.AiTokenUsage
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
@@ -23,7 +24,8 @@ private class SseReadCounters(
     var validPayloads: Int = 0,
     var malformedPayloads: Int = 0,
     val throttle: SseEmitThrottle = SseEmitThrottle(),
-    var usage: AiTokenUsage? = null
+    var usage: AiTokenUsage? = null,
+    var finishReason: String? = null
 )
 
 internal fun extractReasoningText(obj: JsonObject): String =
@@ -65,9 +67,16 @@ internal fun readSseCompletion(
             done = consumeSseLine(line, json, parser, toolBuilders, counters, onDelta)
             if (!done) line = AiClientCompatPolicy.readBoundedSseLine(reader, MAX_STREAM_CHARS - totalChars)
         }
-    }
-    check(counters.validPayloads > 0 || counters.malformedPayloads == 0) {
-        "流式响应解析失败（收到 ${counters.malformedPayloads} 条异常数据块）"
+        check(counters.validPayloads > 0 || counters.malformedPayloads == 0) {
+            "流式响应解析失败（收到 ${counters.malformedPayloads} 条异常数据块）"
+        }
+        check(done || counters.finishReason != null) {
+            if (counters.validPayloads > 0) {
+                "流式响应中途意外中断（已收到 ${counters.validPayloads} 个分块，但未收到结束信号）"
+            } else {
+                "流式响应意外中断（未收到有效数据块）"
+            }
+        }
     }
     parser.flush()
     val finalReasoning = parser.currentReasoning().trim()
@@ -85,11 +94,16 @@ private fun consumeSseLine(
     onDelta: (AiStreamDelta) -> Unit
 ): Boolean {
     val payload = extractSseDataLine(line) ?: run {
-        if (counters.validPayloads == 0) AiClientCompatPolicy.checkInitialSseErrorLine(line, json)
+        if (counters.validPayloads == 0) {
+            if (looksLikeHtmlDocument(line)) {
+                throw IllegalStateException("流式接口返回了 HTML 网页而非事件流，请检查接口地址或代理配置")
+            }
+            AiClientCompatPolicy.checkInitialSseErrorLine(line, json)
+        }
         return false
     }
     if (payload == "[DONE]") return true
-    if (applySsePayloadChunk(payload, json, parser, toolBuilders) { counters.usage = it }) {
+    if (applySsePayloadChunk(payload, json, parser, toolBuilders, counters)) {
         counters.validPayloads++
         emitThrottledSseDelta(parser, counters.throttle, onDelta)
     } else {
@@ -132,12 +146,18 @@ private fun applySsePayloadChunk(
     json: Json,
     parser: AiReasoningStreamParser,
     toolBuilders: LinkedHashMap<Int, StreamToolBuilder>,
-    onUsage: (AiTokenUsage) -> Unit
+    counters: SseReadCounters
 ): Boolean {
-    val root = runCatching { json.parseToJsonElement(data) as? JsonObject }.getOrNull() ?: return false
+    val root = runCatchingCancellable { json.parseToJsonElement(data) as? JsonObject }.getOrNull() ?: return false
     AiClientCompatPolicy.extractApiErrorMessage(root)?.let { throw IllegalStateException("模型接口错误：$it") }
-    AiUsageParser.parseUsageFromJson(root)?.let(onUsage)
+    AiUsageParser.parseUsageFromJson(root)?.let { counters.usage = it }
     val choice = (root["choices"] as? JsonArray)?.firstOrNull() as? JsonObject ?: return true
+    (choice["finish_reason"] as? JsonPrimitive)
+        ?.takeIf { it.isString }
+        ?.contentOrNull
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+        ?.let { counters.finishReason = it }
     val delta = (choice["delta"] as? JsonObject) ?: (choice["message"] as? JsonObject) ?: return true
     extractReasoningText(delta).takeIf { it.isNotEmpty() }?.let(parser::appendReasoning)
     (delta["content"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotEmpty() }?.let(parser::appendContent)
@@ -166,3 +186,11 @@ private fun appendToolCallDelta(
 }
 
 private fun kotlinx.serialization.json.JsonElement.jsonPrimitiveOrNull(): JsonPrimitive? = this as? JsonPrimitive
+
+internal fun looksLikeHtmlDocument(raw: String): Boolean {
+    val trimmed = raw.trimStart().lowercase(java.util.Locale.ROOT)
+    return trimmed.startsWith("<!doctype html") ||
+        trimmed.startsWith("<html") ||
+        trimmed.startsWith("<head") ||
+        trimmed.startsWith("<body")
+}

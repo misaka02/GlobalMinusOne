@@ -1,11 +1,10 @@
 package com.example.globalminusone.screenassistant
 
-import kotlinx.coroutines.CancellationException
+import com.example.globalminusone.core.async.runCatchingCancellable
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /** One visible capture owns all its work; a new capture never inherits old callbacks. */
@@ -18,11 +17,7 @@ internal class ScreenAssistantWorkSession(
     val isActive: Boolean get() = job.isActive
 
     fun launch(label: String, block: suspend CoroutineScope.() -> Unit): Job = scope.launch {
-        try {
-            block()
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: Throwable) {
+        runCatchingCancellable { block() }.onFailure { failure ->
             if (isActive) onFailure(label, failure)
         }
     }

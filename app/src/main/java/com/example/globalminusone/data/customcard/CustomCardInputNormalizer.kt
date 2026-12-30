@@ -1,5 +1,6 @@
 package com.example.globalminusone.data.customcard
 
+import com.example.globalminusone.core.async.runCatchingCancellable
 import java.net.URI
 import java.security.MessageDigest
 import java.util.Locale
@@ -184,7 +185,7 @@ internal object CustomCardInputNormalizer {
     private fun extractCleanHostOrKeepRaw(raw: String): String {
         val lower = raw.lowercase(Locale.ROOT).trimEnd('/')
         if (!lower.startsWith("https://") && !lower.startsWith("http://")) return lower
-        val uri = runCatching { URI(lower) }.getOrNull() ?: return lower
+        val uri = runCatchingCancellable { URI(lower) }.getOrNull() ?: return lower
         val host = uri.host?.lowercase(Locale.ROOT) ?: return lower
         val safeUrl = uri.rawUserInfo == null && uri.port == -1 && !host.contains('*')
         return if (safeUrl) host else lower

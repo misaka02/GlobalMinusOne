@@ -57,7 +57,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.ComponentType
-import com.example.globalminusone.data.GlobalMinusOneState
+import com.example.globalminusone.data.state.PanelPageLayoutState
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.PageConfig
 import com.example.globalminusone.data.policy.componentDisplayRows
@@ -74,9 +74,8 @@ import com.example.globalminusone.ui.panel.editor.FreeCardResizeHandle
 import com.example.globalminusone.ui.panel.editor.LocalCardDragTrashState
 import com.example.globalminusone.ui.panel.editor.LocalEditDragViewport
 import com.example.globalminusone.ui.panel.editor.removeDraggedCardWithToast
-import com.example.globalminusone.ui.panel.container.LocalFolderReturnState
+import com.example.globalminusone.ui.panel.LocalFolderReturnState
 import com.example.globalminusone.ui.panel.cards.LocalLayoutLocked
-import com.example.globalminusone.ui.panel.gesture.LocalPanelGestureOwnership
 import com.example.globalminusone.ui.panel.LocalPanelPalette
 import com.example.globalminusone.ui.panel.gesture.LocalPanelScrollTarget
 import com.example.globalminusone.ui.panel.cards.RenderComponentItem
@@ -92,14 +91,14 @@ import com.example.globalminusone.ui.panel.editor.resolveCardResizeHandleSpec
 import com.example.globalminusone.ui.panel.gesture.rememberPanelFlingBehavior
 import com.example.globalminusone.ui.panel.gesture.rememberPanelScrollTarget
 import com.example.globalminusone.ui.panel.gesture.resolveFreeCanvasBaseHeightPx
-
-private data class FreeGridCellBounds(val x: Int, val y: Int, val w: Int, val h: Int)
+import com.example.globalminusone.ui.panel.LocalPageViewportActive
+import com.example.globalminusone.ui.panel.shell.LocalEditStudioInsets
 
 @Composable
 fun FreeLayoutPage(
     page: PageConfig,
     pageIndex: Int,
-    state: GlobalMinusOneState,
+    layoutState: PanelPageLayoutState,
     repository: MinusOneRepository,
     systemController: SystemController,
     widgetHostManager: WidgetHostManager,
@@ -112,144 +111,97 @@ fun FreeLayoutPage(
 ) {
     val density = LocalDensity.current
     val pageContext = LocalContext.current
-    val isEditMode = state.editMode && !state.advancedConfig.layoutLocked
-    val gestureOwnership = LocalPanelGestureOwnership.current
+    val isEditMode = layoutState.isEditMode
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val pageWidthPx = constraints.maxWidth.toFloat()
-        SideEffect { repository.updatePanelLayoutMetrics(with(density) { pageWidthPx.toDp().value }, density.fontScale) }
-        val gridCols = state.advancedConfig.gridColumns.coerceIn(8, 64)
-        val stepX = pageWidthPx / gridCols.toFloat()
-        val stepY = if (state.advancedConfig.heightUnitDp > 0) {
-            with(density) { state.advancedConfig.heightUnitDp.dp.toPx() }
-        } else stepX
-
-        val stepYDp = with(density) { stepY.toDp().value }
-        val expansion = compactCurtainFractions(page.components)
-        val displayLayout = remember(page.components, pageWidthPx, stepX, stepY, gridCols, stepYDp, density.fontScale, state.advancedConfig.heightUnitDp, expansion) {
-            fun isSmoothCompact(item: ComponentItem): Boolean =
-                item.type == ComponentType.CONTAINER_BOX && item.containerCompact
-
-            fun measureRows(fractions: Map<String, Float>) = page.components.map { original ->
-                val widthDp = with(density) { (original.w.coerceIn(1, gridCols) * stepX).toDp().value }
-                original.copy(w = original.w.coerceIn(1, gridCols), h = componentDisplayRows(original, widthDp, stepYDp, gridCols,
-                    state.advancedConfig.heightUnitDp, density.fontScale, fractions))
+        LaunchedEffect(pageWidthPx, density.density, density.fontScale) {
+            if (pageWidthPx > 0f && density.density.isFinite() && density.density > 0f) {
+                repository.updatePanelLayoutMetrics(with(density) { pageWidthPx.toDp().value }, density.fontScale)
             }
-
-            fun measureHeightPx(item: ComponentItem, fractions: Map<String, Float>): Float {
-                val clampedW = item.w.coerceIn(1, gridCols)
-                val widthDp = with(density) { (clampedW * stepX).toDp().value }
-                if (isSmoothCompact(item)) {
-                    return with(density) {
-                        com.example.globalminusone.data.policy.componentDisplayHeightDp(
-                            item.copy(w = clampedW), widthDp, gridCols, state.advancedConfig.heightUnitDp,
-                            density.fontScale, compactExpansion = fractions
-                        ).coerceAtLeast(36f).dp.toPx()
-                    }
-                }
-                return componentDisplayRows(
-                    item.copy(w = clampedW), widthDp, stepYDp, gridCols,
-                    state.advancedConfig.heightUnitDp, density.fontScale, fractions
-                ) * stepY
-            }
-
-            val baseRows = measureRows(emptyMap())
-            val baseHeightById = page.components.associate { it.id to measureHeightPx(it, emptyMap()) }
-            val shownHeightById = page.components.associate { it.id to measureHeightPx(it, expansion) }
-            val baseRowMap = baseRows.associateBy { it.id }
-
-            val placedTopPx = HashMap<String, Float>(page.components.size)
-            page.components.sortedBy { it.y }.forEach { item ->
-                val shiftPx = page.components.asSequence().filter { other ->
-                    other.id != item.id && other.y < item.y &&
-                        other.y + (baseRowMap[other.id]?.h ?: other.h) <= item.y
-                }.mapNotNull { other ->
-                    val top = placedTopPx[other.id] ?: (other.y * stepY)
-                    val shownH = shownHeightById[other.id] ?: (other.h * stepY)
-                    val baseBottom = other.y * stepY + (baseHeightById[other.id] ?: (other.h * stepY))
-                    top + shownH - baseBottom
-                }.maxOrNull()?.coerceAtLeast(0f) ?: 0f
-                placedTopPx[item.id] = item.y * stepY + shiftPx
-            }
-
-            val items = page.components.map { item ->
-                val clampedW = item.w.coerceIn(1, gridCols)
-                val hPx = shownHeightById[item.id] ?: (item.h * stepY)
-                val hRows = kotlin.math.ceil(hPx / stepY.coerceAtLeast(1f)).toInt().coerceAtLeast(1)
-                val topPx = placedTopPx[item.id] ?: (item.y * stepY)
-                val yRows = (topPx / stepY.coerceAtLeast(1f)).roundToInt()
-                item.copy(w = clampedW, h = hRows, y = yRows)
-            }
-            val bounds = page.components.map { item ->
-                val clampedW = item.w.coerceIn(1, gridCols)
-                val topPx = placedTopPx[item.id] ?: (item.y * stepY)
-                val hPx = shownHeightById[item.id] ?: (item.h * stepY)
-                androidx.compose.ui.geometry.Rect(
-                    left = item.x * stepX,
-                    top = topPx,
-                    right = (item.x + clampedW) * stepX,
-                    bottom = topPx + hPx
-                )
-            }
-            items to bounds
         }
-        val displayItems = displayLayout.first
-        val displayBoundsList = displayLayout.second
-        var activeInteractingId by remember { mutableStateOf<String?>(null) }
-        val maxContentPx = displayBoundsList.maxOfOrNull { it.bottom } ?: 0f
+        val gridCols = layoutState.gridColumns.coerceIn(8, 64)
+        val (stepX, stepY) = safeGridStepPx(pageWidthPx, gridCols, layoutState.heightUnitDp, density.density)
+        val expansion = compactCurtainFractions(page.components)
+        val displayLayout = remember(
+            page.components, pageWidthPx, gridCols, layoutState.heightUnitDp, density.density, density.fontScale, expansion
+        ) {
+            computeFreePageDisplayLayout(
+                components = page.components,
+                pageWidthPx = pageWidthPx,
+                gridColumns = gridCols,
+                heightUnitDp = layoutState.heightUnitDp,
+                density = density.density,
+                fontScale = density.fontScale,
+                compactExpansion = expansion
+            )
+        }
+        val displayItems = displayLayout.items
+        val displayBoundsList = displayLayout.bounds
+        var activeInteractingIds by remember(page.id) { mutableStateOf(emptySet<String>()) }
+        val scrollFloorLatch = remember(page.id) { InteractionScrollFloorLatch() }
+        val componentIds = remember(page.components) { page.components.mapTo(HashSet()) { it.id } }
+        LaunchedEffect(layoutState.layoutLocked, componentIds, activeInteractingIds) {
+            val nextIds = if (layoutState.layoutLocked) {
+                emptySet()
+            } else {
+                val retained = activeInteractingIds.filterTo(LinkedHashSet()) { it in componentIds }
+                if (retained.size != activeInteractingIds.size) retained else activeInteractingIds
+            }
+            if (nextIds != activeInteractingIds) activeInteractingIds = nextIds
+            if (nextIds.isEmpty()) scrollFloorLatch.reset()
+        }
+        val maxContentPx = displayLayout.maxContentPx
+        val pageDragTrash = LocalCardDragTrashState.current
         val viewportMemory = LocalPageViewport.current ?: remember(page.id) { PageViewportMemory() }
         val viewportRevision = viewportMemory.restoreRevision
-        val scrollState = remember(page.id, viewportRevision) { initialFreeViewport(viewportMemory) }
+        val scrollState = remember(page.id) { initialFreeViewport(viewportMemory) }
         val scrollTarget = rememberPanelScrollTarget(scrollState)
         FreePageViewportObserver(page.id, viewportMemory, viewportRevision, scrollState)
-        val dragCanvasEndState = remember(page.id) { mutableFloatStateOf(0f) }
         val dragViewport = rememberEditDragViewport(scrollBy = { scrollState.scrollBy(it) }, growDown = { delta ->
             if (scrollState.value >= scrollState.maxValue - 2) {
                 val nextEnd = scrollState.value + constraints.maxHeight + delta + stepY * 3
-                dragCanvasEndState.floatValue = maxOf(dragCanvasEndState.floatValue, nextEnd)
+                scrollFloorLatch.growDragEnd(nextEnd)
             }
         })
-        LaunchedEffect(dragViewport.pointer == null) { if (dragViewport.pointer == null) dragCanvasEndState.floatValue = 0f }
-        // A smaller last-card footprint must not clamp scroll and move the released card away
-        // from its live preview. This display floor shrinks naturally when the user scrolls up.
-        val bottomSafePx = with(density) { 44.dp.toPx() }
+        // Never subscribe canvas height to scrollState.value continuously: doing so causes
+        // 120Hz full-page recomposition, endless downward stretching, and abrupt snap-back
+        // on release. Capture a one-shot floor only while a card drag/resize is active.
+        val dockBottomClearance = if (isEditMode) LocalEditStudioInsets.current.bottomDp else 0.dp
+        val bottomSafePx = with(density) { (dockBottomClearance + 28.dp).coerceAtLeast(44.dp).toPx() }
+        val isInteracting = activeInteractingIds.isNotEmpty()
         val baseCanvasHeightPx = resolveFreeCanvasBaseHeightPx(
             maxContentPx = maxContentPx,
             stepY = stepY,
             isEditMode = isEditMode,
-            isInteracting = activeInteractingId != null,
+            isInteracting = isInteracting,
             editBottomBufferPx = bottomSafePx
         )
         val viewportMaxHeightPx = constraints.maxHeight.toFloat()
         val overflowClearancePx = with(density) { 16.dp.toPx() }
-        val canvasHeightPxState = remember(scrollState, dragCanvasEndState, baseCanvasHeightPx, viewportMaxHeightPx, isEditMode, overflowClearancePx) {
-            derivedStateOf {
-                maxOf(dragCanvasEndState.floatValue, resolveFreeCanvasViewportExtentPx(
-                    baseCanvasHeightPx, scrollState.value, viewportMaxHeightPx, isEditMode, overflowClearancePx
-                ))
-            }
-        }
-        val canvasHeightPx = canvasHeightPxState.value
+        val canvasHeightPx = maxOf(
+            scrollFloorLatch.effectiveDragEnd(isInteracting),
+            scrollFloorLatch.effectiveFloor(isInteracting),
+            resolveFreeCanvasViewportExtentPx(
+                baseCanvasHeightPx, 0, viewportMaxHeightPx, isEditMode, overflowClearancePx
+            )
+        )
         val maxRow = kotlin.math.ceil(canvasHeightPx / stepY.coerceAtLeast(1f)).toInt().coerceAtLeast(1)
         val canvasHeightDp = with(density) { canvasHeightPx.toDp() }
-        val canScrollVertically by remember(scrollState, viewportMaxHeightPx, canvasHeightPxState) {
-            derivedStateOf {
-                canFreeCanvasScrollVertically(
-                    scrollState.maxValue, scrollState.value, canvasHeightPxState.value, viewportMaxHeightPx
-                )
-            }
-        }
-        // Resizing changes the visible extent, never the content origin or saved scroll offset.
-
-        val scrollModifier = Modifier.verticalScroll(scrollState, flingBehavior = rememberPanelFlingBehavior(),
-            enabled = activeInteractingId == null && !gestureOwnership.exclusiveVerticalActive && canScrollVertically)
+        // Keep verticalScroll permanently enabled so ScrollableNode never tears down or drops
+        // the first swipe; card drags consume pointers directly so parent scroll yields cleanly.
+        val scrollModifier = Modifier.verticalScroll(
+            scrollState,
+            flingBehavior = rememberPanelFlingBehavior(),
+            enabled = true
+        )
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .onGloballyPositioned { dragViewport.bounds = it.boundsInRoot() }
                 .then(scrollModifier)
                 .then(
-                    if (!state.advancedConfig.layoutLocked) {
+                    if (!layoutState.layoutLocked) {
                         Modifier.cardLongPressToEdit("free-background", !isEditMode, ignoreOwnedGesture = true) {
                             repository.setEditMode(true)
                         }
@@ -261,12 +213,7 @@ fun FreeLayoutPage(
                 if (isEditMode) {
                     val gridColor = LocalPanelPalette.current.textSecondary.copy(alpha = .18f)
                     val gridDots = remember(gridCols, maxRow, stepX, stepY) {
-                        val points = ArrayList<Offset>((gridCols + 1) * (maxRow + 1))
-                        for (c in 0..gridCols) {
-                            val cx = c * stepX
-                            for (r in 0..maxRow) points.add(Offset(cx, r * stepY))
-                        }
-                        points
+                        buildFreeGridDotPoints(gridCols, maxRow, stepX, stepY)
                     }
                     Canvas(modifier = Modifier.fillMaxWidth().height(canvasHeightDp)) {
                         if (gridDots.isNotEmpty()) {
@@ -280,7 +227,7 @@ fun FreeLayoutPage(
                         }
                     }
                 }
-                val activeSelId = if (isEditMode) state.selectedComponentId else null
+                val activeSelId = if (isEditMode) layoutState.selectedComponentId else null
                 val folderReturn = LocalFolderReturnState.current
                 CompositionLocalProvider(LocalEditDragViewport provides dragViewport,
                     LocalPanelScrollTarget provides scrollTarget) {
@@ -288,7 +235,9 @@ fun FreeLayoutPage(
                         val displayItem = displayItems[itemIndex]
                         val displayBounds = displayBoundsList[itemIndex]
                         val isSelected = isEditMode && activeSelId == item.id
-                        val canDirectDrag = !isEditMode && !state.advancedConfig.layoutLocked && item.type != ComponentType.APP_WIDGET
+                        val canDirectDrag = !isEditMode && !layoutState.layoutLocked &&
+                            item.type != ComponentType.APP_WIDGET &&
+                            !com.example.globalminusone.data.policy.isSliderBarType(item.type)
                         val interaction = remember(item.id) { FolderItemInteraction() }
                         FreeLayoutComponentSlot(
                             item = item, itemIndex = itemIndex, pageIndex = pageIndex,
@@ -305,7 +254,13 @@ fun FreeLayoutPage(
                                 if (isSelected && item.type == ComponentType.FOLDER) folderReturn?.openNow(item.id)
                                 else repository.selectComponent(item.id)
                             },
-                            onInteracting = { interacting -> activeInteractingId = if (interacting) item.id else null },
+                            onInteracting = { interacting ->
+                                val nextIds = resolveNextActiveInteractingIds(activeInteractingIds, item.id, interacting)
+                                activeInteractingIds = nextIds
+                                scrollFloorLatch.onInteractionChanged(nextIds.isNotEmpty()) {
+                                    scrollState.value + viewportMaxHeightPx
+                                }
+                            },
                             onCommitLayout = { newX, newY, newW, newH, resizeWidth, resizeHeight ->
                                 val latest = repository.state.value
                                 val targetPage = latest.pages.indexOfFirst { it.id == page.id }
@@ -320,12 +275,14 @@ fun FreeLayoutPage(
                             onEnterEditMode = { repository.setEditMode(true); repository.selectComponent(item.id) },
                             onRemoveByTrash = {
                                 val direct = !repository.state.value.editMode && item.type != ComponentType.APP_WIDGET
-                                removeDraggedCardWithToast(pageContext, repository, page.id, item, direct)
+                                val trash = pageDragTrash
+                                if (trash != null) trash.requestDeleteConfirmation(page.id, item, direct)
+                                else removeDraggedCardWithToast(pageContext, repository, page.id, item, direct)
                             },
                             content = {
                                 CompositionLocalProvider(LocalFolderItemInteraction provides if (canDirectDrag) interaction else null) {
                                     RenderComponentItem(
-                                        item = item, pageIndex = pageIndex, state = state, repository = repository,
+                                        item = item, pageIndex = pageIndex, repository = repository,
                                         systemController = systemController, widgetHostManager = widgetHostManager,
                                         isEditMode = isEditMode, isSelected = isSelected, onBrightnessAdjusting = onBrightnessAdjusting,
                                         onRequestClose = onRequestClose, onOpenMainApp = onOpenMainApp,
@@ -422,77 +379,81 @@ fun FreeLayoutComponentSlot(
     var isResizing by remember(item.id) { mutableStateOf(false) }
 
     val pageActive = if (isDragging || isResizing || isHoldArmed) LocalPageViewportActive.current else true
-    LaunchedEffect(effectiveEditMode, dragOutsideEdit, pageActive, layoutLocked) {
-        if (!pageActive || layoutLocked || (!effectiveEditMode && !dragOutsideEdit)) {
-            if (isDragging) { currentViewport?.end(); dragTrash?.cancelDrag() }
+    LaunchedEffect(effectiveEditMode, dragOutsideEdit, isSelected, pageActive, layoutLocked) {
+        val cleanup = resolveFreeSlotInteractionCleanup(
+            isDragging = isDragging,
+            isResizing = isResizing,
+            effectiveEditMode = effectiveEditMode,
+            dragOutsideEdit = dragOutsideEdit,
+            isSelected = isSelected,
+            pageActive = pageActive,
+            layoutLocked = layoutLocked
+        )
+        if (cleanup.cancelDrag) {
+            if (isDragging) {
+                currentViewport?.end()
+                dragTrash?.cancelDrag()
+            }
             isHoldArmed = false; isDragging = false; dragDx = 0f; dragDy = 0f
-            currentOnInteracting(false)
         }
-    }
-    LaunchedEffect(effectiveEditMode, isSelected, pageActive, layoutLocked) {
-        if (!effectiveEditMode || !isSelected || !pageActive || layoutLocked) {
+        if (cleanup.cancelResize) {
             isResizing = false; resizeDx = 0f; resizeDy = 0f; resizeDw = 0f; resizeDh = 0f
         }
+        cleanup.nextInteracting?.let { currentOnInteracting(it) }
     }
-    DisposableEffect(item.id) { onDispose {
-        isHoldArmed = false
-        if (isDragging) { currentViewport?.end(); dragTrash?.cancelDrag() }
-        currentOnInteracting(false)
-    } }
-
-    fun computeDraggedX(dx: Float = dragDx): Int {
-        val sX = if (currentStepX > 0f) currentStepX else 1f
-        val cols = currentGridCols
-        val itemW = currentItem.w
-        val rawX = (((if (isDragging) dragOrigin.x else currentItem.x * sX) + dx) / sX).roundToInt()
-        return rawX.coerceIn(0, (cols - itemW).coerceAtLeast(0))
+    DisposableEffect(item.id) {
+        onDispose {
+            val wasInteracting = isDragging || isResizing
+            isHoldArmed = false
+            if (isDragging) { currentViewport?.end(); dragTrash?.cancelDrag() }
+            isDragging = false; isResizing = false
+            if (wasInteracting) currentOnInteracting(false)
+        }
     }
 
-    fun computeDraggedY(dy: Float = dragDy + ((currentViewport?.consumedScroll ?: 0f) - dragScrollStart)): Int {
-        val sY = if (currentStepY > 0f) currentStepY else 1f
-        val rawY = (((if (isDragging) dragOrigin.y else currentItem.y * sY) + dy) / sY).roundToInt()
-        return rawY.coerceAtLeast(0)
-    }
+    fun computeDraggedCell(
+        dx: Float = dragDx,
+        dy: Float = dragDy + ((currentViewport?.consumedScroll ?: 0f) - dragScrollStart)
+    ): Pair<Int, Int> = computeFreeDraggedCell(
+        itemX = currentItem.x,
+        itemY = currentItem.y,
+        itemW = currentItem.w,
+        isDragging = isDragging,
+        dragOriginPx = dragOrigin,
+        dxPx = dx,
+        dyPx = dy,
+        stepX = currentStepX,
+        stepY = currentStepY,
+        gridCols = currentGridCols
+    )
 
     fun computeResizedBounds(
         dx: Float = resizeDx,
         dy: Float = resizeDy,
         dw: Float = resizeDw,
         dh: Float = resizeDh
-    ): FreeGridCellBounds {
-        val sX = if (currentStepX > 0f) currentStepX else 1f
-        val sY = if (currentStepY > 0f) currentStepY else 1f
-        val cols = currentGridCols
-
-        val newX = if (dx != 0f) {
-            val calcX = ((currentItem.x * sX + dx) / sX).roundToInt()
-            calcX.coerceIn(0, (currentItem.x + currentItem.w - 2).coerceAtLeast(0))
-        } else {
-            currentItem.x
-        }
-
-        val newY = if (dy != 0f) {
-            val calcY = ((currentItem.y * sY + dy) / sY).roundToInt()
-            calcY.coerceIn(0, (currentItem.y + currentItem.h - 2).coerceAtLeast(0))
-        } else {
-            currentItem.y
-        }
-
-        val deltaLeft = currentItem.x - newX
-        val deltaRight = (dw / sX).roundToInt()
-        val newW = (currentItem.w + deltaLeft + deltaRight).coerceIn(2, (cols - newX).coerceAtLeast(2))
-
-        val deltaTop = currentItem.y - newY
-        val deltaBottom = (dh / sY).roundToInt()
-        val newH = (currentItem.h + deltaTop + deltaBottom).coerceIn(2, maxResizeRows.coerceIn(2, 120))
-
-        return FreeGridCellBounds(newX, newY, newW, newH)
-    }
+    ): FreeGridCellBounds = computeFreeResizedBounds(
+        itemX = currentItem.x,
+        itemY = currentItem.y,
+        itemW = currentItem.w,
+        itemH = currentItem.h,
+        dxPx = dx,
+        dyPx = dy,
+        dwPx = dw,
+        dhPx = dh,
+        stepX = currentStepX,
+        stepY = currentStepY,
+        gridCols = currentGridCols,
+        maxResizeRows = maxResizeRows
+    )
 
     val currentBounds by remember {
         derivedStateOf {
             when {
-                isDragging -> FreeGridCellBounds(computeDraggedX(), computeDraggedY(), currentItem.w, currentItem.h)
+                isDragging -> {
+                    val (dragX, dragY) = computeDraggedCell()
+                    FreeGridCellBounds(dragX, dragY, currentItem.w, currentItem.h)
+                }
                 isResizing -> computeResizedBounds()
                 else -> FreeGridCellBounds(currentItem.x, currentItem.y, currentItem.w, currentItem.h)
             }
@@ -510,17 +471,21 @@ fun FreeLayoutComponentSlot(
     val themeCfg = LocalPanelPalette.current.themeConfig
     val animMs = themeCfg.resolvedCardReorderMs()
     val reorderStyle = themeCfg.moduleAnimations.cardReorderStyle
-    val targetWidthPx = (liveW * stepX + displayWidthDelta).coerceAtLeast(1f)
-    val targetHeightPx = (liveH * stepY + displayHeightDelta).coerceAtLeast(1f)
+    val rawTargetWidthPx = liveW * stepX + displayWidthDelta
+    val rawTargetHeightPx = liveH * stepY + displayHeightDelta
+    val targetWidthPx = (rawTargetWidthPx.takeIf { it.isFinite() } ?: 1f).coerceAtLeast(1f)
+    val targetHeightPx = (rawTargetHeightPx.takeIf { it.isFinite() } ?: 1f).coerceAtLeast(1f)
     val animateSize = (effectiveEditMode || animatePlacement) && animMs > 0
     val sizeAnimSpecFloat = if (isResizing || !animateSize) snap<Float>() else MotionTokens.cardSettleSpring(animMs, reorderStyle)
     val animatedWidthState = if (animateSize) animateFloatAsState(targetWidthPx, sizeAnimSpecFloat, label = "card-width") else null
     val animatedHeightState = if (animateSize) animateFloatAsState(targetHeightPx, sizeAnimSpecFloat, label = "card-height") else null
     fun draggedPixels(): Offset {
         val cardWidthPx = currentDisplayBounds?.width ?: (currentItem.w * currentStepX)
-        return Offset(
-            (dragOrigin.x + dragDx).coerceIn(0f, (currentPageWidthPx - cardWidthPx).coerceAtLeast(0f)),
-            (dragOrigin.y + dragDy + ((currentViewport?.consumedScroll ?: 0f) - dragScrollStart)).coerceAtLeast(0f)
+        return clampDraggedPixelOffset(
+            originPx = dragOrigin,
+            deltaPx = Offset(dragDx, dragDy),
+            scrollDeltaPx = (currentViewport?.consumedScroll ?: 0f) - dragScrollStart,
+            maxCanvasXPx = (currentPageWidthPx - cardWidthPx).coerceAtLeast(0f)
         )
     }
     val positionTarget = Offset(liveX * stepX, liveY * stepY) + displayOffset
@@ -588,21 +553,22 @@ fun FreeLayoutComponentSlot(
                 val removeCallback = currentOnRemoveByTrash
                 if (removeCallback != null && dragTrash?.consumeDropOnTrash() == true) {
                     currentViewport?.end(); isDragging = false; dragDx = 0f; dragDy = 0f
-                    currentOnInteracting(false); removeCallback(); return@CardSlotDragCallbacks
+                    currentOnInteracting(isResizing); removeCallback(); return@CardSlotDragCallbacks
                 }
                 // UP may carry the final movement before a composition/frame can publish its preview.
-                currentOnDragPreview?.invoke(computeDraggedX(), computeDraggedY())
+                val (draggedX, draggedY) = computeDraggedCell()
+                currentOnDragPreview?.invoke(draggedX, draggedY)
                 draggedPixels().let { currentOnDragPreviewPx?.invoke(it.x, it.y) }
-                val finalX = if (currentDragReorders) currentItem.x else computeDraggedX()
-                val finalY = if (currentDragReorders) currentItem.y else computeDraggedY()
+                val finalX = if (currentDragReorders) currentItem.x else draggedX
+                val finalY = if (currentDragReorders) currentItem.y else draggedY
                 motionController.seedDragOffset(draggedPixels())
                 currentOnCommitLayout(finalX, finalY, currentItem.w, currentItem.h, false, false)
-                currentViewport?.end(); isDragging = false; dragDx = 0f; dragDy = 0f; currentOnInteracting(false)
+                currentViewport?.end(); isDragging = false; dragDx = 0f; dragDy = 0f; currentOnInteracting(isResizing)
             },
             onDragCancel = {
                 motionController.seedDragOffset(draggedPixels())
                 currentViewport?.end(); dragTrash?.cancelDrag()
-                isDragging = false; dragDx = 0f; dragDy = 0f; currentOnInteracting(false)
+                isDragging = false; dragDx = 0f; dragDy = 0f; currentOnInteracting(isResizing)
             }
         )
     )
@@ -624,7 +590,7 @@ fun FreeLayoutComponentSlot(
             // The edit detector claims scrolling only after a stationary hold; an ordinary swipe still scrolls or turns pages.
             .cardPickupVisuals(
                 motionController, item.rotationDeg.toFloat(),
-                isDragging = isDragging || isHoldArmed, alwaysAttachLayer = dragEnabled
+                isDragging = isDragging || isHoldArmed, alwaysAttachLayer = effectiveEditMode
             )
             .then(if (dragEnabled && !effectiveEditMode) dragGestureModifier else Modifier)
     ) {
@@ -668,12 +634,12 @@ fun FreeLayoutComponentSlot(
                     currentOnCommitLayout(b.x, b.y, b.w, b.h, b.w != currentItem.w, b.h != currentItem.h)
                     isResizing = false
                     resizeDx = 0f; resizeDy = 0f; resizeDw = 0f; resizeDh = 0f
-                    currentOnInteracting(false)
+                    currentOnInteracting(isDragging)
                 }
                 val cancelResize = {
                     isResizing = false
                     resizeDx = 0f; resizeDy = 0f; resizeDw = 0f; resizeDh = 0f
-                    currentOnInteracting(false)
+                    currentOnInteracting(isDragging)
                 }
                 if (handleSpec.showEdgeHandles) {
                     FreeCardResizeHandle(Alignment.TopCenter, offsetY = (-2).dp, widthDp = handleSpec.edgeLengthDp.dp,

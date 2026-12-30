@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.KeyEvent
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.ActivityStatisticsStore
 import com.example.globalminusone.data.storage.TransferStashKind
 import com.example.globalminusone.data.storage.TransferStashStore
@@ -25,7 +26,7 @@ import kotlinx.serialization.json.put
 internal object CustomCardHostDataProviders {
     fun readSystemExtras(context: Context): Map<String, String> {
         val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-        val stats = runCatching { ActivityStatisticsStore.get(context).refreshIfStale() }.getOrNull()
+        val stats = runCatchingCancellable { ActivityStatisticsStore.get(context).refreshIfStale() }.getOrNull()
         val uptimeMin = (SystemClock.elapsedRealtime() / 60_000L).coerceAtLeast(0L)
         val hours = uptimeMin / 60L
         val mins = uptimeMin % 60L
@@ -47,7 +48,7 @@ internal object CustomCardHostDataProviders {
     fun resolveAppLabel(context: Context, packageName: String): String {
         val clean = packageName.trim()
         if (clean.isEmpty()) return ""
-        return runCatching {
+        return runCatchingCancellable {
             val pm = context.packageManager
             val info = pm.getApplicationInfo(clean, 0)
             pm.getApplicationLabel(info).toString()
@@ -165,13 +166,13 @@ internal object CustomCardHostDataProviders {
     }
 
     private fun readBrightnessPercent(context: Context): Int? {
-        val raw = runCatching { Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS) }.getOrNull()
+        val raw = runCatchingCancellable { Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS) }.getOrNull()
         return publicBrightnessPercent(raw)
     }
 
-    private fun readNetworkTypeLabel(context: Context): String = runCatching {
-        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return@runCatching "未知"
-        val caps = cm.getNetworkCapabilities(cm.activeNetwork ?: return@runCatching "离线") ?: return@runCatching "离线"
+    private fun readNetworkTypeLabel(context: Context): String = runCatchingCancellable {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return@runCatchingCancellable "未知"
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork ?: return@runCatchingCancellable "离线") ?: return@runCatchingCancellable "离线"
         when {
             caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
             caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "移动网络"
@@ -180,13 +181,13 @@ internal object CustomCardHostDataProviders {
         }
     }.getOrDefault("未知")
 
-    private fun sendKey(audio: AudioManager, keyCode: Int): Boolean = runCatching {
+    private fun sendKey(audio: AudioManager, keyCode: Int): Boolean = runCatchingCancellable {
         audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
         audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
         true
     }.getOrDefault(false)
 
-    private fun adjustMusicVolume(audio: AudioManager, deltaPercent: Int): Boolean = runCatching {
+    private fun adjustMusicVolume(audio: AudioManager, deltaPercent: Int): Boolean = runCatchingCancellable {
         val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
         val nextPct = (readStreamPercent(audio, AudioManager.STREAM_MUSIC) + deltaPercent).coerceIn(0, 100)
         val target = ((nextPct / 100f) * max).roundToInt().coerceIn(0, max)

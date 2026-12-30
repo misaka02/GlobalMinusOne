@@ -22,7 +22,8 @@ internal class AtomicStateFileStore(
     private val executor: ScheduledExecutorService = createDefaultExecutor(),
     private val onWriteCommitted: () -> Unit = {},
     private val onRevisionCommitted: (Long) -> Unit = {},
-    private val onWriteFailed: (IOException) -> Unit = {}
+    private val onWriteFailed: (IOException) -> Unit = {},
+    private val onRevisionWriteFailed: (Long, IOException) -> Unit = { _, io -> onWriteFailed(io) }
 ) {
     private val stateLock = Any()
     private val ioLock = Any()
@@ -118,7 +119,7 @@ internal class AtomicStateFileStore(
                 try {
                     writeAtomically(snap.first)
                 } catch (io: IOException) {
-                    onWriteFailed(io)
+                    onRevisionWriteFailed(snap.second, io)
                     return@synchronized false
                 }
                 synchronized(stateLock) {
@@ -138,7 +139,7 @@ internal class AtomicStateFileStore(
         try {
             writeAtomically(raw)
         } catch (io: IOException) {
-            onWriteFailed(io)
+            onRevisionWriteFailed(revBefore + 1L, io)
             return@synchronized false
         }
         synchronized(stateLock) {
@@ -199,7 +200,7 @@ internal class AtomicStateFileStore(
                 onRevisionCommitted(expectedRevision)
                 onWriteCommitted()
             } else {
-                onWriteFailed(writeFailure)
+                onRevisionWriteFailed(expectedRevision, writeFailure)
             }
         }
     }

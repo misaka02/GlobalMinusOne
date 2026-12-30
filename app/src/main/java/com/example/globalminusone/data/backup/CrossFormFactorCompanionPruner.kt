@@ -11,6 +11,8 @@ import com.example.globalminusone.data.MAX_GRID_GAP_DP
 import com.example.globalminusone.data.MIN_GRID_GAP_DP
 import com.example.globalminusone.data.PageConfig
 import com.example.globalminusone.data.PageLayoutType
+import com.example.globalminusone.data.PANEL_EDGE_MARGIN_PERCENT_MAX
+import com.example.globalminusone.data.PANEL_EDGE_MARGIN_PERCENT_MIN
 import com.example.globalminusone.data.PanelGeometryOverride
 import com.example.globalminusone.data.ROW_GAP_INHERIT
 import com.example.globalminusone.data.ShowSideMode
@@ -300,7 +302,6 @@ internal object CrossFormFactorPageScaler {
         )
     }
 
-    @Suppress("LongParameterList")
     fun adaptPanelHeightPercent(
         rawH: Int,
         srcRefH: Float,
@@ -330,7 +331,6 @@ internal object CrossFormFactorPageScaler {
         return ((targetPanelH / safeTargetH) * 100f).roundToInt().coerceIn(30, 96)
     }
 
-    @Suppress("LongParameterList")
     fun adaptHorizontalOffsetPercent(
         rawOffsetPct: Int,
         srcRefW: Float,
@@ -356,10 +356,11 @@ internal object CrossFormFactorPageScaler {
     }
 
     fun adaptEdgeMarginPercent(rawMarginPct: Int, srcRefW: Float, targetScreenW: Float): Int {
-        val clamped = rawMarginPct.coerceIn(0, 20)
+        val clamped = rawMarginPct.coerceIn(PANEL_EDGE_MARGIN_PERCENT_MIN, PANEL_EDGE_MARGIN_PERCENT_MAX)
         if (clamped == 0) return 0
         val srcDp = srcRefW.coerceAtLeast(320f) * clamped / 100f
-        return ((srcDp / targetScreenW.coerceAtLeast(320f)) * 100f).roundToInt().coerceIn(1, 20)
+        return ((srcDp / targetScreenW.coerceAtLeast(320f)) * 100f).roundToInt()
+            .coerceIn(1, PANEL_EDGE_MARGIN_PERCENT_MAX)
     }
 }
 
@@ -369,30 +370,20 @@ internal object CrossFormFactorProfileAdapter {
         current: GlobalMinusOneState,
         sourceSummary: BackupSourceSummary?,
         hostProfile: ScreenLayoutProfile
-    ): List<ConfigProfile> {
-        if (profiles.isEmpty()) return profiles
-        return profiles.map { snapshot ->
-            if (snapshot.stateJson.isBlank()) return@map snapshot
-            val decoded = runCatching {
-                NativeBackupCodec.json.decodeFromString<GlobalMinusOneState>(snapshot.stateJson)
-            }.getOrNull() ?: return@map snapshot
-            val adapted = CrossFormFactorBackupAdapter.adaptBackupForHostDevice(
-                incoming = decoded.copy(profiles = emptyList()),
-                current = current,
-                sourceSummary = sourceSummary,
-                hostProfile = hostProfile,
-                mode = BackupCrossFormFactorMode.SMART_ADAPT,
-                adaptNestedProfiles = false
-            ).state
-            if (adapted == decoded.copy(profiles = emptyList())) {
-                snapshot
-            } else {
-                val encoded = runCatching {
-                    NativeBackupCodec.json.encodeToString(GlobalMinusOneState.serializer(), adapted)
-                }.getOrNull() ?: return@map snapshot
-                snapshot.copy(stateJson = encoded)
-            }
-        }
+    ): List<ConfigProfile> = NativeBackupCodec.transformProfileSnapshots(
+        profiles = profiles,
+        contextTag = "CrossFormFactorProfileAdapter"
+    ) { decoded ->
+        val base = decoded.copy(profiles = emptyList())
+        val adapted = CrossFormFactorBackupAdapter.adaptBackupForHostDevice(
+            incoming = base,
+            current = current,
+            sourceSummary = sourceSummary,
+            hostProfile = hostProfile,
+            mode = BackupCrossFormFactorMode.SMART_ADAPT,
+            adaptNestedProfiles = false
+        ).state
+        if (adapted == base) decoded else adapted
     }
 }
 

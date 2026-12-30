@@ -79,8 +79,9 @@ internal object GitHubAuthStore {
     private const val KEY_LAST_REMOTE_SHA = "last_remote_sha"
     internal const val KEY_PENDING_DEVICE_ENC = "pending_device_flow_enc"
 
+    internal const val KEYSTORE_ALIAS = "gmo_github_sync_secret_v1"
     private val repoNamePattern = Regex("^[A-Za-z0-9._-]{1,100}$")
-    private val secretBox = AndroidKeyStoreSecretBox("gmo_github_sync_secret_v1", "GitHubAuthStore")
+    private val secretBox = AndroidKeyStoreSecretBox(KEYSTORE_ALIAS, "GitHubAuthStore")
     private val stateLock = Any()
 
     private val _metadataVersion = MutableStateFlow(0L)
@@ -194,7 +195,7 @@ internal object GitHubAuthStore {
         }.getOrDefault(false)
         if (!saved) {
             AppRuntimeLogStore.warn(
-                RuntimeLogCategory.WEBDAV,
+                RuntimeLogCategory.BACKUP,
                 "GITHUB_DEVICE_PERSIST_WARN",
                 "无法持久化 GitHub 待授权会话，将仅依赖当前界面内存"
             )
@@ -220,6 +221,12 @@ internal object GitHubAuthStore {
     fun clearPendingDeviceSession(context: Context) = synchronized(stateLock) {
         runCatching {
             AppPrefs.open(context, AppPrefs.GITHUB_SYNC).edit().remove(KEY_PENDING_DEVICE_ENC).apply()
+        }.onFailure { err ->
+            AppRuntimeLogStore.warn(
+                RuntimeLogCategory.BACKUP,
+                "GITHUB_DEVICE_CLEAR_WARN",
+                "清理 GitHub 待授权会话失败：${err.message ?: err.javaClass.simpleName}"
+            )
         }
     }
 }
@@ -240,7 +247,6 @@ internal fun decodePendingGitHubDeviceSession(raw: String): PendingGitHubDeviceS
 internal fun isRetryableGitHubPollError(err: Throwable): Boolean =
     err !is IllegalArgumentException && (err is IOException || err.cause is IOException)
 
-@Suppress("LongParameterList")
 internal suspend fun pollGitHubDeviceFlow(
     session: PendingGitHubDeviceSession,
     immediateFirstPoll: Boolean = false,
@@ -263,7 +269,7 @@ internal suspend fun pollGitHubDeviceFlow(
                     if (!loggedTransient) {
                         loggedTransient = true
                         AppRuntimeLogStore.warn(
-                            RuntimeLogCategory.WEBDAV,
+                            RuntimeLogCategory.BACKUP,
                             "GITHUB_DEVICE_POLL_RETRY",
                             "后台或网络波动，将继续等待 GitHub 授权完成：${err.message.orEmpty().take(80)}"
                         )
@@ -294,10 +300,10 @@ internal suspend fun finishGitHubDeviceLogin(context: Context, accessToken: Stri
     }
     val ok = withContext(Dispatchers.IO) { GitHubAuthStore.saveAuth(context, accessToken, login) }
     if (ok) {
-        AppRuntimeLogStore.info(RuntimeLogCategory.WEBDAV, "GITHUB_OAUTH_OK", "GitHub 登录成功（@$login）")
+        AppRuntimeLogStore.info(RuntimeLogCategory.BACKUP, "GITHUB_OAUTH_OK", "GitHub 登录成功（@$login）")
         "GitHub 登录成功（@$login），请确认已设置 6 位以上加密口令"
     } else {
-        AppRuntimeLogStore.error(RuntimeLogCategory.WEBDAV, "GITHUB_OAUTH_SAVE_FAIL", "GitHub 令牌加密保存失败")
+        AppRuntimeLogStore.error(RuntimeLogCategory.BACKUP, "GITHUB_OAUTH_SAVE_FAIL", "GitHub 令牌加密保存失败")
         "GitHub 令牌加密保存失败，请检查系统密钥库状态"
     }
 }

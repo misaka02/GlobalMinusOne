@@ -8,6 +8,7 @@ import android.content.pm.ActivityInfo;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
+import android.util.Log;
 import android.view.Display;
 import android.view.WindowManager;
 import java.lang.reflect.Method;
@@ -16,6 +17,7 @@ import java.util.Set;
 
 /** Display, task-discovery, and OEM-safe fallback helpers for generic embedded app windows. */
 final class EmbeddedAppDisplaySupport {
+    private static final String TAG = "GmoEmbeddedDisplay";
     static final int TASK_NONE = -1;
     static final int TASK_UNSAFE_OR_AMBIGUOUS = -2;
     private static final int WINDOWING_MODE_FULLSCREEN = 1;
@@ -60,11 +62,15 @@ final class EmbeddedAppDisplaySupport {
                     if (windowingMode == WINDOWING_MODE_MULTI_WINDOW) return false;
                 }
             }
-        } catch (ReflectiveOperationException | RuntimeException ignored) { }
+        } catch (ReflectiveOperationException | RuntimeException err) {
+            Log.d(TAG, "windowConfiguration probe unavailable: " + err.getClass().getSimpleName());
+        }
         try {
             int parentId = task.getClass().getField("parentTaskId").getInt(task);
             if (parentId > 0 && parentId != id && windowingMode != WINDOWING_MODE_FULLSCREEN) return false;
-        } catch (ReflectiveOperationException | RuntimeException ignored) { }
+        } catch (ReflectiveOperationException | RuntimeException err) {
+            Log.d(TAG, "parentTaskId probe unavailable: " + err.getClass().getSimpleName());
+        }
         return true;
     }
 
@@ -140,7 +146,10 @@ final class EmbeddedAppDisplaySupport {
             return anchor;
         } catch (Exception anchorFailure) {
             if (anchor != null) {
-                try { anchor.close(); } catch (Exception ignored) { }
+                try { anchor.close(); }
+                catch (Exception closeErr) {
+                    Log.w(TAG, "Failed to close abandoned task anchor: " + PrivilegedChromeEngine.failureMessage(closeErr));
+                }
             }
             return null;
         }
@@ -196,6 +205,7 @@ final class EmbeddedAppDisplaySupport {
 
     static boolean moveTaskToDisplay(int taskId, int targetDisplayId, boolean onTop) {
         if (taskId <= 0) return false;
+        Exception lastFailure = null;
         try {
             Object service = activityTaskManagerService();
             String[] names = new String[]{"moveRootTaskToDisplay", "moveStackToDisplay", "moveTaskToDisplay"};
@@ -216,15 +226,24 @@ final class EmbeddedAppDisplaySupport {
                             m.invoke(service, taskId, targetDisplayId, true);
                             return true;
                         }
-                    } catch (Exception ignored) { }
+                    } catch (Exception invokeErr) {
+                        lastFailure = invokeErr;
+                    }
                 }
             }
-        } catch (Exception ignored) { }
+        } catch (Exception serviceErr) {
+            lastFailure = serviceErr;
+        }
+        if (lastFailure != null) {
+            Log.w(TAG, "moveTaskToDisplay(" + taskId + " -> " + targetDisplayId + ") failed: "
+                    + PrivilegedChromeEngine.failureMessage(lastFailure));
+        }
         return false;
     }
 
     private static boolean invokeMoveTaskWithOnTop(
             Object service, String[] names, int taskId, int targetDisplayId, boolean onTop) {
+        Exception lastFailure = null;
         for (String name : names) {
             for (Method m : service.getClass().getMethods()) {
                 if (!name.equals(m.getName())) continue;
@@ -234,8 +253,14 @@ final class EmbeddedAppDisplaySupport {
                     m.setAccessible(true);
                     m.invoke(service, taskId, targetDisplayId, onTop);
                     return true;
-                } catch (Exception ignored) { }
+                } catch (Exception invokeErr) {
+                    lastFailure = invokeErr;
+                }
             }
+        }
+        if (lastFailure != null) {
+            Log.d(TAG, "moveTaskToDisplay(onTop=" + onTop + ") fallback probe failed: "
+                    + PrivilegedChromeEngine.failureMessage(lastFailure));
         }
         return false;
     }
@@ -254,7 +279,9 @@ final class EmbeddedAppDisplaySupport {
                     break;
                 }
             }
-        } catch (Exception ignored) { }
+        } catch (Exception backErr) {
+            Log.w(TAG, "moveTaskToBack best-effort failed: " + PrivilegedChromeEngine.failureMessage(backErr));
+        }
         if (previousTopTaskId <= 0 || findTopTaskIdOnDefaultDisplay(context, -1) != borrowedTaskId) return;
         try {
             Object service = activityTaskManagerService();
@@ -267,14 +294,18 @@ final class EmbeddedAppDisplaySupport {
                     return;
                 }
             }
-        } catch (Exception ignored) { }
+        } catch (Exception frontErr) {
+            Log.w(TAG, "ATM.moveTaskToFront best-effort failed: " + PrivilegedChromeEngine.failureMessage(frontErr));
+        }
         try {
             ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
             if (am != null) {
                 Method moveFront = ActivityManager.class.getMethod("moveTaskToFront", int.class, int.class);
                 moveFront.invoke(am, previousTopTaskId, 0);
             }
-        } catch (Exception ignored) { }
+        } catch (Exception fallbackErr) {
+            Log.w(TAG, "AM.moveTaskToFront best-effort failed: " + PrivilegedChromeEngine.failureMessage(fallbackErr));
+        }
     }
 
     private static final int MAX_RUNNING_TASKS = 4096;

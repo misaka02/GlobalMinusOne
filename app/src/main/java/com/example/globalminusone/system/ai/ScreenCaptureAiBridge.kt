@@ -54,6 +54,12 @@ data class PanelAiWindowState(
     val requestToken: Long = 0L
 )
 
+data class PendingPanelPodRequest(
+    val target: String,
+    val token: Long,
+    val createdAtMs: Long
+)
+
 /**
  * Memory-safe in-process bridge connecting GlobalMinusOne's Region Screenshot / Screen Assistant OCR
  * with Self-Agent chat. Downscales JPEG previews synchronously before Bitmaps are recycled.
@@ -83,6 +89,9 @@ internal object ScreenCaptureAiBridge {
 
     private val _panelAiWindow = MutableStateFlow(PanelAiWindowState())
     val panelAiWindow: StateFlow<PanelAiWindowState> = _panelAiWindow.asStateFlow()
+
+    private val _pendingPanelPod = MutableStateFlow<PendingPanelPodRequest?>(null)
+    val pendingPanelPod: StateFlow<PendingPanelPodRequest?> = _pendingPanelPod.asStateFlow()
 
     fun requestCapture(
         mode: AiCaptureMode,
@@ -136,7 +145,6 @@ internal object ScreenCaptureAiBridge {
         req
     }
 
-    @Suppress("LongParameterList")
     fun publishCapture(
         sourceLabel: String,
         ocrText: String,
@@ -204,6 +212,35 @@ internal object ScreenCaptureAiBridge {
         flag
     }
 
+    fun requestOpenPanelPod(target: String, nowMs: Long = System.currentTimeMillis()): Long = synchronized(lock) {
+        val clean = target.trim()
+        if (clean.isEmpty()) return@synchronized 0L
+        val token = nextId.getAndIncrement()
+        _pendingPanelPod.value = PendingPanelPodRequest(target = clean, token = token, createdAtMs = nowMs)
+        token
+    }
+
+    fun consumePendingPanelPod(
+        expectedToken: Long? = null,
+        nowMs: Long = System.currentTimeMillis()
+    ): PendingPanelPodRequest? = synchronized(lock) {
+        val cur = _pendingPanelPod.value ?: return@synchronized null
+        if (nowMs - cur.createdAtMs > REQUEST_TTL_MS) {
+            _pendingPanelPod.value = null
+            return@synchronized null
+        }
+        if (expectedToken != null && cur.token != expectedToken) return@synchronized null
+        _pendingPanelPod.value = null
+        cur
+    }
+
+    fun clearPendingPanelPod(expectedToken: Long? = null) = synchronized(lock) {
+        val cur = _pendingPanelPod.value ?: return@synchronized
+        if (expectedToken == null || cur.token == expectedToken) {
+            _pendingPanelPod.value = null
+        }
+    }
+
     fun clearDeliveredOnly() {
         _deliveredAttachment.value = null
     }
@@ -215,6 +252,7 @@ internal object ScreenCaptureAiBridge {
             _latestSnapshot.value = null
             _deliveredAttachment.value = null
             _reopenPanelPodRequested.value = false
+            _pendingPanelPod.value = null
         }
     }
 

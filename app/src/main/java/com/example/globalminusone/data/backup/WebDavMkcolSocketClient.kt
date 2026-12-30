@@ -285,7 +285,6 @@ internal object WebDavMkcolSocketClient {
 
 internal data class UploadAttempt(val code: Int, val validator: String, val finalUrl: URL)
 
-@Suppress("LongParameterList")
 internal fun uploadBytesWithFinalUrl(
     targetUrl: URL,
     bytes: ByteArray,
@@ -354,7 +353,6 @@ internal fun ensureTrailingSlashUrl(url: URL): URL {
     return URL("${url.protocol}://$hostPart$portPart$rawPath/")
 }
 
-@Suppress("LongParameterList")
 internal fun <T> executeWithSameOriginRedirects(
     startUrl: URL,
     method: String,

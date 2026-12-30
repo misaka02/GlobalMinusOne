@@ -1,8 +1,9 @@
 package com.example.globalminusone.system.privilege
 
-import com.example.globalminusone.system.file.MAX_EDIT_TEXT_BYTES
-import com.example.globalminusone.system.file.decodeEditableText
-import com.example.globalminusone.system.file.textFingerprint
+import com.example.globalminusone.core.async.runCatchingCancellable
+import com.example.globalminusone.data.policy.MAX_EDIT_TEXT_BYTES
+import com.example.globalminusone.data.policy.decodeEditableText
+import com.example.globalminusone.data.policy.textFingerprint
 
 internal data class RootFileSnapshot(val path: String, val metadata: String, val hash: String, val epoch: Long) {
     val fields get() = metadata.split('|')
@@ -22,7 +23,7 @@ internal object RootWritePolicy {
         "/data/misc", "/data/misc_ce", "/data/misc_de", "/data/system_ce", "/data/system_de", "/data/vendor",
         "/data/adb", "/persist", "/mnt", "/storage", "/sdcard")
     fun refusal(path: String): String? {
-        val p = runCatching { normalizeRootPath(path) }.getOrElse { return it.message ?: "路径无效" }
+        val p = runCatchingCancellable { normalizeRootPath(path) }.getOrElse { return it.message ?: "路径无效" }
         if (p == "/" || hardTrees.any { p == it || p.startsWith("$it/") }) return "该设备/密钥/启动或受保护树不允许Root写入"
         val segments = p.lowercase(java.util.Locale.ROOT).split('/')
         if (segments.any { it.startsWith(".gmo-") || it in setOf("keystore", "keychain", "gatekeeper", "credentials", "accounts", "databases", "shared_prefs", "cacerts", "cacerts-added", "security", "selinux", "permissions", "keys", "tokens") }) return "凭据、备份及活跃数据库/偏好目录受保护"
@@ -52,12 +53,12 @@ internal object RootWritePolicy {
     }
     @Synchronized fun allowDirectory(path: String) { check(UserRootSession.status.value == RootStatus.Granted); scopes += requireSafeDirectory(path) }
     @Synchronized fun canWrite(path: String): Boolean {
-        val p = runCatching { normalizeRootPath(path) }.getOrNull() ?: return false
+        val p = runCatchingCancellable { normalizeRootPath(path) }.getOrNull() ?: return false
         if (refusal(p) != null || UserRootSession.status.value != RootStatus.Granted) return false
         return files[p]?.let { (UserRootSession.currentEpoch() == it.epoch && UserRootSession.status.value == RootStatus.Granted) } == true || scopes.any { p == it || p.startsWith("$it/") }
     }
     @Synchronized fun canManage(path: String): Boolean {
-        val p = runCatching { requireSafeDirectory(path) }.getOrNull() ?: return false
+        val p = runCatchingCancellable { requireSafeDirectory(path) }.getOrNull() ?: return false
         return UserRootSession.status.value == RootStatus.Granted && scopes.any { p == it || p.startsWith("$it/") }
     }
     @Synchronized fun requireDirectory(path: String): String = requireSafeDirectory(path).also { p ->

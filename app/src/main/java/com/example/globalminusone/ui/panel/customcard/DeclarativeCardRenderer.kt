@@ -35,6 +35,10 @@ import com.example.globalminusone.data.customcard.DeclarativeEvalContext
 import com.example.globalminusone.data.customcard.DeclarativeNode
 import com.example.globalminusone.data.customcard.DeclarativeTemplateEvaluator
 import com.example.globalminusone.ui.panel.cards.CardColorPalette
+import com.example.globalminusone.ui.panel.gesture.LocalPanelGestureOwnership
+import com.example.globalminusone.ui.panel.gesture.PanelGestureAxis
+import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
+import com.example.globalminusone.ui.panel.gesture.rememberPanelFlingBehavior
 import java.io.File
 import java.util.Locale
 
@@ -61,7 +65,6 @@ internal fun DeclarativeNodeList(
     }
 }
 
-@Suppress("LongParameterList")
 @NonRestartableComposable
 @Composable
 private fun DeclarativeNodeItem(
@@ -81,7 +84,7 @@ private fun DeclarativeNodeItem(
     if (kind in INTERACTIVE_LEAF_TYPES) {
         val styledMod = modifier.applyNodeBoxStyle(node, resolved, colors)
             .let { m -> if (kind == "icon") m.applyNodeClickable(node, ctx, isEditMode, onAction, onActionChain) else m }
-        RenderDeclarativeInteractiveLeaf(kind, node, ctx, colors, isEditMode, onAction, styledMod)
+        RenderDeclarativeInteractiveLeaf(kind, node, ctx, colors, isEditMode, onAction, styledMod, onActionChain)
         return
     }
     if (kind in CONTAINER_NODE_TYPES) {
@@ -105,7 +108,6 @@ private fun DeclarativeNodeItem(
     )
 }
 
-@Suppress("LongParameterList")
 @NonRestartableComposable
 @Composable
 private fun RenderDeclarativeLeafDisplayNode(
@@ -144,7 +146,6 @@ private fun RenderDeclarativeLeafDisplayNode(
     }
 }
 
-@Suppress("LongParameterList")
 @NonRestartableComposable
 @Composable
 private fun RenderDeclarativeContainerNode(
@@ -318,7 +319,6 @@ private fun RenderBadgeNode(
     }
 }
 
-@Suppress("LongParameterList")
 @NonRestartableComposable
 @Composable
 private fun RenderButtonNode(
@@ -342,7 +342,7 @@ private fun RenderButtonNode(
         enabled = !isEditMode && list.isNotEmpty(),
         shape = RoundedCornerShape((if (node.cornerRadius >= 0) node.cornerRadius else 8).coerceIn(2, 24).dp),
         color = bg,
-        border = BorderStroke(0.6.dp, resolved.borderColor ?: colors.trackColor.copy(alpha = 0.7f)),
+        border = resolved.borderColor?.let { BorderStroke(0.6.dp, it) },
         modifier = modifier
     ) {
         Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)) {
@@ -354,7 +354,6 @@ private fun RenderButtonNode(
     }
 }
 
-@Suppress("LongParameterList")
 @Composable
 private fun RenderListNode(
     node: DeclarativeNode,
@@ -379,7 +378,20 @@ private fun RenderListNode(
         return
     }
     val listMod = if (node.maxHeight > 0) {
-        modifier.heightIn(max = node.maxHeight.coerceIn(40, 480).dp).verticalScroll(rememberScrollState())
+        val listScroll = rememberScrollState()
+        val gestureOwnership = LocalPanelGestureOwnership.current
+        val canScrollList = !isEditMode && (listScroll.canScrollForward || listScroll.canScrollBackward)
+        modifier.heightIn(max = node.maxHeight.coerceIn(40, 480).dp)
+            .ownPanelScrollGestures(
+                enabled = canScrollList,
+                axis = PanelGestureAxis.Vertical,
+                canScrollVertically = { dy -> if (dy < 0f) listScroll.canScrollForward else listScroll.canScrollBackward }
+            )
+            .verticalScroll(
+                listScroll,
+                enabled = canScrollList && !gestureOwnership.exclusiveVerticalActive,
+                flingBehavior = rememberPanelFlingBehavior()
+            )
     } else modifier
     Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = listMod) {
         elements.forEach { entry ->

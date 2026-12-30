@@ -9,9 +9,11 @@ import com.example.globalminusone.data.agent.AgentSessionSummary
 import com.example.globalminusone.data.agent.AgentUndoSnapshot
 import com.example.globalminusone.data.agent.PersistedAgentSession
 import com.example.globalminusone.data.ai.AiProviderProfile
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.system.ai.CapturedScreenAttachment
 import com.example.globalminusone.system.ai.SharedAiLlmClient
-import com.example.globalminusone.system.customcard.runCatchingCancellable
+import com.example.globalminusone.core.async.runCatchingCancellable
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -31,7 +33,6 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
-private const val PREFS_NAME = "gmo_ai_agent_prefs_v1"
 private val msgIdGen = AtomicLong(1L)
 private val sessionMutationSeq = AtomicLong(0L)
 private val sessionIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -97,7 +98,11 @@ internal object SelfAgentOrchestrator {
             val nextId = UUID.randomUUID().toString()
             deletedSessions.remove(nextId); SelfAgentSessionPersistQueue.clearTombstone(nextId); _sessionsReady.value = true
             _activeSessionId.value = nextId; _messages.value = emptyList(); _undoSnapshot.value = null
-            sessionIoScope.launch { SelfAgentSessionStore.setActiveSessionId(context, nextId) }
+            sessionIoScope.launch {
+                runCatchingCancellable { SelfAgentSessionStore.setActiveSessionId(context, nextId) }.onFailure { err ->
+                    AppRuntimeLogStore.warn(RuntimeLogCategory.AI_AGENT, "AGENT_SESSION_NEW_FAIL", "${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}")
+                }
+            }
         }
     }
 
@@ -106,12 +111,16 @@ internal object SelfAgentOrchestrator {
         activeJob?.cancel()
         val seq = sessionMutationSeq.incrementAndGet()
         sessionIoScope.launch(ioDispatcher) {
-            val (_, all) = SelfAgentSessionStore.loadState(context)
-            val target = all.firstOrNull { it.id == sessionId } ?: return@launch
-            synchronized(confirmLock) {
-                if (seq != sessionMutationSeq.get()) return@synchronized
-                if (_isBusy.value) detachedTurnMessages = _activeSessionId.value to _messages.value
-                activateLoadedSessionLocked(context, target)
+            runCatchingCancellable {
+                val (_, all) = SelfAgentSessionStore.loadState(context)
+                val target = all.firstOrNull { it.id == sessionId } ?: return@runCatchingCancellable
+                synchronized(confirmLock) {
+                    if (seq != sessionMutationSeq.get()) return@synchronized
+                    if (_isBusy.value) detachedTurnMessages = _activeSessionId.value to _messages.value
+                    activateLoadedSessionLocked(context, target)
+                }
+            }.onFailure { err ->
+                AppRuntimeLogStore.warn(RuntimeLogCategory.AI_AGENT, "AGENT_SESSION_SWITCH_FAIL", "${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}")
             }
         }
     }
@@ -121,28 +130,42 @@ internal object SelfAgentOrchestrator {
         val seq = sessionMutationSeq.incrementAndGet()
         SelfAgentSessionPersistQueue.markTombstoned(sessionId)
         val freshId = UUID.randomUUID().toString()
-        synchronized(confirmLock) {
-            if (_isBusy.value && _activeSessionId.value == sessionId) detachedTurnMessages = sessionId to _messages.value
-            deletedSessions.add(sessionId); turnAttachments.keys.removeAll { it.first == sessionId }
-            SelfAgentUndoAndApprovalSupport.clearSessionCutoff(sessionId)
-            if (_undoSnapshot.value?.targetSessionId == sessionId) _undoSnapshot.value = null
-            if (_activeSessionId.value == sessionId) { _activeSessionId.value = freshId; _messages.value = emptyList() }
-        }
+        synchronized(confirmLock) { cleanupDeletedSessionLocked(sessionId, freshId) }
         sessionIoScope.launch(ioDispatcher) {
-            SelfAgentUndoAndApprovalSupport.removeSessionUndoSnapshot(context, sessionId)
-            val next = SelfAgentSessionPersistQueue.deleteSessionOrdered(context, sessionId, _sessions, ioDispatcher)
-            synchronized(confirmLock) {
-                if (seq != sessionMutationSeq.get() || _activeSessionId.value != freshId) return@synchronized
-                val fallback = next.firstOrNull()
-                if (fallback != null) activateLoadedSessionLocked(context, fallback)
-                else SelfAgentSessionStore.setActiveSessionId(context, freshId)
+            runCatchingCancellable {
+                SelfAgentUndoAndApprovalSupport.removeSessionUndoSnapshot(context, sessionId)
+                val next = SelfAgentSessionPersistQueue.deleteSessionOrdered(context, sessionId, _sessions, ioDispatcher)
+                synchronized(confirmLock) {
+                    if (seq != sessionMutationSeq.get() || _activeSessionId.value != freshId) return@synchronized
+                    val fallback = next.firstOrNull()
+                    if (fallback != null) activateLoadedSessionLocked(context, fallback)
+                    else SelfAgentSessionStore.setActiveSessionId(context, freshId)
+                }
+            }.onFailure { err ->
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.AI_AGENT,
+                    "AGENT_SESSION_DELETE_FAIL",
+                    "${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}"
+                )
             }
+        }
+    }
+
+    private fun cleanupDeletedSessionLocked(sessionId: String, freshId: String) {
+        if (_isBusy.value && _activeSessionId.value == sessionId) detachedTurnMessages = sessionId to _messages.value
+        deletedSessions.add(sessionId)
+        turnAttachments.keys.removeAll { it.first == sessionId }
+        SelfAgentUndoAndApprovalSupport.clearSessionCutoff(sessionId)
+        if (_undoSnapshot.value?.targetSessionId == sessionId) _undoSnapshot.value = null
+        if (_activeSessionId.value == sessionId) {
+            _activeSessionId.value = freshId
+            _messages.value = emptyList()
         }
     }
 
     fun loadPrivacy(context: Context): AgentPrivacySettings {
         if (privacyLoaded) return _privacy.value
-        return loadAgentPrivacyPrefs(context, PREFS_NAME).also { _privacy.value = it; privacyLoaded = true }
+        return loadAgentPrivacyPrefs(context).also { _privacy.value = it; privacyLoaded = true }
     }
 
     fun updatePrivacy(context: Context, next: AgentPrivacySettings) {
@@ -169,7 +192,7 @@ internal object SelfAgentOrchestrator {
             }
             SelfAgentSessionPersistQueue.enqueuePrivacyRevocation(context, revokedSessionId, revokedLastMsgId, pending, _sessions)
         }
-        saveAgentPrivacyPrefs(context, PREFS_NAME, next)
+        saveAgentPrivacyPrefs(context, next)
     }
 
     fun clearConversation() {
@@ -359,7 +382,6 @@ private fun appendTurnError(
     SelfAgentSessionPersistQueue.enqueueOrdered(context, activeId, nextMsgs, ticket, _sessions)
 }
 
-@Suppress("LongParameterList")
 private suspend fun runSendUserMessageLocked(
     context: Context, repository: MinusOneRepository, userText: String,
     attachment: CapturedScreenAttachment? = null, llmDispatcher: CoroutineDispatcher = Dispatchers.IO,
@@ -483,13 +505,17 @@ private fun finishMessageActionConfirm(
 }
 
 private fun reloadAgentFromBackupRestore(context: Context) {
-    if (privacyLoaded) _privacy.value = loadAgentPrivacyPrefs(context, PREFS_NAME)
+    if (privacyLoaded) _privacy.value = loadAgentPrivacyPrefs(context)
     val shouldReload = synchronized(confirmLock) {
         if (!_sessionsReady.value) false else {
             activeJob?.cancel(); sessionMutationSeq.incrementAndGet(); _sessionsReady.value = false; true
         }
     }
-    if (shouldReload) sessionIoScope.launch { SelfAgentOrchestrator.ensureSessionsLoaded(context) }
+    if (shouldReload) sessionIoScope.launch {
+        runCatchingCancellable { SelfAgentOrchestrator.ensureSessionsLoaded(context) }.onFailure { err ->
+            AppRuntimeLogStore.warn(RuntimeLogCategory.AI_AGENT, "AGENT_SESSION_RESTORE_FAIL", "${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}")
+        }
+    }
 }
 
 internal fun resetSelfAgentColdStartForTest() = synchronized(confirmLock) {

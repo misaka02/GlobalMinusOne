@@ -1,6 +1,5 @@
 package com.example.globalminusone.ui.panel.agent
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -19,11 +18,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -38,6 +34,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -45,8 +42,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.agent.AgentChatUiMessage
 import com.example.globalminusone.data.agent.AgentReaderTab
+import com.example.globalminusone.data.style.GmoMetricsDp
 import com.example.globalminusone.system.copyTextWithToast
+import com.example.globalminusone.theme.GmoTheme
 import com.example.globalminusone.ui.AppIcons as Icons
+import com.example.globalminusone.ui.shared.GmoHairlineDivider
+import com.example.globalminusone.ui.shared.GmoTabItem
+import com.example.globalminusone.ui.shared.GmoUnderlineTabBar
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -136,7 +138,8 @@ internal fun AgentReaderOverlay(
     val matchIndices = remember(activeBlocks, searchQuery) { findBlockSearchMatches(activeBlocks, searchQuery) }
     LaunchedEffect(matchIndices) { matchCursor = 0 }
 
-    Surface(modifier = modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+    val gmo = GmoTheme.colors
+    Surface(modifier = modifier.fillMaxSize(), color = gmo.sheetBg, contentColor = gmo.textPrimary) {
         Column(Modifier.fillMaxSize()) {
             ReaderTopToolbar(
                 title = activeTab.label,
@@ -168,7 +171,9 @@ internal fun AgentReaderOverlay(
                 },
                 onJumpHeading = { idx -> tocOpen = false; scope.launch { listState.animateScrollToItem(idx) } }
             )
-            HorizontalDivider(thickness = 0.6.dp, color = MaterialTheme.colorScheme.outlineVariant)
+            if (bundle.availableTabs.size <= 1) {
+                GmoHairlineDivider(colors = gmo)
+            }
             ReaderBlocksLazyList(
                 activeTab = activeTab, activeBlocks = activeBlocks, listState = listState,
                 fontSizeSp = fontSizeSp, searchQuery = searchQuery, modifier = Modifier.weight(1f).fillMaxWidth()
@@ -177,7 +182,6 @@ internal fun AgentReaderOverlay(
     }
 }
 
-@Suppress("LongParameterList")
 @NonRestartableComposable
 @Composable
 private fun ReaderAuxStrips(
@@ -215,7 +219,6 @@ private fun ReaderAuxStrips(
     }
 }
 
-@Suppress("LongParameterList")
 @NonRestartableComposable
 @Composable
 private fun ReaderBlocksLazyList(
@@ -226,10 +229,11 @@ private fun ReaderBlocksLazyList(
     searchQuery: String,
     modifier: Modifier = Modifier
 ) {
-    val fg = MaterialTheme.colorScheme.onSurface
-    val accent = MaterialTheme.colorScheme.primary
-    val codeBg = MaterialTheme.colorScheme.surfaceContainerHighest
-    val inlineCodeBg = codeBg.copy(alpha = 0.72f)
+    val gmo = GmoTheme.colors
+    val fg = gmo.textPrimary
+    val accent = gmo.accent
+    val codeBg = gmo.surfaceWell
+    val inlineCodeBg = gmo.surfaceCard
     SelectionContainer(modifier = modifier) {
         LazyColumn(
             state = listState,
@@ -260,7 +264,6 @@ private fun buildReaderMetaLine(
     AgentReaderTab.CODE -> "共 $codeCount 段代码"
 }
 
-@Suppress("LongParameterList")
 @NonRestartableComposable
 @Composable
 private fun ReaderTopToolbar(
@@ -277,15 +280,16 @@ private fun ReaderTopToolbar(
     onCopy: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val gmo = GmoTheme.colors
     Row(
-        modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow)
+        modifier = Modifier.fillMaxWidth().background(gmo.surfaceCard)
             .padding(horizontal = 8.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(Modifier.weight(1f).padding(start = 4.dp)) {
-            Text(title, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(meta, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+            Text(title, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = gmo.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(meta, fontSize = 10.sp, color = gmo.textSecondary, maxLines = 1)
         }
         ReaderToolIconBtn("A-", fontSizeSp > 11.6f, onDecFont)
         ReaderToolIconBtn("A+", fontSizeSp < 19.9f, onIncFont)
@@ -305,10 +309,11 @@ private fun ReaderActionIconBtn(
     onClick: () -> Unit,
     enabled: Boolean = true
 ) {
+    val gmo = GmoTheme.colors
     IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(32.dp)) {
         Icon(
             icon, desc, Modifier.size(17.dp),
-            tint = if (highlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+            tint = if (highlighted) gmo.accent else gmo.textSecondary
         )
     }
 }
@@ -316,23 +321,23 @@ private fun ReaderActionIconBtn(
 @NonRestartableComposable
 @Composable
 private fun ReaderToolIconBtn(label: String, enabled: Boolean, onClick: () -> Unit) {
+    val gmo = GmoTheme.colors
     Surface(
         onClick = onClick,
         enabled = enabled,
-        shape = RoundedCornerShape(7.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh
+        shape = RoundedCornerShape(GmoMetricsDp.PILL_RADIUS.dp),
+        color = gmo.surfaceControl
     ) {
         Text(
             label,
             fontSize = 10.5.sp,
             fontWeight = FontWeight.SemiBold,
-            color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+            color = if (enabled) gmo.textPrimary else gmo.textMuted,
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
         )
     }
 }
 
-@Suppress("LongParameterList")
 @NonRestartableComposable
 @Composable
 private fun ReaderTabStrip(
@@ -343,43 +348,23 @@ private fun ReaderTabStrip(
     codeCount: Int,
     onSelect: (AgentReaderTab) -> Unit
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 5.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        tabs.forEach { tab ->
-            val label = when (tab) {
-                AgentReaderTab.ANSWER -> "正文 ($answerChars)"
-                AgentReaderTab.REASONING -> "思考链 ($reasoningChars)"
-                AgentReaderTab.CODE -> "代码 ($codeCount)"
-            }
-            ReaderTabChip(label, tab == active) { onSelect(tab) }
+    val gmo = GmoTheme.colors
+    val items = tabs.map { tab ->
+        val label = when (tab) {
+            AgentReaderTab.ANSWER -> "正文 ($answerChars)"
+            AgentReaderTab.REASONING -> "思考链 ($reasoningChars)"
+            AgentReaderTab.CODE -> "代码 ($codeCount)"
         }
+        GmoTabItem(label = label)
     }
+    GmoUnderlineTabBar(
+        tabs = items,
+        selectedIndex = tabs.indexOf(active).coerceAtLeast(0),
+        onSelect = { idx -> tabs.getOrNull(idx)?.let(onSelect) },
+        colors = gmo
+    )
 }
 
-@NonRestartableComposable
-@Composable
-private fun ReaderTabChip(label: String, selected: Boolean, onClick: () -> Unit) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(8.dp),
-        color = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(
-            0.6.dp,
-            if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.6f) else MaterialTheme.colorScheme.outlineVariant
-        )
-    ) {
-        Text(
-            label, fontSize = 11.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-        )
-    }
-}
-
-@Suppress("LongParameterList")
 @NonRestartableComposable
 @Composable
 private fun ReaderSearchStrip(
@@ -390,22 +375,25 @@ private fun ReaderSearchStrip(
     onPrev: () -> Unit,
     onNext: () -> Unit
 ) {
+    val gmo = GmoTheme.colors
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        OutlinedTextField(
+        com.example.globalminusone.ui.shared.GmoTextField(
             value = query,
             onValueChange = onQueryChange,
             singleLine = true,
-            placeholder = { Text("在当前文本中搜索…", fontSize = 11.5.sp) },
+            shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp),
+            colors = gmo,
+            placeholder = { Text("在当前文本中搜索…", fontSize = 11.5.sp, color = gmo.textMuted) },
             modifier = Modifier.weight(1f)
         )
         Text(
             if (query.isBlank()) "" else "$currentHit/$matchCount",
             fontSize = 10.5.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            color = gmo.textSecondary
         )
         ReaderActionIconBtn(Icons.Rounded.KeyboardArrowUp, "上一处", false, onPrev, enabled = matchCount > 0)
         ReaderActionIconBtn(Icons.Rounded.KeyboardArrowDown, "下一处", false, onNext, enabled = matchCount > 0)
@@ -414,11 +402,11 @@ private fun ReaderSearchStrip(
 
 @Composable
 private fun ReaderTocStrip(headings: List<Pair<Int, String>>, onJump: (Int) -> Unit) {
+    val gmo = GmoTheme.colors
     Surface(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant)
+        shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp),
+        color = gmo.surfaceCard
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 6.dp),
@@ -426,11 +414,11 @@ private fun ReaderTocStrip(headings: List<Pair<Int, String>>, onJump: (Int) -> U
         ) {
             headings.forEach { (blockIdx, headingText) ->
                 Box(
-                    Modifier.background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(8.dp))
+                    Modifier.background(gmo.accentSoft, RoundedCornerShape(GmoMetricsDp.PILL_RADIUS.dp))
                         .clickable { onJump(blockIdx) }.padding(horizontal = 8.dp, vertical = 4.dp)
                 ) {
                     Text(
-                        headingText, fontSize = 11.sp, color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        headingText, fontSize = 11.sp, color = gmo.accentText,
                         maxLines = 1, overflow = TextOverflow.Ellipsis
                     )
                 }

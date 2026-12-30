@@ -53,7 +53,7 @@ import com.example.globalminusone.ui.panel.gesture.rememberPanelFlingBehavior
 import com.example.globalminusone.ui.panel.keyboard.FloatingPodKind
 import com.example.globalminusone.ui.panel.keyboard.FunctionalCardPopOutWrapper
 import com.example.globalminusone.ui.panel.keyboard.LocalKeyboardCandidateOverlayHost
-import com.example.globalminusone.ui.panel.layout.LocalPageViewportActive
+import com.example.globalminusone.ui.panel.LocalPageViewportActive
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -140,16 +140,21 @@ internal fun CustomCardPanelSlot(
             title = { Text("确认操作") },
             text = { Text(msg) },
             confirmButton = {
-                TextButton(onClick = { pendingConfirm = null; launchChain(actions, evalCtx) }) { Text("确认") }
+                com.example.globalminusone.ui.shared.GmoTonalButton(
+                    tone = com.example.globalminusone.ui.shared.GmoButtonTone.PRIMARY,
+                    onClick = { pendingConfirm = null; launchChain(actions, evalCtx) }
+                ) { Text("确认") }
             },
             dismissButton = {
-                TextButton(onClick = { pendingConfirm = null }) { Text("取消") }
+                com.example.globalminusone.ui.shared.GmoTextButton(
+                    contentColor = com.example.globalminusone.theme.GmoTheme.colors.textSecondary,
+                    onClick = { pendingConfirm = null }
+                ) { Text("取消") }
             }
         )
     }
 }
 
-@Suppress("LongParameterList")
 @Composable
 private fun BindCustomCardStorageSyncEffect(
     cardId: String,

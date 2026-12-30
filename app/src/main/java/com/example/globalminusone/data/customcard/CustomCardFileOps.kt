@@ -1,5 +1,6 @@
 package com.example.globalminusone.data.customcard
 
+import com.example.globalminusone.core.async.runCatchingCancellable
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -99,7 +100,7 @@ internal object CustomCardFileOps {
             }
             committed = true
         } finally {
-            if (!committed) runCatching { tmp.delete() }
+            if (!committed) runCatchingCancellable { tmp.delete() }
         }
     }
 
@@ -278,7 +279,6 @@ internal fun ensureRootReadyForImport(store: CustomCardPackageStore, rootDir: Fi
     }
 }
 
-@Suppress("LongParameterList")
 internal fun buildImportCommitPlan(
     store: CustomCardPackageStore,
     targetDir: File,
@@ -314,7 +314,6 @@ internal fun buildImportCommitPlan(
     return ImportCommitPlan(previousStorage, meta)
 }
 
-@Suppress("LongParameterList")
 internal fun commitPreparedImport(
     cardId: String,
     targetDir: File,
@@ -336,7 +335,6 @@ internal fun commitPreparedImport(
         )
         CustomCardFileOps.swapDirectorySafely(stagingDir, targetDir, backupDir)
         swapped = true
-        CustomCardStoreRegistry.notifyChanged(cardId)
         return CustomCardInstallRecord(staged.manifest, plan.meta)
     } catch (e: CustomCardFileOps.CustomCardSwapRollbackIncompleteException) {
         preserveBackup = true

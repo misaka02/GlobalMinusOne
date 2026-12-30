@@ -39,12 +39,13 @@ data class ContainerGridChildBounds(
 /** Keep requested icons at their real size; a narrow viewport scrolls instead of shrinking them. */
 fun containerGridContentWidthDp(item: ComponentItem, viewportWidthDp: Float, columns: Int = item.containerColumns): Float {
     val slots = columns.coerceIn(1, 8)
+    val safeViewport = viewportWidthDp.sanitizeFiniteAtLeast(1f, 320f)
     val icon = containerIconSizeDp(item)?.toFloat() ?: 0f
     val folderMargin = item.containerComponents.filter { it.type == ComponentType.FOLDER }
         .maxOfOrNull { (it.marginLeftDp + it.marginRightDp).toFloat() } ?: 0f
     val minimum = if (icon > 0f) slots * (icon + max(4f, folderMargin)) +
         (slots - 1) * item.containerItemGapDp.coerceIn(MIN_GRID_GAP_DP, MAX_GRID_GAP_DP) else 0f
-    return max(viewportWidthDp.coerceAtLeast(1f), minimum.coerceAtLeast(1f))
+    return max(safeViewport, minimum.coerceAtLeast(1f))
 }
 
 /** GRID rendering and auto-height measurement share these exact dp bounds, without fine-grid gap rounding. */
@@ -54,9 +55,10 @@ fun containerGridChildBounds(children: List<ComponentItem>, columns: Int, widthD
     iconSizeDp: Int = 0, rowGapDp: Int = ROW_GAP_INHERIT, itemPaddingVerticalDp: Int = 0,
     iconLabelGapDp: Int = 2, wReferenceWidthDp: Float = 0f): List<ContainerGridChildBounds> {
     val count = columns.coerceIn(8, 64)
-    val width = widthDp.coerceAtLeast(1f)
+    val width = widthDp.sanitizeFiniteAtLeast(1f, 320f)
     val unitX = width / count
-    val wRefWidth = if (wReferenceWidthDp > width) wReferenceWidthDp else width
+    val safeWRef = wReferenceWidthDp.sanitizePositiveFinite(width)
+    val wRefWidth = if (safeWRef > width) safeWRef else width
     val wUnitX = wRefWidth / count
     val slots = iconColumns.coerceIn(1, 8)
     val gap = itemGapDp.coerceIn(MIN_GRID_GAP_DP, MAX_GRID_GAP_DP).toFloat()
@@ -223,7 +225,7 @@ fun containerGridChildBounds(children: List<ComponentItem>, columns: Int, widthD
         }
     }
 
-    val totalRows = placements.maxOfOrNullIndexed(measured) { idx, (_, r) -> r + measured[idx].spanRows } ?: 1
+    val totalRows = placements.maxOfOrNullIndexed { idx, (_, r) -> r + measured[idx].spanRows } ?: 1
     val rowHeights = FloatArray(totalRows) { defaultRowHeight }
     fun childPlacedHeight(m: MeasuredChild): Float {
         val authoritativeSpan = !m.standardIcon && m.child.gridSpanY > 0 &&
@@ -271,7 +273,7 @@ fun containerGridChildBounds(children: List<ComponentItem>, columns: Int, widthD
     }
 }
 
-private inline fun <T> Array<T?>.maxOfOrNullIndexed(reference: List<*>, selector: (Int, T) -> Int): Int? {
+private inline fun <T> Array<T?>.maxOfOrNullIndexed(selector: (Int, T) -> Int): Int? {
     var best: Int? = null
     for (i in indices) {
         val v = this[i] ?: continue

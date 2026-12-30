@@ -11,9 +11,12 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.TimeUnit
-import com.example.globalminusone.system.file.RootMutationRequest
-import com.example.globalminusone.system.file.decodeEditableText
-import com.example.globalminusone.system.file.rootMutationCommand
+import com.example.globalminusone.core.async.runCatchingCancellable
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
+import com.example.globalminusone.data.policy.BreenoSystemProtocol
+import com.example.globalminusone.data.policy.BreenoTilePolicy
+import com.example.globalminusone.data.policy.decodeEditableText
+import com.example.globalminusone.system.SystemDiagnostics
 
 enum class RootStatus { NotRequested, Unavailable, Denied, TimedOut, Granted, Error }
 enum class PrivilegeAction { WIFI_ON, WIFI_OFF, BLUETOOTH_ON, BLUETOOTH_OFF, WIFI_STATE, BLUETOOTH_STATE }
@@ -113,7 +116,13 @@ object UserRootSession {
     }
     private fun notifyRevoked() {
         val listeners = revocationListeners.toList()
-        callbackExecutor.execute { listeners.forEach { runCatching { it() } } }
+        callbackExecutor.execute {
+            listeners.forEach { listener ->
+                runCatchingCancellable { listener() }.onFailure { failure ->
+                    SystemDiagnostics.warn(RuntimeLogCategory.PRIVILEGE, "ROOT_REVOCATION_LISTENER_FAIL", "Root 撤销回调执行失败", failure)
+                }
+            }
+        }
     }
     internal fun currentEpoch(): Long = generation.get()
     private var executorForTests: RootExecutor? = null
@@ -148,7 +157,7 @@ object UserRootSession {
         val epoch = generation.get()
         val su = if (probeForTests != null) probeForTests?.invoke() else withContext(Dispatchers.IO) {
             listOf("/system/bin/su", "/system/xbin/su", "/sbin/su", "/su/bin/su").firstOrNull { File(it).canExecute() }
-                ?: runCatching { ProcessBuilder("sh", "-c", "command -v su").start().let { process ->
+                ?: runCatchingCancellable { ProcessBuilder("sh", "-c", "command -v su").start().let { process ->
                     try { if (process.waitFor(1, TimeUnit.SECONDS) && process.exitValue() == 0)
                         process.inputStream.bufferedReader().readLine()?.takeIf { it.startsWith('/') && File(it).canExecute() } else null
                     } finally { process.destroy() }
@@ -200,16 +209,24 @@ object UserRootSession {
         }
         val lease = authorizedEpoch() ?: return RootCommandResult(status.value, null, "", "", "尚无有效Root会话；请显式授权")
         return runAuthorized(command, expectedEpoch = lease, maxBytes = if (action == PrivilegeAction.BLUETOOTH_STATE) 128 * 1024 else 16_384, timeoutMs = 8_000).let { raw ->
-            RootCommandResult(if (raw.exit == 0 && status.value == RootStatus.Granted) RootStatus.Granted else if (raw.timedOut) RootStatus.TimedOut else status.value.takeIf { it != RootStatus.Granted } ?: RootStatus.Error,
-                raw.exit, raw.bytes.toString(Charsets.UTF_8), raw.diagnostic,
-                if (raw.exit == 0 && status.value == RootStatus.Granted) "命令已完成，仍须核对系统实际状态" else raw.diagnostic.ifBlank { "特权命令失败；退出码${raw.exit}" })
+            val current = isAuthorizationCurrent(lease)
+            RootCommandResult(
+                if (raw.exit == 0 && current) RootStatus.Granted
+                else if (raw.timedOut) RootStatus.TimedOut
+                else status.value.takeIf { it != RootStatus.Granted } ?: RootStatus.Error,
+                raw.exit,
+                raw.bytes.toString(Charsets.UTF_8),
+                raw.diagnostic,
+                if (raw.exit == 0 && current) "命令已完成，仍须核对系统实际状态"
+                else raw.diagnostic.ifBlank { "特权命令失败；退出码${raw.exit}" }
+            )
         }
     }
 
     /** Real manifest-resolved recognition tile only; never a guessed service or launcher. */
     internal suspend fun runBreenoDirectCommand(installedPackages: List<String>, tileComponent: String? = null, serviceComponent: String? = null): RootCommandResult {
-        val policy = com.example.globalminusone.screenassistant.BreenoTilePolicy
-        val protocol = com.example.globalminusone.screenassistant.BreenoSystemProtocol
+        val policy = BreenoTilePolicy
+        val protocol = BreenoSystemProtocol
         val direct = serviceComponent == protocol.component && protocol.servicePackage in installedPackages && tileComponent == null
         if (!direct && (serviceComponent != null || tileComponent == null || !policy.validComponent(tileComponent) || tileComponent.substringBefore('/') !in installedPackages))
             return RootCommandResult(RootStatus.Error, null, "", "", "未找到已核对的小布识屏磁贴入口；未执行猜测命令")
@@ -230,10 +247,15 @@ object UserRootSession {
     internal suspend fun runFileRequest(request: RootReadRequest): ByteArray {
         val lease = authorizedEpoch() ?: error("Root会话未授权或已失效")
         val command = rootReadCommand(request)
-        val limit = if (request is RootReadRequest.ReadFile) request.maxBytes else 4 * 1024 * 1024
-        val raw = runAuthorized(command, null, limit, 8_000, lease)
-        check(status.value == RootStatus.Granted) { "root会话已结束或授权失效" }
+        // ReadFile runs `head -c (maxBytes + 1)` as a +1 sentinel; allow the transport to carry that
+        // sentinel byte so oversized files return a business error without killing the healthy Root session.
+        val transportLimit = if (request is RootReadRequest.ReadFile) request.maxBytes + 1 else 4 * 1024 * 1024
+        val raw = runAuthorized(command, null, transportLimit, 8_000, lease)
+        check(isAuthorizationCurrent(lease)) { "root会话已结束或授权失效" }
         check(raw.exit == 0 && !raw.timedOut) { raw.diagnostic.ifBlank { raw.bytes.toString(Charsets.UTF_8).take(600).ifBlank { "root命令失败（${raw.exit}）" } } }
+        if (request is RootReadRequest.ReadFile) {
+            check(raw.bytes.size <= request.maxBytes) { "文件超过单次 Root 读取上限（${request.maxBytes} 字节），未返回部分内容" }
+        }
         return raw.bytes
     }
 
@@ -285,6 +307,7 @@ object UserRootSession {
         timeoutMs: Long,
         preserveSessionOnTimeout: Boolean = false
     ): BoundedRootOutput {
+        require('\u0000' !in command) { "Root命令不能包含 NUL 字符" }
         val lease = authorizedEpoch() ?: return BoundedRootOutput(
             exitCode = null,
             bytes = byteArrayOf(),
@@ -320,8 +343,10 @@ object UserRootSession {
             val suBin = synchronized(processLock) { executable } ?: return null
             listOf(suBin, "-c", command)
         }
-        return runCatching {
+        return runCatchingCancellable {
             factory?.invoke(args) ?: ProcessBuilder(args).start()
+        }.onFailure { failure ->
+            SystemDiagnostics.warn(RuntimeLogCategory.PRIVILEGE, "ROOT_DIRECT_SU_FAIL", "启动直连 su 进程失败", failure)
         }.getOrNull()
     }
 
@@ -334,13 +359,15 @@ object UserRootSession {
             val suBin = synchronized(processLock) { executable } ?: return null
             listOf(suBin)
         }
-        return runCatching {
+        return runCatchingCancellable {
             factory?.invoke(args) ?: ProcessBuilder(args).start()
+        }.onFailure { failure ->
+            SystemDiagnostics.warn(RuntimeLogCategory.PRIVILEGE, "ROOT_INTERACTIVE_SU_FAIL", "启动交互式 su 进程失败", failure)
         }.getOrNull()
     }
 
     internal suspend fun runShellCardCommand(command: String, timeoutMs: Long = 10_000L): RootCommandResult {
-        require(command.isNotBlank() && command.length <= 4096) { "命令需为1～4096字符" }
+        require(command.isNotBlank() && command.length <= 4096 && '\u0000' !in command) { "命令需为1～4096有效字符" }
         var lease = authorizedEpoch()
         if (lease == null) {
             val authResult = requestAuthorization()
@@ -351,8 +378,9 @@ object UserRootSession {
         val timeoutSec = ((clampedMs + 999L) / 1000L).coerceIn(1L, 60L)
         val wrapped = "timeout -s KILL ${timeoutSec}s /system/bin/sh -c ${rootShellQuote(command)} 2>&1"
         val raw = runAuthorized(wrapped, null, 65_536, clampedMs, lease)
-        if (!isAuthorizationCurrent(lease) && raw.exit == null) {
-            return RootCommandResult(status.value, null, raw.bytes.toString(Charsets.UTF_8), raw.diagnostic, "Root会话已结束")
+        val leaseCurrent = isAuthorizationCurrent(lease)
+        if (!leaseCurrent) {
+            return RootCommandResult(status.value.takeIf { it != RootStatus.Granted } ?: RootStatus.Error, null, raw.bytes.toString(Charsets.UTF_8), raw.diagnostic, "Root会话已结束")
         }
         return RootCommandResult(
             status = status.value,
@@ -369,7 +397,7 @@ object UserRootSession {
         if (request is RootMutationRequest.Create) RootWritePolicy.requireDirectory(request.parent)
         if (request is RootMutationRequest.Create && request.text != null) decodeEditableText(request.text)
         val raw = runAuthorized(rootMutationCommand(request), null, 16_384, 8_000, lease)
-        check(status.value == RootStatus.Granted && raw.exit == 0 && !raw.timedOut) {
+        check(isAuthorizationCurrent(lease) && raw.exit == 0 && !raw.timedOut) {
             raw.diagnostic.ifBlank { "Root事务失败；请检查原目标与备份，未宣称保存完成（${raw.exit}）" }
         }
         return raw.bytes
@@ -399,6 +427,7 @@ object UserRootSession {
                     mutableStatus.value = if (raw.timedOut) RootStatus.TimedOut else if (raw.exit != null && raw.exit != 0) RootStatus.Denied else RootStatus.Error
                     executable = null; broker?.close(); broker = null; RootWritePolicy.clear(); generation.incrementAndGet(); notifyRevoked()
                 }
+                SystemDiagnostics.warn(RuntimeLogCategory.PRIVILEGE, "ROOT_SESSION_ENTRY_MISSING", "Root 响应缺少会话起始标记，会话已撤销")
                 Raw(raw.exit?.takeIf { it != 0 } ?: -1, byteArrayOf(), "未进入root会话：${raw.diagnostic.take(500)}", raw.timedOut)
             } else {
                 if (raw.timedOut) {
@@ -407,7 +436,11 @@ object UserRootSession {
                             if (epoch == generation.get() && executorForTests == null && broker?.alive != true) executable else null
                         }
                         if (suIfDead != null) {
-                            val reopened = runCatching { withContext(Dispatchers.IO) { LibsuRootTransport.open(suIfDead) } }.getOrNull()
+                            val reopened = runCatchingCancellable { withContext(Dispatchers.IO) { LibsuRootTransport.open(suIfDead) } }
+                                .onFailure { failure ->
+                                    SystemDiagnostics.warn(RuntimeLogCategory.PRIVILEGE, "ROOT_REOPEN_FAIL", "超时后重建 Root 通道失败", failure)
+                                }
+                                .getOrNull()
                             synchronized(processLock) {
                                 if (epoch == generation.get()) {
                                     if (reopened != null) broker = reopened
@@ -459,6 +492,7 @@ object UserRootSession {
                 mutableStatus.value = next; executable = null; broker?.close(); broker = null
                 RootWritePolicy.clear(); generation.incrementAndGet(); notifyRevoked()
             }
+            SystemDiagnostics.warn(RuntimeLogCategory.PRIVILEGE, "ROOT_PROCESS_FAIL", "Root 管道执行异常($next)", e)
             Raw(null, byteArrayOf(), if (timeout) "Root授权/命令超时，已结束会话" else e.message ?: "Root进程失败", timeout)
         }
     }

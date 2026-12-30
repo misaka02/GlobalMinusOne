@@ -18,6 +18,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -27,7 +28,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
@@ -38,8 +38,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.example.globalminusone.core.color.wcagRelativeLuminance
 import com.example.globalminusone.data.ComponentItem
-import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.service.WidgetHostManager
 import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.panel.LocalPanelPalette
@@ -75,10 +75,13 @@ internal fun AppWidgetCardContent(
     val currentOnLongPressEdit by rememberUpdatedState(onLongPressEdit)
     var retryToken by remember(item.widgetId) { mutableIntStateOf(0) }
 
-    val hostView = remember(factory, context, item.widgetId, retryToken) {
+    val rawHostView = remember(factory, context, item.widgetId, retryToken) {
         if (item.widgetId > 0) factory.createHostView(context, item.widgetId) else null
     }
-    LaunchedEffect(panelOpen, item.widgetId) {
+    val hostView = rawHostView?.takeUnless {
+        (it as? WidgetHostManager.SafeAppWidgetHostView)?.isDisposed == true
+    }
+    LaunchedEffect(panelOpen, item.widgetId, hostView) {
         if (panelOpen && item.widgetId > 0 && hostView == null) retryToken++
     }
 
@@ -98,30 +101,32 @@ private fun AppWidgetAndroidViewContainer(
 ) {
     val theme = LocalPanelPalette.current.themeConfig
     val provider = hostView.appWidgetInfo?.provider
-    val inheritedBackground = Color((theme.defaultCardBgColorHex and 0x00FFFFFFL) or 0xFF000000L)
     val needsClockBacking = provider?.packageName == "com.android.deskclock" &&
         provider?.className == "com.android.alarmclock.AnalogAppWidgetProvider" &&
         item.bgColorHex == null && item.bgAlphaPercent !in 0..100 &&
         theme.cardBackground && theme.cardBgAlphaPercent == 100 &&
-        inheritedBackground.luminance() >= 0.8f
-    AndroidView(
-        factory = { ctx ->
-            android.widget.FrameLayout(ctx).also { container ->
+        wcagRelativeLuminance(theme.defaultCardBgColorHex) >= 0.8f
+    key(hostView) {
+        AndroidView(
+            factory = { ctx ->
+                android.widget.FrameLayout(ctx).also { container ->
+                    syncAndAttachWidgetHostView(container, hostView, isEditMode, onLongPressEdit)
+                }
+            },
+            update = { container ->
                 syncAndAttachWidgetHostView(container, hostView, isEditMode, onLongPressEdit)
-            }
-        },
-        update = { container ->
-            syncAndAttachWidgetHostView(container, hostView, isEditMode, onLongPressEdit)
-        },
-        onRelease = { container ->
-            if (shouldReleaseWidgetHostCallbacks(hostView.parent, container)) {
-                (hostView as? WidgetHostManager.SafeAppWidgetHostView)?.clearHostCallbacks(container)
-            }
-            if (hostView.parent === container) container.removeView(hostView)
-            container.removeAllViews()
-        },
-        modifier = Modifier.fillMaxSize().background(if (needsClockBacking) Color(0xFF202124) else Color.Transparent)
-    )
+            },
+            onRelease = { container ->
+                clearDetachedWidgetHostChildren(container, keepHostView = null)
+                if (shouldReleaseWidgetHostCallbacks(hostView.parent, container)) {
+                    (hostView as? WidgetHostManager.SafeAppWidgetHostView)?.clearHostCallbacks(container)
+                }
+                if (hostView.parent === container) container.removeView(hostView)
+                container.removeAllViews()
+            },
+            modifier = Modifier.fillMaxSize().background(if (needsClockBacking) Color(0xFF202124) else Color.Transparent)
+        )
+    }
 }
 
 @Composable
@@ -146,6 +151,18 @@ private fun AppWidgetPlaceholderBox(
     }
 }
 
+private fun clearDetachedWidgetHostChildren(
+    container: android.view.ViewGroup,
+    keepHostView: android.view.View?
+) {
+    for (index in 0 until container.childCount) {
+        val child = container.getChildAt(index)
+        if (child !== keepHostView) {
+            (child as? WidgetHostManager.SafeAppWidgetHostView)?.clearHostCallbacks(container)
+        }
+    }
+}
+
 private fun syncAndAttachWidgetHostView(
     container: android.widget.FrameLayout,
     hostView: android.appwidget.AppWidgetHostView,
@@ -162,6 +179,7 @@ private fun syncAndAttachWidgetHostView(
         previousParent.removeView(hostView)
     }
     if (hostView.parent == null) {
+        clearDetachedWidgetHostChildren(container, keepHostView = hostView)
         container.removeAllViews()
         container.addView(
             hostView,
@@ -171,14 +189,6 @@ private fun syncAndAttachWidgetHostView(
             )
         )
     }
-}
-
-@Composable
-fun SingleImageComponent(
-    item: ComponentItem,
-    onOpenMainApp: () -> Unit
-) {
-    SingleImageCardContent(item, onOpenMainApp) { source -> MinusOneRepository.getInstance(source).imageAccessRevisions }
 }
 
 @Composable
@@ -220,7 +230,11 @@ internal fun SingleImageCardContent(
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
-            android.util.Log.w("CardImage", "Decode failed: ${failure.javaClass.simpleName}")
+            com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.warn(
+                com.example.globalminusone.data.diagnostics.RuntimeLogCategory.OVERLAY,
+                "CARD_IMAGE_DECODE_FAIL",
+                failure.javaClass.simpleName
+            )
             null to when (failure) {
                 is SecurityException -> "图片读取权限已失效"
                 is java.io.FileNotFoundException -> "图片已移动或无法访问"

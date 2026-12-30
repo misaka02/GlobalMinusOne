@@ -1,4 +1,4 @@
-package com.example.globalminusone.regression
+package com.example.globalminusone.ui.panel
 
 import com.example.globalminusone.ui.panel.layout.LinearViewportAnchor
 import com.example.globalminusone.ui.panel.layout.LinearCardSpan

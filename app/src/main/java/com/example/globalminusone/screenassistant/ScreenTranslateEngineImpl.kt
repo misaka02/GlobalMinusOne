@@ -1,7 +1,7 @@
 package com.example.globalminusone.screenassistant
 
 import android.content.Context
-import android.util.Log
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.ScreenAssistantConfig
 import com.example.globalminusone.data.ScreenTranslateEngine
 import com.example.globalminusone.data.TraditionalTranslateProvider
@@ -10,6 +10,7 @@ import com.example.globalminusone.data.ai.AiProviderProfile
 import com.example.globalminusone.data.ai.AiUsageSlot
 import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
 import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
+import com.example.globalminusone.data.security.ScreenAssistantSecretStore
 import com.example.globalminusone.system.ai.AiModelPoolStore
 import com.example.globalminusone.system.ai.AiUsageParser
 import com.example.globalminusone.system.ai.AiUsageStatsStore
@@ -20,11 +21,11 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.io.IOException
@@ -85,18 +86,46 @@ internal object ScreenTranslateEngineImpl {
             ScreenTranslateEngine.LLM_API -> translateViaLlm(context, subset, config, targetLang)
             ScreenTranslateEngine.TRADITIONAL_FREE -> translateViaTraditional(subset, config, targetLang)
         }
-        partial.mapCatching { output ->
-            val byIdx = HashMap<Int, String>(targetIndices.size)
-            targetIndices.forEachIndexed { pos, origIdx ->
-                byIdx[origIdx] = output.blocks.getOrNull(pos)?.translatedText?.takeIf { it.isNotBlank() } ?: blocks[origIdx].text
+        finalizeMergedTranslation(blocks, targetIndices, partial, config, targetLang)
+    }
+
+    internal fun finalizeMergedTranslation(
+        blocks: List<ScreenTextBlock>,
+        targetIndices: List<Int>,
+        partial: Result<ScreenTranslationOutput>,
+        config: ScreenAssistantConfig,
+        targetLang: String,
+        onFailureLog: (String) -> Unit = { msg ->
+            AppRuntimeLogStore.warn(RuntimeLogCategory.OCR, "TRANSLATE_FAIL", msg)
+        }
+    ): Result<ScreenTranslationOutput> {
+        val mergedResult = partial.fold(
+            onSuccess = { output ->
+                runCatchingCancellable {
+                    val byIdx = HashMap<Int, String>(targetIndices.size)
+                    targetIndices.forEachIndexed { pos, origIdx ->
+                        byIdx[origIdx] = output.blocks.getOrNull(pos)?.translatedText?.takeIf { it.isNotBlank() }
+                            ?: blocks[origIdx].text
+                    }
+                    val merged = blocks.mapIndexed { idx, orig -> orig.copy(translatedText = byIdx[idx] ?: orig.text) }
+                    check(!ScreenAssistantPolicy.hasOnlyUntranslatedOutput(merged, targetLang)) {
+                        if (config.translateEngine == ScreenTranslateEngine.OFFLINE_LEXICON) {
+                            "离线词库未匹配到译文"
+                        } else {
+                            "当前翻译引擎未返回有效译文"
+                        }
+                    }
+                    ScreenTranslationOutput(merged, output.partialWarning)
+                }
+            },
+            onFailure = { err ->
+                if (err is CancellationException) throw err
+                if (err is Error) throw err
+                Result.failure(err)
             }
-            val merged = blocks.mapIndexed { idx, orig -> orig.copy(translatedText = byIdx[idx] ?: orig.text) }
-            check(!ScreenAssistantPolicy.hasOnlyUntranslatedOutput(merged, targetLang)) {
-                if (config.translateEngine == ScreenTranslateEngine.OFFLINE_LEXICON) "离线词库未匹配到译文" else "当前翻译引擎未返回有效译文"
-            }
-            ScreenTranslationOutput(merged, output.partialWarning)
-        }.onFailure { err ->
-            AppRuntimeLogStore.warn(RuntimeLogCategory.OCR, "TRANSLATE_FAIL", err.message ?: "翻译失败")
+        )
+        return mergedResult.onFailure { err ->
+            onFailureLog(err.message ?: "翻译失败")
         }
     }
 
@@ -178,27 +207,84 @@ internal object ScreenTranslateEngineImpl {
                 add(buildJsonObject { put("role", "user"); put("content", itemsPayload.toString()) })
             })
         }
-        return ScreenOcrCoordinator.postJsonWithAuthCancellable(
+        val postRes = ScreenOcrCoordinator.postJsonWithAuthCancellable(
             spec.endpoint, spec.apiKey, req.toString(), spec.timeoutMs
-        ).mapCatching { body ->
-            val rawContent = ScreenOcrCoordinator.extractOpenAiContent(body)
+        )
+        return mapOpenAiBatchResponse(
+            postResult = postRes,
+            batch = batch,
+            rateLimitHint = spec.rateLimitHint
+        ) { body, rawContent ->
             val usage = AiUsageParser.parseOrEstimateFromRawJson(body, "$sysPrompt\n$itemsPayload", rawContent)
             AiUsageStatsStore.recordUsage(spec.context, AiUsageSlot.TRANSLATE, spec.profile, spec.model, usage)
-            val stripped = ScreenAssistantPolicy.stripThinkingTags(rawContent)
-            val parsed = ScreenAssistantPolicy.parseBatchTranslationJson(stripped, batch.size)
-            if (parsed.isEmpty()) {
-                if (batch.size == 1 && stripped.isNotBlank() && !stripped.startsWith("{") && !stripped.startsWith("[")) {
-                    return@mapCatching listOf(batch[0].copy(translatedText = stripped.removeSurrounding("```").trim()))
-                }
-                error("大模型返回格式异常，未能解析译文映射")
+        }
+    }
+
+    internal fun mapOpenAiBatchResponse(
+        postResult: Result<String>,
+        batch: List<ScreenTextBlock>,
+        rateLimitHint: String,
+        recordUsage: (body: String, rawContent: String) -> Unit
+    ): Result<List<ScreenTextBlock>> {
+        val parsed = postResult.fold(
+            onSuccess = { body ->
+                runCatchingCancellable { parseOpenAiBatchBody(body, batch, recordUsage) }
+            },
+            onFailure = { err ->
+                rethrowFatalOrCancellation(err)
+                Result.failure(err)
             }
-            batch.mapIndexed { idx, b -> b.copy(translatedText = parsed[idx]?.takeIf { it.isNotBlank() }) }
-        }.recoverCatching { err ->
-            val msg = err.message.orEmpty()
-            if (msg.startsWith("HTTP 429") || msg.contains("rate limit", true)) {
-                throw IllegalStateException("${spec.rateLimitHint} ($msg)", err)
+        )
+        return parsed.fold(
+            onSuccess = { Result.success(it) },
+            onFailure = { err ->
+                rethrowFatalOrCancellation(err)
+                Result.failure(mapOpenAiRateLimitError(err, rateLimitHint))
             }
-            throw err
+        )
+    }
+
+    private fun rethrowFatalOrCancellation(err: Throwable) {
+        if (err is CancellationException) throw err
+        if (err is Error) throw err
+    }
+
+    private fun parseOpenAiBatchBody(
+        body: String,
+        batch: List<ScreenTextBlock>,
+        recordUsage: (body: String, rawContent: String) -> Unit
+    ): List<ScreenTextBlock> {
+        val rawContent = ScreenOcrCoordinator.extractOpenAiContent(body)
+        runCatchingCancellable {
+            recordUsage(body, rawContent)
+        }.onFailure { statsErr ->
+            AppRuntimeLogStore.warn(
+                RuntimeLogCategory.OCR,
+                "TRANSLATE_USAGE_STATS_FAIL",
+                statsErr.message ?: statsErr.javaClass.simpleName
+            )
+        }
+        val stripped = ScreenAssistantPolicy.stripThinkingTags(rawContent)
+        val mapping = ScreenAssistantPolicy.parseBatchTranslationJson(stripped, batch.size)
+        if (mapping.isEmpty()) {
+            val plainSingle = batch.size == 1 &&
+                stripped.isNotBlank() &&
+                !stripped.startsWith("{") &&
+                !stripped.startsWith("[")
+            if (plainSingle) {
+                return listOf(batch[0].copy(translatedText = stripped.removeSurrounding("```").trim()))
+            }
+            error("大模型返回格式异常，未能解析译文映射")
+        }
+        return batch.mapIndexed { idx, b -> b.copy(translatedText = mapping[idx]?.takeIf { it.isNotBlank() }) }
+    }
+
+    private fun mapOpenAiRateLimitError(err: Throwable, rateLimitHint: String): Throwable {
+        val msg = err.message.orEmpty()
+        return if (msg.startsWith("HTTP 429") || msg.contains("rate limit", true)) {
+            IllegalStateException("$rateLimitHint ($msg)", err)
+        } else {
+            err
         }
     }
 
@@ -215,15 +301,19 @@ internal object ScreenTranslateEngineImpl {
         config: ScreenAssistantConfig,
         targetLang: String
     ): TraditionalAttempt {
-        val attempt = runCatching {
+        val attempt = runCatchingCancellable {
             runProvider(provider, texts, targetLang, config.traditionalCustomUrl.trim())
-        }.onFailure { if (it is CancellationException) throw it }
+        }
         if (attempt.isFailure) {
             val err = attempt.exceptionOrNull()
             if (isRateLimitError(err)) {
                 providerCooldowns.markRateLimited(provider, (err as? TranslateHttpStatusException)?.retryAfterMs)
             }
-            Log.w(TAG, "Traditional provider $provider failed", err)
+            AppRuntimeLogStore.warn(
+                RuntimeLogCategory.OCR,
+                "TRANSLATE_PROVIDER_FAIL",
+                "$provider: ${err?.message ?: err?.javaClass?.simpleName ?: "unknown"}"
+            )
             return TraditionalAttempt(error = err)
         }
         val res = attempt.getOrThrow()
@@ -312,9 +402,8 @@ internal object ScreenTranslateEngineImpl {
         if (missingIdx.isEmpty()) return false
         val fallbackProvider = pickFallbackProvider(primary) ?: return false
         val missing = missingIdx.map { texts[it] }
-        val repaired = runCatching { runProvider(fallbackProvider, missing, targetLang, "") }
+        val repaired = runCatchingCancellable { runProvider(fallbackProvider, missing, targetLang, "") }
             .onFailure { err ->
-                if (err is CancellationException) throw err
                 if (isRateLimitError(err)) {
                     providerCooldowns.markRateLimited(fallbackProvider, (err as? TranslateHttpStatusException)?.retryAfterMs)
                 }
@@ -349,8 +438,9 @@ internal object ScreenTranslateEngineImpl {
                 for ((srcLang, idxs) in missedByLang) {
                     currentCoroutineContext().ensureActive()
                     val slice = idxs.take(24)
-                    val retry = runCatching { callMicrosoftEdgeBatch(slice.map { batch[it] }, bingTo, srcLang) }
-                        .onFailure { if (it is CancellationException) throw it }.getOrNull()
+                    val retry = runCatchingCancellable {
+                        callMicrosoftEdgeBatch(slice.map { batch[it] }, bingTo, srcLang)
+                    }.getOrNull()
                     if (retry != null) slice.forEachIndexed { p, orig -> retry.getOrNull(p)?.takeIf { it.isNotBlank() }?.let { resolved[orig] = it } }
                 }
             }
@@ -417,10 +507,19 @@ internal object ScreenTranslateEngineImpl {
             providerCooldowns.markUnreachable(TraditionalTranslateProvider.GOOGLE_WEB)
             throw err
         }
-        val sentences = translateWireJson.parseToJsonElement(resp.body).jsonArray[0].jsonArray
+        return parseGoogleWebTranslateResponse(resp.body, text)
+    }
+
+    internal fun parseGoogleWebTranslateResponse(rawBody: String, fallbackOriginal: String): String {
+        val root = runCatchingCancellable { translateWireJson.parseToJsonElement(rawBody) }.getOrNull() as? JsonArray
+            ?: throw IllegalStateException("Google 翻译返回非 JSON 数组")
+        val sentences = root.getOrNull(0) as? JsonArray
+            ?: throw IllegalStateException("Google 翻译响应缺少译文段落")
         return buildString {
-            for (el in sentences) el.jsonArray.getOrNull(0)?.jsonPrimitive?.contentOrNull?.let(::append)
-        }.ifBlank { text }
+            for (el in sentences) {
+                (el as? JsonArray)?.getOrNull(0)?.jsonPrimitive?.contentOrNull?.let(::append)
+            }
+        }.ifBlank { fallbackOriginal }
     }
 
     private fun resolveMicrosoftTargetLang(targetLang: String): String = when {
@@ -462,12 +561,19 @@ internal object ScreenTranslateEngineImpl {
             if (resp.code !in 200..299) {
                 throw TranslateHttpStatusException(resp.code, resp.retryAfterMs, "Edge HTTP ${resp.code}")
             }
-            val arr = translateWireJson.parseToJsonElement(resp.body).jsonArray
-            return texts.mapIndexed { idx, orig ->
-                arr.getOrNull(idx)?.jsonObject?.get("translations")?.jsonArray?.firstOrNull()
-                    ?.jsonObject?.get("text")?.jsonPrimitive?.contentOrNull?.ifBlank { orig } ?: orig
-            }
+            return parseMicrosoftEdgeBatchResponse(resp.body, texts)
         }
         error("Edge translate retries exhausted")
+    }
+
+    internal fun parseMicrosoftEdgeBatchResponse(rawBody: String, originals: List<String>): List<String> {
+        val arr = runCatchingCancellable { translateWireJson.parseToJsonElement(rawBody) }.getOrNull() as? JsonArray
+            ?: throw IllegalStateException("Edge 翻译返回非 JSON 数组")
+        return originals.mapIndexed { idx, orig ->
+            val itemObj = arr.getOrNull(idx) as? JsonObject
+            val translations = itemObj?.get("translations") as? JsonArray
+            val firstObj = translations?.firstOrNull() as? JsonObject
+            firstObj?.get("text")?.jsonPrimitive?.contentOrNull?.ifBlank { orig } ?: orig
+        }
     }
 }

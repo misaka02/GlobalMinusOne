@@ -9,6 +9,7 @@ import android.os.Build
 import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.policy.CARD_IMAGE_DECODE_TIMEOUT_MS
 import com.example.globalminusone.data.policy.CARD_IMAGE_MAX_EDGE
 import com.example.globalminusone.data.policy.EncodedImageStrategy
@@ -30,7 +31,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
-import com.example.globalminusone.system.file.entry
 
 private data class CachedCardImage(val bitmap: Bitmap, val imageBitmap: ImageBitmap)
 
@@ -87,7 +87,7 @@ private suspend fun loadCardImageEntry(context: Context, rawUri: String, maxEdge
             } catch (_: TimeoutCancellationException) {
                 throw IOException("图片读取超时")
             } finally {
-                runCatching { activeCloseable.getAndSet(null)?.close() }
+                runCatchingCancellable { activeCloseable.getAndSet(null)?.close() }
             }
         }
         cardImageMemoryCache.put(key, entry)
@@ -124,13 +124,15 @@ private fun decodeCardImage(
     activeCloseable: AtomicReference<Closeable?>
 ): Bitmap {
     require(maxEdge in 1..CARD_IMAGE_MAX_EDGE)
-    val uri = Uri.parse(rawUri)
+    val cleanRawUri = rawUri.trim()
+    if (cleanRawUri.isEmpty()) throw IOException("图片地址为空")
+    val uri = Uri.parse(cleanRawUri)
     fun openStream(): java.io.InputStream {
         ensureDecodeNotInterrupted()
-        val stream = openRawCardStream(context, uri, rawUri)
-        activeCloseable.getAndSet(stream)?.let { prev -> runCatching { prev.close() } }
+        val stream = openRawCardStream(context, uri, cleanRawUri)
+        activeCloseable.getAndSet(stream)?.let { prev -> runCatchingCancellable { prev.close() } }
         if (Thread.currentThread().isInterrupted) {
-            runCatching { stream.close() }
+            runCatchingCancellable { stream.close() }
             throw IOException("图片读取已取消")
         }
         return stream
@@ -138,7 +140,7 @@ private fun decodeCardImage(
 
     if (Build.VERSION.SDK_INT >= 28) {
         try {
-            val source = createApi28ImageSource(context, rawUri, uri, activeCloseable, ::openStream)
+            val source = createApi28ImageSource(context, cleanRawUri, uri, activeCloseable, ::openStream)
             return ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
                 val (width, height) = cardImageTargetSize(info.size.width, info.size.height, maxEdge)
                 decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
@@ -195,7 +197,7 @@ private fun createApi28ContentSource(
     boundedSource: () -> ImageDecoder.Source
 ): ImageDecoder.Source {
     val afd = context.contentResolver.openAssetFileDescriptor(uri, "r")
-    if (afd != null) activeCloseable.getAndSet(afd)?.let { prev -> runCatching { prev.close() } }
+    if (afd != null) activeCloseable.getAndSet(afd)?.let { prev -> runCatchingCancellable { prev.close() } }
     ensureDecodeNotInterrupted()
     val strategy = classifyEncodedImageLength(afd?.length ?: -1L)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && afd != null && strategy == EncodedImageStrategy.DIRECT_DECODE) {
@@ -203,7 +205,7 @@ private fun createApi28ContentSource(
     }
     if (afd != null) {
         activeCloseable.compareAndSet(afd, null)
-        runCatching { afd.close() }
+        runCatchingCancellable { afd.close() }
     }
     return boundedSource()
 }
@@ -222,7 +224,7 @@ private fun createApi29CallableContentSource(
             ?: throw IOException("图片提供方未返回内容")
         initialAfd = null
         activeCloseable.getAndSet(current)?.let { prev ->
-            if (prev !== current) runCatching { prev.close() }
+            if (prev !== current) runCatchingCancellable { prev.close() }
         }
         ensureDecodeNotInterrupted()
         current

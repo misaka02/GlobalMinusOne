@@ -78,6 +78,11 @@ private fun BindPasteInspectEffect(
     }
 }
 
+internal fun formatCustomCardImportCommitError(err: Throwable): String {
+    val detail = err.message?.trim().takeIf { !it.isNullOrBlank() } ?: err.javaClass.simpleName
+    return "安装失败：$detail"
+}
+
 @Composable
 internal fun CustomCardInspectAndPreviewPanel(
     store: CustomCardPackageStore,
@@ -87,6 +92,9 @@ internal fun CustomCardInspectAndPreviewPanel(
     onCancel: () -> Unit,
     onConfirm: (StagedCustomCardPackage) -> Unit,
     modifier: Modifier = Modifier,
+    busy: Boolean = false,
+    submitError: String? = null,
+    onClearSubmitError: () -> Unit = {},
     initialStaged: StagedCustomCardPackage? = null,
     initialRawCode: String = "",
     initialError: String? = null,
@@ -115,8 +123,19 @@ internal fun CustomCardInspectAndPreviewPanel(
         if (initialStaged == null && (initialError == null || initialRawCode.isNotBlank())) {
             PasteCodeEditorSection(
                 rawCode = rawCode,
-                onCodeChange = { rawCode = it; staged = null; inspectError = null },
-                onClear = { rawCode = ""; staged = null; inspectError = null }
+                enabled = !busy,
+                onCodeChange = {
+                    rawCode = it
+                    staged = null
+                    inspectError = null
+                    onClearSubmitError()
+                },
+                onClear = {
+                    rawCode = ""
+                    staged = null
+                    inspectError = null
+                    onClearSubmitError()
+                }
             )
         }
         inspectError?.let { err -> InspectErrorBanner(err = err, rawCode = rawCode) }
@@ -130,10 +149,26 @@ internal fun CustomCardInspectAndPreviewPanel(
             )
             PreviewPermissionSummary(pkg.manifest, colors)
         }
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            TextButton(onClick = onCancel) { Text("取消") }
-            Spacer(modifier = Modifier.width(8.dp))
-            Button(enabled = staged != null, onClick = { staged?.let(onConfirm) }) { Text(confirmLabel) }
+        if (!submitError.isNullOrBlank()) {
+            SubmitErrorBanner(err = submitError)
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, androidx.compose.ui.Alignment.End),
+            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+        ) {
+            com.example.globalminusone.ui.shared.GmoTextButton(
+                enabled = !busy,
+                contentColor = com.example.globalminusone.theme.GmoTheme.colors.textSecondary,
+                onClick = onCancel
+            ) { Text("取消") }
+            com.example.globalminusone.ui.shared.GmoTonalButton(
+                enabled = !busy && staged != null,
+                tone = com.example.globalminusone.ui.shared.GmoButtonTone.PRIMARY,
+                onClick = { staged?.let(onConfirm) }
+            ) {
+                Text(if (busy) "导入中…" else confirmLabel)
+            }
         }
     }
 }
@@ -143,26 +178,49 @@ internal fun CustomCardInspectAndPreviewPanel(
 @Composable
 private fun PasteCodeEditorSection(
     rawCode: String,
+    enabled: Boolean,
     onCodeChange: (String) -> Unit,
     onClear: () -> Unit
 ) {
     val context = LocalContext.current
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(
+        com.example.globalminusone.ui.shared.GmoTextField(
             value = rawCode,
             onValueChange = onCodeChange,
+            enabled = enabled,
             label = { Text("粘贴 AI 生成的 HTML 或 JSON 代码（自动实时预览）") },
             placeholder = { Text("<!doctype html>... 或 {\"manifest\":..., \"spec\":...}") },
-            modifier = Modifier.fillMaxWidth().heightIn(min = 100.dp, max = 160.dp),
+            modifier = Modifier.fillMaxWidth(),
+            minLines = 4,
             maxLines = 8
         )
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            OutlinedButton(onClick = {
+            com.example.globalminusone.ui.shared.GmoTonalButton(enabled = enabled, onClick = {
                 val clip = readPrimaryClipTextSafely(context)
                 if (clip.isBlank()) Toast.makeText(context, "剪贴板为空", Toast.LENGTH_SHORT).show() else onCodeChange(clip)
             }) { Text("粘贴剪贴板", fontSize = 12.sp) }
-            if (rawCode.isNotEmpty()) TextButton(onClick = onClear) { Text("清空", fontSize = 12.sp) }
+            if (rawCode.isNotEmpty()) {
+                com.example.globalminusone.ui.shared.GmoTextButton(
+                    enabled = enabled,
+                    contentColor = com.example.globalminusone.theme.GmoTheme.colors.textSecondary,
+                    onClick = onClear
+                ) { Text("清空", fontSize = 12.sp) }
+            }
         }
+    }
+}
+
+@NonRestartableComposable
+@Composable
+private fun SubmitErrorBanner(err: String) {
+    val gmo = com.example.globalminusone.theme.GmoTheme.colors
+    Surface(shape = RoundedCornerShape(8.dp), color = gmo.destructiveSoft, modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = err,
+            color = gmo.destructive,
+            fontSize = 11.5.sp,
+            modifier = Modifier.padding(10.dp)
+        )
     }
 }
 
@@ -170,13 +228,17 @@ private fun PasteCodeEditorSection(
 @Composable
 private fun InspectErrorBanner(err: String, rawCode: String) {
     val context = LocalContext.current
-    Surface(shape = RoundedCornerShape(8.dp), color = Color(0x18DC2626), modifier = Modifier.fillMaxWidth()) {
+    val gmo = com.example.globalminusone.theme.GmoTheme.colors
+    Surface(shape = RoundedCornerShape(8.dp), color = gmo.destructiveSoft, modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("校验未通过：$err", color = Color(0xFFDC2626), fontSize = 11.sp)
-            TextButton(onClick = {
-                val fixPrompt = "以下代码未通过 GlobalMinusOne 检查：$err\n请修复：\n$rawCode"
-                copyTextWithToast(context, "gmo_fix", fixPrompt, "已复制错误与源码给 AI")
-            }) { Text("复制错误给 AI 修复", fontSize = 11.sp) }
+            Text("校验未通过：$err", color = gmo.destructive, fontSize = 11.sp)
+            com.example.globalminusone.ui.shared.GmoTextButton(
+                contentColor = gmo.accentText,
+                onClick = {
+                    val fixPrompt = "以下代码未通过 GlobalMinusOne 检查：$err\n请修复：\n$rawCode"
+                    copyTextWithToast(context, "gmo_fix", fixPrompt, "已复制错误与源码给 AI")
+                }
+            ) { Text("复制错误给 AI 修复", fontSize = 11.sp) }
         }
     }
 }

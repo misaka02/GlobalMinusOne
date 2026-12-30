@@ -9,7 +9,6 @@ import android.os.Process
 import android.provider.DocumentsContract
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -30,6 +30,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -38,13 +40,12 @@ import androidx.compose.ui.input.key.type
 import com.example.globalminusone.data.policy.TabletAdaptiveUiPolicy
 import com.example.globalminusone.data.policy.WORKSPACE_EXPANDED_CONTENT_MAX_WIDTH_DP
 import com.example.globalminusone.data.policy.WorkspaceNavChromeMode
+import com.example.globalminusone.data.style.GmoMetricsDp
 import androidx.compose.material3.Button
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -62,6 +63,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -71,65 +73,85 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.service.GlobalAccessibilityService
+import com.example.globalminusone.theme.GmoTheme
 import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.PlatformPinyinProvider
+import com.example.globalminusone.ui.shared.GmoHairlineDivider
 
 @NonRestartableComposable @Composable
 internal fun EditDraftBlockingScreen(repository: MinusOneRepository, onReturnToPanel: () -> Unit) {
     BackHandler(onBack = onReturnToPanel)
+    val colors = GmoTheme.colors
     Box(
-        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding().padding(24.dp),
+        Modifier.fillMaxSize().background(colors.sheetBg).safeDrawingPadding().padding(24.dp),
         contentAlignment = Alignment.Center
     ) {
         Column(
             modifier = Modifier.widthIn(max = 520.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text("先结束面板编辑", style = MaterialTheme.typography.titleLarge)
-            Text("设置会立即保存。请先保存或放弃当前面板草稿，再修改设置。")
-            Button(onClick = { repository.finishPanelEdit(save = true) }) { Text("保存草稿并进入设置") }
-            OutlinedButton(onClick = { repository.finishPanelEdit(save = false) }) { Text("放弃草稿并进入设置") }
-            TextButton(onClick = onReturnToPanel) { Text("返回面板继续编辑") }
+            Text("先结束面板编辑", style = MaterialTheme.typography.titleLarge, color = colors.textPrimary)
+            Text("设置会立即保存。请先保存或放弃当前面板草稿，再修改设置。", color = colors.textSecondary)
+            Button(
+                onClick = { repository.finishPanelEdit(save = true) },
+                shape = RoundedCornerShape(GmoMetricsDp.CTA_RADIUS.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = colors.ctaPrimaryBg, contentColor = colors.ctaPrimaryFg)
+            ) { Text("保存草稿并进入设置") }
+            Button(
+                onClick = { repository.finishPanelEdit(save = false) },
+                shape = RoundedCornerShape(GmoMetricsDp.CTA_RADIUS.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = colors.surfaceControl, contentColor = colors.textPrimary)
+            ) { Text("放弃草稿并进入设置") }
+            TextButton(onClick = onReturnToPanel) { Text("返回面板继续编辑", color = colors.accentText) }
         }
     }
 }
 
 @NonRestartableComposable @Composable
 internal fun WorkspaceTopHeader(activeTab: MainWorkspaceTab, onOpenSearch: () -> Unit) {
+    val colors = GmoTheme.colors
     Row(
-        modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, top = 12.dp, bottom = 8.dp),
+        modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 14.dp, top = 12.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Column {
-            Text("全局负一屏", fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary)
-            Text(activeTab.label, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+            Text("全局负一屏", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = colors.accentText)
+            Text(activeTab.label, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)
         }
         Surface(
             onClick = onOpenSearch,
             shape = RoundedCornerShape(999.dp),
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant)
+            color = colors.surfaceCard
         ) {
             Row(
-                Modifier.heightIn(min = 38.dp).padding(horizontal = 12.dp),
+                Modifier.heightIn(min = 36.dp).padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Icon(Icons.Search, "搜索设置", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
-                Text("搜索设置", fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Icon(Icons.Search, "搜索设置", tint = colors.textSecondary, modifier = Modifier.size(16.dp))
+                Text("搜索设置", fontSize = 12.5.sp, color = colors.textSecondary)
             }
         }
     }
 }
 
+internal fun shouldShowBottomBarSearchButton(topHeaderHasSearch: Boolean): Boolean = !topHeaderHasSearch
+
 @NonRestartableComposable @Composable
-internal fun WorkspaceBottomNavBar(activeTab: MainWorkspaceTab, onSelectTab: (MainWorkspaceTab) -> Unit) {
-    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow)) {
-        HorizontalDivider(thickness = 0.6.dp, color = MaterialTheme.colorScheme.outlineVariant)
+internal fun WorkspaceBottomNavBar(
+    activeTab: MainWorkspaceTab,
+    onSelectTab: (MainWorkspaceTab) -> Unit,
+    onOpenSearch: (() -> Unit)? = null
+) {
+    val colors = GmoTheme.colors
+    val navBg = if (colors.isDark) colors.sheetBg else colors.surfaceCard
+    Column(Modifier.fillMaxWidth().background(navBg)) {
+        GmoHairlineDivider(colors = colors)
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
             MainWorkspaceTab.entries.forEach { tab ->
                 WorkspaceBottomNavTabItem(
@@ -138,6 +160,23 @@ internal fun WorkspaceBottomNavBar(activeTab: MainWorkspaceTab, onSelectTab: (Ma
                     onClick = { onSelectTab(tab) },
                     modifier = Modifier.weight(1f)
                 )
+            }
+            if (onOpenSearch != null) {
+                Box(
+                    modifier = Modifier
+                        .size(width = 46.dp, height = 46.dp)
+                        .clip(RoundedCornerShape(GmoMetricsDp.CTA_RADIUS.dp))
+                        .background(colors.surfaceControl)
+                        .clickable(onClick = onOpenSearch),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Search,
+                        contentDescription = "搜索设置",
+                        tint = colors.accentText,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
         }
     }
@@ -150,14 +189,15 @@ private fun WorkspaceBottomNavTabItem(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val colors = GmoTheme.colors
     val icon = when (tab) {
         MainWorkspaceTab.OVERVIEW -> Icons.Dashboard
         MainWorkspaceTab.TRIGGER -> Icons.TouchApp
         MainWorkspaceTab.APPEARANCE -> Icons.Palette
         MainWorkspaceTab.TOOLS -> Icons.Tune
     }
-    val contentColor = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-    val bg = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f) else Color.Transparent
+    val contentColor = if (selected) colors.accentText else colors.textSecondary
+    val bg = if (selected) colors.accentSoft else Color.Transparent
     val weight = if (selected) FontWeight.SemiBold else FontWeight.Medium
     Box(
         modifier = modifier
@@ -180,12 +220,14 @@ internal fun WorkspaceNavigationRail(
     railWidthDp: Int,
     onSelectTab: (MainWorkspaceTab) -> Unit
 ) {
+    val colors = GmoTheme.colors
+    val railBg = if (colors.isDark) colors.sheetBg else colors.surfaceCard
     Row(Modifier.fillMaxHeight()) {
         Column(
             modifier = Modifier
                 .width(railWidthDp.dp)
                 .fillMaxHeight()
-                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                .background(railBg)
                 .padding(horizontal = 8.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
             horizontalAlignment = Alignment.CenterHorizontally
@@ -199,7 +241,7 @@ internal fun WorkspaceNavigationRail(
                 )
             }
         }
-        Box(Modifier.fillMaxHeight().width(0.6.dp).background(MaterialTheme.colorScheme.outlineVariant))
+        Box(Modifier.fillMaxHeight().width(1.dp).background(colors.hairline))
     }
 }
 
@@ -218,7 +260,11 @@ internal fun WorkspaceAdaptiveScaffoldHost(
             Column(Modifier.fillMaxSize()) {
                 WorkspaceTopHeader(activeTab = activeTab, onOpenSearch = onOpenSearch)
                 Box(Modifier.weight(1f).fillMaxWidth()) { body() }
-                WorkspaceBottomNavBar(activeTab = activeTab, onSelectTab = onSelectTab)
+                WorkspaceBottomNavBar(
+                    activeTab = activeTab,
+                    onSelectTab = onSelectTab,
+                    onOpenSearch = if (shouldShowBottomBarSearchButton(topHeaderHasSearch = true)) onOpenSearch else null
+                )
             }
         } else {
             val contentCapDp = (adaptive.contentMaxWidthDp ?: WORKSPACE_EXPANDED_CONTENT_MAX_WIDTH_DP).dp
@@ -227,7 +273,6 @@ internal fun WorkspaceAdaptiveScaffoldHost(
     }
 }
 
-@Suppress("LongParameterList")
 @NonRestartableComposable
 @Composable
 private fun WorkspaceRailScaffold(
@@ -270,39 +315,96 @@ internal fun WorkspaceSearchOverlay(
     onClose: () -> Unit,
     onSelectEntry: (SettingsSearchEntry) -> Unit
 ) {
+    val colors = GmoTheme.colors
     val results = remember(query) { SettingsSearchIndex.search(query, PlatformPinyinProvider.instance) }
+    val barBg = if (colors.isDark) colors.sheetBg else colors.surfaceCard
     BoxWithConstraints(
-        modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding(),
+        modifier = Modifier.fillMaxSize().background(colors.sheetBg).safeDrawingPadding(),
         contentAlignment = Alignment.TopCenter
     ) {
         val adaptive = TabletAdaptiveUiPolicy.resolveWorkspaceAdaptiveLayout(maxWidth.value)
         val widthModifier = adaptive.contentMaxWidthDp?.let { Modifier.widthIn(max = it.dp) } ?: Modifier
-        Column(Modifier.fillMaxSize().then(widthModifier)) {
+        Column(Modifier.fillMaxSize().then(widthModifier).imePadding()) {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                IconButton(onClick = onClose) { Icon(Icons.ArrowBack, "返回") }
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = onQueryChange,
-                    modifier = Modifier.weight(1f),
-                    singleLine = true,
-                    placeholder = { Text("输入关键词或拼音缩写（如 xfq、护眼、备份）", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    trailingIcon = if (query.isNotEmpty()) {
-                        { IconButton(onClick = { onQueryChange("") }) { Icon(Icons.Close, "清空") } }
-                    } else null,
-                    shape = RoundedCornerShape(14.dp)
+                Text(
+                    text = if (query.isBlank()) "搜索设置" else "匹配 · ${results.size} 项",
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.accentText
+                )
+                Text(
+                    text = "底部单手输入",
+                    fontSize = 11.sp,
+                    color = colors.textMuted
                 )
             }
-            LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 24.dp)) {
+            GmoHairlineDivider(colors = colors)
+            LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(vertical = 4.dp)) {
                 items(results, key = { it.id }) { entry ->
                     PreferenceItem(
                         title = "${entry.title}  ·  ${entry.category}",
                         summary = entry.subtitle,
                         onClick = { onSelectEntry(entry) }
                     )
+                }
+            }
+            GmoHairlineDivider(colors = colors)
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(barBg)
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                IconButton(onClick = onClose) {
+                    Icon(Icons.ArrowBack, "返回", tint = colors.textPrimary)
+                }
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 42.dp)
+                        .clip(RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp))
+                        .background(colors.surfaceWell)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Search, null, tint = colors.textMuted, modifier = Modifier.size(16.dp))
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                        if (query.isEmpty()) {
+                            Text(
+                                "关键词或拼音（如 xfq、护眼、备份）",
+                                fontSize = 13.sp,
+                                color = colors.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        BasicTextField(
+                            value = query,
+                            onValueChange = onQueryChange,
+                            singleLine = true,
+                            textStyle = TextStyle(color = colors.textPrimary, fontSize = 13.5.sp),
+                            cursorBrush = SolidColor(colors.accent),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    if (query.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .clickable { onQueryChange("") },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Close, "清空", tint = colors.textSecondary, modifier = Modifier.size(16.dp))
+                        }
+                    }
                 }
             }
         }

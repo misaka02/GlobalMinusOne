@@ -9,6 +9,7 @@ import android.media.AudioManager
 import android.os.BatteryManager
 import android.os.Build
 import android.provider.Settings
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.ScenarioModeItem
 import com.example.globalminusone.data.policy.ScenarioRuntimeSignals
 import com.example.globalminusone.data.policy.ScenarioSystemCondition
@@ -59,11 +60,12 @@ internal object ScenarioSignalProbe {
         probeBluetoothAudio: (Context) -> Boolean = ::isBluetoothAudioConnected,
         probeLandscape: (Context) -> Boolean = ::isLandscape
     ): ScenarioRuntimeSignals {
-        val app = context.applicationContext
-        val mask = rules?.let { computeScenarioProbeMask(it, foregroundPackage) }
+        val app = context.applicationContext ?: context
+        val cleanPkg = foregroundPackage.trim()
+        val mask = rules?.let { computeScenarioProbeMask(it, cleanPkg) }
             ?: ScenarioProbeMask(needCharging = true, needBluetoothAudio = true)
         return ScenarioRuntimeSignals(
-            foregroundPackage = foregroundPackage,
+            foregroundPackage = cleanPkg,
             isCharging = if (mask.needCharging) probeCharging(app) else false,
             isBluetoothAudioConnected = if (mask.needBluetoothAudio) probeBluetoothAudio(app) else false,
             isLandscape = probeLandscape(app),
@@ -71,11 +73,11 @@ internal object ScenarioSignalProbe {
         )
     }
 
-    private fun isLandscape(context: Context): Boolean = runCatching {
+    private fun isLandscape(context: Context): Boolean = runCatchingCancellable {
         context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     }.getOrDefault(false)
 
-    private fun isCharging(context: Context): Boolean = runCatching {
+    private fun isCharging(context: Context): Boolean = runCatchingCancellable {
         val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         val status = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
         status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
@@ -87,39 +89,39 @@ internal object ScenarioSignalProbe {
             (sdkInt >= Build.VERSION_CODES.S &&
                 (type == AudioDeviceInfo.TYPE_BLE_HEADSET || type == AudioDeviceInfo.TYPE_BLE_SPEAKER))
 
-    private fun isBluetoothAudioConnected(context: Context): Boolean = runCatching {
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@runCatching false
+    private fun isBluetoothAudioConnected(context: Context): Boolean = runCatchingCancellable {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@runCatchingCancellable false
         am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { dev -> isBluetoothAudioOutputType(dev.type) }
     }.getOrDefault(false)
 
-    fun getMediaVolumePercent(context: Context): Int? = runCatching {
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@runCatching null
+    fun getMediaVolumePercent(context: Context): Int? = runCatchingCancellable {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@runCatchingCancellable null
         val backend = AndroidMediaVolumeBackend(am)
-        val (minVol, maxVol) = backend.readBoundsOrNull() ?: return@runCatching null
-        if (maxVol <= minVol) return@runCatching null
-        val current = backend.readCurrentIndexOrNull() ?: return@runCatching null
+        val (minVol, maxVol) = backend.readBoundsOrNull() ?: return@runCatchingCancellable null
+        if (maxVol <= minVol) return@runCatchingCancellable null
+        val current = backend.readCurrentIndexOrNull() ?: return@runCatchingCancellable null
         computeMediaVolumePercent(current, minVol, maxVol)
     }.getOrNull()
 
-    fun setMediaVolumePercent(context: Context, percent: Int): Boolean = runCatching {
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@runCatching false
+    fun setMediaVolumePercent(context: Context, percent: Int): Boolean = runCatchingCancellable {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@runCatchingCancellable false
         val backend = AndroidMediaVolumeBackend(am)
-        if (backend.isVolumeFixed()) return@runCatching false
-        val (minVol, maxVol) = backend.readBoundsOrNull() ?: return@runCatching false
-        val before = backend.readCurrentIndexOrNull() ?: return@runCatching false
+        if (backend.isVolumeFixed()) return@runCatchingCancellable false
+        val (minVol, maxVol) = backend.readBoundsOrNull() ?: return@runCatchingCancellable false
+        val before = backend.readCurrentIndexOrNull() ?: return@runCatchingCancellable false
         val target = computeMediaVolumeIndex(percent, minVol, maxVol)
-        if (before == target) return@runCatching true
-        if (!backend.setStreamVolume(target)) return@runCatching false
-        val after = backend.readCurrentIndexOrNull() ?: return@runCatching false
+        if (before == target) return@runCatchingCancellable true
+        if (!backend.setStreamVolume(target)) return@runCatchingCancellable false
+        val after = backend.readCurrentIndexOrNull() ?: return@runCatchingCancellable false
         isVolumeReadbackAcceptable(before, target, after, minVol, maxVol)
     }.getOrDefault(false)
 
     fun getBrightnessPercent(context: Context): Int? = readBrightnessRawAndMode(context).first
 
-    fun setBrightnessPercent(context: Context, percent: Int): Boolean = runCatching {
-        if (!Settings.System.canWrite(context)) return@runCatching false
+    fun setBrightnessPercent(context: Context, percent: Int): Boolean = runCatchingCancellable {
+        if (!Settings.System.canWrite(context)) return@runCatchingCancellable false
         val (currentPercent, mode) = readBrightnessRawAndMode(context)
-        if (currentPercent == null || mode != BrightnessMode.MANUAL) return@runCatching false
+        if (currentPercent == null || mode != BrightnessMode.MANUAL) return@runCatchingCancellable false
         val targetRaw = publicBrightnessValue(percent)
         val written = Settings.System.putInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, targetRaw)
         val readback = Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, -1)
@@ -128,18 +130,18 @@ internal object ScenarioSignalProbe {
     }.getOrDefault(false)
 
     private fun readBrightnessRawAndMode(context: Context): Pair<Int?, BrightnessMode> {
-        val raw = runCatching {
+        val raw = runCatchingCancellable {
             Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS)
         }.getOrNull()
         brightnessScaleGuard.observeRaw(raw)
-        val mode = brightnessMode(runCatching {
+        val mode = brightnessMode(runCatchingCancellable {
             Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE)
         }.getOrNull())
-        val minBound = runCatching {
+        val minBound = runCatchingCancellable {
             val id = context.resources.getIdentifier("config_screenBrightnessSettingMinimum", "integer", "android")
             if (id == 0) null else context.resources.getInteger(id)
         }.getOrNull()
-        val maxBound = runCatching {
+        val maxBound = runCatchingCancellable {
             val id = context.resources.getIdentifier("config_screenBrightnessSettingMaximum", "integer", "android")
             if (id == 0) null else context.resources.getInteger(id)
         }.getOrNull()

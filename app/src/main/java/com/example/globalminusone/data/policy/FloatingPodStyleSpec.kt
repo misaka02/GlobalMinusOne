@@ -1,5 +1,6 @@
 package com.example.globalminusone.data.policy
 
+import com.example.globalminusone.core.color.isDarkSurfaceRgb
 import kotlin.math.roundToInt
 import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.ComponentType
@@ -289,16 +290,18 @@ fun resolveEffectivePodSizeDp(
     hostWidthDp: Float,
     hostHeightDp: Float
 ): Pair<Float, Float> {
-    val safeHostW = hostWidthDp.coerceAtLeast(160f)
-    val safeHostH = hostHeightDp.coerceAtLeast(180f)
+    val safeHostW = hostWidthDp.sanitizeFiniteAtLeast(160f, 360f)
+    val safeHostH = hostHeightDp.sanitizeFiniteAtLeast(180f, 640f)
+    val safeDefaultW = defaultWidthDp.sanitizePositiveFinite(0f)
+    val safeDefaultH = defaultHeightDp.sanitizePositiveFinite(0f)
     val bounds = floatingPodSizeBoundsFor(type)
 
     val minWFloor = minOf(64f, bounds.minWidthDp.toFloat())
     val maxHostW = (safeHostW - 16f).coerceAtLeast(minWFloor)
     val rawW = if (style.widthDp > 0) {
         style.widthDp.coerceIn(bounds.minWidthDp, bounds.maxWidthDp).toFloat()
-    } else if (defaultWidthDp > 0f) {
-        defaultWidthDp
+    } else if (safeDefaultW > 0f) {
+        safeDefaultW
     } else {
         (safeHostW * 0.88f).coerceIn(280f, 340f)
     }
@@ -308,8 +311,8 @@ fun resolveEffectivePodSizeDp(
     val maxHostH = (safeHostH - 24f).coerceAtLeast(minHFloor)
     val rawH = if (style.heightDp > 0) {
         style.heightDp.coerceIn(bounds.minHeightDp, bounds.maxHeightDp).toFloat()
-    } else if (defaultHeightDp > 0f) {
-        defaultHeightDp
+    } else if (safeDefaultH > 0f) {
+        safeDefaultH
     } else {
         (safeHostH * 0.68f).coerceIn(300f, 480f)
     }
@@ -332,7 +335,7 @@ fun isFloatingPodDarkSurface(
     if (style.bgColorHex == null) return fallbackDark
     val alphaByte = (surfaceArgb ushr 24) and 0xFF
     if (alphaByte < 64) return fallbackDark
-    return relativeLuminance(surfaceArgb) < 0.48f
+    return isDarkSurfaceRgb(surfaceArgb)
 }
 
 fun resolveFloatingPodTextArgb(

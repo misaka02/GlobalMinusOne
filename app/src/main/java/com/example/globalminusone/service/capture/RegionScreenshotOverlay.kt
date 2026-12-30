@@ -112,11 +112,17 @@ internal fun <T, R : Any> launchRegionExport(
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (failure: Exception) {
-        Log.e("RegionScreenshotOverlay", "Screenshot export failed", failure)
+        com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.error(
+            com.example.globalminusone.data.diagnostics.RuntimeLogCategory.OCR,
+            "REGION_EXPORT_FAIL",
+            "${failure.javaClass.simpleName}: ${failure.message.orEmpty().take(120)}"
+        )
     } finally {
         release(input)
         if (!delivered) output?.let { result ->
-            withContext(NonCancellable + Dispatchers.IO) { runCatching { discard(result) } }
+            withContext(NonCancellable + Dispatchers.IO) {
+                com.example.globalminusone.core.async.runCatchingCancellable { discard(result) }
+            }
         }
     }
 }
@@ -367,7 +373,12 @@ internal class RegionScreenshotOverlay(
         } catch (failure: Throwable) {
             if (!capturedBitmap.isRecycled) capturedBitmap.recycle()
             dismiss()
-            Log.e(TAG, "Screenshot conversion failed", failure)
+            if (failure is Error && failure !is OutOfMemoryError) throw failure
+            com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.error(
+                com.example.globalminusone.data.diagnostics.RuntimeLogCategory.OCR,
+                "REGION_BMP_CONVERT_FAIL",
+                "${failure.javaClass.simpleName}: ${failure.message.orEmpty().take(120)}"
+            )
             Toast.makeText(context, "无法读取截图，请重试", Toast.LENGTH_SHORT).show()
             return
         }
@@ -486,6 +497,7 @@ internal class RegionScreenshotOverlay(
             private var activeGesture = RegionTouchGesture.NONE
             private var activeHandle = CropDragHandle.NONE
             private val dragStartRect = RectF(); private val badgeRect = RectF()
+            private val badgeFontMetrics = Paint.FontMetrics()
             private var downX = 0f
             private var downY = 0f
             private var isDraggingSelection = false
@@ -570,8 +582,8 @@ internal class RegionScreenshotOverlay(
                 val padH = 10f * density
                 val padV = 6f * density
                 val textW = badgeTextPaint.measureText(label)
-                val fm = badgeTextPaint.fontMetrics
-                val textH = fm.descent - fm.ascent
+                badgeTextPaint.getFontMetrics(badgeFontMetrics)
+                val textH = badgeFontMetrics.descent - badgeFontMetrics.ascent
                 val badgeW = textW + padH * 2f
                 val badgeH = textH + padV * 2f
                 val badgeX = selection.left.coerceIn(8f * density, (vw - badgeW - 8f * density).coerceAtLeast(8f * density))
@@ -579,7 +591,7 @@ internal class RegionScreenshotOverlay(
                 val badgeY = if (preferredAboveY >= 24f * density) preferredAboveY else (selection.top + 8f * density)
                 badgeRect.set(badgeX, badgeY, badgeX + badgeW, badgeY + badgeH)
                 canvas.drawRoundRect(badgeRect, 8f * density, 8f * density, badgeBgPaint)
-                canvas.drawText(label, badgeX + padH, badgeY + padV - fm.ascent, badgeTextPaint)
+                canvas.drawText(label, badgeX + padH, badgeY + padV - badgeFontMetrics.ascent, badgeTextPaint)
             }
 
             override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -617,11 +629,10 @@ internal class RegionScreenshotOverlay(
             private fun handleTouchMove(x: Float, y: Float, vw: Float, vh: Float): Boolean = when (activeGesture) {
                 RegionTouchGesture.ANNOTATE -> { activeStroke?.lineTo(x, y); invalidate(); true }
                 RegionTouchGesture.DRAG_SELECTION -> if (!isDraggingSelection) false else {
-                    selection.set(
-                        RegionCropGeometry.applyDrag(
-                            dragStartRect.toCropBox(), activeHandle, downX, downY, x, y, vw, vh, minCropPx
-                        ).toRectF()
+                    val next = RegionCropGeometry.applyDrag(
+                        dragStartRect.toCropBox(), activeHandle, downX, downY, x, y, vw, vh, minCropPx
                     )
+                    selection.set(next.left, next.top, next.right, next.bottom)
                     invalidate(); true
                 }
                 RegionTouchGesture.NONE -> false
@@ -663,7 +674,12 @@ internal class RegionScreenshotOverlay(
             val out = try {
                 Bitmap.createBitmap(crop.width, crop.height, Bitmap.Config.ARGB_8888)
             } catch (failure: Throwable) {
-                Log.e(TAG, "Unable to allocate region screenshot", failure)
+                if (failure is Error && failure !is OutOfMemoryError) throw failure
+                com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.error(
+                    com.example.globalminusone.data.diagnostics.RuntimeLogCategory.OCR,
+                    "REGION_CROP_ALLOC_FAIL",
+                    "${failure.javaClass.simpleName}: ${failure.message.orEmpty().take(120)}"
+                )
                 return null
             }
             try {
@@ -689,7 +705,12 @@ internal class RegionScreenshotOverlay(
                 return out to cropRect
             } catch (failure: Throwable) {
                 out.recycle()
-                Log.e(TAG, "Unable to crop region screenshot", failure)
+                if (failure is Error && failure !is OutOfMemoryError) throw failure
+                com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.error(
+                    com.example.globalminusone.data.diagnostics.RuntimeLogCategory.OCR,
+                    "REGION_CROP_DRAW_FAIL",
+                    "${failure.javaClass.simpleName}: ${failure.message.orEmpty().take(120)}"
+                )
                 return null
             }
         }
@@ -713,7 +734,12 @@ internal class RegionScreenshotOverlay(
             } catch (failure: Throwable) {
                 snapshot.enriched?.cancel()
                 if (!result.first.isRecycled) result.first.recycle()
-                Log.e(TAG, "Region analysis handoff failed", failure)
+                if (failure is Error && failure !is OutOfMemoryError) throw failure
+                com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.error(
+                    com.example.globalminusone.data.diagnostics.RuntimeLogCategory.OCR,
+                    "REGION_HANDOFF_FAIL",
+                    "${failure.javaClass.simpleName}: ${failure.message.orEmpty().take(120)}"
+                )
                 Toast.makeText(context, "无法打开屏幕识别，请重试", Toast.LENGTH_SHORT).show()
             }
         }
@@ -895,7 +921,11 @@ internal class RegionScreenshotOverlay(
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (failure: Exception) {
-                        Log.w("RegionScreenshotOverlay", "Cannot copy screenshot", failure)
+                        com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.warn(
+                            com.example.globalminusone.data.diagnostics.RuntimeLogCategory.OCR,
+                            "REGION_COPY_FAIL",
+                            "${failure.javaClass.simpleName}: ${failure.message.orEmpty().take(120)}"
+                        )
                         false
                     }
                 },
@@ -1063,7 +1093,12 @@ internal class RegionScreenshotOverlay(
             }
             container.post { positionToolbar() }
         } catch (t: Throwable) {
-            Log.e(TAG, "Failed to show RegionScreenshotOverlay", t)
+            if (t is Error) throw t
+            com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.error(
+                com.example.globalminusone.data.diagnostics.RuntimeLogCategory.OVERLAY,
+                "REGION_OVERLAY_SHOW_FAIL",
+                "${t.javaClass.simpleName}: ${t.message.orEmpty().take(120)}"
+            )
             dismiss()
         }
     }

@@ -66,7 +66,8 @@ import kotlin.math.roundToInt
 import com.example.globalminusone.ui.panel.cards.AppMenuEnvironment
 import com.example.globalminusone.ui.panel.cards.CardColorPalette
 import com.example.globalminusone.ui.panel.LocalPanelPalette
-import com.example.globalminusone.ui.panel.PanelModalBackHandler
+import com.example.globalminusone.core.back.OverlayBackRegistry
+import com.example.globalminusone.ui.panel.PanelBackEffect
 
 internal val LocalPanelActiveSide = compositionLocalOf { TriggerSide.RIGHT }
 
@@ -275,24 +276,23 @@ internal fun KeyboardCandidateOverlayLayer(
 
     val latestOverlay by rememberUpdatedState(overlay)
     val latestFunctionalPod by rememberUpdatedState(functionalPod)
-    val backOwner = remember(host) { Any() }
-    DisposableEffect(host) {
-        PanelModalBackHandler.register(backOwner, PanelModalBackHandler.PRIORITY_DIALOG + 5) {
-            val pod = latestFunctionalPod
-            val kbd = latestOverlay
-            when {
-                pod != null -> {
-                    pod.onDismiss()
-                    true
-                }
-                kbd != null -> {
-                    kbd.onDismissOverlay()
-                    true
-                }
-                else -> false
+    PanelBackEffect(
+        priority = OverlayBackRegistry.PRIORITY_FLOATING_POD,
+        ownerKeyPrefix = "panel.floating_pod"
+    ) {
+        val pod = latestFunctionalPod
+        val kbd = latestOverlay
+        when {
+            pod != null -> {
+                pod.onDismiss()
+                true
             }
+            kbd != null -> {
+                kbd.onDismissOverlay()
+                true
+            }
+            else -> false
         }
-        onDispose { PanelModalBackHandler.unregister(backOwner) }
     }
 
     val statusBarTopPx = WindowInsets.statusBars.getTop(density)

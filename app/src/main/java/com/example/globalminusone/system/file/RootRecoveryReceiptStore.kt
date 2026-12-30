@@ -1,5 +1,7 @@
 package com.example.globalminusone.system.file
 
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -18,11 +20,14 @@ internal object RootRecoveryReceiptStore {
         return try {
             val raw = file.readText(Charsets.UTF_8)
             json.decodeFromString<List<RootRecoveryRecord>>(raw).takeLast(MAX_PERSISTED_RECORDS)
-        } catch (_: IOException) {
+        } catch (err: IOException) {
+            logReceiptFailure("ROOT_RECEIPT_LOAD_FAIL", file, err)
             emptyList()
-        } catch (_: SerializationException) {
+        } catch (err: SerializationException) {
+            logReceiptFailure("ROOT_RECEIPT_CORRUPT", file, err)
             emptyList()
-        } catch (_: IllegalArgumentException) {
+        } catch (err: IllegalArgumentException) {
+            logReceiptFailure("ROOT_RECEIPT_CORRUPT", file, err)
             emptyList()
         }
     }
@@ -48,10 +53,19 @@ internal object RootRecoveryReceiptStore {
             } catch (_: AtomicMoveNotSupportedException) {
                 Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
             }
-        } catch (_: IOException) {
+        } catch (err: IOException) {
             // Preserve previous receipt file if atomic write fails.
+            logReceiptFailure("ROOT_RECEIPT_SAVE_FAIL", file, err)
         } finally {
             tmp.delete()
         }
+    }
+
+    private fun logReceiptFailure(code: String, file: File, err: Exception) {
+        AppRuntimeLogStore.warn(
+            RuntimeLogCategory.FILE,
+            code,
+            "${file.name}: ${err.javaClass.simpleName}: ${err.message.orEmpty().take(80)}"
+        )
     }
 }

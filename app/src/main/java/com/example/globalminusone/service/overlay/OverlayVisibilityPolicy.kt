@@ -30,7 +30,6 @@ internal object OverlayVisibilityPolicy {
         !isLargeScreen &&
         resolveEffectiveLandscapeBehavior(state, spotLandscapeBehavior) == LandscapeTriggerBehavior.SECOND_SLIDE
 
-    @Suppress("LongParameterList")
     fun shouldShowTrigger(
         state: GlobalMinusOneState,
         foregroundPackage: String,
@@ -169,9 +168,14 @@ internal fun triggerEdgeExclusions(width: Int, height: Int, density: Float, visi
 internal data class OverlayUpdates(val triggers: Boolean, val ball: Boolean, val eye: Boolean,
     val blur: Boolean, val visibility: Boolean)
 
-/** Card text, selection and file preferences must not rebuild unrelated WindowManager views. */
+/** Card text, selection, file preferences and blacklist changes must not rebuild unrelated WindowManager views. */
 internal fun overlayUpdates(old: GlobalMinusOneState?, next: GlobalMinusOneState): OverlayUpdates {
-    val trigger = old == null || old.triggerConfig != next.triggerConfig ||
+    val triggerConfigChanged = old == null || (
+        old.triggerConfig != next.triggerConfig &&
+            old.triggerConfig.copy(blacklistPackages = emptyList()) !=
+            next.triggerConfig.copy(blacklistPackages = emptyList())
+        )
+    val trigger = triggerConfigChanged ||
         old.triggerSpots != next.triggerSpots ||
         old.advancedConfig.highestOverlayLevel != next.advancedConfig.highestOverlayLevel ||
         old.advancedConfig.scenarioModes != next.advancedConfig.scenarioModes

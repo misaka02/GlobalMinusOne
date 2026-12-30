@@ -5,6 +5,9 @@ import android.database.ContentObserver
 import android.net.Uri
 import android.os.FileObserver
 import android.provider.DocumentsContract
+import com.example.globalminusone.core.async.runCatchingCancellable
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -33,7 +36,7 @@ internal fun observeBrowserDirectory(
     checkAccess: (BrowserLocation) -> Unit
 ): Flow<DirectoryChangeSignal> = callbackFlow {
     var stop: (() -> Unit)? = null
-    try {
+    runCatchingCancellable {
         checkAccess(location)
         when (directoryObservationSource(location)) {
             DirectoryObservationSource.LOCAL -> {
@@ -66,10 +69,21 @@ internal fun observeBrowserDirectory(
             }
             DirectoryObservationSource.NONE -> trySend(DirectoryChangeSignal.UNAVAILABLE)
         }
-    } catch (e: CancellationException) {
-        throw e
-    } catch (_: Exception) {
+    }.onFailure { err ->
+        AppRuntimeLogStore.warn(
+            RuntimeLogCategory.FILE,
+            "DIR_OBSERVER_SETUP_FAIL",
+            "${location.title}: ${err.javaClass.simpleName}: ${err.message.orEmpty().take(80)}"
+        )
         trySend(DirectoryChangeSignal.UNAVAILABLE)
     }
-    awaitClose { runCatching { stop?.invoke() } }
+    awaitClose {
+        runCatchingCancellable { stop?.invoke() }.onFailure { err ->
+            AppRuntimeLogStore.warn(
+                RuntimeLogCategory.FILE,
+                "DIR_OBSERVER_STOP_FAIL",
+                "${location.title}: ${err.javaClass.simpleName}"
+            )
+        }
+    }
 }.buffer(Channel.CONFLATED).flowOn(Dispatchers.IO)

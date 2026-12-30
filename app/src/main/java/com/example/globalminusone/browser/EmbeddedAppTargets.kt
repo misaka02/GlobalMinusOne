@@ -7,12 +7,15 @@ import android.content.pm.PackageManager
 import android.content.res.Resources
 import android.content.res.XmlResourceParser
 import android.os.Build
-import kotlinx.coroutines.CancellationException
+import com.example.globalminusone.core.async.runCatchingCancellable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.xmlpull.v1.XmlPullParser
 import java.io.IOException
 import java.util.Locale
+
+/** Canonical descriptor for a floating embedded application target. */
+data class EmbeddedApplicationTarget(val component: ComponentName, val label: String)
 
 internal sealed class EmbeddedAppResolution {
     data class Supported(val component: ComponentName) : EmbeddedAppResolution()
@@ -46,15 +49,15 @@ object EmbeddedAppTargets {
     /** Performs package/resource I/O off the UI thread; returns [EmbeddedAppResolution] with reason on rejection. */
     internal suspend fun resolveWithReason(context: Context, component: ComponentName): EmbeddedAppResolution =
         withContext(Dispatchers.IO) {
-            runCatching {
+            runCatchingCancellable {
                 val pm = context.packageManager
                 var target = canonical(component)
                 var info = pm.getActivityInfo(target, 0)
                 if (component.packageName in chrome) {
-                    val resizable = runCatching { manifestResizable(pm, info) }.getOrElse {
+                    val resizable = runCatchingCancellable { manifestResizable(pm, info) }.getOrElse {
                         info.applicationInfo.targetSdkVersion >= 24
                     }
-                    val browserSupported = runCatching {
+                    val browserSupported = runCatchingCancellable {
                         val major = EmbeddedBrowserVersion.major(
                             pm.getPackageInfo(target.packageName, 0).versionName
                         )
@@ -74,7 +77,6 @@ object EmbeddedAppTargets {
                 }
                 EmbeddedAppResolution.Supported(target)
             }.getOrElse { failure ->
-                if (failure is CancellationException) throw failure
                 EmbeddedAppResolution.Unsupported(failure.message?.takeIf { it.isNotBlank() } ?: "此应用暂不支持面板小窗")
             }
         }
@@ -123,7 +125,7 @@ object EmbeddedAppTargets {
             }
         }
         if (!(scan.baseSeen && scan.found)) {
-            runCatching { resources.assets.openXmlResourceParser("AndroidManifest.xml") }.getOrNull()?.let { parser ->
+            runCatchingCancellable { resources.assets.openXmlResourceParser("AndroidManifest.xml") }.getOrNull()?.let { parser ->
                 parseManifestXml(parser, resources, info.packageName, expectedActivity, scan)
             }
         }
@@ -166,7 +168,6 @@ object EmbeddedAppTargets {
         }
     }
 
-    @Suppress("LongParameterList")
     private fun handleManifestStartTag(
         parser: XmlResourceParser,
         resources: Resources,
@@ -200,7 +201,7 @@ object EmbeddedAppTargets {
     private fun readResizeAttribute(parser: XmlResourceParser, resources: Resources): Boolean? {
         val raw = parser.getAttributeValue(ANDROID, "resizeableActivity") ?: return null
         val resource = parser.getAttributeResourceValue(ANDROID, "resizeableActivity", 0)
-        return if (resource != 0) runCatching { resources.getBoolean(resource) }.getOrNull()
+        return if (resource != 0) runCatchingCancellable { resources.getBoolean(resource) }.getOrNull()
         else parseManifestBoolean(raw)
     }
 

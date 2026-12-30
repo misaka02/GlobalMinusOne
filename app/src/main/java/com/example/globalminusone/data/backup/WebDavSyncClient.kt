@@ -3,15 +3,18 @@ package com.example.globalminusone.data.backup
 import android.content.Context
 import android.os.Build
 import com.example.globalminusone.data.MinusOneRepository
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.data.policy.Android17CompatPolicy
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerializationException
 import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.GeneralSecurityException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -35,7 +38,6 @@ internal object WebDavSyncClient {
         }
     }
 
-    @Suppress("LongParameterList")
     suspend fun uploadEncryptedSnapshot(
         context: Context,
         repository: MinusOneRepository,
@@ -71,15 +73,10 @@ internal object WebDavSyncClient {
                 expectedResolvedUrl, primaryUrl?.let(::canonicalWebDavUrlKey)
             )
         }.onFailure { err ->
-            com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.error(
-                com.example.globalminusone.data.diagnostics.RuntimeLogCategory.WEBDAV,
-                "UPLOAD_FAIL",
-                err.message ?: err.javaClass.simpleName
-            )
+            CloudSyncErrorClassifier.logFailure(RuntimeLogCategory.WEBDAV, "UPLOAD_FAIL", err)
         }
     }
 
-    @Suppress("LongParameterList")
     private fun executeVerifiedUpload(
         context: Context,
         repository: MinusOneRepository,
@@ -112,7 +109,6 @@ internal object WebDavSyncClient {
         )
     }
 
-    @Suppress("LongParameterList")
     internal fun uploadAndRotateHistorySnapshots(
         baseUrl: URL,
         config: WebDavSyncConfig,
@@ -188,17 +184,13 @@ internal object WebDavSyncClient {
                 configGeneration = startGen
             )
         }.onSuccess {
-            com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.info(
-                com.example.globalminusone.data.diagnostics.RuntimeLogCategory.WEBDAV,
+            AppRuntimeLogStore.info(
+                RuntimeLogCategory.WEBDAV,
                 "PULL_OK",
                 "已拉取并解析远端快照：$effectivePath"
             )
         }.onFailure { err ->
-            com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.error(
-                com.example.globalminusone.data.diagnostics.RuntimeLogCategory.WEBDAV,
-                "PULL_FAIL",
-                err.message ?: err.javaClass.simpleName
-            )
+            CloudSyncErrorClassifier.logFailure(RuntimeLogCategory.WEBDAV, "PULL_FAIL", err)
         }
     }
 
@@ -295,17 +287,11 @@ internal object WebDavSyncClient {
             require(code in 200..299) { formatHttpError("拉取远端备份失败", code) }
             val validator = extractValidator(conn)
             val bytes = conn.inputStream.use { input ->
-                val out = ByteArrayOutputStream()
-                val buf = ByteArray(8192)
-                var total = 0L
-                while (true) {
-                    val read = input.read(buf)
-                    if (read < 0) break
-                    total += read
-                    require(total <= MAX_ENCRYPTED_DOWNLOAD_BYTES) { "远端备份体积超过安全限制" }
-                    out.write(buf, 0, read)
+                try {
+                    NativeBackupCodec.readBounded(input, MAX_ENCRYPTED_DOWNLOAD_BYTES)
+                } catch (e: IllegalArgumentException) {
+                    throw IllegalArgumentException("远端备份体积超过安全限制", e)
                 }
-                out.toByteArray()
             }
             bytes to validator
         }
@@ -332,6 +318,12 @@ private fun archiveRollingHistoryIfEnabled(
             verifyDnsOnConnect = true,
             expectedGeneration = expectedGeneration
         )
+    }.onFailure { err ->
+        AppRuntimeLogStore.warn(
+            RuntimeLogCategory.WEBDAV,
+            "HISTORY_ARCHIVE_WARN",
+            "历史快照归档或轮换失败：${err.message ?: err.javaClass.simpleName}"
+        )
     }.getOrNull() ?: return " · 历史快照写入失败"
     if (isConfigGenerationStale(expectedGeneration)) return ""
     WebDavSyncCredentialsStore.updateHistorySnapshotPaths(context, archived.first, expectedGeneration = expectedGeneration)
@@ -345,7 +337,15 @@ private fun resolvePostUploadValidator(
     expectedBytes: Long? = null
 ): String? {
     if (isStrongWebDavEtag(uploadValidator)) return uploadValidator
-    val probed = runCatching { WebDavSyncClient.probeRemoteValidator(targetUrl, config) }.getOrNull() ?: return uploadValidator
+    val probed = runCatching { WebDavSyncClient.probeRemoteValidator(targetUrl, config) }
+        .onFailure { err ->
+            AppRuntimeLogStore.warn(
+                RuntimeLogCategory.WEBDAV,
+                "POST_UPLOAD_PROBE_WARN",
+                "上传后远端版本复查失败，回退响应头摘要：${err.message ?: err.javaClass.simpleName}"
+            )
+        }
+        .getOrNull() ?: return uploadValidator
     if (hasLengthConflict(expectedBytes, probed.contentLength)) return null
     return probed.validator.takeIf { it.isNotBlank() } ?: uploadValidator
 }
@@ -356,7 +356,6 @@ private data class PrimaryPutResult(
     val staleMessage: String? = null
 )
 
-@Suppress("LongParameterList")
 private fun executePrimaryPutWithMkcol(
     baseUrl: URL,
     targetUrl: URL,
@@ -391,7 +390,6 @@ private fun executePrimaryPutWithMkcol(
     return PrimaryPutResult(attempt, attempt.finalUrl)
 }
 
-@Suppress("LongParameterList")
 private fun putAndValidateSnapshot(
     context: Context,
     baseUrl: URL,
@@ -445,7 +443,6 @@ private fun resolveIfMatchHeader(
     else -> probe.etag.takeIf { probe.exists && isStrongWebDavEtag(it) }
 }
 
-@Suppress("LongParameterList")
 private fun finalizePrimaryPut(
     context: Context,
     baseUrl: URL,
@@ -468,18 +465,25 @@ private fun finalizePrimaryPut(
     if (isConfigGenerationStale(startGen)) {
         return WebDavUploadOutcome.StaleConfig("WebDAV 配置在归档期间已变更，已跳过更新当前配置同步记录", primaryPutCompleted = true)
     }
-    val stamp = SimpleDateFormat("MM-dd HH:mm", Locale.ROOT).format(Date())
-    val cards = if (payload.customCardPackages.isNotEmpty()) " · ${payload.customCardPackages.size} 张自定义卡片" else ""
-    val summary = "$stamp 已上传（${payload.state.pages.size} 页$cards · ${encrypted.size / 1024} KB$hist）"
+    val summary = CloudBackupArchiveHelper.formatUploadSummary(payload, encrypted.size, suffix = hist)
     WebDavSyncCredentialsStore.updateLastSyncMetadata(context, summary, validator, clearConflict = true, expectedGeneration = startGen)
-    com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.info(
-        com.example.globalminusone.data.diagnostics.RuntimeLogCategory.WEBDAV, "UPLOAD_OK", summary
-    )
+    AppRuntimeLogStore.info(RuntimeLogCategory.WEBDAV, "UPLOAD_OK", summary)
     return WebDavUploadOutcome.Success(summary)
 }
+
 private inline fun <T> runCatchingIo(host: String = "", block: () -> T): Result<T> = try {
     Result.success(block())
-} catch (e: WebDavHttpException) { Result.failure(e) } catch (e: IOException) {
+} catch (e: WebDavHttpException) {
+    Result.failure(e)
+} catch (e: IOException) {
     val msg = Android17CompatPolicy.formatWebDavIoFailure(Build.VERSION.SDK_INT, host, e)
     Result.failure(IllegalStateException(msg, e))
-} catch (e: IllegalArgumentException) { Result.failure(e) } catch (e: IllegalStateException) { Result.failure(e) }
+} catch (e: SerializationException) {
+    Result.failure(IllegalStateException("WebDAV 备份配置解析失败：${e.message}", e))
+} catch (e: GeneralSecurityException) {
+    Result.failure(IllegalArgumentException("WebDAV 备份解密或校验失败：${e.message}", e))
+} catch (e: IllegalArgumentException) {
+    Result.failure(e)
+} catch (e: IllegalStateException) {
+    Result.failure(e)
+}

@@ -1,7 +1,7 @@
 package com.example.globalminusone.data
 
 import android.content.SharedPreferences
-import com.example.globalminusone.MemoryPreferences
+import com.example.globalminusone.testsupport.MemoryPreferences
 import org.junit.Assert.*
 import org.junit.Test
 import com.example.globalminusone.data.storage.ConfigurationCodec
@@ -146,13 +146,14 @@ class PageOperationsTest {
         val preset = repository.addPagePreset(PagePresetOption.CONTROL_CENTER, "  preset  ")
         assertEquals("preset", repository.state.value.pages[preset].name)
         val fit = fitPageGridColumns(320f, 4)
-        repository.fitPageGridColumnCount(plain, 4, 320f)
+        val plainId = repository.state.value.pages[plain].id
+        repository.tryFitPageGridColumnCount(plainId, 4, 320f)
         val fitted = repository.state.value.pages[plain]
         assertEquals(fit.itemSizeDp, fitted.gridItemSizeDp)
         assertEquals(fit.itemGapDp, fitted.gridItemGapDp)
         assertEquals(fit.columnCount, fitted.gridColumnCount)
         assertEquals(fit.iconSizeDp, fitted.gridIconSizeDp)
-        repository.fitPageGridColumnCount(plain, 0, 320f)
+        repository.tryFitPageGridColumnCount(plainId, 0, 320f)
         assertEquals(0, repository.state.value.pages[plain].gridColumnCount)
     }
 
@@ -182,11 +183,12 @@ class PageOperationsTest {
         assertEquals(original.pages, MinusOneRepository(prefs).state.value.pages)
         assertTrue(repository.setEditMode(true))
         val index = repository.addPage(PageLayoutType.LINEAR, "saved")
-        repository.togglePageLayoutType(index)
+        val savedId = repository.state.value.pages[index].id
+        repository.tryTogglePageLayoutType(savedId)
         assertEquals(PageLayoutType.GRID, repository.state.value.pages[index].layoutType)
-        repository.togglePageLayoutType(index)
+        repository.tryTogglePageLayoutType(savedId)
         assertEquals(PageLayoutType.FREE, repository.state.value.pages[index].layoutType)
-        repository.togglePageLayoutType(index)
+        repository.tryTogglePageLayoutType(savedId)
         assertEquals(PageLayoutType.LINEAR, repository.state.value.pages[index].layoutType)
         assertTrue(repository.finishPanelEdit(true))
         assertEquals(repository.state.value.pages, MinusOneRepository(prefs).state.value.pages)

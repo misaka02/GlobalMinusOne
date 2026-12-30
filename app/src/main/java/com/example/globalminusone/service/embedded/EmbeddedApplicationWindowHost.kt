@@ -1,135 +1,108 @@
 package com.example.globalminusone.service.embedded
 
+import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
-import com.example.globalminusone.data.storage.AppPrefs
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.PixelFormat
 import android.graphics.Rect
-import android.graphics.drawable.Drawable
-import android.graphics.drawable.GradientDrawable
 import android.os.Build
-import android.os.SystemClock
 import android.view.ContextThemeWrapper
-import android.view.Gravity
-import android.view.KeyEvent
-import android.view.MotionEvent
-import android.view.View
-import android.view.ViewConfiguration
-import android.view.ViewOutlineProvider
 import android.view.WindowInsets
 import android.view.WindowManager
-import android.view.inputmethod.InputMethodManager
-import android.widget.FrameLayout
-import android.widget.ImageView
-import android.widget.LinearLayout
-import android.widget.PopupWindow
-import android.widget.TextView
 import android.widget.Toast
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.platform.ComposeView
-import androidx.compose.ui.platform.ViewCompositionStrategy
-import com.example.globalminusone.browser.ChromeSurfaceView
-import com.example.globalminusone.browser.EmbeddedContentViewport
 import com.example.globalminusone.browser.EmbeddedAppTargets
+import com.example.globalminusone.browser.EmbeddedApplicationTarget
 import com.example.globalminusone.browser.EmbeddedWindowRegistry
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.MinusOneRepository
-import com.example.globalminusone.system.privilege.UserRootSession
-import com.example.globalminusone.ui.collectStateSlice
-import com.example.globalminusone.ui.panel.EmbeddedAppPanel
-import com.example.globalminusone.ui.panel.EmbeddedApplicationTarget
-import com.example.globalminusone.ui.panel.FLOATING_WINDOW_BORDER_DP
-import com.example.globalminusone.ui.panel.FLOATING_WINDOW_CORNER_DP
-import com.example.globalminusone.ui.panel.LocalPanelPalette
-import com.example.globalminusone.ui.panel.PanelPalette
-import com.example.globalminusone.ui.panel.calculatePanelPalette
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
+import com.example.globalminusone.data.storage.AppPrefs
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import kotlin.math.hypot
 import kotlin.math.roundToInt
-import com.example.globalminusone.service.overlay.OverlayComposeLifecycleOwner
-import com.example.globalminusone.service.overlay.dispatchWithCallFallbackGuard
 
 /**
- * Independent floating application windows (`小窗`) hosted in `WindowManager`:
- * The historical ChromeSurfaceView name is a shared authorized Surface/input
- * bridge for Chrome and ordinary apps; it does not imply a browser-only task.
- * Task ownership and cleanup remain in the existing privileged backend.
- * - Supports multiple simultaneous open `小窗` without force-minimizing sibling windows;
- * - Tracks the single currently operated `activeWindow` so system Back/navigation gestures
- *   (`OnBackInvokedCallback`, `KEYCODE_BACK`, and GlobalMinusOne's gesture Back) target ONLY
- *   the active `小窗`, while touching outside defocuses all `小窗` (`FLAG_NOT_FOCUSABLE`) with
- *   a clear visual outline distinction so system gestures act solely on the outside screen;
- * - Persists user-adjusted window size, position, and aspect-ratio preference across sessions;
- * - Coalesces drag/resize `WindowManager.updateViewLayout` calls per VSYNC frame for smooth motion.
+ * Multi-window coordinator for independent floating application windows (`小窗`) hosted in
+ * `WindowManager`. Manages window registry slots, active focus & Back routing, display/gesture
+ * metrics, and deferred WindowManager removal draining.
  */
 internal class EmbeddedApplicationWindowHost(
-    private val context: Context,
-    private val repository: MinusOneRepository,
-    private val scope: CoroutineScope,
+    override val context: Context,
+    override val repository: MinusOneRepository,
+    override val scope: CoroutineScope,
     private val onAuthorizationPending: (Boolean) -> Unit
-) {
-    private val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-    private val themed = ContextThemeWrapper(context, android.R.style.Theme_Material_Light_NoActionBar)
-    private val density = context.resources.displayMetrics.density
+) : EmbeddedWindowHostCallbacks {
+    override val windowManager: WindowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    override val themedContext: Context = ContextThemeWrapper(context, android.R.style.Theme_Material_Light_NoActionBar)
+    override val density: Float = context.resources.displayMetrics.density
     private fun dp(value: Int) = (value * density).roundToInt()
-    private val geometryStore = ApplicationWindowGeometryStore(
+
+    override val geometryStore = ApplicationWindowGeometryStore(
         AppPrefs.open(context, AppPrefs.EMBEDDED_APP_WINDOW)
     )
-    private val contentViewportStore = ApplicationContentViewportStore(
+    override val contentViewportStore = ApplicationContentViewportStore(
         AppPrefs.open(context, AppPrefs.EMBEDDED_APP_WINDOW)
     )
-    private val windows = EmbeddedWindowRegistry<android.content.ComponentName, ApplicationWindow>()
-    private val pendingRemovals = PendingWindowRemovalQueue()
+    private val windows = EmbeddedWindowRegistry<ComponentName, EmbeddedApplicationWindow>()
+    override val pendingRemovals = PendingWindowRemovalQueue()
     private var pendingRemovalJob: Job? = null
-    private var activeWindow: ApplicationWindow? = null
+    private var activeWindow: EmbeddedApplicationWindow? = null
     private var destroyed = false
     private var authorizationUiHidden = false
-    private fun reportAuthorizationPending() { onAuthorizationPending(windows.values().any { it.authorizationPending() }) }
-    private fun schedulePendingRemovalDrain() {
+
+    override fun isAuthorizationUiHidden(): Boolean = authorizationUiHidden
+    override fun isActiveWindow(window: EmbeddedApplicationWindow): Boolean = activeWindow === window
+    override fun onAuthorizationPendingChanged() {
+        onAuthorizationPending(windows.values().any { it.authorizationPending() })
+    }
+
+    override fun schedulePendingRemovalDrain() {
         if (pendingRemovals.pendingCount() == 0 || pendingRemovalJob?.isActive == true) return
         pendingRemovalJob = scope.launch {
             var attempt = 1
-            while (attempt <= 5 && pendingRemovals.drain() > 0) { delay(300L * attempt); attempt++ }
+            while (attempt <= 5 && pendingRemovals.drain() > 0) {
+                delay(300L * attempt)
+                attempt++
+            }
         }
     }
+
+    fun open(component: ComponentName, label: String) =
+        open(EmbeddedApplicationTarget(component, label))
 
     fun open(requested: EmbeddedApplicationTarget) {
         if (destroyed) return
         pendingRemovals.drain()
         val target = requested.copy(component = EmbeddedAppTargets.canonical(requested.component))
         windows[target.component]?.let { existing ->
-            existing.restore()
-            setActiveWindow(existing)
+            activateExistingWindowIfRestored(
+                existing = existing,
+                restore = EmbeddedApplicationWindow::restore,
+                isVisible = EmbeddedApplicationWindow::isVisibleWindow,
+                setActive = ::setActiveWindow
+            )
             return
         }
         val existingVisibleRects = windows.values()
             .filter { it.isVisibleWindow() }
             .map { it.currentWindowRect() }
         val next = windows.add(target.component) { slot ->
-            ApplicationWindow(target, slot, existingVisibleRects)
+            EmbeddedApplicationWindow(this, target, slot, existingVisibleRects)
         }
         if (next == null) {
             Toast.makeText(context, "最多同时保留6个应用小窗，请先关闭一个", Toast.LENGTH_LONG).show()
             return
         }
-        try {
+        runCatchingCancellable {
             next.attach()
             setActiveWindow(next)
-        } catch (_: Exception) {
+        }.onFailure { err ->
+            AppRuntimeLogStore.warn(
+                RuntimeLogCategory.EMBEDDED,
+                "EMBEDDED_WINDOW_ATTACH_FAIL",
+                "${target.component.packageName}: ${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}"
+            )
             if (activeWindow === next) activeWindow = null
             windows.remove(target.component, next)
             next.dispose()
@@ -139,8 +112,7 @@ internal class EmbeddedApplicationWindowHost(
 
     /**
      * Routes GlobalMinusOne's own edge/ball Back gesture to the currently focused `小窗`
-     * whenever the user is operating inside a `小窗`; returns `false` when unfocused (user touched outside)
-     * so Back acts normally on the outside foreground application.
+     * whenever the user is operating inside a `小窗`; returns `false` when unfocused.
      */
     fun performBackOnActiveWindow(): Boolean {
         val focused = activeWindow ?: return false
@@ -148,8 +120,8 @@ internal class EmbeddedApplicationWindowHost(
         return focused.dispatchBackAction()
     }
 
-    private fun setActiveWindow(next: ApplicationWindow?) {
-        val validNext = next?.takeIf { !it.isDisposed() && it.isVisibleWindow() }
+    override fun setActiveWindow(window: EmbeddedApplicationWindow?) {
+        val validNext = window?.takeIf { !it.isDisposed() && it.isVisibleWindow() }
         val previous = activeWindow
         if (previous === validNext) {
             validNext?.refreshFocusAndOutline()
@@ -160,28 +132,49 @@ internal class EmbeddedApplicationWindowHost(
         validNext?.refreshFocusAndOutline()
     }
 
-    private fun isPointInsideAnyOtherVisibleWindow(exclude: ApplicationWindow, rawX: Float, rawY: Float): Boolean {
-        return windows.values().any { other ->
-            other !== exclude && other.isVisibleWindow() && other.containsScreenPoint(rawX, rawY)
+    override fun fallbackActiveWindow(excluding: EmbeddedApplicationWindow): EmbeddedApplicationWindow? =
+        windows.values().lastOrNull { it !== excluding && it.isVisibleWindow() }
+
+    override fun isPointInsideOtherVisibleWindow(
+        exclude: EmbeddedApplicationWindow,
+        rawX: Float,
+        rawY: Float
+    ): Boolean = windows.values().any { other ->
+        other !== exclude && other.isVisibleWindow() && other.containsScreenPoint(rawX, rawY)
+    }
+
+    override fun onWindowClosed(window: EmbeddedApplicationWindow) {
+        if (windows.remove(window.target.component, window) && activeWindow === window) {
+            setActiveWindow(windows.values().lastOrNull { it.isVisibleWindow() })
         }
     }
 
-    fun onConfigurationChanged() { windows.values().forEach { it.reconfigure() } }
+    fun onConfigurationChanged() {
+        windows.values().forEach { it.reconfigure() }
+    }
+
     fun setAuthorizationUiHidden(hidden: Boolean) {
         if (destroyed || authorizationUiHidden == hidden) return
         authorizationUiHidden = hidden
         if (hidden) setActiveWindow(null)
         windows.values().forEach { it.refreshVisibility() }
     }
+
     fun close() {
         activeWindow = null
         windows.clear().forEach { it.dispose() }
         if (pendingRemovals.drain() > 0) schedulePendingRemovalDrain()
     }
-    fun destroy() { destroyed = true; pendingRemovalJob?.cancel(); pendingRemovalJob = null; close() }
 
-    private fun displayBounds(): Rect = if (Build.VERSION.SDK_INT >= 30) {
-        val metrics = wm.currentWindowMetrics
+    fun destroy() {
+        destroyed = true
+        pendingRemovalJob?.cancel()
+        pendingRemovalJob = null
+        close()
+    }
+
+    override fun displayBounds(): Rect = if (Build.VERSION.SDK_INT >= 30) {
+        val metrics = windowManager.currentWindowMetrics
         val insets = metrics.windowInsets.getInsetsIgnoringVisibility(
             WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
         )
@@ -192,25 +185,15 @@ internal class EmbeddedApplicationWindowHost(
         Rect(0, dp(24), metrics.widthPixels, metrics.heightPixels - dp(24))
     }
 
-    private class FullDisplayGestureMetrics(
-        val fullWidth: Int,
-        val fullHeight: Int,
-        val leftGesturePx: Int,
-        val rightGesturePx: Int,
-        val topSystemPx: Int,
-        val bottomGesturePx: Int,
-        val imeBottomPx: Int
-    )
-
-    private fun currentDisplayGestureMetrics(): FullDisplayGestureMetrics {
+    override fun currentDisplayGestureMetrics(): EmbeddedDisplayGestureMetrics {
         if (Build.VERSION.SDK_INT >= 30) {
-            val metrics = wm.currentWindowMetrics
+            val metrics = windowManager.currentWindowMetrics
             val bounds = metrics.bounds
             val wi = metrics.windowInsets
             val sysGestures = wi.getInsetsIgnoringVisibility(WindowInsets.Type.systemGestures())
             val sysBars = wi.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars())
             val ime = wi.getInsets(WindowInsets.Type.ime())
-            return FullDisplayGestureMetrics(
+            return EmbeddedDisplayGestureMetrics(
                 fullWidth = bounds.width().coerceAtLeast(1),
                 fullHeight = bounds.height().coerceAtLeast(1),
                 leftGesturePx = maxOf(dp(36), sysGestures.left, sysBars.left),
@@ -222,7 +205,7 @@ internal class EmbeddedApplicationWindowHost(
         }
         @Suppress("DEPRECATION")
         val dm = context.resources.displayMetrics
-        return FullDisplayGestureMetrics(
+        return EmbeddedDisplayGestureMetrics(
             fullWidth = dm.widthPixels.coerceAtLeast(1),
             fullHeight = dm.heightPixels.coerceAtLeast(1),
             leftGesturePx = dp(36),
@@ -231,937 +214,5 @@ internal class EmbeddedApplicationWindowHost(
             bottomGesturePx = dp(40),
             imeBottomPx = 0
         )
-    }
-
-    private inner class ApplicationWindow(
-        val target: EmbeddedApplicationTarget,
-        slot: Int,
-        existingVisibleRects: List<ApplicationWindowRect>
-    ) {
-        private var safe = displayBounds()
-        private var userUnlockedAspectRatio = false
-        private val loadedSavedState = geometryStore.load(target.component.packageName)
-        private val placement = ApplicationWindowPlacement(safe.width(), safe.height(), density).apply {
-            if (loadedSavedState != null) {
-                userUnlockedAspectRatio = loadedSavedState.userUnlockedAspectRatio
-                restoreSavedWindow(loadedSavedState.toRect(safe.width(), safe.height()))
-            }
-            cascadeIfOverlapping(existingVisibleRects, dp(22))
-            moveIcon(iconX, dp(24 + slot * 64))
-            restore()
-        }
-        private var minimized by mutableStateOf(false)
-        private var disposed = false
-        private var updateFailed = false
-        // Keep the view/composition and remote session, but own no WM surface while parked.
-        private val rootRegistration = ApplicationWindowRegistration()
-        private val iconRegistration = ApplicationWindowRegistration()
-        private val rootParked: Boolean get() = !rootRegistration.registered
-        private var updatingRoot = false
-        private var awaitingAuthorization = false
-        private var inputAllowed = true
-        private var contentBack: (() -> Boolean)? = null
-        private var native: ChromeSurfaceView? = null
-        private var contentViewport = contentViewportStore.load(target.component.packageName)
-        private var movingContent = false
-        private var geometryGestureActive = false
-        private var contentHintLabel: TextView? = null
-        private var confirmedParams: WindowManager.LayoutParams? = null
-        private var confirmedMode = ApplicationWindowMode.WINDOW
-        private var confirmedRect = placement.window
-        private var iconJob: Job? = null
-        private var windowRetry: Job? = null
-        private var recoveryAttempts = 0
-        private var iconUpdateWarningShown = false
-        private var popup: PopupWindow? = null
-        private var latestPalette: PanelPalette? = null
-        private var chromeRefs: FloatingChromeViewRefs? = null
-        private var pendingAnimatedLayoutSync = false
-        private val animatedLayoutSync = Runnable {
-            pendingAnimatedLayoutSync = false
-            if (!disposed && !updateFailed && !isHidden()) {
-                applyWindowBounds()
-                updateRoot()
-            }
-        }
-        private var lastBackHandledUptimeMs = 0L
-
-        private val owner = OverlayComposeLifecycleOwner()
-        private val params = WindowManager.LayoutParams(
-            1,
-            1,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.LEFT
-            windowAnimations = 0
-            @Suppress("DEPRECATION")
-            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
-        }
-
-        private val root = object : FrameLayout(themed) {
-            override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-                when (ev.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> {
-                        if (!isHidden() && activeWindow !== this@ApplicationWindow) {
-                            setActiveWindow(this@ApplicationWindow)
-                        }
-                    }
-                    MotionEvent.ACTION_OUTSIDE -> {
-                        if (activeWindow === this@ApplicationWindow && !isHidden()) {
-                            val gm = currentDisplayGestureMetrics()
-                            val hitOther = isPointInsideAnyOtherVisibleWindow(
-                                this@ApplicationWindow,
-                                ev.rawX,
-                                ev.rawY
-                            )
-                            if (shouldOutsideTouchDefocusWindow(
-                                    rawX = ev.rawX,
-                                    rawY = ev.rawY,
-                                    fullDisplayWidth = gm.fullWidth,
-                                    fullDisplayHeight = gm.fullHeight,
-                                    leftGestureEdgePx = gm.leftGesturePx,
-                                    rightGestureEdgePx = gm.rightGesturePx,
-                                    topSystemEdgePx = gm.topSystemPx,
-                                    bottomGestureEdgePx = gm.bottomGesturePx,
-                                    imeBottomPx = gm.imeBottomPx,
-                                    insideAnotherVisibleWindow = hitOther
-                                )
-                            ) {
-                                popup?.dismiss()
-                                setActiveWindow(null)
-                            }
-                        }
-                        return false
-                    }
-                }
-                return super.dispatchTouchEvent(ev)
-            }
-
-            override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-                if (event.keyCode == KeyEvent.KEYCODE_BACK && !isHidden() && isFocusedWindow()) {
-                    if (event.action == KeyEvent.ACTION_DOWN) return true
-                    if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) {
-                        dispatchBackAction()
-                        return true
-                    }
-                }
-                return dispatchWithCallFallbackGuard(Build.VERSION.SDK_INT, event.keyCode, event.action) {
-                    super.dispatchKeyEvent(event)
-                }
-            }
-        }
-
-        private val compose = ComposeView(themed).apply {
-            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            clipChildren = true
-            clipToPadding = true
-            outlineProvider = ViewOutlineProvider.BOUNDS
-            clipToOutline = true
-        }
-        private val icon = ApplicationIconView()
-        private val iconParams = WindowManager.LayoutParams(
-            1,
-            1,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-            PixelFormat.TRANSLUCENT
-        ).apply { gravity = Gravity.TOP or Gravity.LEFT }
-
-        private val rootAuthorizer = ChromeSurfaceView.RootAuthorizer { done ->
-            scope.launch {
-                if (disposed) { done.accept(false); return@launch }
-                val granted = UserRootSession.authorizedEpoch() != null ||
-                    runCatching { UserRootSession.requestAuthorization().succeeded }.getOrDefault(false)
-                done.accept(!disposed && granted)
-            }
-        }
-
-        fun isDisposed(): Boolean = disposed
-        private fun isHidden(): Boolean = minimized || awaitingAuthorization || authorizationUiHidden
-        fun isVisibleWindow(): Boolean = isWindowVisiblyHosted(disposed, updateFailed, isHidden(), rootRegistration.registered)
-        private fun isFocusedWindow(): Boolean = activeWindow === this && isVisibleWindow()
-        fun currentWindowRect(): ApplicationWindowRect = placement.window
-
-        fun containsScreenPoint(rawX: Float, rawY: Float): Boolean {
-            if (!isVisibleWindow()) return false
-            val left = safe.left + placement.window.x
-            val top = safe.top + placement.window.y
-            val right = left + placement.window.width
-            val bottom = top + placement.window.height
-            return rawX >= left && rawX <= right && rawY >= top && rawY <= bottom
-        }
-
-        fun dispatchBackAction(): Boolean {
-            if (disposed || isHidden()) return false
-            val now = SystemClock.uptimeMillis()
-            if (now - lastBackHandledUptimeMs < 65L) return true
-            lastBackHandledUptimeMs = now
-            if (movingContent) {
-                setMovingContent(false)
-                return true
-            }
-            if (contentBack?.invoke() != true) minimize()
-            return true
-        }
-
-        private fun saveCurrentGeometry() {
-            if (disposed || safe.width() <= 0 || safe.height() <= 0) return
-            geometryStore.save(
-                target.component.packageName,
-                SavedApplicationWindowState.fromRect(
-                    rect = placement.window,
-                    screenWidth = safe.width(),
-                    screenHeight = safe.height(),
-                    userUnlockedAspectRatio = userUnlockedAspectRatio
-                )
-            )
-        }
-
-        private fun fixedChromeWidthPx(): Int = dp(FLOATING_WINDOW_BORDER_DP) * 2
-        private fun fixedChromeHeightPx(): Int = dp(FLOATING_WINDOW_BORDER_DP) * 2 + dp(HEADER_HEIGHT_DP) + dp(RESIZE_BAR_HEIGHT_DP)
-
-        private fun syncLockedCanvasAspectRatio() {
-            if (disposed || updateFailed) return
-            val view = native ?: return
-            val (canvasW, canvasH) = (if (userUnlockedAspectRatio) view.canvasSize()
-                else view.fullPhoneCanvasSize() ?: view.canvasSize()) ?: return
-            val liveChromeW = if (view.width > 0) (placement.window.width - view.width).coerceAtLeast(0) else fixedChromeWidthPx()
-            val liveChromeH = if (view.height > 0) (placement.window.height - view.height).coerceAtLeast(0) else fixedChromeHeightPx()
-            if (userUnlockedAspectRatio) {
-                placement.updateChromeInsets(liveChromeW, liveChromeH, snapWindowIfLocked = false)
-                return
-            }
-            val before = placement.window
-            placement.lockContentAspectRatio(canvasW, canvasH, liveChromeW, liveChromeH, snapWindow = false)
-            if (!minimized && placement.window != before) {
-                applyWindowBounds()
-                updateRoot()
-                saveCurrentGeometry()
-            }
-        }
-
-        private fun updateVisualChrome() {
-            val refs = chromeRefs ?: return
-            applyFloatingWindowChromeStyle(
-                refs = refs,
-                palette = latestPalette,
-                focused = isFocusedWindow(),
-                hidden = isHidden(),
-                appLabel = target.label,
-                density = density
-            )
-            icon.invalidate()
-        }
-
-        fun refreshFocusAndOutline() {
-            if (disposed || updateFailed) return
-            updateVisualChrome()
-            applyWindowFlags()
-        }
-
-        fun attach() {
-            val frame = GradientDrawable().apply { cornerRadius = dp(FLOATING_WINDOW_CORNER_DP).toFloat() }
-            val border = GradientDrawable().apply { cornerRadius = dp(FLOATING_WINDOW_CORNER_DP).toFloat(); setColor(Color.TRANSPARENT) }
-            root.background = frame; root.foreground = border
-            root.outlineProvider = ViewOutlineProvider.BACKGROUND; root.clipToOutline = true; root.clipChildren = true
-            val bPx = dp(FLOATING_WINDOW_BORDER_DP)
-            root.setPadding(bPx, bPx, bPx, bPx)
-            val column = LinearLayout(themed).apply {
-                orientation = LinearLayout.VERTICAL; clipChildren = true; clipToPadding = true
-                outlineProvider = ViewOutlineProvider.BOUNDS; clipToOutline = true
-            }
-            val header = LinearLayout(themed).apply { gravity = Gravity.CENTER_VERTICAL; clipChildren = true; clipToPadding = true }
-            val buttons = mutableListOf<ImageView>()
-            fun addHeaderBtn(iconKind: FloatingChromeIcon, wDp: Int, desc: String, click: (View) -> Unit) =
-                createFloatingChromeButton(themed, density, iconKind, wDp, HEADER_HEIGHT_DP, desc) {
-                    setActiveWindow(this@ApplicationWindow); click(it)
-                }.also { buttons += it; header.addView(it) }
-
-            val handleView = createFloatingHeaderHandle(themed, density)
-            header.addView(handleView)
-            addHeaderBtn(FloatingChromeIcon.BACK, 34, "小窗内返回") { dispatchBackAction() }
-            val label = TextView(themed).apply {
-                text = target.label; textSize = 13f; maxLines = 1
-                ellipsize = android.text.TextUtils.TruncateAt.END; gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(4), 0, dp(4), 0); contentDescription = "拖动${target.label}小窗"
-            }
-            header.addView(label, LinearLayout.LayoutParams(0, dp(HEADER_HEIGHT_DP), 1f))
-            installDrag(handleView, resize = false); installDrag(label, resize = false)
-            addHeaderBtn(FloatingChromeIcon.MINIMIZE, 34, "缩成悬浮图标") { minimize() }
-            addHeaderBtn(FloatingChromeIcon.MORE, 34, "小窗操作") { showMenu(it) }
-            addHeaderBtn(FloatingChromeIcon.CLOSE, 34, "关闭${target.label}小窗") { closeThis() }
-
-            val headerDiv = View(themed)
-            val footerDiv = View(themed)
-            column.addView(header, LinearLayout.LayoutParams(-1, dp(HEADER_HEIGHT_DP)))
-            column.addView(headerDiv, LinearLayout.LayoutParams(-1, (1f * density).roundToInt().coerceAtLeast(1)))
-            column.addView(compose, LinearLayout.LayoutParams(-1, 0, 1f))
-            column.addView(footerDiv, LinearLayout.LayoutParams(-1, (1f * density).roundToInt().coerceAtLeast(1)))
-
-            val footerBar = FrameLayout(themed)
-            val hintLabel = TextView(themed).apply {
-                textSize = 10.5f; gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                setPadding(dp(10), 0, dp(4), 0); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
-                setOnClickListener { if (movingContent) setMovingContent(false) }
-            }
-            contentHintLabel = hintLabel
-            installDrag(hintLabel, resize = false, enabled = { !movingContent })
-            updateContentHint()
-            val resize = ImageView(themed).apply {
-                setImageDrawable(FloatingChromeIconDrawable(FloatingChromeIcon.RESIZE_GRIP, density))
-                scaleType = ImageView.ScaleType.FIT_END
-                setPadding(dp(16), dp(5), dp(10), dp(5))
-                contentDescription = "拖动调整小窗大小"
-            }
-            installDrag(resize, resize = true)
-            val hintLp = FrameLayout.LayoutParams(-1, -1, Gravity.START or Gravity.CENTER_VERTICAL).apply {
-                rightMargin = dp(56)
-            }
-            footerBar.addView(hintLabel, hintLp)
-            footerBar.addView(resize, FrameLayout.LayoutParams(dp(56), -1, Gravity.END or Gravity.CENTER_VERTICAL))
-            column.addView(footerBar, LinearLayout.LayoutParams(-1, dp(RESIZE_BAR_HEIGHT_DP)))
-            chromeRefs = FloatingChromeViewRefs(
-                root, frame, border, column, header, handleView,
-                label, buttons, headerDiv, footerBar, footerDiv, hintLabel, resize
-            )
-
-            root.addView(column, FrameLayout.LayoutParams(-1, -1))
-            root.isFocusable = false
-            root.isFocusableInTouchMode = false
-            owner.onCreate()
-            owner.attachToView(root)
-            owner.attachToView(compose)
-            owner.onStart()
-            owner.onResume()
-
-            compose.setContent {
-                val (themeConfig, appearanceConfig) = repository.collectStateSlice { it.themeConfig to it.appearanceConfig }.value
-                val palette = calculatePanelPalette(themeConfig, appearanceConfig)
-                SideEffect {
-                    latestPalette = palette
-                    updateVisualChrome()
-                }
-                CompositionLocalProvider(LocalPanelPalette provides palette) {
-                    MaterialTheme(colorScheme = if (palette.isDark) darkColorScheme() else lightColorScheme()) {
-                        EmbeddedAppPanel(
-                            component = target.component,
-                            minimized = minimized,
-                            showBottomBackBar = false,
-                            rootAuthorizer = rootAuthorizer,
-                            onNativeViewChanged = { view ->
-                                native?.setContentViewportListener(null)
-                                native?.setContentPanModeListener(null)
-                                native?.setCanvasSizeListener(null)
-                                native = view
-                                view?.setHostGeometryChanging(geometryGestureActive)
-                                view?.setContentReflowEnabled(userUnlockedAspectRatio)
-                                view?.setCanvasSizeListener { syncLockedCanvasAspectRatio() }
-                                view?.setContentViewport(contentViewport)
-                                view?.setContentViewportListener { changed ->
-                                    contentViewport = changed
-                                    contentViewportStore.save(target.component.packageName, changed)
-                                    updateContentHint()
-                                }
-                                view?.setContentPanModeListener { moving ->
-                                    movingContent = moving
-                                    updateContentHint()
-                                }
-                                view?.setHostPresentationVisible(!isHidden() && !rootParked)
-                            },
-                            onConnectionChanged = { connected ->
-                                if (connected) {
-                                    syncLockedCanvasAspectRatio()
-                                }
-                                // A backend error must not undo the user's minimized/docked mode.
-                                // Keep the icon; restore explicitly to inspect/retry the connection.
-                            },
-                            onHostInputAllowed = {
-                                inputAllowed = it
-                                applyWindowFlags()
-                            },
-                            onExternalAuthorization = { pending ->
-                                if (!disposed && awaitingAuthorization != pending) {
-                                    awaitingAuthorization = pending
-                                    applyWindowFlags()
-                                    reportAuthorizationPending()
-                                }
-                            },
-                            onBackHandlerChanged = { contentBack = it }
-                        )
-                    }
-                }
-            }
-            applyWindowBounds()
-            updateRoot(initialAttach = true)
-            updateVisualChrome()
-            applyWindowFlags()
-            iconJob = scope.launch {
-                val drawable = withContext(Dispatchers.IO) {
-                    runCatching { context.packageManager.getActivityIcon(target.component) }.getOrNull()
-                }
-                if (!disposed) {
-                    icon.drawable = drawable
-                    icon.invalidate()
-                }
-            }
-        }
-
-        private fun scheduleCoalescedLayoutSync() {
-            if (isHidden()) return
-            applyWindowBounds()
-            if (pendingAnimatedLayoutSync || disposed || updateFailed) return
-            pendingAnimatedLayoutSync = true
-            root.postOnAnimation(animatedLayoutSync)
-        }
-
-        private fun cancelCoalescedLayoutSync() {
-            root.removeCallbacks(animatedLayoutSync)
-            pendingAnimatedLayoutSync = false
-        }
-
-        private fun flushCoalescedLayoutSync() {
-            cancelCoalescedLayoutSync()
-            applyWindowBounds()
-            updateRoot()
-        }
-
-        private fun installDrag(view: View, resize: Boolean, enabled: () -> Boolean = { true }) {
-            var originX = 0f
-            var originY = 0f
-            var start: ApplicationWindowRect? = null
-            view.setOnTouchListener { _, event ->
-                if (!enabled()) return@setOnTouchListener false
-                when (event.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> {
-                        setActiveWindow(this)
-                        popup?.dismiss()
-                        recoveryAttempts = 0
-                        originX = event.rawX
-                        originY = event.rawY
-                        if (resize) {
-                            val live = native
-                            if (live != null && live.width > 0 && live.height > 0) {
-                                placement.updateChromeInsets(
-                                    (placement.window.width - live.width).coerceAtLeast(0),
-                                    (placement.window.height - live.height).coerceAtLeast(0),
-                                    snapWindowIfLocked = false
-                                )
-                            } else {
-                                placement.updateChromeInsets(fixedChromeWidthPx(), fixedChromeHeightPx(), snapWindowIfLocked = false)
-                            }
-                        }
-                        start = placement.window
-                        geometryGestureActive = true
-                        native?.setHostGeometryChanging(true)
-                        true
-                    }
-                    MotionEvent.ACTION_MOVE -> {
-                        start?.let { s ->
-                            val dx = (event.rawX - originX).roundToInt()
-                            val dy = (event.rawY - originY).roundToInt()
-                            if (resize) placement.resizeWindow(s, dx, dy) else placement.moveWindow(s, dx, dy)
-                            scheduleCoalescedLayoutSync()
-                        }
-                        true
-                    }
-                    MotionEvent.ACTION_UP -> {
-                        if (start != null) {
-                            start = null
-                            flushCoalescedLayoutSync()
-                            saveCurrentGeometry()
-                            geometryGestureActive = false
-                            native?.setHostGeometryChanging(false)
-                        }
-                        true
-                    }
-                    MotionEvent.ACTION_CANCEL -> {
-                        start?.let {
-                            placement.moveWindow(it, 0, 0)
-                            flushCoalescedLayoutSync()
-                        }
-                        start = null
-                        geometryGestureActive = false
-                        native?.setHostGeometryChanging(false)
-                        true
-                    }
-                    else -> true
-                }
-            }
-        }
-
-        private fun applyWindowBounds() {
-            val rect = placement.window
-            params.x = safe.left + rect.x
-            params.y = safe.top + rect.y
-            // A parked window has no WindowManager surface. Retain its measured geometry
-            // instead of a zero-sized layout that can invalidate Compose/Texture output.
-            params.width = rect.width
-            params.height = rect.height
-        }
-
-        @Suppress("TooGenericExceptionCaught")
-        private fun updateRoot(initialAttach: Boolean = false) {
-            if (disposed || updateFailed || updatingRoot) return
-            updatingRoot = true
-            try {
-                if (isHidden()) {
-                    if (rootRegistration.registered) {
-                        rootRegistration.hide { wm.removeViewImmediate(root) }
-                    }
-                    rememberAppliedWindow(); return
-                }
-                val wasParked = rootParked
-                if (wasParked) { root.visibility = View.VISIBLE; root.alpha = 1f; chromeRefs?.columnLayout?.visibility = View.VISIBLE }
-                rootRegistration.show(add = { wm.addView(root, params) }, update = { wm.updateViewLayout(root, params) })
-                if (wasParked) { native?.setHostPresentationVisible(true) }
-                rememberAppliedWindow(); windowRetry?.cancel(); windowRetry = null; recoveryAttempts = 0
-            } catch (err: Exception) {
-                if (shouldPropagateInitialAttachFailure(initialAttach, rootRegistration.registered)) throw err
-                handleUpdateRootFailure()
-            } finally {
-                updatingRoot = false
-            }
-        }
-
-        private fun restoreConfirmedPlacementState() {
-            placement.restore()
-            placement.moveWindow(confirmedRect, 0, 0)
-            if (confirmedMode != ApplicationWindowMode.WINDOW) applyPlacementMode(placement, confirmedMode)
-            minimized = confirmedMode != ApplicationWindowMode.WINDOW
-            native?.setHostPresentationVisible(!isHidden() && !rootParked)
-        }
-
-        private fun handleUpdateRootFailure() {
-            if (isHidden() || rootParked) {
-                native?.setHostPresentationVisible(false)
-                root.alpha = 0f; root.visibility = View.GONE
-                if (isHidden()) {
-                    params.alpha = 0f
-                    params.flags = applicationWindowFocusFlags(params.flags, true, false, false)
-                    runCatching { rootRegistration.updateIfRegistered { wm.updateViewLayout(root, params) } }
-                }
-                scheduleWindowRecovery(); return
-            }
-            val previous = confirmedParams
-            val hostPermissionValid = android.provider.Settings.canDrawOverlays(context)
-            if (previous != null && hostPermissionValid) {
-                params.copyFrom(previous)
-                if (runCatching { wm.updateViewLayout(root, params) }.isSuccess) {
-                    restoreConfirmedPlacementState()
-                    if (recoveryAttempts == 0) Toast.makeText(context, "窗口更新未完成，已保留应用并恢复原尺寸", Toast.LENGTH_SHORT).show()
-                    return
-                }
-            }
-            if (hostPermissionValid) {
-                restoreConfirmedPlacementState()
-                if (minimized) updateIcon()
-                if (recoveryAttempts == 0) Toast.makeText(context, "窗口更新暂未完成，应用会话仍保留", Toast.LENGTH_SHORT).show()
-                scheduleWindowRecovery(); return
-            }
-            updateFailed = true; root.visibility = View.GONE; native?.stop(); removeIcon()
-            scope.launch { closeThis(); Toast.makeText(context, "小窗状态更新失败，已关闭本次窗口", Toast.LENGTH_SHORT).show() }
-        }
-
-        private fun scheduleWindowRecovery() {
-            if (disposed || updateFailed || windowRetry != null) return
-            if (recoveryAttempts >= 3) {
-                if (!isHidden() && rootParked) {
-                    updateFailed = true
-                    scope.launch { closeThis(); Toast.makeText(context, "小窗恢复失败，已关闭占位窗口", Toast.LENGTH_SHORT).show() }
-                }
-                return
-            }
-            val attempt = ++recoveryAttempts
-            windowRetry = scope.launch { delay(250L * attempt); windowRetry = null; updateRoot() }
-        }
-
-        private fun rememberAppliedWindow() {
-            confirmedParams = WindowManager.LayoutParams().apply { copyFrom(params) }
-            confirmedMode = placement.mode
-            confirmedRect = placement.window
-        }
-
-        private fun applyWindowFlags() {
-            if (disposed || updateFailed) return
-            val hidden = isHidden()
-            if (hidden) {
-                cancelCoalescedLayoutSync()
-                geometryGestureActive = false
-                native?.setHostGeometryChanging(false)
-                setMovingContent(false)
-            }
-            val focused = !hidden && activeWindow === this
-            // Host visibility is independent from Compose's requested suspension. A
-            // delayed AndroidView update cannot reattach output to a parked window.
-            native?.setHostPresentationVisible(!hidden && !rootParked)
-            applyWindowBounds()
-            params.alpha = if (hidden) 0f else 1f
-            params.flags = applicationWindowFocusFlags(
-                current = params.flags,
-                hidden = hidden,
-                remoteInput = !inputAllowed,
-                windowFocused = focused
-            )
-            if (hidden) {
-                root.alpha = 0f
-                root.elevation = 0f
-                chromeRefs?.columnLayout?.visibility = View.GONE
-                if (root.visibility != View.GONE) root.visibility = View.GONE
-            } else {
-                chromeRefs?.columnLayout?.visibility = View.VISIBLE
-                if (root.visibility != View.VISIBLE) root.visibility = View.VISIBLE
-                root.alpha = 1f
-                root.elevation = dp(if (focused) 12 else 4).toFloat()
-            }
-            root.importantForAccessibility = if (hidden) {
-                View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-            } else {
-                View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
-            }
-            updateRoot()
-            if (awaitingAuthorization || authorizationUiHidden) removeIcon() else if (minimized) updateIcon()
-        }
-
-        fun minimize() {
-            if (disposed || updateFailed || awaitingAuthorization || authorizationUiHidden) return
-            saveCurrentGeometry()
-            popup?.dismiss()
-            (context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
-                .hideSoftInputFromWindow(root.windowToken, 0)
-            placement.minimize()
-            minimized = true
-            native?.setHostPresentationVisible(false)
-            if (activeWindow === this) {
-                val fallback = windows.values().lastOrNull { it !== this && it.isVisibleWindow() }
-                setActiveWindow(fallback)
-            }
-            root.clearFocus()
-            updateVisualChrome()
-            applyWindowFlags()
-        }
-
-        fun restore() {
-            if (disposed || updateFailed || awaitingAuthorization || authorizationUiHidden) return
-            val wasMinimized = minimized; val previousMode = placement.mode
-            recoveryAttempts = 0; popup?.dismiss(); placement.restore(); minimized = false
-            applyWindowBounds(); updateVisualChrome(); applyWindowFlags()
-            if (!rootRegistration.registered) {
-                if (wasMinimized) {
-                    applyPlacementMode(placement, previousMode)
-                    minimized = true; native?.setHostPresentationVisible(false)
-                    if (activeWindow === this) setActiveWindow(windows.values().lastOrNull { it !== this && it.isVisibleWindow() })
-                    updateIcon()
-                }
-                return
-            }
-            setActiveWindow(this)
-            removeIcon(); native?.setHostPresentationVisible(!isHidden() && !rootParked)
-            root.post { if (!disposed && !updateFailed && !isHidden()) native?.setHostPresentationVisible(!isHidden() && !rootParked) }
-        }
-
-        private fun dock(left: Boolean) {
-            if (disposed || updateFailed || awaitingAuthorization || authorizationUiHidden) return
-            saveCurrentGeometry()
-            popup?.dismiss()
-            (context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
-                .hideSoftInputFromWindow(root.windowToken, 0)
-            placement.dock(left)
-            minimized = true
-            native?.setHostPresentationVisible(false)
-            if (activeWindow === this) {
-                val fallback = windows.values().lastOrNull { it !== this && it.isVisibleWindow() }
-                setActiveWindow(fallback)
-            }
-            root.clearFocus()
-            updateVisualChrome()
-            applyWindowFlags()
-        }
-
-        private fun closeThis() {
-            saveCurrentGeometry(); dispose()
-            if (windows.remove(target.component, this) && activeWindow === this) {
-                setActiveWindow(windows.values().lastOrNull { it.isVisibleWindow() })
-            }
-        }
-
-        private fun updateContentHint() {
-            contentHintLabel?.text = if (movingContent) "退出移动"
-                else "内容${if (contentViewport.zoom == 1f) "适配" else "${(contentViewport.zoom * 100).roundToInt()}%"} · 右下角缩放"
-            contentHintLabel?.contentDescription = if (movingContent) "正在移动画面，拖动调整位置，点按返回应用操作" else "右下角调整窗口大小，内容显示选项在小窗菜单"
-        }
-
-        private fun setMovingContent(moving: Boolean) {
-            val allowed = moving && contentViewport.zoom > 1f && !isHidden()
-            movingContent = allowed
-            native?.setContentPanMode(allowed)
-            updateContentHint()
-        }
-
-        private fun setContentZoom(zoom: Float) {
-            setMovingContent(false)
-            contentViewport = if (zoom == 1f) EmbeddedContentViewport()
-                else contentViewport.copy(zoom = zoom).sanitized()
-            native?.setContentViewport(contentViewport)
-            contentViewportStore.save(target.component.packageName, contentViewport)
-            updateContentHint()
-        }
-
-        private fun openFullscreenAndClose() {
-            val comp = target.component
-            closeThis()
-            val launch = Intent(Intent.ACTION_MAIN)
-                .addCategory(Intent.CATEGORY_LAUNCHER)
-                .setComponent(comp)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-            val started = runCatching { context.startActivity(launch); true }.getOrDefault(false)
-            if (!started) {
-                runCatching {
-                    context.startActivity(Intent(Intent.ACTION_MAIN).setComponent(comp).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                }
-            }
-        }
-
-        private fun toggleAspectRatioLock() {
-            val lockNow = !placement.aspectRatioLocked
-            userUnlockedAspectRatio = !lockNow
-            val view = native
-            if (lockNow && view != null) {
-                val fullCanvas = view.fullPhoneCanvasSize() ?: view.canvasSize()
-                if (fullCanvas != null) {
-                    placement.lockContentAspectRatio(
-                        fullCanvas.first, fullCanvas.second,
-                        if (view.width > 0) (placement.window.width - view.width).coerceAtLeast(0) else fixedChromeWidthPx(),
-                        if (view.height > 0) (placement.window.height - view.height).coerceAtLeast(0) else fixedChromeHeightPx(),
-                        snapWindow = false
-                    )
-                }
-            }
-            placement.setAspectRatioLocked(lockNow, snapWindow = lockNow)
-            native?.setContentReflowEnabled(!lockNow)
-            if (lockNow) { applyWindowBounds(); updateRoot() }
-            saveCurrentGeometry()
-        }
-
-        private fun showMenu(anchor: View) {
-            popup?.dismiss()
-            val canToggleRatio = !minimized && (placement.hasContentAspectRatio || native?.canvasSize() != null)
-            val menuState = FloatingMenuState(
-                appLabel = target.label,
-                minimized = minimized,
-                mode = placement.mode,
-                currentZoom = contentViewport.zoom,
-                movingContent = movingContent,
-                showAspectRatioToggle = canToggleRatio,
-                aspectRatioLocked = placement.aspectRatioLocked
-            )
-            val menuHandler = FloatingMenuHandler { action, zoom ->
-                when (action) {
-                    MENU_ACTION_TOGGLE_MINIMIZE -> if (minimized) restore() else minimize()
-                    MENU_ACTION_OPEN_FULLSCREEN -> openFullscreenAndClose()
-                    MENU_ACTION_SELECT_ZOOM -> setContentZoom(zoom)
-                    MENU_ACTION_TOGGLE_PAN -> setMovingContent(!movingContent)
-                    MENU_ACTION_TOGGLE_RATIO -> if (canToggleRatio) toggleAspectRatioLock()
-                    MENU_ACTION_FLOAT_ICON -> if (minimized) { placement.floatIcon(); updateIcon() } else minimize()
-                    MENU_ACTION_DOCK_LEFT -> dock(true)
-                    MENU_ACTION_DOCK_RIGHT -> dock(false)
-                    MENU_ACTION_CLOSE_WINDOW -> closeThis()
-                }
-            }
-            popup = showFloatingWindowActionMenu(themed, anchor, density, latestPalette, menuState, menuHandler).apply {
-                setOnDismissListener { if (popup === this) popup = null }
-            }
-        }
-
-        private fun updateIcon() {
-            if (disposed || updateFailed || awaitingAuthorization || authorizationUiHidden || !minimized) return
-            val bounds = placement.iconBounds()
-            iconParams.x = safe.left + bounds.x
-            iconParams.y = safe.top + bounds.y
-            iconParams.width = bounds.width
-            iconParams.height = bounds.height
-            icon.contentDescription = "${target.label}小窗，点按还原，长按管理，拖到边缘贴边"
-            icon.alpha = 1f
-            icon.visibility = View.VISIBLE
-            try {
-                iconRegistration.show(
-                    add = { wm.addView(icon, iconParams) },
-                    update = { wm.updateViewLayout(icon, iconParams) }
-                )
-                icon.invalidate()
-                iconUpdateWarningShown = false
-            } catch (_: Exception) {
-                if (iconRegistration.registered) {
-                    // An existing icon may still be visible at its last accepted
-                    // coordinates. An update error is never a request to restore.
-                    if (!iconUpdateWarningShown) {
-                        iconUpdateWarningShown = true
-                        Toast.makeText(context, "图标位置暂未更新，保留原收纳状态", Toast.LENGTH_SHORT).show()
-                    }
-                    return
-                }
-                // A first add can be rejected after an OEM has partly registered
-                // the View. Confirm its removal before exposing the large host.
-                val iconCleared = try {
-                    wm.removeViewImmediate(icon)
-                    true
-                } catch (_: IllegalArgumentException) {
-                    // WindowManager has no registration for this exact View.
-                    icon.parent == null
-                } catch (_: Exception) { false }
-                if (!iconCleared) {
-                    icon.alpha = 0f
-                    icon.visibility = View.GONE
-                    Toast.makeText(context, "悬浮图标暂不可用，应用会话与收纳状态仍保留", Toast.LENGTH_SHORT).show()
-                    return
-                }
-                icon.alpha = 1f
-                icon.visibility = View.VISIBLE
-                placement.restore()
-                minimized = false
-                setActiveWindow(this)
-                applyWindowFlags()
-                native?.setHostPresentationVisible(!isHidden() && !rootParked)
-                Toast.makeText(context, "悬浮图标无法显示，已还原小窗", Toast.LENGTH_SHORT).show()
-            }
-        }
-
-        private fun removeIcon() {
-            if (!pendingRemovals.enqueueOrRemove(iconRegistration, { wm.removeViewImmediate(icon) },
-                    { icon.alpha = 0f; icon.visibility = View.GONE })) schedulePendingRemovalDrain()
-        }
-
-        fun reconfigure() {
-            if (disposed) return
-            recoveryAttempts = 0
-            popup?.dismiss()
-            safe = displayBounds()
-            placement.reconfigure(safe.width(), safe.height())
-            applyWindowBounds()
-            updateRoot()
-            if (minimized) updateIcon()
-        }
-
-        fun dispose() {
-            if (disposed) return
-            disposed = true
-            cancelCoalescedLayoutSync()
-            placement.close()
-            popup?.dismiss()
-            popup = null
-            iconJob?.cancel()
-            windowRetry?.cancel()
-            windowRetry = null
-            if (awaitingAuthorization) {
-                awaitingAuthorization = false
-                reportAuthorizationPending()
-            }
-            removeIcon()
-            native?.release()
-            native?.setContentViewportListener(null)
-            native?.setContentPanModeListener(null)
-            native?.setCanvasSizeListener(null)
-            runCatching { compose.disposeComposition() }
-            if (!pendingRemovals.enqueueOrRemove(rootRegistration, { wm.removeViewImmediate(root) },
-                    { root.alpha = 0f; root.visibility = View.GONE })) schedulePendingRemovalDrain()
-            owner.onPause()
-            owner.onStop()
-            owner.onDestroy()
-            contentBack = null
-            native = null
-            icon.drawable = null
-        }
-
-        fun authorizationPending() = awaitingAuthorization && !disposed
-        fun refreshVisibility() {
-            updateVisualChrome()
-            applyWindowFlags()
-        }
-
-        private inner class ApplicationIconView : View(themed) {
-            var drawable: Drawable? = null
-            private var downX = 0f
-            private var downY = 0f
-            private var startX = 0
-            private var startY = 0
-            private var dragged = false
-            private var longPressed = false
-            private var touchPressed = false
-            private val slop = ViewConfiguration.get(context).scaledTouchSlop
-            private val longPress = Runnable { if (!dragged) { longPressed = true; performLongClick() } }
-
-            init {
-                isClickable = true
-                isFocusable = false
-                setOnClickListener { restore() }
-                setOnLongClickListener { showMenu(this); true }
-                elevation = dp(6).toFloat()
-            }
-
-            override fun onDraw(canvas: Canvas) {
-                drawThemedFloatingAppIcon(
-                    canvas = canvas,
-                    width = width,
-                    height = height,
-                    density = density,
-                    mode = placement.mode,
-                    palette = latestPalette,
-                    appIcon = drawable,
-                    label = target.label,
-                    pressed = touchPressed
-                )
-            }
-
-            override fun onTouchEvent(event: MotionEvent): Boolean {
-                when (event.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> {
-                        touchPressed = true; invalidate()
-                        downX = event.rawX; downY = event.rawY
-                        val bounds = placement.iconBounds()
-                        startX = bounds.x; startY = bounds.y
-                        dragged = false; longPressed = false
-                        postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
-                    }
-                    MotionEvent.ACTION_MOVE -> {
-                        val dx = event.rawX - downX
-                        val dy = event.rawY - downY
-                        if (!longPressed && (dragged || hypot(dx, dy) > slop)) {
-                            dragged = true; touchPressed = false; invalidate()
-                            removeCallbacks(longPress)
-                            placement.moveIcon(startX + dx.roundToInt(), startY + dy.roundToInt())
-                            updateIcon()
-                        }
-                    }
-                    MotionEvent.ACTION_UP -> {
-                        touchPressed = false; invalidate()
-                        removeCallbacks(longPress)
-                        if (dragged) { placement.finishIconMove(); updateIcon() }
-                        else if (!longPressed) performClick()
-                    }
-                    MotionEvent.ACTION_CANCEL -> {
-                        touchPressed = false; invalidate()
-                        removeCallbacks(longPress)
-                        if (dragged) { placement.finishIconMove(); updateIcon() }
-                    }
-                }
-                return true
-            }
-
-            override fun onDetachedFromWindow() {
-                removeCallbacks(longPress)
-                super.onDetachedFromWindow()
-            }
-        }
-    }
-
-    companion object {
-        private const val HEADER_HEIGHT_DP = 44
-        private const val RESIZE_BAR_HEIGHT_DP = 28
     }
 }

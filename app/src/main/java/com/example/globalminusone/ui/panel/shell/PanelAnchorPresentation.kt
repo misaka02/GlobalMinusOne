@@ -19,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -46,6 +47,7 @@ import com.example.globalminusone.data.policy.resolvePanelAnchorBounds
 import com.example.globalminusone.data.updateTriggerSpot
 import com.example.globalminusone.ui.panel.PanelPalette
 import com.example.globalminusone.ui.panel.gesture.LocalPanelGestureOwnership
+import com.example.globalminusone.ui.panel.gesture.PanelGestureAxis
 import kotlin.math.abs
 
 private const val BOTTOM_DISMISS_FRACTION = 0.28f
@@ -61,7 +63,6 @@ internal data class ResolvedPanelLayout(
     val isPhoneLandscape: Boolean get() = isLandscape && !isLargeScreen
 }
 
-@Suppress("LongParameterList")
 internal fun resolvePanelLayout(
     screenWidthPx: Float,
     screenHeightPx: Float,
@@ -176,6 +177,15 @@ internal fun resolvePanelCornerShape(anchor: PanelAnchor, cornerRadius: Dp): Rou
         PanelAnchor.BOTTOM -> RoundedCornerShape(topStart = cornerRadius, topEnd = cornerRadius)
     }
 
+internal fun resolveBottomSlideDistancePx(
+    bounds: PanelBounds,
+    screenHeightPx: Float
+): Float {
+    val slideSpan = (screenHeightPx - bounds.y).takeIf { it.isFinite() && it > 0f }
+    val heightFallback = bounds.height.takeIf { it.isFinite() && it > 0f } ?: 1f
+    return maxOf(slideSpan ?: heightFallback, heightFallback)
+}
+
 internal fun resolvePanelSlideTranslation(
     anchor: PanelAnchor,
     openProgress: Float,
@@ -183,11 +193,11 @@ internal fun resolvePanelSlideTranslation(
     screenWidthPx: Float,
     screenHeightPx: Float
 ): Pair<Float, Float> {
-    val p = openProgress.coerceIn(0f, 1f)
+    val p = openProgress.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
     return when (anchor) {
         PanelAnchor.LEFT -> (-(1f - p) * (bounds.x + bounds.width)) to 0f
         PanelAnchor.RIGHT -> ((1f - p) * (screenWidthPx - bounds.x)) to 0f
-        PanelAnchor.BOTTOM -> 0f to ((1f - p) * (screenHeightPx - bounds.y))
+        PanelAnchor.BOTTOM -> 0f to ((1f - p) * resolveBottomSlideDistancePx(bounds, screenHeightPx))
     }
 }
 
@@ -205,40 +215,42 @@ internal fun shouldCommitBottomDismiss(
     return dragDownPx.isFinite() && dragDownPx >= maxOf(safeHeight * BOTTOM_DISMISS_FRACTION, BOTTOM_DISMISS_MIN_DP * scale)
 }
 
+internal const val BOTTOM_DRAWER_HANDLE_HEIGHT_DP = 36
+
 @Composable
 internal fun BottomDrawerDragHandle(
     palette: PanelPalette,
     enabled: Boolean,
-    panelHeightPx: Float,
+    slideDistancePx: Float,
     onDragProgress: (Float) -> Unit,
     onSettle: (shouldClose: Boolean, velocityProgressPerSec: Float) -> Unit
 ) {
     val ownership = LocalPanelGestureOwnership.current
     val density = LocalDensity.current.density
-    val safeHeight = panelHeightPx.takeIf { it.isFinite() && it > 0f } ?: (320f * density)
+    val safeHeight = slideDistancePx.takeIf { it.isFinite() && it > 0f } ?: (320f * density)
     val latestHeight by rememberUpdatedState(safeHeight)
     val latestProgress by rememberUpdatedState(onDragProgress)
     val latestSettle by rememberUpdatedState(onSettle)
     val owner = remember { Any() }
     var coordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    DisposableEffect(ownership, owner) { onDispose { ownership.release(owner) } }
+    DisposableEffect(ownership, owner) { onDispose { ownership.releaseAll(owner) } }
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(22.dp)
+            .height(BOTTOM_DRAWER_HANDLE_HEIGHT_DP.dp)
             .onGloballyPositioned { coordinates = it }
             .then(
                 if (!enabled) Modifier else Modifier.pointerInput(ownership, density) {
                     awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = true)
-                        val startY = coordinates?.takeIf { it.isAttached }?.localToRoot(down.position)?.y
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val startPos = coordinates?.takeIf { it.isAttached }?.localToRoot(down.position)
                             ?: return@awaitEachGesture
-                        val startX = coordinates?.takeIf { it.isAttached }?.localToRoot(down.position)?.x
-                            ?: return@awaitEachGesture
+                        val startX = startPos.x
+                        val startY = startPos.y
+                        ownership.claimHold(down.uptimeMillis, owner)
                         val tracker = VelocityTracker()
                         tracker.addPosition(down.uptimeMillis, androidx.compose.ui.geometry.Offset(startX, startY))
-                        ownership.acquire(owner)
                         try {
                             trackBottomHandleDrag(
                                 pointerId = down.id,
@@ -247,13 +259,14 @@ internal fun BottomDrawerDragHandle(
                                 touchSlop = viewConfiguration.touchSlop,
                                 coordinatesProvider = { coordinates },
                                 tracker = tracker,
-                                panelHeightPx = latestHeight,
+                                panelHeightPxProvider = { latestHeight },
                                 density = density,
+                                onAcquireVertical = { ownership.acquire(owner, PanelGestureAxis.Vertical) },
                                 onProgress = latestProgress,
                                 onSettle = latestSettle
                             )
                         } finally {
-                            ownership.release(owner)
+                            ownership.releaseAll(owner)
                         }
                     }
                 }
@@ -284,7 +297,163 @@ private fun finishBottomHandleDrag(
     onSettle(shouldCommitBottomDismiss(dragDownPx, vy, panelHeightPx, density), vProg)
 }
 
-@Suppress("LongParameterList")
+internal enum class BottomHandleAxisDecision { WAIT, YIELD_HORIZONTAL, START_DISMISS }
+
+internal enum class BottomHandleTermination { CONTINUE, SETTLE_RELEASE, CANCEL_RESTORE }
+
+internal fun resolveBottomHandleTermination(
+    pressed: Boolean,
+    eventType: PointerEventType,
+    isConsumed: Boolean = false
+): BottomHandleTermination = when {
+    pressed -> BottomHandleTermination.CONTINUE
+    !isConsumed && (eventType == PointerEventType.Release || eventType == PointerEventType.Move) ->
+        BottomHandleTermination.SETTLE_RELEASE
+    else -> BottomHandleTermination.CANCEL_RESTORE
+}
+
+internal fun classifyBottomHandleDrag(dx: Float, dy: Float, touchSlop: Float): BottomHandleAxisDecision {
+    if (!dx.isFinite() || !dy.isFinite()) return BottomHandleAxisDecision.WAIT
+    val safeSlop = touchSlop.takeIf { it.isFinite() && it >= 0f } ?: 0f
+    return when {
+        abs(dx) > safeSlop && abs(dx) > abs(dy) * 1.5f -> BottomHandleAxisDecision.YIELD_HORIZONTAL
+        dy > safeSlop && dy >= abs(dx) * 0.65f -> BottomHandleAxisDecision.START_DISMISS
+        else -> BottomHandleAxisDecision.WAIT
+    }
+}
+
+private fun resolveAttachedRootPos(
+    coordinatesProvider: () -> LayoutCoordinates?,
+    position: androidx.compose.ui.geometry.Offset
+): androidx.compose.ui.geometry.Offset? =
+    coordinatesProvider()?.takeIf { it.isAttached }?.localToRoot(position)
+
+private fun recordBottomHandleDragSample(
+    uptimeMillis: Long,
+    rootPos: androidx.compose.ui.geometry.Offset,
+    dy: Float,
+    tracker: VelocityTracker,
+    onConsume: () -> Unit
+): Float {
+    onConsume()
+    tracker.addPosition(uptimeMillis, rootPos)
+    return dy.coerceAtLeast(0f)
+}
+
+internal class BottomHandleDragTracker(
+    private val startX: Float,
+    private val startY: Float,
+    private val touchSlop: Float,
+    private val tracker: VelocityTracker,
+    private val panelHeightPxProvider: () -> Float,
+    private val density: Float,
+    private val onAcquireVertical: () -> Unit,
+    private val onProgress: (Float) -> Unit,
+    private val onSettle: (Boolean, Float) -> Unit
+) {
+    constructor(
+        startX: Float,
+        startY: Float,
+        touchSlop: Float,
+        tracker: VelocityTracker,
+        panelHeightPx: Float,
+        density: Float,
+        onAcquireVertical: () -> Unit,
+        onProgress: (Float) -> Unit,
+        onSettle: (Boolean, Float) -> Unit
+    ) : this(startX, startY, touchSlop, tracker, { panelHeightPx }, density, onAcquireVertical, onProgress, onSettle)
+
+    var dragging = false
+        private set
+    private var dragDownPx = 0f
+
+    private fun currentPanelHeightPx(): Float =
+        panelHeightPxProvider().takeIf { it.isFinite() && it > 0f } ?: (320f * density.coerceAtLeast(1f))
+
+    /** Returns false when gesture tracking should stop. */
+    fun onEvent(
+        point: androidx.compose.ui.input.pointer.PointerInputChange,
+        rootPos: androidx.compose.ui.geometry.Offset,
+        eventType: PointerEventType
+    ): Boolean = onSample(
+        rootPos = rootPos,
+        uptimeMillis = point.uptimeMillis,
+        pressed = point.pressed,
+        eventType = eventType,
+        isConsumed = point.isConsumed,
+        onConsume = { point.consume() }
+    )
+
+    /** Returns false when gesture tracking should stop. */
+    internal fun onSample(
+        rootPos: androidx.compose.ui.geometry.Offset,
+        uptimeMillis: Long,
+        pressed: Boolean,
+        eventType: PointerEventType,
+        isConsumed: Boolean = false,
+        onConsume: () -> Unit = {}
+    ): Boolean {
+        val finitePos = rootPos.x.isFinite() && rootPos.y.isFinite()
+        val dy = if (finitePos) rootPos.y - startY else Float.NaN
+        return when (resolveBottomHandleTermination(pressed, eventType, isConsumed)) {
+            BottomHandleTermination.CANCEL_RESTORE -> {
+                if (dragging) onSettle(false, 0f)
+                dragging = false
+                false
+            }
+            BottomHandleTermination.SETTLE_RELEASE -> {
+                if (dragging && finitePos) {
+                    dragDownPx = recordBottomHandleDragSample(uptimeMillis, rootPos, dy, tracker, onConsume)
+                }
+                finishBottomHandleDrag(dragging, tracker, dragDownPx, currentPanelHeightPx(), density, onSettle)
+                dragging = false
+                false
+            }
+            BottomHandleTermination.CONTINUE ->
+                if (!finitePos) true else handleContinueSample(rootPos, dy, uptimeMillis, isConsumed, onConsume)
+        }
+    }
+
+    private fun handleContinueSample(
+        rootPos: androidx.compose.ui.geometry.Offset,
+        dy: Float,
+        uptimeMillis: Long,
+        isConsumed: Boolean,
+        onConsume: () -> Unit
+    ): Boolean {
+        if (!dragging) {
+            if (isConsumed) return false
+            when (classifyBottomHandleDrag(rootPos.x - startX, dy, touchSlop)) {
+                BottomHandleAxisDecision.YIELD_HORIZONTAL -> return false
+                BottomHandleAxisDecision.START_DISMISS -> { dragging = true; onAcquireVertical() }
+                BottomHandleAxisDecision.WAIT -> Unit
+            }
+        }
+        if (dragging) {
+            val heightPx = currentPanelHeightPx()
+            dragDownPx = recordBottomHandleDragSample(uptimeMillis, rootPos, dy, tracker, onConsume)
+            onProgress((1f - dragDownPx / heightPx).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 1f)
+        }
+        return true
+    }
+
+    fun onAborted() {
+        if (dragging) onSettle(false, 0f)
+        dragging = false
+    }
+}
+
+internal inline fun runBottomHandleDragLoop(
+    state: BottomHandleDragTracker,
+    step: (BottomHandleDragTracker) -> Boolean
+) {
+    try {
+        while (step(state)) Unit
+    } finally {
+        state.onAborted()
+    }
+}
+
 private suspend fun AwaitPointerEventScope.trackBottomHandleDrag(
     pointerId: PointerId,
     startX: Float,
@@ -292,34 +461,23 @@ private suspend fun AwaitPointerEventScope.trackBottomHandleDrag(
     touchSlop: Float,
     coordinatesProvider: () -> LayoutCoordinates?,
     tracker: VelocityTracker,
-    panelHeightPx: Float,
+    panelHeightPxProvider: () -> Float,
     density: Float,
+    onAcquireVertical: () -> Unit,
     onProgress: (Float) -> Unit,
     onSettle: (Boolean, Float) -> Unit
 ) {
-    var dragging = false
-    var dragDownPx = 0f
-    var active = true
-    while (active) {
+    val state = BottomHandleDragTracker(
+        startX, startY, touchSlop, tracker, panelHeightPxProvider, density, onAcquireVertical, onProgress, onSettle
+    )
+    runBottomHandleDragLoop(state) { trackerState ->
         val event = awaitPointerEvent(PointerEventPass.Main)
-        val point = event.changes.firstOrNull { it.id == pointerId }
-        val rootPos = point?.let { p -> coordinatesProvider()?.takeIf { it.isAttached }?.localToRoot(p.position) }
-        active = point != null && rootPos != null && point.pressed
-        if (point != null && rootPos != null) {
-            val dy = rootPos.y - startY
-            val dx = rootPos.x - startX
-            dragging = dragging || (dy > touchSlop && abs(dy) > abs(dx))
-            if (dragging) {
-                point.consume()
-                tracker.addPosition(point.uptimeMillis, rootPos)
-                dragDownPx = dy.coerceAtLeast(0f)
-                onProgress((1f - dragDownPx / panelHeightPx).coerceIn(0f, 1f))
-            }
-            if (!point.pressed) {
-                finishBottomHandleDrag(dragging, tracker, dragDownPx, panelHeightPx, density, onSettle)
-                return
-            }
+        val point = event.changes.firstOrNull { it.id == pointerId } ?: return@runBottomHandleDragLoop false
+        val rootPos = resolveAttachedRootPos(coordinatesProvider, point.position)
+        if (rootPos == null) {
+            // Skip transient detached frame while dragging instead of snapping the drawer back open.
+            return@runBottomHandleDragLoop point.pressed
         }
+        trackerState.onEvent(point, rootPos, event.type)
     }
-    if (dragging) onSettle(false, 0f)
 }

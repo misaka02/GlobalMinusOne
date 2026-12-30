@@ -1,9 +1,12 @@
 package com.example.globalminusone.system.ai
 
 import android.content.Context
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.ai.AiLiveModelMeta
 import com.example.globalminusone.data.ai.AiPricingCatalog
-import com.example.globalminusone.screenassistant.OcrMirrorStore
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
+import com.example.globalminusone.data.storage.GitHubMirrorPrefixStore
 import com.example.globalminusone.system.update.GitHubReleaseApiClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -12,6 +15,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerializationException
 import java.io.File
 import java.io.IOException
 import java.util.Locale
@@ -39,6 +43,7 @@ internal class AiLivePricingStatus(
  */
 internal object AiLivePricingStore {
     private const val CACHE_FILE_NAME = "ai_live_pricing_cache_v1.tsv"
+    private const val MAX_CACHE_FILE_BYTES = 4L * 1024L * 1024L
     private const val AUTO_REFRESH_TTL_MS = 7L * 24L * 3_600_000L
     private const val MAX_FETCH_BYTES = 12 * 1024 * 1024
     private const val MAX_STORED_ENTRIES = 1_500
@@ -63,8 +68,16 @@ internal object AiLivePricingStore {
     fun ensureLoaded(context: Context) {
         if (loaded) return
         val file = File(context.applicationContext.filesDir, CACHE_FILE_NAME)
-        val parsed = runCatching {
-            if (!file.isFile) null else decodeLivePricingTsv(file.readText(Charsets.UTF_8))
+        val parsed = runCatchingCancellable {
+            if (!file.isFile) return@runCatchingCancellable null
+            require(file.length() <= MAX_CACHE_FILE_BYTES) { "价格缓存文件超出 4 MiB 上限" }
+            decodeLivePricingTsv(file.readText(Charsets.UTF_8))
+        }.onFailure { err ->
+            AppRuntimeLogStore.warn(
+                RuntimeLogCategory.AI_AGENT,
+                "AI_PRICING_CACHE_READ_FAIL",
+                "${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}"
+            )
         }.getOrNull()
         synchronized(lock) {
             if (!loaded) {
@@ -164,7 +177,7 @@ internal object AiLivePricingStore {
         synchronized(lock) { publishStatusLocked(isRefreshing = true, lastError = "") }
         var finished = false
         try {
-            val mirror = runCatching { OcrMirrorStore.getMirrorPrefix(context) }.getOrDefault("")
+            val mirror = runCatchingCancellable { GitHubMirrorPrefixStore.getMirrorPrefix(context) }.getOrDefault("")
             val sources = buildSourceChain(mirror)
             val errors = ArrayList<String>(sources.size)
             for ((name, url, parser) in sources) {
@@ -241,7 +254,7 @@ internal object AiLivePricingStore {
     private fun persistLatestSnapshot(context: Context) {
         synchronized(persistLock) {
             val latest = synchronized(lock) { cache }
-            runCatching {
+            runCatchingCancellable {
                 val dir = context.applicationContext.filesDir
                 val target = File(dir, CACHE_FILE_NAME)
                 val tmp = File(dir, "$CACHE_FILE_NAME.tmp")
@@ -250,6 +263,12 @@ internal object AiLivePricingStore {
                     target.writeText(tmp.readText(Charsets.UTF_8), Charsets.UTF_8)
                     tmp.delete()
                 }
+            }.onFailure { err ->
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.AI_AGENT,
+                    "AI_PRICING_CACHE_WRITE_FAIL",
+                    "${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}"
+                )
             }
         }
     }
@@ -288,6 +307,10 @@ private fun fetchSinglePricingSource(
     throw c
 } catch (e: IOException) {
     Result.failure(IllegalStateException("$name: ${e.message ?: "网络异常"}"))
+} catch (e: SecurityException) {
+    Result.failure(IllegalStateException("$name: ${e.message ?: "网络权限受限"}"))
+} catch (e: SerializationException) {
+    Result.failure(IllegalStateException("$name: ${e.message ?: "JSON 解析失败"}"))
 } catch (e: IllegalArgumentException) {
     Result.failure(IllegalStateException("$name: ${e.message ?: "数据异常"}"))
 } catch (e: IllegalStateException) {

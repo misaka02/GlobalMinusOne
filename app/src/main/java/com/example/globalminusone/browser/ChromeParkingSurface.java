@@ -26,7 +26,9 @@ final class ChromeParkingSurface implements AutoCloseable {
             reader.setOnImageAvailableListener(source -> {
                 // Event driven: drain buffers so SurfaceFlinger never stalls on a full queue.
                 try (Image ignored = source.acquireLatestImage()) { }
-                catch (IllegalStateException ignored) { /* Explicit close may race a callback. */ }
+                catch (IllegalStateException race) {
+                    android.util.Log.d("GmoParkingSurface", "Image drain raced close: " + race.getMessage());
+                }
             }, new Handler(thread.getLooper()));
         } catch (RuntimeException | Error failure) {
             try { reader.close(); }

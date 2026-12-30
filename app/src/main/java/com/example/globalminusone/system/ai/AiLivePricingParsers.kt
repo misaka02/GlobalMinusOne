@@ -1,5 +1,6 @@
 package com.example.globalminusone.system.ai
 
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.ai.AiLiveModelMeta
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -96,7 +97,7 @@ internal fun parseModelsWithMetadata(rawBody: String, providerLabel: String = "æ
 }
 
 internal fun parseOpenRouterModelsMeta(rawBody: String): Map<String, AiLiveModelMeta> {
-    val root = runCatching { liveParserJson.parseToJsonElement(rawBody).jsonObject }.getOrNull() ?: return emptyMap()
+    val root = runCatchingCancellable { liveParserJson.parseToJsonElement(rawBody).jsonObject }.getOrNull() ?: return emptyMap()
     val data = (root["data"] as? JsonArray) ?: (root["models"] as? JsonArray) ?: return emptyMap()
     val result = LinkedHashMap<String, AiLiveModelMeta>()
     data.forEach { el ->
@@ -140,7 +141,7 @@ private fun readOpenRouterCapabilities(obj: JsonObject): Triple<Boolean?, Boolea
 }
 
 internal fun parseModelsDevJson(rawBody: String): Map<String, AiLiveModelMeta> {
-    val root = runCatching { liveParserJson.parseToJsonElement(rawBody).jsonObject }.getOrNull() ?: return emptyMap()
+    val root = runCatchingCancellable { liveParserJson.parseToJsonElement(rawBody).jsonObject }.getOrNull() ?: return emptyMap()
     val result = LinkedHashMap<String, AiLiveModelMeta>()
     root.entries.forEach { (providerId, provEl) ->
         val modelsObj = (provEl as? JsonObject)?.get("models") as? JsonObject ?: return@forEach
@@ -180,7 +181,7 @@ private fun parseModelsDevEntry(mObj: JsonObject?): AiLiveModelMeta? {
 }
 
 internal fun parseLiteLlmPricingJson(rawBody: String): Map<String, AiLiveModelMeta> {
-    val root = runCatching { liveParserJson.parseToJsonElement(rawBody).jsonObject }.getOrNull() ?: return emptyMap()
+    val root = runCatchingCancellable { liveParserJson.parseToJsonElement(rawBody).jsonObject }.getOrNull() ?: return emptyMap()
     val result = LinkedHashMap<String, AiLiveModelMeta>()
     root.entries.forEach { (rawKey, el) ->
         if (rawKey == "sample_spec") return@forEach

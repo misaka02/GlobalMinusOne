@@ -15,6 +15,7 @@ import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.TextUtils
+import android.util.LruCache
 import android.util.TypedValue
 import com.example.globalminusone.screenassistant.ScreenTextBlock
 import com.example.globalminusone.screenassistant.ScreenTextInpainter
@@ -54,7 +55,7 @@ internal class ScreenAssistantCanvasRenderer(
         style = Paint.Style.STROKE
         strokeWidth = max(1f, 1.0f * density)
     }
-    private val handleFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#2B7DE9") }
+    private val handleFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = COLOR_SELECTION_BLUE }
     private val handleRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = max(1.6f, 1.8f * density)
@@ -86,7 +87,7 @@ internal class ScreenAssistantCanvasRenderer(
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
         strokeWidth = max(2.6f, 2.8f * density)
-        color = Color.parseColor("#36CFC9")
+        color = COLOR_SNAP_STROKE_CYAN
     }
 
     private val loupeClipPath = Path()
@@ -97,6 +98,36 @@ internal class ScreenAssistantCanvasRenderer(
     private val snapStrokePath = Path()
     private val previewRectF = RectF()
     private val pillRectF = RectF()
+    private val scratchBlockRectF = RectF()
+    private val scratchViewRectF = RectF()
+    private val scratchFirstSpanRectF = RectF()
+    private val scratchLastSpanRectF = RectF()
+    private val scratchTranslateBgRectF = RectF()
+    private val scratchOrigSrcRect = Rect()
+    private val scratchOrigViewRectF = RectF()
+    private val scratchClampedRect = IntArray(4)
+    private val tagFontMetrics = Paint.FontMetrics()
+    private val textFontMetrics = Paint.FontMetrics()
+
+    private data class TranslateLayoutCacheKey(
+        val translated: String,
+        val boxW: Int,
+        val boxH: Int,
+        val isBold: Boolean,
+        val alignment: Int,
+        val sourceLines: Int,
+        val inkHeightQuarterPx: Int,
+        val densityMilli: Int,
+        val scaledDensityMilli: Int
+    )
+
+    private class FittedTranslateLayout(
+        val layout: StaticLayout,
+        val textSizePx: Float,
+        val textScaleX: Float
+    )
+
+    private val translateLayoutCache = LruCache<TranslateLayoutCacheKey, FittedTranslateLayout>(96)
 
     class FrameOverlayState(
         val dragSelectOrHandle: Boolean = false,
@@ -130,6 +161,17 @@ internal class ScreenAssistantCanvasRenderer(
     var endHandleY = 0f
         private set
 
+    private data class GradientCacheKey(val topColor: Int, val botColor: Int, val topPx: Int, val botPx: Int)
+    private val translateGradientCache = HashMap<GradientCacheKey, LinearGradient>(16)
+
+    private fun cachedTranslateGradient(topColor: Int, botColor: Int, top: Float, bottom: Float): LinearGradient {
+        val key = GradientCacheKey(topColor, botColor, top.roundToInt(), bottom.roundToInt())
+        translateGradientCache[key]?.let { return it }
+        if (translateGradientCache.size >= 64) translateGradientCache.clear()
+        return LinearGradient(0f, top, 0f, bottom, topColor, botColor, Shader.TileMode.CLAMP)
+            .also { translateGradientCache[key] = it }
+    }
+
     fun drawFrame(
         canvas: Canvas,
         viewW: Float,
@@ -142,7 +184,7 @@ internal class ScreenAssistantCanvasRenderer(
         extractedSubImages: List<SubImageResult>,
         overlayState: FrameOverlayState
     ) {
-        if (bitmap.isRecycled) return
+        if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return
         hasHandles = false
         canvas.drawColor(if (isCroppedRegion) Color.argb(232, 12, 14, 20) else Color.BLACK)
         updateViewportRect(viewW, viewH, safeInsets, presentation)
@@ -173,8 +215,9 @@ internal class ScreenAssistantCanvasRenderer(
         if (overlayState.draggingSnapStroke && overlayState.snapStrokePoints.size >= 2) {
             snapStrokePath.reset()
             overlayState.snapStrokePoints.forEachIndexed { idx, (px, py) ->
-                val pr = geometry.bitmapRectToViewRectF(px, py, px + 1, py + 1)
-                if (idx == 0) snapStrokePath.moveTo(pr.left, pr.top) else snapStrokePath.lineTo(pr.left, pr.top)
+                val vx = geometry.bitmapPointToViewX(px)
+                val vy = geometry.bitmapPointToViewY(py)
+                if (idx == 0) snapStrokePath.moveTo(vx, vy) else snapStrokePath.lineTo(vx, vy)
             }
             canvas.drawPath(snapStrokePath, snapStrokePaint)
         }
@@ -184,31 +227,35 @@ internal class ScreenAssistantCanvasRenderer(
     }
 
     private fun updateViewportRect(vw: Float, vh: Float, safeInsets: Rect, presentation: ScreenAssistantPresentation) {
+        val safeVw = vw.takeIf { it.isFinite() && it > 0f } ?: 1f
+        val safeVh = vh.takeIf { it.isFinite() && it > 0f } ?: 1f
         val baseL: Float; val baseT: Float; val baseW: Float; val baseH: Float
         if (isCroppedRegion) {
             val padH = dp(12f)
             val topReserved = safeInsets.top + dp(56f)
             val botReserved = safeInsets.bottom + dp(136f)
-            val availW = (vw - padH * 2f).coerceAtLeast(64f)
-            val availH = (vh - topReserved - botReserved).coerceAtLeast(64f)
+            val availW = (safeVw - padH * 2f).coerceAtLeast(64f)
+            val availH = (safeVh - topReserved - botReserved).coerceAtLeast(64f)
             val ratio = ScreenTextSelectionPolicy.computeCroppedDisplayScale(availW, availH, bitmap.width, bitmap.height)
             baseW = bitmap.width * ratio
             baseH = bitmap.height * ratio
-            baseL = (vw - baseW) * 0.5f
+            baseL = (safeVw - baseW) * 0.5f
             baseT = topReserved + (availH - baseH) * 0.5f
         } else {
-            val fit = ScreenTextSelectionPolicy.computeFullDisplayRect(vw, vh, bitmap.width, bitmap.height)
+            val fit = ScreenTextSelectionPolicy.computeFullDisplayRect(safeVw, safeVh, bitmap.width, bitmap.height)
             baseL = fit[0]; baseT = fit[1]; baseW = fit[2] - fit[0]; baseH = fit[3] - fit[1]
         }
-        val zoom = presentation.zoomScale.coerceIn(1f, 3.5f)
+        val zoom = (presentation.zoomScale.takeIf { it.isFinite() } ?: 1f).coerceIn(1f, 3.5f)
         val dw = baseW * zoom
         val dh = baseH * zoom
-        val extraPanX = max(dp(120f), min(vw, dw) * 0.42f)
-        val extraPanY = max(dp(160f), min(vh, dh) * 0.45f)
-        val maxPanX = max(0f, (dw - vw) * 0.5f) + extraPanX
-        val maxPanY = max(0f, (dh - vh) * 0.5f) + extraPanY
-        presentation.panX = presentation.panX.coerceIn(-maxPanX, maxPanX)
-        presentation.panY = presentation.panY.coerceIn(-maxPanY, maxPanY)
+        val extraPanX = max(dp(120f), min(safeVw, dw) * 0.42f)
+        val extraPanY = max(dp(160f), min(safeVh, dh) * 0.45f)
+        val maxPanX = max(0f, (dw - safeVw) * 0.5f) + extraPanX
+        val maxPanY = max(0f, (dh - safeVh) * 0.5f) + extraPanY
+        val safePanX = presentation.panX.takeIf { it.isFinite() } ?: 0f
+        val safePanY = presentation.panY.takeIf { it.isFinite() } ?: 0f
+        presentation.panX = safePanX.coerceIn(-maxPanX, maxPanX)
+        presentation.panY = safePanY.coerceIn(-maxPanY, maxPanY)
         val cx = baseL + baseW * 0.5f + presentation.panX
         val cy = baseT + baseH * 0.5f + presentation.panY
         geometry.bitmapRectOnView.set(cx - dw * 0.5f, cy - dh * 0.5f, cx + dw * 0.5f, cy + dh * 0.5f)
@@ -222,8 +269,11 @@ internal class ScreenAssistantCanvasRenderer(
             hairlinePaint.strokeWidth = max(1f, 0.9f * density)
             hairlinePaint.color = Color.argb(72, 96, 174, 255)
             for (block in presentation.blocks) {
-                val br = geometry.blockRenderRectBitmap(block)
-                val r = geometry.bitmapRectToViewRectF(br.left.roundToInt(), br.top.roundToInt(), br.right.roundToInt(), br.bottom.roundToInt())
+                val br = geometry.blockRenderRectBitmap(block, scratchBlockRectF)
+                val r = geometry.bitmapRectToViewRectF(
+                    br.left.roundToInt(), br.top.roundToInt(), br.right.roundToInt(), br.bottom.roundToInt(),
+                    scratchViewRectF
+                )
                 val corner = min(dp(4f), min(r.width(), r.height()) * 0.25f)
                 canvas.drawRoundRect(r, corner, corner, fillPaint)
                 canvas.drawRoundRect(r, corner, corner, hairlinePaint)
@@ -232,13 +282,13 @@ internal class ScreenAssistantCanvasRenderer(
         for (sub in subs) {
             val c = sub.candidate
             if (c.leftPx < 0 || c.rightPx <= c.leftPx || c.topPx < 0 || c.bottomPx <= c.topPx) continue
-            val r = geometry.bitmapRectToViewRectF(c.leftPx, c.topPx, c.rightPx, c.bottomPx)
+            val r = geometry.bitmapRectToViewRectF(c.leftPx, c.topPx, c.rightPx, c.bottomPx, scratchViewRectF)
             val cornerR = min(dp(10f), min(r.width(), r.height()) * 0.14f)
             hairlinePaint.strokeWidth = max(1.8f, 1.8f * density)
             hairlinePaint.color = Color.argb(92, 0, 0, 0)
             canvas.drawRoundRect(r, cornerR, cornerR, hairlinePaint)
             hairlinePaint.strokeWidth = max(1.25f, 1.25f * density)
-            hairlinePaint.color = if (sub.isUnderlyingOriginal) Color.parseColor("#6EE7B7") else Color.parseColor("#7DD3FC")
+            hairlinePaint.color = if (sub.isUnderlyingOriginal) COLOR_SUBIMAGE_ORIGINAL else COLOR_SUBIMAGE_RENDERED
             canvas.drawRoundRect(r, cornerR, cornerR, hairlinePaint)
         }
     }
@@ -253,9 +303,19 @@ internal class ScreenAssistantCanvasRenderer(
         overlayState: FrameOverlayState
     ) {
         fillPaint.shader = null
+        var firstBlock: ScreenTextBlock? = null
+        var firstSpan: TextSelectionSpan? = null
+        var lastBlock: ScreenTextBlock? = null
+        var lastSpan: TextSelectionSpan? = null
         for (block in presentation.blocks) {
             val span = presentation.selectionSpans[block.id] ?: continue
-            val sr = geometry.spanViewRectF(block, span)
+            if (firstBlock == null) {
+                firstBlock = block
+                firstSpan = span
+            }
+            lastBlock = block
+            lastSpan = span
+            val sr = geometry.spanViewRectF(block, span, scratchViewRectF)
             fillPaint.color = Color.argb(88, 43, 125, 233)
             canvas.drawRoundRect(sr, dp(3f), dp(3f), fillPaint)
             hairlinePaint.strokeWidth = max(1f, 1.0f * density)
@@ -263,10 +323,9 @@ internal class ScreenAssistantCanvasRenderer(
             canvas.drawLine(sr.left + dp(1f), sr.bottom, sr.right - dp(1f), sr.bottom, hairlinePaint)
         }
 
-        val ordered = presentation.blocks.mapNotNull { b -> presentation.selectionSpans[b.id]?.let { b to it } }
-        if (ordered.isNotEmpty()) {
-            val firstRect = geometry.spanViewRectF(ordered.first().first, ordered.first().second)
-            val lastRect = geometry.spanViewRectF(ordered.last().first, ordered.last().second)
+        if (firstBlock != null && firstSpan != null && lastBlock != null && lastSpan != null) {
+            val firstRect = geometry.spanViewRectF(firstBlock, firstSpan, scratchFirstSpanRectF)
+            val lastRect = geometry.spanViewRectF(lastBlock, lastSpan, scratchLastSpanRectF)
             val rPx = dp(8f)
             val rotDeg = 32f
             val rad = Math.toRadians(rotDeg.toDouble())
@@ -280,7 +339,7 @@ internal class ScreenAssistantCanvasRenderer(
             hasHandles = true
 
             val prevW = borderPaint.strokeWidth
-            borderPaint.color = Color.parseColor("#2B7DE9")
+            borderPaint.color = COLOR_SELECTION_BLUE
             borderPaint.strokeWidth = max(1.8f, 2.0f * density)
             canvas.drawLine(firstRect.left, firstRect.top, firstRect.left, firstRect.bottom, borderPaint)
             canvas.drawLine(lastRect.right, lastRect.top, lastRect.right, lastRect.bottom, borderPaint)
@@ -306,13 +365,19 @@ internal class ScreenAssistantCanvasRenderer(
         val idx = presentation.activeSubImageIndex
         val activeSub = subs.getOrNull(idx) ?: return
         val c = activeSub.candidate
-        if (c.leftPx >= 0 && c.rightPx > c.leftPx && c.topPx >= 0 && c.bottomPx > c.topPx) {
+        val hasCandidateRect = c.leftPx >= 0 && c.rightPx > c.leftPx && c.topPx >= 0 && c.bottomPx > c.topPx
+        if (hasCandidateRect && bitmap.width > 0 && bitmap.height > 0) {
             val adjusting = overlayState.draggingSubHandle != 0 && idx == overlayState.draggingSubIndex
-            val dL = (if (adjusting) overlayState.subPreviewL else c.leftPx).coerceIn(0, (bitmap.width - 2).coerceAtLeast(0))
-            val dT = (if (adjusting) overlayState.subPreviewT else c.topPx).coerceIn(0, (bitmap.height - 2).coerceAtLeast(0))
-            val dR = (if (adjusting) overlayState.subPreviewR else c.rightPx).coerceIn(dL + 1, bitmap.width.coerceAtLeast(dL + 1))
-            val dB = (if (adjusting) overlayState.subPreviewB else c.bottomPx).coerceIn(dT + 1, bitmap.height.coerceAtLeast(dT + 1))
-            val r = geometry.bitmapRectToViewRectF(dL, dT, dR, dB)
+            val rawL = if (adjusting) overlayState.subPreviewL else c.leftPx
+            val rawT = if (adjusting) overlayState.subPreviewT else c.topPx
+            val rawR = if (adjusting) overlayState.subPreviewR else c.rightPx
+            val rawB = if (adjusting) overlayState.subPreviewB else c.bottomPx
+            if (!clampPositiveBitmapRect(rawL, rawT, rawR, rawB, bitmap.width, bitmap.height, scratchClampedRect)) return
+            val dL = scratchClampedRect[0]
+            val dT = scratchClampedRect[1]
+            val dR = scratchClampedRect[2]
+            val dB = scratchClampedRect[3]
+            val r = geometry.bitmapRectToViewRectF(dL, dT, dR, dB, scratchViewRectF)
             val cornerR = min(dp(10f), min(r.width(), r.height()) * 0.14f)
 
             canvas.save()
@@ -338,13 +403,16 @@ internal class ScreenAssistantCanvasRenderer(
             }
             if (presentation.adjustingSubImageCrop || adjusting) {
                 val hRad = dp(5.5f)
-                borderPaint.color = Color.parseColor("#2B7DE9")
-                val pts = arrayOf(r.left to r.top, r.centerX() to r.top, r.right to r.top, r.right to r.centerY(),
-                    r.right to r.bottom, r.centerX() to r.bottom, r.left to r.bottom, r.left to r.centerY())
-                for ((hx, hy) in pts) {
-                    canvas.drawCircle(hx, hy, hRad, handleRingPaint)
-                    canvas.drawCircle(hx, hy, hRad - dp(1.4f), borderPaint)
-                }
+                val innerRad = hRad - dp(1.4f)
+                borderPaint.color = COLOR_SELECTION_BLUE
+                drawCropHandleDot(canvas, r.left, r.top, hRad, innerRad)
+                drawCropHandleDot(canvas, r.centerX(), r.top, hRad, innerRad)
+                drawCropHandleDot(canvas, r.right, r.top, hRad, innerRad)
+                drawCropHandleDot(canvas, r.right, r.centerY(), hRad, innerRad)
+                drawCropHandleDot(canvas, r.right, r.bottom, hRad, innerRad)
+                drawCropHandleDot(canvas, r.centerX(), r.bottom, hRad, innerRad)
+                drawCropHandleDot(canvas, r.left, r.bottom, hRad, innerRad)
+                drawCropHandleDot(canvas, r.left, r.centerY(), hRad, innerRad)
             }
         }
         if ((c.leftPx < 0 || presentation.previewingActiveSubImage) && !activeSub.bitmap.isRecycled) {
@@ -358,7 +426,7 @@ internal class ScreenAssistantCanvasRenderer(
             val sc = ScreenTextSelectionPolicy.computeCroppedDisplayScale(availW, availH, activeSub.bitmap.width, activeSub.bitmap.height)
             val dw = activeSub.bitmap.width * sc; val dh = activeSub.bitmap.height * sc
             previewRectF.set((vw - dw) * 0.5f, topSafe + (availH - dh) * 0.5f, (vw + dw) * 0.5f, topSafe + (availH + dh) * 0.5f)
-            borderPaint.color = if (activeSub.isUnderlyingOriginal) Color.parseColor("#52C41A") else Color.parseColor("#66B2FF")
+            borderPaint.color = if (activeSub.isUnderlyingOriginal) COLOR_PREVIEW_ORIGINAL else COLOR_PREVIEW_RENDERED
             canvas.drawBitmap(activeSub.bitmap, null, previewRectF, bitmapPaint)
             canvas.drawRoundRect(previewRectF, dp(8f), dp(8f), borderPaint)
             if (presentation.previewingActiveSubImage && c.leftPx >= 0) {
@@ -381,30 +449,52 @@ internal class ScreenAssistantCanvasRenderer(
         for (block in activeBlocks) {
             val translated = block.translatedText?.takeIf { it.isNotBlank() } ?: continue
             if (!ScreenTextSelectionPolicy.shouldRenderTranslatedOverlay(block.text, translated)) continue
-            val br = geometry.blockRenderRectBitmap(block)
+            val br = geometry.blockRenderRectBitmap(block, scratchBlockRectF)
             val (slotL, slotR) = ScreenTextSelectionPolicy.computeTranslateSlotHorizontalBounds(
                 block, br.left.roundToInt(), br.top.roundToInt(), br.right.roundToInt(), br.bottom.roundToInt(), activeBlocks, bitmap.width
             )
-            val r = geometry.bitmapRectToViewRectF(slotL, br.top.roundToInt(), slotR, br.bottom.roundToInt())
+            val r = geometry.bitmapRectToViewRectF(slotL, br.top.roundToInt(), slotR, br.bottom.roundToInt(), scratchViewRectF)
             if (block.id in presentation.showingOriginalIds) {
-                val src = Rect(
-                    min(block.leftPx, block.renderLeftPx).coerceIn(0, bitmap.width - 1),
-                    min(block.topPx, block.renderTopPx).coerceIn(0, bitmap.height - 1),
-                    max(block.rightPx, block.renderRightPx).coerceIn(1, bitmap.width),
-                    max(block.bottomPx, block.renderBottomPx).coerceIn(1, bitmap.height)
+                val valid = clampPositiveBitmapRect(
+                    left = min(block.leftPx, block.renderLeftPx),
+                    top = min(block.topPx, block.renderTopPx),
+                    right = max(block.rightPx, block.renderRightPx),
+                    bottom = max(block.bottomPx, block.renderBottomPx),
+                    bitmapWidth = bitmap.width,
+                    bitmapHeight = bitmap.height,
+                    out = scratchClampedRect
                 )
-                val origR = geometry.bitmapRectToViewRectF(src.left, src.top, src.right, src.bottom)
-                canvas.drawBitmap(bitmap, src, origR, bitmapPaint)
-                hairlinePaint.color = Color.argb(180, 82, 196, 26)
-                canvas.drawRoundRect(origR, dp(3f), dp(3f), hairlinePaint)
+                if (valid) {
+                    scratchOrigSrcRect.set(
+                        scratchClampedRect[0],
+                        scratchClampedRect[1],
+                        scratchClampedRect[2],
+                        scratchClampedRect[3]
+                    )
+                    val origR = geometry.bitmapRectToViewRectF(
+                        scratchOrigSrcRect.left, scratchOrigSrcRect.top, scratchOrigSrcRect.right, scratchOrigSrcRect.bottom,
+                        scratchOrigViewRectF
+                    )
+                    canvas.drawBitmap(bitmap, scratchOrigSrcRect, origR, bitmapPaint)
+                    hairlinePaint.strokeWidth = max(1f, 0.9f * density)
+                    hairlinePaint.color = Color.argb(180, 82, 196, 26)
+                    canvas.drawRoundRect(origR, dp(3f), dp(3f), hairlinePaint)
+                }
             } else {
                 if (!hasInpainted || !block.uniformBg) {
-                    val drawR = RectF(r.left - dp(2f), r.top - dp(1.5f), r.right + dp(2f), r.bottom + dp(1.5f))
+                    scratchTranslateBgRectF.set(r.left - dp(2f), r.top - dp(1.5f), r.right + dp(2f), r.bottom + dp(1.5f))
                     val alpha = if (!block.uniformBg) 232 else 252
                     val cTop = Color.argb(alpha, Color.red(block.bgColorArgb), Color.green(block.bgColorArgb), Color.blue(block.bgColorArgb))
                     val cBot = Color.argb(alpha, Color.red(block.bgBottomColorArgb), Color.green(block.bgBottomColorArgb), Color.blue(block.bgBottomColorArgb))
-                    fillPaint.shader = LinearGradient(drawR.left, drawR.top, drawR.left, drawR.bottom, cTop, cBot, Shader.TileMode.CLAMP)
-                    canvas.drawRoundRect(drawR, dp(4f), dp(4f), fillPaint)
+                    if (cTop == cBot) {
+                        fillPaint.shader = null
+                        fillPaint.color = cTop
+                    } else {
+                        fillPaint.shader = cachedTranslateGradient(
+                            cTop, cBot, scratchTranslateBgRectF.top, scratchTranslateBgRectF.bottom
+                        )
+                    }
+                    canvas.drawRoundRect(scratchTranslateBgRectF, dp(4f), dp(4f), fillPaint)
                     fillPaint.shader = null
                 }
                 drawSourceMatchedTranslatedText(canvas, translated, r, block, syScale)
@@ -413,7 +503,7 @@ internal class ScreenAssistantCanvasRenderer(
                 fillPaint.shader = null
                 fillPaint.color = Color.argb(40, 77, 163, 255)
                 canvas.drawRoundRect(r, dp(4f), dp(4f), fillPaint)
-                borderPaint.color = Color.parseColor("#4DA3FF")
+                borderPaint.color = COLOR_TRANSLATE_ACTIVE_BORDER
                 canvas.drawRoundRect(r, dp(4f), dp(4f), borderPaint)
             }
         }
@@ -442,7 +532,7 @@ internal class ScreenAssistantCanvasRenderer(
         presentation: ScreenAssistantPresentation,
         st: FrameOverlayState
     ) {
-        if (bitmap.isRecycled) return
+        if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return
         val lw = dp(138f); val lh = dp(48f)
         val minTop = (topReservedBottomPx.takeIf { it > safeTopPx } ?: (safeTopPx + dp(56f).roundToInt())).toFloat() + dp(8f)
         val cx = st.dragViewX.coerceIn(dp(12f) + lw * 0.5f, max(dp(12f) + lw * 0.5f, vw - dp(12f) - lw * 0.5f))
@@ -452,9 +542,24 @@ internal class ScreenAssistantCanvasRenderer(
         val sx = (geometry.bitmapRectOnView.width() / bitmap.width.coerceAtLeast(1)).coerceAtLeast(0.25f)
         val sy = (geometry.bitmapRectOnView.height() / bitmap.height.coerceAtLeast(1)).coerceAtLeast(0.25f)
         val halfSrcW = (lw / 2f / sx) * 0.5f; val halfSrcH = (lh / 2f / sy) * 0.5f
-        val sL = (st.dragBx - halfSrcW).roundToInt().coerceIn(0, (bitmap.width - 4).coerceAtLeast(0))
-        val sT = (st.dragBy - halfSrcH).roundToInt().coerceIn(0, (bitmap.height - 4).coerceAtLeast(0))
-        cutoutSrcRect.set(sL, sT, (sL + (halfSrcW * 2f).roundToInt()).coerceIn(sL + 2, bitmap.width), (sT + (halfSrcH * 2f).roundToInt()).coerceIn(sT + 2, bitmap.height))
+        val sL = (st.dragBx - halfSrcW).roundToInt().coerceIn(0, (bitmap.width - 1).coerceAtLeast(0))
+        val sT = (st.dragBy - halfSrcH).roundToInt().coerceIn(0, (bitmap.height - 1).coerceAtLeast(0))
+        val loupeOk = clampPositiveBitmapRect(
+            left = sL,
+            top = sT,
+            right = sL + (halfSrcW * 2f).roundToInt().coerceAtLeast(2),
+            bottom = sT + (halfSrcH * 2f).roundToInt().coerceAtLeast(2),
+            bitmapWidth = bitmap.width,
+            bitmapHeight = bitmap.height,
+            out = scratchClampedRect
+        )
+        if (!loupeOk) return
+        cutoutSrcRect.set(
+            scratchClampedRect[0],
+            scratchClampedRect[1],
+            scratchClampedRect[2],
+            scratchClampedRect[3]
+        )
         canvas.drawRoundRect(previewRectF, lh * 0.5f, lh * 0.5f, loupeOuterPaint)
         canvas.save()
         loupeClipPath.reset(); loupeClipPath.addRoundRect(previewRectF, lh * 0.5f, lh * 0.5f, Path.Direction.CW)
@@ -481,7 +586,7 @@ internal class ScreenAssistantCanvasRenderer(
         val dx = st.scrollCurX - st.scrollDownX; val dy = st.scrollCurY - st.scrollDownY
         val thresh = dp(28f)
         val ready = hypot(dx, dy) >= thresh
-        val accent = if (ready) Color.parseColor("#6CE5FF") else Color.argb(180, 210, 224, 244)
+        val accent = if (ready) COLOR_SCROLL_GUIDE_READY else Color.argb(180, 210, 224, 244)
         val prevW = borderPaint.strokeWidth; val prevFill = handleFillPaint.color; val prevBg = tagBgPaint.color
         borderPaint.color = accent; borderPaint.strokeWidth = dp(2.8f)
         canvas.drawLine(st.scrollDownX, st.scrollDownY, st.scrollCurX, st.scrollCurY, borderPaint)
@@ -500,8 +605,18 @@ internal class ScreenAssistantCanvasRenderer(
         tagBgPaint.color = prevBg
         hairlinePaint.color = accent
         canvas.drawRoundRect(pillRectF, ph * 0.5f, ph * 0.5f, hairlinePaint)
-        val fm = tagTextPaint.fontMetrics
-        canvas.drawText(label, pillRectF.left + dp(12f), pillRectF.centerY() - (fm.ascent + fm.descent) * 0.5f, tagTextPaint)
+        tagTextPaint.getFontMetrics(tagFontMetrics)
+        canvas.drawText(
+            label,
+            pillRectF.left + dp(12f),
+            pillRectF.centerY() - (tagFontMetrics.ascent + tagFontMetrics.descent) * 0.5f,
+            tagTextPaint
+        )
+    }
+
+    private fun drawCropHandleDot(canvas: Canvas, x: Float, y: Float, outerRad: Float, innerRad: Float) {
+        canvas.drawCircle(x, y, outerRad, handleRingPaint)
+        canvas.drawCircle(x, y, innerRad, borderPaint)
     }
 
     private fun drawSourceMatchedTranslatedText(canvas: Canvas, translated: String, rect: RectF, block: ScreenTextBlock, syScale: Float) {
@@ -523,42 +638,178 @@ internal class ScreenAssistantCanvasRenderer(
         val dm = context.resources.displayMetrics
         val maxPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 34f, dm)
         val minPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 8.5f, dm)
-        var sizePx = (inkH * 1.04f).coerceIn(minPx, max(minPx, min(maxPx, perLine * 1.12f)))
-        val single = lc == 1 && !translated.contains('\n'); var sxChosen = 1f; var layout: StaticLayout
-        val lineMult = if (single) 1.02f else 1.12f
-        while (true) {
-            textPaint.textSize = sizePx; textPaint.textScaleX = 1f
-            val maxLines = if (single) 1 else (boxH / (sizePx * lineMult).coerceAtLeast(1f)).toInt().coerceAtLeast(lc)
-            val probe = StaticLayout.Builder.obtain(translated, 0, translated.length, textPaint, boxW).setAlignment(align).setIncludePad(false).setLineSpacing(0f, lineMult).build()
-            if (single) {
-                if (probe.lineCount == 1 && probe.height <= boxH + dp(6f)) { layout = probe; break }
-                var fitted: StaticLayout? = null
-                for (st in floatArrayOf(0.95f, 0.90f, 0.85f)) {
-                    textPaint.textScaleX = st
-                    val pt = StaticLayout.Builder.obtain(translated, 0, translated.length, textPaint, boxW).setAlignment(align).setIncludePad(false).setLineSpacing(0f, lineMult).build()
-                    if (pt.lineCount == 1 && pt.height <= boxH + dp(6f)) { sxChosen = st; fitted = pt; break }
-                }
-                textPaint.textScaleX = 1f
-                if (fitted != null) { layout = fitted; break }
-            } else if (probe.height <= boxH + dp(6f) && probe.lineCount <= maxLines) { layout = probe; break }
-            if (sizePx <= minPx) {
-                textPaint.textScaleX = if (single) 0.84f else 1f; sxChosen = textPaint.textScaleX
-                val eff = if (single) 1 else (boxH / (sizePx * lineMult).coerceAtLeast(1f)).toInt().coerceAtLeast(1)
-                layout = StaticLayout.Builder.obtain(translated, 0, translated.length, textPaint, boxW).setAlignment(align).setIncludePad(false)
-                    .setLineSpacing(0f, lineMult).setMaxLines(eff).setEllipsize(TextUtils.TruncateAt.END).build()
-                break
-            }
-            sizePx = (sizePx * 0.89f).coerceAtLeast(minPx)
-        }
-        textPaint.textScaleX = sxChosen
+        val scaledDensityMilli = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 1000f, dm).roundToInt()
+        val cacheKey = TranslateLayoutCacheKey(
+            translated = translated,
+            boxW = boxW,
+            boxH = boxH,
+            isBold = block.isBoldHint,
+            alignment = block.alignmentHint,
+            sourceLines = lc,
+            inkHeightQuarterPx = (inkH * 4f).roundToInt(),
+            densityMilli = (dm.density * 1000f).roundToInt(),
+            scaledDensityMilli = scaledDensityMilli
+        )
+        val fitted = translateLayoutCache.get(cacheKey) ?: fitTranslateStaticLayout(
+            translated = translated,
+            boxW = boxW,
+            boxH = boxH,
+            align = align,
+            lc = lc,
+            perLine = perLine,
+            inkH = inkH,
+            minPx = minPx,
+            maxPx = maxPx
+        ).also { translateLayoutCache.put(cacheKey, it) }
+        textPaint.textSize = fitted.textSizePx
+        textPaint.textScaleX = fitted.textScaleX
         canvas.save()
-        val dy = if (layout.lineCount == 1) {
-            val fm = textPaint.fontMetrics; val mid = layout.getLineBaseline(0).toFloat() + (fm.ascent + fm.descent) * 0.45f
+        val dy = if (fitted.layout.lineCount == 1) {
+            textPaint.getFontMetrics(textFontMetrics)
+            val mid = fitted.layout.getLineBaseline(0).toFloat() + (textFontMetrics.ascent + textFontMetrics.descent) * 0.45f
             (rect.centerY() - mid).coerceIn(rect.top - dp(4f), max(rect.top - dp(4f), rect.bottom - minPx * 0.5f))
         } else rect.top
         canvas.translate(rect.left, dy)
         canvas.clipRect(0f, -dp(2f), rect.width(), rect.height() + dp(2f))
-        layout.draw(canvas); canvas.restore()
+        fitted.layout.draw(canvas); canvas.restore()
         textPaint.textScaleX = 1f; textPaint.clearShadowLayer()
     }
+
+    private fun buildProbeStaticLayout(
+        translated: String,
+        boxW: Int,
+        align: Layout.Alignment,
+        lineMult: Float
+    ): StaticLayout = StaticLayout.Builder.obtain(translated, 0, translated.length, textPaint, boxW)
+        .setAlignment(align)
+        .setIncludePad(false)
+        .setLineSpacing(0f, lineMult)
+        .build()
+
+    private fun tryFitSingleLineLayout(
+        translated: String,
+        boxW: Int,
+        boxH: Int,
+        align: Layout.Alignment,
+        lineMult: Float,
+        sizePx: Float,
+        probe: StaticLayout
+    ): FittedTranslateLayout? {
+        val heightCap = boxH + dp(6f)
+        if (probe.lineCount == 1 && probe.height <= heightCap) {
+            return FittedTranslateLayout(layout = probe, textSizePx = sizePx, textScaleX = 1f)
+        }
+        for (scaleX in SINGLE_LINE_SQUEEZE_SCALES) {
+            textPaint.textScaleX = scaleX
+            val squeezed = buildProbeStaticLayout(translated, boxW, align, lineMult)
+            if (squeezed.lineCount == 1 && squeezed.height <= heightCap) {
+                textPaint.textScaleX = 1f
+                return FittedTranslateLayout(layout = squeezed, textSizePx = sizePx, textScaleX = scaleX)
+            }
+        }
+        textPaint.textScaleX = 1f
+        return null
+    }
+
+    private fun buildEllipsizedTranslateLayout(
+        translated: String,
+        boxW: Int,
+        boxH: Int,
+        align: Layout.Alignment,
+        single: Boolean,
+        sizePx: Float,
+        lineMult: Float
+    ): FittedTranslateLayout {
+        val scaleX = if (single) 0.84f else 1f
+        textPaint.textSize = sizePx
+        textPaint.textScaleX = scaleX
+        val maxLines = if (single) 1 else (boxH / (sizePx * lineMult).coerceAtLeast(1f)).toInt().coerceAtLeast(1)
+        val layout = StaticLayout.Builder.obtain(translated, 0, translated.length, textPaint, boxW)
+            .setAlignment(align)
+            .setIncludePad(false)
+            .setLineSpacing(0f, lineMult)
+            .setMaxLines(maxLines)
+            .setEllipsize(TextUtils.TruncateAt.END)
+            .build()
+        return FittedTranslateLayout(layout = layout, textSizePx = sizePx, textScaleX = scaleX)
+    }
+
+    private fun positiveFiniteOr(value: Float, fallback: Float): Float =
+        if (value.isFinite() && value > 0f) value else fallback
+
+    private fun fitTranslateStaticLayout(
+        translated: String,
+        boxW: Int,
+        boxH: Int,
+        align: Layout.Alignment,
+        lc: Int,
+        perLine: Float,
+        inkH: Float,
+        minPx: Float,
+        maxPx: Float
+    ): FittedTranslateLayout {
+        val safeMinPx = positiveFiniteOr(minPx, 1f)
+        val safeMaxPx = positiveFiniteOr(maxPx, safeMinPx).coerceAtLeast(safeMinPx)
+        val safePerLine = positiveFiniteOr(perLine, safeMinPx)
+        val safeInkH = positiveFiniteOr(inkH, safeMinPx)
+        var sizePx = (safeInkH * 1.04f).coerceIn(safeMinPx, max(safeMinPx, min(safeMaxPx, safePerLine * 1.12f)))
+        val single = lc == 1 && !translated.contains('\n')
+        val lineMult = if (single) 1.02f else 1.12f
+        val heightCap = boxH + dp(6f)
+        while (true) {
+            textPaint.textSize = sizePx
+            textPaint.textScaleX = 1f
+            val probe = buildProbeStaticLayout(translated, boxW, align, lineMult)
+            if (single) {
+                tryFitSingleLineLayout(translated, boxW, boxH, align, lineMult, sizePx, probe)?.let { return it }
+            } else {
+                val maxLines = (boxH / (sizePx * lineMult).coerceAtLeast(1f)).toInt().coerceAtLeast(lc)
+                if (probe.height <= heightCap && probe.lineCount <= maxLines) {
+                    return FittedTranslateLayout(layout = probe, textSizePx = sizePx, textScaleX = 1f)
+                }
+            }
+            if (sizePx <= safeMinPx) {
+                return buildEllipsizedTranslateLayout(translated, boxW, boxH, align, single, sizePx, lineMult)
+            }
+            sizePx = (sizePx * 0.89f).coerceAtLeast(safeMinPx)
+        }
+    }
+
+    private companion object {
+        const val COLOR_SELECTION_BLUE = 0xFF2B7DE9.toInt()
+        const val COLOR_SNAP_STROKE_CYAN = 0xFF36CFC9.toInt()
+        const val COLOR_SUBIMAGE_ORIGINAL = 0xFF6EE7B7.toInt()
+        const val COLOR_SUBIMAGE_RENDERED = 0xFF7DD3FC.toInt()
+        const val COLOR_PREVIEW_ORIGINAL = 0xFF52C41A.toInt()
+        const val COLOR_PREVIEW_RENDERED = 0xFF66B2FF.toInt()
+        const val COLOR_TRANSLATE_ACTIVE_BORDER = 0xFF4DA3FF.toInt()
+        const val COLOR_SCROLL_GUIDE_READY = 0xFF6CE5FF.toInt()
+        val SINGLE_LINE_SQUEEZE_SCALES = floatArrayOf(0.95f, 0.90f, 0.85f)
+    }
+}
+
+internal fun clampPositiveBitmapRect(
+    left: Int,
+    top: Int,
+    right: Int,
+    bottom: Int,
+    bitmapWidth: Int,
+    bitmapHeight: Int,
+    out: IntArray = IntArray(4)
+): Boolean {
+    if (bitmapWidth <= 0 || bitmapHeight <= 0 || out.size < 4) return false
+    val normL = min(left, right)
+    val normR = max(left, right)
+    val normT = min(top, bottom)
+    val normB = max(top, bottom)
+    if (normR <= 0 || normL >= bitmapWidth || normB <= 0 || normT >= bitmapHeight) return false
+    val clampedL = normL.coerceIn(0, bitmapWidth - 1)
+    val clampedT = normT.coerceIn(0, bitmapHeight - 1)
+    val clampedR = normR.coerceIn(clampedL + 1, bitmapWidth)
+    val clampedB = normB.coerceIn(clampedT + 1, bitmapHeight)
+    out[0] = clampedL
+    out[1] = clampedT
+    out[2] = clampedR
+    out[3] = clampedB
+    return true
 }

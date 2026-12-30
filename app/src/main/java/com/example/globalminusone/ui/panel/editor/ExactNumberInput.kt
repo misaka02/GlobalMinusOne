@@ -1,11 +1,11 @@
 package com.example.globalminusone.ui.panel.editor
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.*
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -15,15 +15,34 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.globalminusone.theme.GmoTheme
 import com.example.globalminusone.ui.panel.PanelAlertDialog
+import com.example.globalminusone.ui.shared.GmoButtonTone
+import com.example.globalminusone.ui.shared.GmoTextButton
+import com.example.globalminusone.ui.shared.GmoTextField
+import com.example.globalminusone.ui.shared.GmoTonalButton
 
-internal fun parseExactInteger(text: String, minimum: Int, maximum: Int): Int? =
-    text.trim().toIntOrNull()?.takeIf { it in minimum..maximum }
+internal fun parseExactInteger(text: String, minimum: Int, maximum: Int): Int? {
+    if (minimum > maximum) return null
+    val trimmed = text.trim()
+    if (trimmed.isEmpty() || trimmed == "-") return null
+    return trimmed.toIntOrNull()?.takeIf { it in minimum..maximum }
+}
+
+internal fun sanitizeExactIntegerInput(raw: String, allowNegative: Boolean): String = buildString {
+    raw.forEach { ch ->
+        if (ch in '0'..'9') {
+            append(ch)
+        } else if (allowNegative && ch == '-' && isEmpty()) {
+            append(ch)
+        }
+    }
+}.take(12)
 
 @Composable
 internal fun ExactNumberInput(label: String, value: Int, minimum: Int, maximum: Int,
     onCommit: (Int) -> Unit, onDismiss: () -> Unit) {
-    var input by remember { mutableStateOf(value.toString()) }
+    var input by remember(label, value, minimum, maximum) { mutableStateOf(value.toString()) }
     val parsed = parseExactInteger(input, minimum, maximum)
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -35,15 +54,10 @@ internal fun ExactNumberInput(label: String, value: Int, minimum: Int, maximum: 
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedTextField(
+                GmoTextField(
                     value = input,
                     onValueChange = { raw ->
-                        val cleaned = buildString {
-                            raw.forEachIndexed { idx, ch ->
-                                if (ch.isDigit() || (minimum < 0 && idx == 0 && ch == '-')) append(ch)
-                            }
-                        }
-                        input = cleaned.take(12)
+                        input = sanitizeExactIntegerInput(raw, allowNegative = minimum < 0)
                     },
                     singleLine = true,
                     modifier = Modifier.weight(1f).focusRequester(focus),
@@ -55,17 +69,22 @@ internal fun ExactNumberInput(label: String, value: Int, minimum: Int, maximum: 
                     keyboardActions = KeyboardActions(onDone = { save() })
                 )
                 if (minimum < 0) {
-                    FilledTonalButton(
+                    GmoTonalButton(
                         onClick = {
                             input = if (input.startsWith("-")) input.drop(1)
                             else if (input == "0") "-" else "-$input"
                         },
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        tone = GmoButtonTone.NEUTRAL,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                     ) { Text("±") }
                 }
             }
             LaunchedEffect(Unit) { focus.requestFocus(); keyboard?.show() }
         },
-        confirmButton = { TextButton(enabled = parsed != null, onClick = save) { Text("确定") } },
-        dismissButton = { TextButton(onClick = { keyboard?.hide(); onDismiss() }) { Text("取消") } })
+        confirmButton = { GmoTextButton(enabled = parsed != null, onClick = save) { Text("确定") } },
+        dismissButton = {
+            GmoTextButton(contentColor = GmoTheme.colors.textSecondary, onClick = { keyboard?.hide(); onDismiss() }) {
+                Text("取消")
+            }
+        })
 }

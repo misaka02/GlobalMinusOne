@@ -13,6 +13,8 @@ internal interface PanelWindowBackend<V : Any, M : Any> {
     fun removeImmediate(view: V)
     fun add(view: V)
     fun rollbackFailedAttach() {}
+    fun rollbackFailedAttach(preserveVisibilityForFallback: Boolean) = rollbackFailedAttach()
+    fun destroy() {}
 }
 
 internal class PanelWindowHost<V : Any, M : Any>(
@@ -30,6 +32,13 @@ internal class PanelWindowHost<V : Any, M : Any>(
     fun resetAccessibilityFailure() {
         accessibilityLayerFailed = false
         lastAccessibilityError = null
+    }
+
+    fun destroy() {
+        registered = false
+        accessibilityLayerFailed = false
+        lastAccessibilityError = null
+        backend.destroy()
     }
 
     fun recover(
@@ -70,6 +79,7 @@ internal class PanelWindowHost<V : Any, M : Any>(
                 onFailure("Cannot register panel overlay window", removeErr)
                 if (removeErr !is IllegalArgumentException) {
                     registered = false
+                    backend.rollbackFailedAttach(preserveVisibilityForFallback = false)
                     return
                 }
             }
@@ -93,7 +103,7 @@ internal class PanelWindowHost<V : Any, M : Any>(
             if (useAccessibilityLayer) lastAccessibilityError = null
             return
         }
-        backend.rollbackFailedAttach()
+        backend.rollbackFailedAttach(preserveVisibilityForFallback = useAccessibilityLayer)
         if (!useAccessibilityLayer) return
 
         accessibilityLayerFailed = true
@@ -107,6 +117,6 @@ internal class PanelWindowHost<V : Any, M : Any>(
             add = { backend.add(it) },
             onFailure = { onFailure("Cannot restore ordinary panel overlay", it) }
         ) != null
-        if (!registered) backend.rollbackFailedAttach()
+        if (!registered) backend.rollbackFailedAttach(preserveVisibilityForFallback = false)
     }
 }

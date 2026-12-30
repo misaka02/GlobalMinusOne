@@ -8,8 +8,9 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.PersistableBundle
-import android.os.SystemClock
 import android.widget.Toast
+import com.example.globalminusone.core.async.runCatchingCancellable
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import java.security.MessageDigest
 import java.util.Locale
 
@@ -26,9 +27,7 @@ internal enum class ClipboardCopyStatus { FULL, PARTIAL_TRUNCATED, FAILED }
 private val sensitiveGuardLock = Any()
 private val sensitiveClipboardDigests = LinkedHashMap<String, Long>()
 
-internal fun monotonicClipboardNowMs(): Long =
-    runCatching { SystemClock.elapsedRealtime() }.getOrDefault(0L)
-        .let { if (it > 0L) it else System.nanoTime() / 1_000_000L }
+internal fun monotonicClipboardNowMs(): Long = monotonicSystemNowMs()
 
 private fun sha256ClipboardText(text: String): String =
     MessageDigest.getInstance("SHA-256")
@@ -119,7 +118,11 @@ internal fun copyTextWithStatus(
             putBoolean(EXTRA_GMO_SENSITIVE, true)
         }
     }
-    if (!runCatching { cm.setPrimaryClip(clip) }.isSuccess) return ClipboardCopyStatus.FAILED
+    val clipSet = runCatchingCancellable { cm.setPrimaryClip(clip) }
+    if (clipSet.isFailure) {
+        SystemDiagnostics.warn(RuntimeLogCategory.OVERLAY, "CLIPBOARD_WRITE_FAIL", "写入剪贴板失败", clipSet.exceptionOrNull())
+        return ClipboardCopyStatus.FAILED
+    }
     if (sensitive) recordSensitiveClipboardText(safeText)
     return if (safeText.length == text.length) {
         ClipboardCopyStatus.FULL
@@ -172,7 +175,7 @@ internal fun copyTextWithToast(
     )
     val message = if (copied) successMessage else failureMessage
     if (message.isNotEmpty()) {
-        runCatching { Toast.makeText(context, message, Toast.LENGTH_SHORT).show() }
+        runCatchingCancellable { Toast.makeText(context, message, Toast.LENGTH_SHORT).show() }
     }
     return copied
 }
@@ -195,12 +198,15 @@ internal fun isSensitiveClipDescription(
  */
 internal fun readPrimaryClipTextSafely(context: Context): String {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return ""
-    return runCatching {
-        val clip = cm.primaryClip ?: return@runCatching ""
-        if (isSensitiveClipDescription(clip.description) || clip.itemCount <= 0) return@runCatching ""
+    return runCatchingCancellable {
+        val clip = cm.primaryClip ?: return@runCatchingCancellable ""
+        if (isSensitiveClipDescription(clip.description) || clip.itemCount <= 0) return@runCatchingCancellable ""
         val text = clip.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
         if (isLocallyRecordedSensitiveText(text)) "" else text
-    }.getOrDefault("")
+    }.getOrElse { failure ->
+        SystemDiagnostics.warn(RuntimeLogCategory.OVERLAY, "CLIPBOARD_SAFE_READ_FAIL", "安全读取剪贴板失败", failure)
+        ""
+    }
 }
 
 /**
@@ -216,7 +222,7 @@ internal fun startActivitySafely(
     if (launchPreparedIntent(context, intent)) return true
     if (fallbackIntent != null && launchPreparedIntent(context, fallbackIntent)) return true
     if (!failureMessage.isNullOrBlank()) {
-        runCatching { Toast.makeText(context, failureMessage, Toast.LENGTH_SHORT).show() }
+        runCatchingCancellable { Toast.makeText(context, failureMessage, Toast.LENGTH_SHORT).show() }
     }
     return false
 }
@@ -227,5 +233,7 @@ private fun launchPreparedIntent(context: Context, intent: Intent): Boolean {
     } else {
         Intent(intent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
-    return runCatching { context.startActivity(prepared) }.isSuccess
+    return runCatchingCancellable { context.startActivity(prepared) }.onFailure { failure ->
+        SystemDiagnostics.warn(RuntimeLogCategory.OVERLAY, "SAFE_ACTIVITY_LAUNCH_FAIL", "启动页面失败", failure)
+    }.isSuccess
 }

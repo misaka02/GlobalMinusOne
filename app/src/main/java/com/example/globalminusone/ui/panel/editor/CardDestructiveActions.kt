@@ -11,7 +11,6 @@ import com.example.globalminusone.data.ClipboardRecord
 import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.GlobalMinusOneState
 import com.example.globalminusone.data.LayoutMutationResult
-import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.PageConfig
 import com.example.globalminusone.data.operations.findComponent
 import com.example.globalminusone.data.isContainerType
@@ -20,8 +19,6 @@ import com.example.globalminusone.ui.panel.cards.CardLayoutSnapshot
 import com.example.globalminusone.ui.panel.cards.ClipboardHistoryActions
 import com.example.globalminusone.ui.panel.PanelAlertDialog
 import com.example.globalminusone.ui.panel.cards.clearClipboardSelection
-import com.example.globalminusone.ui.panel.cards.rememberCardLayoutActions
-import com.example.globalminusone.ui.panel.cards.rememberClipboardHistoryActions
 
 internal enum class CardDestructiveAction { DELETE, CLEAR_CHILDREN }
 internal data class CardDestructiveRequest(val pageId: String, val componentId: String,
@@ -56,13 +53,6 @@ internal fun clipboardClearStillMatches(records: List<ClipboardRecord>, expected
 
 @NonRestartableComposable
 @Composable
-internal fun CardDestructiveConfirmation(request: CardDestructiveRequest, repository: MinusOneRepository,
-    onDismiss: () -> Unit) {
-    CardDestructiveConfirmationContent(request, rememberCardLayoutActions(repository), onDismiss)
-}
-
-@NonRestartableComposable
-@Composable
 internal fun CardDestructiveConfirmationContent(request: CardDestructiveRequest, actions: CardLayoutActions,
     onDismiss: () -> Unit) {
     val context = LocalContext.current
@@ -79,12 +69,6 @@ internal fun CardDestructiveConfirmationContent(request: CardDestructiveRequest,
             }
         }) { Text(if (clearing) "清空子项" else "删除", color = MaterialTheme.colorScheme.error) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } })
-}
-
-@NonRestartableComposable
-@Composable
-internal fun ClipboardClearConfirmation(expected: Set<String>, repository: MinusOneRepository, onDismiss: () -> Unit) {
-    ClipboardClearConfirmationContent(expected, rememberClipboardHistoryActions(repository), onDismiss)
 }
 
 @NonRestartableComposable

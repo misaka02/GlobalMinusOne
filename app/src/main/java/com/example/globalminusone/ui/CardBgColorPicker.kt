@@ -1,8 +1,8 @@
 package com.example.globalminusone.ui
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,15 +11,14 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Surface
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -32,9 +31,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -45,6 +46,11 @@ import com.example.globalminusone.data.policy.formatCardBgHex
 import com.example.globalminusone.data.policy.isCardBgHexInputInvalid
 import com.example.globalminusone.data.policy.normalizeOpaqueRgbHex
 import com.example.globalminusone.data.policy.parseCardBgHexInput
+import com.example.globalminusone.data.style.GmoMetricsDp
+import com.example.globalminusone.theme.GmoColors
+import com.example.globalminusone.theme.GmoTheme
+import com.example.globalminusone.theme.GmoTypography
+import com.example.globalminusone.ui.AppIcons as Icons
 
 @Composable
 internal fun CardBgColorPicker(
@@ -59,6 +65,7 @@ internal fun CardBgColorPicker(
     allowFollowGlobal: Boolean = false,
     presets: List<Pair<String, Long>> = CARD_BG_COLOR_PRESETS
 ) {
+    val colors = GmoTheme.colors
     val normalizedSelected = selectedHex?.let(::normalizeOpaqueRgbHex)
     var hexInput by remember { mutableStateOf(normalizedSelected?.let(::formatCardBgHex).orEmpty()) }
     LaunchedEffect(normalizedSelected) {
@@ -72,7 +79,7 @@ internal fun CardBgColorPicker(
 
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (title.isNotBlank()) {
-            Text(title, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = textSecondary)
+            Text(title, style = GmoTypography.hint, fontWeight = FontWeight.Medium, color = textSecondary)
         }
         CardBgPresetFlowRow(
             normalizedSelected = normalizedSelected,
@@ -81,7 +88,7 @@ internal fun CardBgColorPicker(
             accent = accent,
             trackColor = trackColor,
             textPrimary = textPrimary,
-            textSecondary = textSecondary,
+            colors = colors,
             onSelect = { chosen ->
                 hexInput = chosen?.let(::formatCardBgHex).orEmpty()
                 onSelect(chosen)
@@ -95,6 +102,7 @@ internal fun CardBgColorPicker(
             trackColor = trackColor,
             textPrimary = textPrimary,
             textSecondary = textSecondary,
+            colors = colors,
             onHexChange = { raw ->
                 val sanitized = raw.trim().take(7)
                 hexInput = sanitized
@@ -108,7 +116,6 @@ internal fun CardBgColorPicker(
     }
 }
 
-@Suppress("LongParameterList")
 @OptIn(ExperimentalLayoutApi::class)
 @NonRestartableComposable
 @Composable
@@ -119,7 +126,7 @@ private fun CardBgPresetFlowRow(
     accent: Color,
     trackColor: Color,
     textPrimary: Color,
-    textSecondary: Color,
+    colors: GmoColors,
     onSelect: (Long?) -> Unit
 ) {
     FlowRow(
@@ -133,7 +140,7 @@ private fun CardBgPresetFlowRow(
                 accent = accent,
                 trackColor = trackColor,
                 textPrimary = textPrimary,
-                textSecondary = textSecondary,
+                colors = colors,
                 onClick = { onSelect(null) }
             )
         }
@@ -146,7 +153,7 @@ private fun CardBgPresetFlowRow(
                 accent = accent,
                 trackColor = trackColor,
                 textPrimary = textPrimary,
-                textSecondary = textSecondary,
+                colors = colors,
                 onClick = { onSelect(normalizedPreset) }
             )
         }
@@ -160,29 +167,30 @@ private fun CardBgFollowChip(
     accent: Color,
     trackColor: Color,
     textPrimary: Color,
-    textSecondary: Color,
+    colors: GmoColors,
     onClick: () -> Unit
 ) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(10.dp),
-        color = if (selected) accent.copy(alpha = 0.16f) else trackColor,
-        border = BorderStroke(
-            width = if (selected) 1.3.dp else 0.7.dp,
-            color = if (selected) accent else textSecondary.copy(alpha = 0.25f)
-        )
+    val shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp)
+    val ringMod = if (selected) Modifier.border(1.dp, accent.copy(alpha = 0.44f), shape) else Modifier
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .heightIn(min = 30.dp)
+            .clip(shape)
+            .background(if (selected) colors.accentSoft else trackColor)
+            .then(ringMod)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 5.dp)
     ) {
         Text(
             text = "跟随全局",
             fontSize = 11.5.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-            color = if (selected) accent else textPrimary,
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+            color = if (selected) colors.accentText else textPrimary
         )
     }
 }
 
-@Suppress("LongParameterList")
 @NonRestartableComposable
 @Composable
 private fun CardBgPresetChip(
@@ -192,46 +200,43 @@ private fun CardBgPresetChip(
     accent: Color,
     trackColor: Color,
     textPrimary: Color,
-    textSecondary: Color,
+    colors: GmoColors,
     onClick: () -> Unit
 ) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(10.dp),
-        color = if (selected) accent.copy(alpha = 0.16f) else trackColor,
-        border = BorderStroke(
-            width = if (selected) 1.3.dp else 0.7.dp,
-            color = if (selected) accent else textSecondary.copy(alpha = 0.25f)
-        ),
-        modifier = Modifier.semantics {
-            contentDescription = label
-            this.selected = selected
-        }
+    val shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp)
+    val ringMod = if (selected) Modifier.border(1.dp, accent.copy(alpha = 0.44f), shape) else Modifier
+    Row(
+        modifier = Modifier
+            .heightIn(min = 30.dp)
+            .clip(shape)
+            .background(if (selected) colors.accentSoft else trackColor)
+            .then(ringMod)
+            .semantics {
+                contentDescription = label
+                this.selected = selected
+            }
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(13.dp)
-                    .clip(CircleShape)
-                    .background(Color(hex))
-                    .border(0.8.dp, textSecondary.copy(alpha = 0.45f), CircleShape)
-            )
-            Spacer(Modifier.width(5.dp))
-            Text(
-                text = label,
-                fontSize = 11.5.sp,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                color = if (selected) accent else textPrimary,
-                maxLines = 1
-            )
-        }
+        Box(
+            modifier = Modifier
+                .size(12.dp)
+                .clip(CircleShape)
+                .background(Color(hex))
+                .border(0.6.dp, colors.hairline, CircleShape)
+        )
+        Spacer(Modifier.width(5.dp))
+        Text(
+            text = label,
+            fontSize = 11.5.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) colors.accentText else textPrimary,
+            maxLines = 1
+        )
     }
 }
 
-@Suppress("LongParameterList")
 @NonRestartableComposable
 @Composable
 private fun CardBgCustomHexRow(
@@ -242,52 +247,85 @@ private fun CardBgCustomHexRow(
     trackColor: Color,
     textPrimary: Color,
     textSecondary: Color,
+    colors: GmoColors,
     onHexChange: (String) -> Unit
 ) {
     val isInvalid = isCardBgHexInputInvalid(hexInput, allowBlank = allowBlank)
     val previewBg = previewHex?.let { Color(it) } ?: trackColor
     val previewFg = previewHex?.let { Color(contrastTextHexForCardBg(it)) } ?: textSecondary
-    val borderColor = if (isInvalid) MaterialTheme.colorScheme.error else textSecondary.copy(alpha = 0.35f)
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .size(width = 42.dp, height = 38.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(previewBg)
-                .border(1.dp, borderColor, RoundedCornerShape(10.dp)),
-            contentAlignment = Alignment.Center
+    val wellShape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp)
+    val invalidRing = if (isInvalid) Modifier.border(1.dp, colors.destructive, wellShape) else Modifier
+
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            Box(
+                modifier = Modifier
+                    .size(width = 38.dp, height = 34.dp)
+                    .clip(RoundedCornerShape(GmoMetricsDp.PILL_RADIUS.dp))
+                    .background(previewBg)
+                    .border(0.6.dp, if (isInvalid) colors.destructive else colors.hairline, RoundedCornerShape(GmoMetricsDp.PILL_RADIUS.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "Aa",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = previewFg
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 34.dp)
+                    .clip(wellShape)
+                    .background(trackColor)
+                    .then(invalidRing)
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text("HEX", style = GmoTypography.hint, color = colors.textMuted, fontWeight = FontWeight.SemiBold)
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    if (hexInput.isEmpty()) {
+                        Text("#1E3A5F", fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = colors.textMuted)
+                    }
+                    BasicTextField(
+                        value = hexInput,
+                        onValueChange = onHexChange,
+                        singleLine = true,
+                        textStyle = TextStyle(color = textPrimary, fontSize = 12.sp, fontFamily = FontFamily.Monospace),
+                        cursorBrush = SolidColor(accent),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                if (hexInput.isNotEmpty() && allowBlank) {
+                    Box(
+                        modifier = Modifier
+                            .size(20.dp)
+                            .clip(CircleShape)
+                            .clickable { onHexChange("") },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "清除色值",
+                            tint = textSecondary,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
+                }
+            }
+        }
+        if (isInvalid) {
             Text(
-                text = "Aa",
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = previewFg
+                text = "请输入 6 位色值，如 #1E3A5F",
+                color = colors.destructive,
+                style = GmoTypography.hint
             )
         }
-        OutlinedTextField(
-            value = hexInput,
-            onValueChange = onHexChange,
-            singleLine = true,
-            isError = isInvalid,
-            label = { Text("自定义 HEX (#RRGGBB)", fontSize = 11.sp) },
-            placeholder = { Text("#1E3A5F", fontSize = 12.sp, fontFamily = FontFamily.Monospace) },
-            supportingText = if (isInvalid) {
-                { Text("请输入 6 位色值，如 #1E3A5F", fontSize = 10.sp) }
-            } else null,
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedTextColor = textPrimary,
-                unfocusedTextColor = textPrimary,
-                focusedBorderColor = accent,
-                unfocusedBorderColor = textSecondary.copy(alpha = 0.35f),
-                focusedLabelColor = accent,
-                unfocusedLabelColor = textSecondary,
-                cursorColor = accent
-            ),
-            modifier = Modifier.weight(1f)
-        )
     }
 }

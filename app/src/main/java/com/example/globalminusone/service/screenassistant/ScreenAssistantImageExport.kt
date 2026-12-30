@@ -9,9 +9,10 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
-import android.util.Log
 import android.widget.Toast
 import androidx.core.content.FileProvider
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.screenassistant.SubImageResult
 import com.example.globalminusone.system.media.ImageClipboard
 import kotlinx.coroutines.Dispatchers
@@ -99,8 +100,13 @@ internal class ScreenAssistantImageExport(
         }.onSuccess {
             onDismissOverlayForShare()
         }.onFailure { err ->
+            if (err is Error) throw err
             discardPreparedShare(prepared)
-            Log.w(TAG, "share image failed", err)
+            AppRuntimeLogStore.warn(
+                RuntimeLogCategory.OCR,
+                "SA_IMAGE_SHARE_FAIL",
+                "${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}"
+            )
             feedback("无法调起系统分享：${err.localizedMessage ?: "未知错误"}")
         }
     }
@@ -115,21 +121,23 @@ internal class ScreenAssistantImageExport(
         private fun timestampToken(): String =
             SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
 
-        private fun saveSubImageToGallery(context: Context, sub: SubImageResult): Uri? {
-            val rawBytes = sub.rawEncodedBytes
-            if (rawBytes == null) return saveBitmapToGallery(context, sub.bitmap)
-            val ext = sub.rawExtension.ifBlank { "png" }
-            val mime = sub.rawMimeType.ifBlank { "image/png" }
-            val prefix = if (sub.isUnderlyingOriginal) "UnderlyingImage" else "ScreenExtract"
-            val fileName = "${prefix}_${timestampToken()}.$ext"
+        private fun insertGalleryImage(
+            context: Context,
+            fileName: String,
+            mime: String,
+            width: Int,
+            height: Int,
+            errorCode: String,
+            writeToStream: (java.io.OutputStream) -> Boolean
+        ): Uri? {
             val resolver = context.contentResolver
             var insertedUri: Uri? = null
             return try {
                 val values = ContentValues().apply {
                     put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
                     put(MediaStore.Images.Media.MIME_TYPE, mime)
-                    put(MediaStore.Images.Media.WIDTH, sub.bitmap.width)
-                    put(MediaStore.Images.Media.HEIGHT, sub.bitmap.height)
+                    put(MediaStore.Images.Media.WIDTH, width)
+                    put(MediaStore.Images.Media.HEIGHT, height)
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/ScreenExtracts")
                         put(MediaStore.Images.Media.IS_PENDING, 1)
@@ -137,10 +145,7 @@ internal class ScreenAssistantImageExport(
                 }
                 val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
                 insertedUri = uri
-                val ok = resolver.openOutputStream(uri)?.use { out ->
-                    out.write(rawBytes)
-                    true
-                } == true
+                val ok = resolver.openOutputStream(uri)?.use(writeToStream) == true
                 if (!ok) {
                     runCatching { resolver.delete(uri, null, null) }
                     return null
@@ -152,8 +157,31 @@ internal class ScreenAssistantImageExport(
                 uri
             } catch (t: Throwable) {
                 insertedUri?.let { uri -> runCatching { resolver.delete(uri, null, null) } }
-                Log.w(TAG, "saveSubImageToGallery failed", t)
+                if (t is Error && t !is OutOfMemoryError) throw t
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.OCR,
+                    errorCode,
+                    "${t.javaClass.simpleName}: ${t.message.orEmpty().take(120)}"
+                )
                 null
+            }
+        }
+
+        private fun saveSubImageToGallery(context: Context, sub: SubImageResult): Uri? {
+            val rawBytes = sub.rawEncodedBytes ?: return saveBitmapToGallery(context, sub.bitmap)
+            val ext = sub.rawExtension.ifBlank { "png" }
+            val mime = sub.rawMimeType.ifBlank { "image/png" }
+            val prefix = if (sub.isUnderlyingOriginal) "UnderlyingImage" else "ScreenExtract"
+            return insertGalleryImage(
+                context = context,
+                fileName = "${prefix}_${timestampToken()}.$ext",
+                mime = mime,
+                width = sub.bitmap.width,
+                height = sub.bitmap.height,
+                errorCode = "SA_SAVE_SUBIMAGE_FAIL"
+            ) { out ->
+                out.write(rawBytes)
+                true
             }
         }
 
@@ -162,36 +190,17 @@ internal class ScreenAssistantImageExport(
             val safeBmp = if (bitmap.config == Bitmap.Config.HARDWARE) {
                 bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return null
             } else bitmap
-            val fileName = "ScreenExtract_${timestampToken()}.png"
-            val resolver = context.contentResolver
-            var insertedUri: Uri? = null
             return try {
-                val values = ContentValues().apply {
-                    put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
-                    put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-                    put(MediaStore.Images.Media.WIDTH, safeBmp.width)
-                    put(MediaStore.Images.Media.HEIGHT, safeBmp.height)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/ScreenExtracts")
-                        put(MediaStore.Images.Media.IS_PENDING, 1)
-                    }
+                insertGalleryImage(
+                    context = context,
+                    fileName = "ScreenExtract_${timestampToken()}.png",
+                    mime = "image/png",
+                    width = safeBmp.width,
+                    height = safeBmp.height,
+                    errorCode = "SA_SAVE_BMP_FAIL"
+                ) { out ->
+                    safeBmp.compress(Bitmap.CompressFormat.PNG, 100, out)
                 }
-                val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
-                insertedUri = uri
-                val ok = resolver.openOutputStream(uri)?.use { out -> safeBmp.compress(Bitmap.CompressFormat.PNG, 100, out) } == true
-                if (!ok) {
-                    runCatching { resolver.delete(uri, null, null) }
-                    return null
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    val updated = resolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
-                    check(updated > 0) { "无法发布相册图片" }
-                }
-                uri
-            } catch (t: Throwable) {
-                insertedUri?.let { uri -> runCatching { resolver.delete(uri, null, null) } }
-                Log.w(TAG, "saveBitmapToGallery failed", t)
-                null
             } finally {
                 if (safeBmp !== bitmap && !safeBmp.isRecycled) safeBmp.recycle()
             }
@@ -210,7 +219,12 @@ internal class ScreenAssistantImageExport(
                 FileProvider.getUriForFile(context, "${context.packageName}.files", file)
             } catch (t: Throwable) {
                 createdFile?.let { file -> runCatching { file.delete() } }
-                Log.w(TAG, "writeTempShareSubImage failed", t)
+                if (t is Error && t !is OutOfMemoryError) throw t
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.OCR,
+                    "SA_TEMP_SUBIMAGE_FAIL",
+                    "${t.javaClass.simpleName}: ${t.message.orEmpty().take(120)}"
+                )
                 null
             }
         }
@@ -232,7 +246,12 @@ internal class ScreenAssistantImageExport(
                 FileProvider.getUriForFile(context, "${context.packageName}.files", file)
             } catch (t: Throwable) {
                 createdFile?.let { file -> runCatching { file.delete() } }
-                Log.w(TAG, "writeTempSharePng failed", t)
+                if (t is Error && t !is OutOfMemoryError) throw t
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.OCR,
+                    "SA_TEMP_PNG_FAIL",
+                    "${t.javaClass.simpleName}: ${t.message.orEmpty().take(120)}"
+                )
                 null
             } finally {
                 if (safeBmp !== bitmap && !safeBmp.isRecycled) safeBmp.recycle()

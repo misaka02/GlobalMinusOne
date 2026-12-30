@@ -76,10 +76,10 @@ internal object GoogleDriveAuthStore {
     const val OAUTH_TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token"
     const val OAUTH_REVOKE_ENDPOINT = "https://oauth2.googleapis.com/revoke"
     const val DRIVE_APPDATA_SCOPE = "https://www.googleapis.com/auth/drive.appdata"
-    const val REDIRECT_SCHEME = "com.example.globalminusone"
+    val REDIRECT_SCHEME: String = BuildConfig.APPLICATION_ID
     const val REDIRECT_HOST = "oauth2redirect"
     const val REDIRECT_PATH = "/oauth2redirect"
-    const val REDIRECT_URI = "$REDIRECT_SCHEME:$REDIRECT_PATH"
+    val REDIRECT_URI: String = buildGoogleOAuthRedirectUri(REDIRECT_SCHEME)
 
     private const val PENDING_SESSION_TTL_MS = 10 * 60 * 1000L
 
@@ -94,7 +94,8 @@ internal object GoogleDriveAuthStore {
     private const val KEY_LAST_FILE_ID = "last_remote_file_id"
     internal const val KEY_PENDING_SESSION_ENC = "pending_session_enc"
 
-    private val secretBox = AndroidKeyStoreSecretBox("gmo_gdrive_sync_secret_v1", "GoogleDriveAuthStore")
+    internal const val KEYSTORE_ALIAS = "gmo_gdrive_sync_secret_v1"
+    private val secretBox = AndroidKeyStoreSecretBox(KEYSTORE_ALIAS, "GoogleDriveAuthStore")
     private val stateLock = Any()
 
     fun builtInClientId(): String = BuildConfig.GDRIVE_DEFAULT_CLIENT_ID.trim()
@@ -200,7 +201,6 @@ internal object GoogleDriveAuthStore {
         )
     }
 
-    @Suppress("LongParameterList", "ReturnCount")
     internal fun deliverCallbackParameters(
         scheme: String?,
         host: String?,
@@ -374,8 +374,16 @@ internal object GoogleDriveAuthStore {
     }
 }
 
-internal fun isGoogleOAuthRedirectRoute(scheme: String?, host: String?, path: String?): Boolean =
-    scheme == GoogleDriveAuthStore.REDIRECT_SCHEME &&
+internal fun buildGoogleOAuthRedirectUri(scheme: String): String =
+    "${scheme.trim()}:${GoogleDriveAuthStore.REDIRECT_PATH}"
+
+internal fun isGoogleOAuthRedirectRoute(
+    scheme: String?,
+    host: String?,
+    path: String?,
+    expectedScheme: String = GoogleDriveAuthStore.REDIRECT_SCHEME
+): Boolean =
+    scheme == expectedScheme &&
         (path == GoogleDriveAuthStore.REDIRECT_PATH || host == GoogleDriveAuthStore.REDIRECT_HOST)
 
 internal fun isGoogleOAuthRedirectUri(uri: Uri?): Boolean =
@@ -405,7 +413,7 @@ private fun persistPendingSessionLocked(
     }.getOrDefault(false)
     if (!saved) {
         AppRuntimeLogStore.warn(
-            RuntimeLogCategory.WEBDAV,
+            RuntimeLogCategory.BACKUP,
             "GDRIVE_OAUTH_PERSIST_WARN",
             "无法加密持久化待回调的 Google OAuth 会话，将仅依赖内存会话"
         )
@@ -450,5 +458,11 @@ private fun clearPersistedPendingSessionLocked(context: Context) {
         AppPrefs.open(context, AppPrefs.GOOGLE_DRIVE_SYNC).edit()
             .remove(GoogleDriveAuthStore.KEY_PENDING_SESSION_ENC)
             .apply()
+    }.onFailure { err ->
+        AppRuntimeLogStore.warn(
+            RuntimeLogCategory.BACKUP,
+            "GDRIVE_OAUTH_CLEAR_WARN",
+            "清理待回调 Google OAuth 会话失败：${err.message ?: err.javaClass.simpleName}"
+        )
     }
 }

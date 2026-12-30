@@ -10,6 +10,8 @@ import java.util.Locale
 
 private const val HTTPS_SCHEME = "https"
 private const val HTTP_SCHEME = "http"
+private val MDNS_LOCAL_HOST_REGEX =
+    Regex("^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\\.local$")
 
 /**
  * Shared endpoint URL guardrail for API / OCR / WebDAV clients:
@@ -121,6 +123,38 @@ internal object EndpointUrlPolicy {
         else -> false
     }
 
+    /**
+     * Formats an endpoint URL for safe UI / diagnostic display by stripping any embedded `userInfo`,
+     * query string, and fragment — including malformed legacy URLs that fail `java.net.URL` parsing.
+     */
+    fun formatForSafeDisplay(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) return ""
+        val parsed = runCatching { URL(trimmed) }.getOrNull()
+        val scheme = parsed?.protocol?.lowercase(Locale.ROOT).orEmpty()
+        val rawHost = parsed?.host?.trim().orEmpty()
+        if (parsed != null && rawHost.isNotEmpty() && (scheme == HTTPS_SCHEME || scheme == HTTP_SCHEME)) {
+            val hostPart = if (':' in rawHost && !rawHost.startsWith("[")) "[$rawHost]" else rawHost
+            val portPart = if (parsed.port > 0) ":${parsed.port}" else ""
+            return "$scheme://$hostPart$portPart${parsed.path.orEmpty()}"
+        }
+        return stripAuthorityCredentialsAndQuery(trimmed)
+    }
+
+    private fun stripAuthorityCredentialsAndQuery(raw: String): String {
+        val noFragment = raw.substringBefore('#')
+        val withoutQuery = noFragment.substringBefore('?')
+        val schemeIdx = withoutQuery.indexOf("://")
+        val schemePrefix = if (schemeIdx >= 0) withoutQuery.substring(0, schemeIdx + 3) else ""
+        val remainder = if (schemeIdx >= 0) withoutQuery.substring(schemeIdx + 3) else withoutQuery
+        val slashIdx = remainder.indexOf('/')
+        val authority = if (slashIdx >= 0) remainder.substring(0, slashIdx) else remainder
+        val pathSuffix = if (slashIdx >= 0) remainder.substring(slashIdx) else ""
+        val atIdx = authority.lastIndexOf('@')
+        val safeAuthority = if (atIdx >= 0) authority.substring(atIdx + 1) else authority
+        return schemePrefix + safeAuthority + pathSuffix
+    }
+
     private fun parseHttpOrHttpsUrl(
         candidate: String,
         invalidUrlMessage: String,
@@ -136,14 +170,16 @@ internal object EndpointUrlPolicy {
         if (host.isBlank() || (scheme != HTTPS_SCHEME && scheme != HTTP_SCHEME)) {
             return Result.failure(IllegalArgumentException(invalidUrlMessage))
         }
-        if (rejectUserInfoAndQuery && (!parsed.userInfo.isNullOrBlank() || !parsed.query.isNullOrBlank() || !parsed.ref.isNullOrBlank())) {
+        if (rejectUserInfoAndQuery && (parsed.userInfo != null || parsed.query != null || parsed.ref != null)) {
             return Result.failure(IllegalArgumentException(invalidUrlMessage))
         }
         return Result.success(parsed)
     }
 
-    private fun isMdnsLocalHostname(host: String): Boolean =
-        host.endsWith(".local") && host.length > ".local".length && !host.startsWith(".")
+    internal fun isMdnsLocalHostname(rawHost: String): Boolean {
+        val host = stripBracketsAndZone(rawHost)
+        return MDNS_LOCAL_HOST_REGEX.matches(host)
+    }
 
     private fun stripBracketsAndZone(rawHost: String): String {
         val unbracketed = rawHost.trim().trimStart('[').trimEnd(']').lowercase(Locale.ROOT)

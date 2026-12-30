@@ -1,15 +1,16 @@
 package com.example.globalminusone.ui.settings
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.policy.ScenarioSystemCondition
+import com.example.globalminusone.ui.shared.GmoHorizontalPresetRail
+import com.example.globalminusone.ui.shared.GmoPresetChipItem
+import com.example.globalminusone.ui.shared.GmoSegmentOption
+import com.example.globalminusone.ui.shared.GmoSegmentedControl
 
 @Composable
 internal fun ScenarioSystemConditionRow(
@@ -19,20 +20,25 @@ internal fun ScenarioSystemConditionRow(
     onToggleAllApps: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    LazyRow(modifier = modifier, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        item(key = "all_apps_toggle") {
-            FilterChip(
-                selected = useAllApps,
-                onClick = { onToggleAllApps(!useAllApps) },
-                label = { Text(if (useAllApps) "全局条件(不限应用)" else "按指定应用", fontSize = 11.sp) }
-            )
-        }
-        items(ScenarioSystemCondition.entries, key = { it.name }) { cond ->
-            FilterChip(
-                selected = selected == cond,
-                onClick = { onSelectCondition(cond) },
-                label = { Text(cond.label, fontSize = 11.sp) }
-            )
-        }
+    val scopeOptions = remember {
+        listOf(
+            GmoSegmentOption(false, "按指定应用"),
+            GmoSegmentOption(true, "全局条件")
+        )
+    }
+    val conditionItems = remember {
+        ScenarioSystemCondition.entries.map { GmoPresetChipItem(it, it.label) }
+    }
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        GmoSegmentedControl(
+            options = scopeOptions,
+            selected = useAllApps,
+            onSelect = onToggleAllApps
+        )
+        GmoHorizontalPresetRail(
+            items = conditionItems,
+            selected = selected,
+            onSelect = onSelectCondition
+        )
     }
 }

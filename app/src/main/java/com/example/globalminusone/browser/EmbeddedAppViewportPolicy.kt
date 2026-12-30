@@ -26,8 +26,15 @@ internal object EmbeddedAppViewportPolicy {
         val rasterScale = min(1.0, min(MAX_EDGE / max(w * grow, h * grow),
             sqrt((MAX_PIXELS - 8192).toDouble() / (w * grow * h * grow))))
         val dpi = floor(density * rasterScale).toInt().coerceIn(72, 640)
-        val width = ceil(w * grow * rasterScale).toInt().coerceIn(64, MAX_EDGE)
-        val height = ceil(h * grow * rasterScale).toInt().coerceIn(64, MAX_EDGE)
+        var width = ceil(w * grow * rasterScale).toInt().coerceIn(64, MAX_EDGE)
+        var height = ceil(h * grow * rasterScale).toInt().coerceIn(64, MAX_EDGE)
+        if (width.toLong() * height > MAX_PIXELS) {
+            if (width >= height) {
+                width = (MAX_PIXELS / height).toInt().coerceIn(64, MAX_EDGE)
+            } else {
+                height = (MAX_PIXELS / width).toInt().coerceIn(64, MAX_EDGE)
+            }
+        }
         return Viewport(width, height, dpi)
     }
 

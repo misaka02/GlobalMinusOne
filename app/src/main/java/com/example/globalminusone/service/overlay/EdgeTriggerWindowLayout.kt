@@ -11,6 +11,8 @@ import androidx.core.view.WindowInsetsCompat
 import com.example.globalminusone.data.TriggerConfig
 import com.example.globalminusone.data.TriggerPosition
 import com.example.globalminusone.data.TriggerWay
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.data.policy.ScreenFormFactorPolicy
 import com.example.globalminusone.data.policy.effectiveTriggerWidthPercent
 import kotlin.math.roundToInt
@@ -42,9 +44,12 @@ internal fun resolveEffectiveImeBottomPx(
 
 internal fun queryWindowMetricsImeBottomPx(windowManager: WindowManager?): Int {
     if (windowManager == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return 0
-    return runCatching {
+    val result = runCatching {
         windowManager.currentWindowMetrics.windowInsets.getInsets(WindowInsets.Type.ime()).bottom
-    }.getOrDefault(0)
+    }
+    val failure = result.exceptionOrNull()
+    if (failure is Error) throw failure
+    return result.getOrDefault(0)
 }
 
 internal fun queryTriggerSafeAreaInsets(
@@ -55,14 +60,21 @@ internal fun queryTriggerSafeAreaInsets(
 ): TriggerSafeAreaInsets {
     val isLandscape = screenWidth > screenHeight && screenWidth > 0
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && windowManager != null) {
-        return runCatching {
+        val result = runCatching {
             val wi = windowManager.currentWindowMetrics.windowInsets
             val cutout = wi.getInsets(WindowInsets.Type.displayCutout())
             val mandatoryBottom = wi.getInsets(WindowInsets.Type.mandatorySystemGestures()).bottom
             TriggerSafeAreaInsets(cutout.left, cutout.top, cutout.right, cutout.bottom, mandatoryBottom, isLandscape)
-        }.getOrDefault(TriggerSafeAreaInsets(isLandscape = isLandscape))
+        }
+        val failure = result.exceptionOrNull()
+        if (failure is Error) throw failure
+        return result.getOrDefault(TriggerSafeAreaInsets(isLandscape = isLandscape))
     }
-    val compat = panelAttachedView?.let { runCatching { ViewCompat.getRootWindowInsets(it) }.getOrNull() }
+    val compat = panelAttachedView?.let {
+        val r = runCatching { ViewCompat.getRootWindowInsets(it) }
+        if (r.exceptionOrNull() is Error) throw r.exceptionOrNull() as Error
+        r.getOrNull()
+    }
     val cutout = compat?.displayCutout
     val mandatoryBottom = compat?.getInsets(WindowInsetsCompat.Type.mandatorySystemGestures())?.bottom ?: 0
     return TriggerSafeAreaInsets(
@@ -111,19 +123,25 @@ internal fun refreshEdgeTriggerImeLayout(
     val target = host.getTriggerLayoutParams(position, screenWidth, screenHeight, config, callbackInsets)
     val currentLp = view.layoutParams as? WindowManager.LayoutParams
     if (currentLp?.x != target.x || currentLp.y != target.y || currentLp.height != target.height) {
-        view.post {
-            if (view.isAttachedToWindow) {
-                val (width, height) = host.getScreenSize()
-                val latest = host.getTriggerLayoutParams(
-                    position, width, height, host.triggerConfig, callbackInsets
+        view.scheduleImeLayoutRefresh {
+            if (!view.isAttachedToWindow) return@scheduleImeLayoutRefresh
+            val (width, height) = host.getScreenSize()
+            val latest = host.getTriggerLayoutParams(
+                position, width, height, host.triggerConfig, callbackInsets
+            )
+            val failure = runCatching { host.updateTriggerLayout(view, latest) }.exceptionOrNull()
+            if (failure is Error) throw failure
+            if (failure != null && failure !is IllegalArgumentException) {
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.OVERLAY,
+                    "TRIGGER_IME_LAYOUT_FAIL",
+                    "position=$position ${failure.javaClass.simpleName}: ${failure.message.orEmpty().take(120)}"
                 )
-                runCatching { host.updateTriggerLayout(view, latest) }
             }
         }
     }
 }
 
-@Suppress("LongParameterList")
 internal fun calculateEdgeTriggerWindowLayout(
     position: TriggerPosition,
     screenWidth: Int,
@@ -135,29 +153,33 @@ internal fun calculateEdgeTriggerWindowLayout(
     narrowEdgeWidth: Boolean = false,
     safeAreaInsets: TriggerSafeAreaInsets = TriggerSafeAreaInsets()
 ): EdgeTriggerWindowLayout {
-    val availableVerticalHeight = (screenHeight - imeBottomPx).coerceAtLeast((72 * density).roundToInt())
+    val safeDensity = density.takeIf { it.isFinite() && it > 0f } ?: 1f
+    val safeScreenW = screenWidth.coerceAtLeast(0)
+    val safeScreenH = screenHeight.coerceAtLeast(0)
+    val safeImeBottomPx = imeBottomPx.coerceAtLeast(0)
+    val availableVerticalHeight = (safeScreenH - safeImeBottomPx).coerceAtLeast((72 * safeDensity).roundToInt())
     val widthPercent = effectiveTriggerWidthPercent(config.touchWidthPercent, narrowEdgeWidth)
     return when (position) {
         TriggerPosition.LEFT, TriggerPosition.RIGHT -> {
             val widthPx = ScreenFormFactorPolicy.resolveEdgeTriggerThicknessPx(
-                screenWidth, widthPercent, screenWidth, screenHeight, density, narrowEdgeWidth
+                safeScreenW, widthPercent, safeScreenW, safeScreenH, safeDensity, narrowEdgeWidth
             )
-            val heightPx = (screenHeight * (config.touchHeightPercent.coerceIn(5, 100) / 100f)).roundToInt()
-                .coerceAtLeast((36 * density).roundToInt())
+            val heightPx = (safeScreenH * (config.touchHeightPercent.coerceIn(5, 100) / 100f)).roundToInt()
+                .coerceAtLeast((36 * safeDensity).roundToInt())
                 .coerceAtMost(availableVerticalHeight)
-            val baseY = ((screenHeight - heightPx) * (config.touchOffsetPercent.coerceIn(0, 100) / 100f)).roundToInt()
-            val yPos = if (imeBottomPx > 0) baseY.coerceAtMost((availableVerticalHeight - heightPx).coerceAtLeast(0)) else baseY
+            val baseY = ((safeScreenH - heightPx).coerceAtLeast(0) * (config.touchOffsetPercent.coerceIn(0, 100) / 100f)).roundToInt()
+            val yPos = if (safeImeBottomPx > 0) baseY.coerceAtMost((availableVerticalHeight - heightPx).coerceAtLeast(0)) else baseY
             val baseX = SidePullTriggerPolicy.resolveTriggerBarLeftX(
                 position = position,
-                screenWidth = screenWidth,
+                screenWidth = safeScreenW,
                 barWidthPx = widthPx,
                 sidePull = config.triggerWay == TriggerWay.SIDE_PULLDOWN,
                 leftInsetPx = systemGestureInsets.first,
                 rightInsetPx = systemGestureInsets.second,
                 customOffsetDp = config.sidePullHorizontalOffsetDp,
-                density = density
+                density = safeDensity
             )
-            val maxX = (screenWidth - widthPx).coerceAtLeast(0)
+            val maxX = (safeScreenW - widthPx).coerceAtLeast(0)
             val xPos = when {
                 !safeAreaInsets.isLandscape -> baseX
                 position == TriggerPosition.LEFT && safeAreaInsets.cutoutLeftPx > 0 ->
@@ -169,21 +191,21 @@ internal fun calculateEdgeTriggerWindowLayout(
             EdgeTriggerWindowLayout(widthPx, heightPx, xPos, yPos)
         }
         TriggerPosition.TOP, TriggerPosition.BOTTOM -> {
-            val widthPx = (screenWidth * (config.touchHeightPercent.coerceIn(5, 100) / 100f)).roundToInt()
-                .coerceAtLeast((36 * density).roundToInt())
+            val widthPx = (safeScreenW * (config.touchHeightPercent.coerceIn(5, 100) / 100f)).roundToInt()
+                .coerceAtLeast((36 * safeDensity).roundToInt())
             val heightPx = ScreenFormFactorPolicy.resolveEdgeTriggerThicknessPx(
-                screenHeight, widthPercent, screenWidth, screenHeight, density, narrowEdgeWidth
+                safeScreenH, widthPercent, safeScreenW, safeScreenH, safeDensity, narrowEdgeWidth
             )
-            val xPos = ((screenWidth - widthPx) * (config.touchOffsetPercent.coerceIn(0, 100) / 100f)).roundToInt()
+            val xPos = ((safeScreenW - widthPx).coerceAtLeast(0) * (config.touchOffsetPercent.coerceIn(0, 100) / 100f)).roundToInt()
             val yPos = resolveBottomOrTopY(
                 position = position,
-                screenWidth = screenWidth,
-                screenHeight = screenHeight,
+                screenWidth = safeScreenW,
+                screenHeight = safeScreenH,
                 xPos = xPos,
                 widthPx = widthPx,
                 heightPx = heightPx,
-                density = density,
-                imeBottomPx = imeBottomPx,
+                density = safeDensity,
+                imeBottomPx = safeImeBottomPx,
                 safeAreaInsets = safeAreaInsets
             )
             EdgeTriggerWindowLayout(widthPx, heightPx, xPos, yPos)
@@ -194,7 +216,6 @@ internal fun calculateEdgeTriggerWindowLayout(
     }
 }
 
-@Suppress("LongParameterList")
 private fun resolveBottomOrTopY(
     position: TriggerPosition,
     screenWidth: Int,
@@ -220,7 +241,6 @@ private fun resolveBottomOrTopY(
     return minOf(mandatory, maxLift).coerceIn(0, maxY)
 }
 
-@Suppress("LongParameterList")
 internal fun buildEdgeTriggerWindowLayoutParams(
     position: TriggerPosition,
     screenWidth: Int,
@@ -233,17 +253,22 @@ internal fun buildEdgeTriggerWindowLayoutParams(
     narrowEdgeWidth: Boolean
 ): WindowManager.LayoutParams {
     val sidePull = config.triggerWay == TriggerWay.SIDE_PULLDOWN
-    val systemGestureInsets = if (sidePull) runCatching {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val insets = windowManager.currentWindowMetrics.windowInsets
-                .getInsets(WindowInsets.Type.systemGestures())
-            insets.left to insets.right
-        } else {
-            val insets = panelAttachedView?.let { ViewCompat.getRootWindowInsets(it) }
-                ?.getInsets(WindowInsetsCompat.Type.systemGestures())
-            (insets?.left ?: 0) to (insets?.right ?: 0)
+    val systemGestureInsets = if (sidePull) {
+        val result = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val insets = windowManager.currentWindowMetrics.windowInsets
+                    .getInsets(WindowInsets.Type.systemGestures())
+                insets.left to insets.right
+            } else {
+                val insets = panelAttachedView?.let { ViewCompat.getRootWindowInsets(it) }
+                    ?.getInsets(WindowInsetsCompat.Type.systemGestures())
+                (insets?.left ?: 0) to (insets?.right ?: 0)
+            }
         }
-    }.getOrDefault(0 to 0) else (0 to 0)
+        val failure = result.exceptionOrNull()
+        if (failure is Error) throw failure
+        result.getOrDefault(0 to 0)
+    } else (0 to 0)
     val imeBottomPx = resolveEffectiveImeBottomPx(
         config.avoidInputMethod,
         callbackInsets?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0,

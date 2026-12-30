@@ -6,7 +6,9 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
-import android.util.Log
+import com.example.globalminusone.core.async.runCatchingCancellable
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.data.storage.AppPrefs
 import com.example.globalminusone.system.privilege.UserRootSession
 import com.topjohnwu.superuser.ipc.RootService
@@ -38,7 +40,7 @@ internal object EmbeddedBackendPool {
     }
     fun isAuthorized(mode: ChromeSurfaceView.Backend): Boolean = when (mode) {
             ChromeSurfaceView.Backend.ROOT -> UserRootSession.authorizedEpoch() != null
-            ChromeSurfaceView.Backend.SHIZUKU -> runCatching { Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED }.getOrDefault(false)
+            ChromeSurfaceView.Backend.SHIZUKU -> runCatchingCancellable { Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED }.getOrDefault(false)
             else -> false
     }
     class Entry internal constructor(val mode: ChromeSurfaceView.Backend, val factory: ChromeBridge.Client,
@@ -55,7 +57,7 @@ internal object EmbeddedBackendPool {
     }
     private fun authorized(entry: Entry): Boolean = entry.factory.binder().isBinderAlive && when (entry.mode) {
         ChromeSurfaceView.Backend.ROOT -> entry.epoch?.let(UserRootSession::isAuthorizationCurrent) == true
-        ChromeSurfaceView.Backend.SHIZUKU -> runCatching { Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED }.getOrDefault(false)
+        ChromeSurfaceView.Backend.SHIZUKU -> runCatchingCancellable { Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED }.getOrDefault(false)
         else -> false
     }
     private fun requireMainThread() {
@@ -67,9 +69,17 @@ internal object EmbeddedBackendPool {
         ChromeSurfaceView.Backend.PUBLIC -> error("Public sessions do not own a pooled backend")
     }
     private fun recordCloseResult(result: Result<String>) {
-        result.exceptionOrNull()?.let { Log.w("GmoBackendCleanup", "Backend cleanup returned an error", it) }
+        result.exceptionOrNull()?.let { err ->
+            AppRuntimeLogStore.warn(
+                RuntimeLogCategory.EMBEDDED,
+                "EMBEDDED_BACKEND_CLEANUP_ERR",
+                "${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}"
+            )
+        }
         result.getOrNull()?.takeIf { it.contains("cleanup_unconfirmed") || it.startsWith("closed:") }
-            ?.let { Log.w("GmoBackendCleanup", it) }
+            ?.let { msg ->
+                AppRuntimeLogStore.warn(RuntimeLogCategory.EMBEDDED, "EMBEDDED_BACKEND_CLEANUP", msg.take(160))
+            }
     }
     internal fun closeSession(owner: Entry, session: ChromeBridge.Client) {
         cleanup.submit(cleanupBackend(owner.mode), { session.close() }, ::recordCloseResult)
@@ -85,7 +95,11 @@ internal object EmbeddedBackendPool {
         args: Shizuku.UserServiceArgs?, epoch: Long?): Entry {
         requireMainThread()
         if (binder in retiring) {
-            Log.w("GmoBackendCleanup", "Retiring backend: ${cleanup.snapshot(cleanupBackend(mode))}")
+            AppRuntimeLogStore.warn(
+                RuntimeLogCategory.EMBEDDED,
+                "EMBEDDED_BACKEND_RETIRING",
+                "Retiring backend: ${cleanup.snapshot(cleanupBackend(mode))}"
+            )
             error("上一后端正在结束，请稍后明确重连")
         }
         acquire(mode)?.let { reused ->
@@ -120,7 +134,7 @@ internal object EmbeddedBackendPool {
         retiring += entry.factory.binder()
         entry.revoke?.close(); entry.revoke = null
         entry.shizukuDeath?.let(Shizuku::removeBinderDeadListener); entry.shizukuDeath = null
-        entry.death?.let { runCatching { entry.factory.binder().unlinkToDeath(it, 0) } }; entry.death = null
+        entry.death?.let { runCatchingCancellable { entry.factory.binder().unlinkToDeath(it, 0) } }; entry.death = null
         // Base CLOSE recursively retires all owned child sessions before the binding is dropped.
         entry.closing = cleanup.submit(cleanupBackend(entry.mode), { entry.factory.close() }) { result ->
             // This callback runs only after CLOSE really returns (or cannot be scheduled).
@@ -134,10 +148,16 @@ internal object EmbeddedBackendPool {
     }
     fun unbind(mode: ChromeSurfaceView.Backend?, connection: ServiceConnection?, args: Shizuku.UserServiceArgs?, remove: Boolean = true) {
         if (connection == null) return
-        runCatching { when (mode) {
+        runCatchingCancellable { when (mode) {
             ChromeSurfaceView.Backend.ROOT -> RootService.unbind(connection)
             ChromeSurfaceView.Backend.SHIZUKU -> if (args != null) Shizuku.unbindUserService(args, connection, remove)
             else -> Unit
-        } }
+        } }.onFailure { err ->
+            AppRuntimeLogStore.warn(
+                RuntimeLogCategory.EMBEDDED,
+                "EMBEDDED_BACKEND_UNBIND_FAIL",
+                "${mode?.name}: ${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}"
+            )
+        }
     }
 }

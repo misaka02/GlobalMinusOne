@@ -94,9 +94,9 @@ class SystemCardActionDispatchTest {
         }
     }
 
-    @Test fun unavailableSplitAndUnrelatedCardsHaveNoSystemSideEffects() {
+    @Test fun unrelatedCardsHaveNoSystemSideEffects() {
         val commands = Commands()
-        for (type in listOf(ComponentType.ACTION_SPLIT_SCREEN, ComponentType.NOTE_CARD, ComponentType.FOLDER)) commands.dispatch(type)
+        for (type in listOf(ComponentType.TEXT_LABEL, ComponentType.NOTE_CARD, ComponentType.FOLDER)) commands.dispatch(type)
         assertTrue(commands.events.isEmpty())
     }
 

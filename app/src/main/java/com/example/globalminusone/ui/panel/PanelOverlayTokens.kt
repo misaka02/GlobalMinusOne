@@ -11,73 +11,150 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.globalminusone.data.style.GmoAccentPreset
+import com.example.globalminusone.data.style.OverlayChromeRadiiDp
+import com.example.globalminusone.data.style.OverlayChromeTokens
+import com.example.globalminusone.data.style.resolveOverlayChromeTokens
+import com.example.globalminusone.theme.GmoColors
+import com.example.globalminusone.theme.GmoTheme
 import com.example.globalminusone.ui.AppIcons as Icons
 
-/** Unified overlay modal, sheet, and floating chrome surface tokens (UI 3.0 Swiss Graphite & Porcelain). */
+/**
+ * Unified overlay modal, sheet, and floating chrome surface tokens (Warm Matte Dark / Soft Light).
+ * Exposes all canonical design-system fields alongside legacy compatibility aliases so existing
+ * panels compile cleanly across incremental UI phases.
+ */
 @Immutable
 internal data class PanelOverlayTokens(
     val sheetBg: Color,
-    val elevatedSurface: Color,
-    val cardBg: Color,
-    val chipBg: Color,
-    val inputBg: Color,
-    val border: Color,
-    val divider: Color,
+    val surfaceCard: Color,
+    val surfaceWell: Color,
+    val surfaceControl: Color,
+    val surfaceTrack: Color,
+    val segActive: Color,
+    val ctaPrimaryBg: Color,
+    val ctaPrimaryFg: Color,
     val textPrimary: Color,
     val textSecondary: Color,
-    val textDisabled: Color,
-    val handle: Color,
-    val danger: Color,
-    val isDark: Boolean
+    val textMuted: Color,
+    val hairline: Color,
+    val cardBorder: Color,
+    val destructive: Color,
+    val destructiveSoft: Color,
+    val accent: Color,
+    val accentSoft: Color,
+    val accentRing: Color,
+    val accentText: Color,
+    val accentFg: Color,
+    val isDark: Boolean,
+    // Legacy copy-compatible aliases defaulted to the new elevation tokens.
+    val elevatedSurface: Color = sheetBg,
+    val cardBg: Color = surfaceCard,
+    val chipBg: Color = surfaceControl,
+    val inputBg: Color = surfaceWell,
+    val border: Color = hairline,
+    val divider: Color = hairline,
+    val textDisabled: Color = textMuted,
+    val handle: Color = surfaceTrack,
+    val danger: Color = destructive
 )
 
 internal object PanelOverlayRadii {
-    val Sheet = 24.dp
-    val Card = 18.dp
-    val Control = 12.dp
-    val Chip = 10.dp
+    val Sheet = OverlayChromeRadiiDp.SHEET.dp
+    val Card = OverlayChromeRadiiDp.CARD.dp
+    val Well = OverlayChromeRadiiDp.WELL.dp
+    val Control = OverlayChromeRadiiDp.CONTROL.dp
+    val Chip = OverlayChromeRadiiDp.CHIP.dp
+    val Pill = OverlayChromeRadiiDp.PILL.dp
+    val Cta = OverlayChromeRadiiDp.CTA.dp
 }
 
-private val DarkOverlayTokens = PanelOverlayTokens(
-    sheetBg = Color(0xFF12161C),
-    elevatedSurface = Color(0xFF181E27),
-    cardBg = Color(0xFF1F2631),
-    chipBg = Color(0xFF262F3C),
-    inputBg = Color(0xFF262F3C),
-    border = Color(0xFF2E3847),
-    divider = Color(0xFF2E3847),
-    textPrimary = Color(0xFFF2F4F7),
-    textSecondary = Color(0xFF98A2B0),
-    textDisabled = Color(0xFF566070),
-    handle = Color(0xFF3E4857),
-    danger = Color(0xFFF87171),
-    isDark = true
+private fun OverlayChromeTokens.toComposeTokens(): PanelOverlayTokens = PanelOverlayTokens(
+    sheetBg = Color(sheetBgArgb),
+    surfaceCard = Color(surfaceCardArgb),
+    surfaceWell = Color(surfaceWellArgb),
+    surfaceControl = Color(surfaceControlArgb),
+    surfaceTrack = Color(surfaceTrackArgb),
+    segActive = Color(segActiveArgb),
+    ctaPrimaryBg = Color(ctaPrimaryBgArgb),
+    ctaPrimaryFg = Color(ctaPrimaryFgArgb),
+    textPrimary = Color(textPrimaryArgb),
+    textSecondary = Color(textSecondaryArgb),
+    textMuted = Color(textMutedArgb),
+    hairline = Color(hairlineArgb),
+    cardBorder = Color(cardBorderArgb),
+    destructive = Color(destructiveArgb),
+    destructiveSoft = Color(destructiveSoftArgb),
+    accent = Color(accent.accentArgb),
+    accentSoft = Color(accent.softArgb),
+    accentRing = Color(accent.ringArgb),
+    accentText = Color(accent.textArgb),
+    accentFg = Color(accent.fgArgb),
+    isDark = isDark
 )
 
-private val LightOverlayTokens = PanelOverlayTokens(
-    sheetBg = Color(0xFFFFFFFF),
-    elevatedSurface = Color(0xFFF6F7F5),
-    cardBg = Color(0xFFFFFFFF),
-    chipBg = Color(0xFFECEEE9),
-    inputBg = Color(0xFFECEEE9),
-    border = Color(0xFFE1E4DC),
-    divider = Color(0xFFE1E4DC),
-    textPrimary = Color(0xFF141619),
-    textSecondary = Color(0xFF5A626D),
-    textDisabled = Color(0xFFADB5C0),
-    handle = Color(0xFFD5D9D0),
-    danger = Color(0xFFDC2626),
-    isDark = false
+internal fun GmoColors.toPanelOverlayTokens(): PanelOverlayTokens = PanelOverlayTokens(
+    sheetBg = sheetBg,
+    surfaceCard = surfaceCard,
+    surfaceWell = surfaceWell,
+    surfaceControl = surfaceControl,
+    surfaceTrack = surfaceTrack,
+    segActive = segActive,
+    ctaPrimaryBg = ctaPrimaryBg,
+    ctaPrimaryFg = ctaPrimaryFg,
+    textPrimary = textPrimary,
+    textSecondary = textSecondary,
+    textMuted = textMuted,
+    hairline = hairline,
+    cardBorder = cardBorder,
+    destructive = destructive,
+    destructiveSoft = destructiveSoft,
+    accent = accent,
+    accentSoft = accentSoft,
+    accentRing = accentRing,
+    accentText = accentText,
+    accentFg = accentFg,
+    isDark = isDark
 )
 
-internal fun panelOverlayTokens(palette: PanelPalette): PanelOverlayTokens =
-    if (palette.isDark) DarkOverlayTokens else LightOverlayTokens
+private val DarkOverlayTokensByPreset: Map<GmoAccentPreset, PanelOverlayTokens> =
+    GmoAccentPreset.entries.associateWith {
+        resolveOverlayChromeTokens(isDark = true, accentPreset = it).toComposeTokens()
+    }
+
+private val LightOverlayTokensByPreset: Map<GmoAccentPreset, PanelOverlayTokens> =
+    GmoAccentPreset.entries.associateWith {
+        resolveOverlayChromeTokens(isDark = false, accentPreset = it).toComposeTokens()
+    }
+
+/**
+ * Reactive composable overlay chrome tokens backed by [GmoTheme.colors] (`LocalGmoColors`), so
+ * switching the app-wide accent preset or dynamic color immediately repaints panel chrome surfaces.
+ */
+@Composable
+@ReadOnlyComposable
+internal fun currentPanelOverlayTokens(isDark: Boolean): PanelOverlayTokens {
+    val live = GmoTheme.colors
+    return if (live.isDark == isDark) {
+        live.toPanelOverlayTokens()
+    } else if (isDark) {
+        DarkOverlayTokensByPreset.getValue(live.accentPreset)
+    } else {
+        LightOverlayTokensByPreset.getValue(live.accentPreset)
+    }
+}
+
+@Composable
+@ReadOnlyComposable
+internal fun currentPanelOverlayTokens(palette: PanelPalette): PanelOverlayTokens =
+    currentPanelOverlayTokens(isDark = palette.resolvedStyle.overlayTokens.isDark)
 
 @Composable
 internal fun PeekCanvasOverlayBar(
@@ -91,8 +168,8 @@ internal fun PeekCanvasOverlayBar(
         onClick = onRestore,
         modifier = modifier.padding(bottom = 14.dp),
         shape = RoundedCornerShape(999.dp),
-        color = tokens.elevatedSurface,
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.55f)),
+        color = tokens.surfaceCard,
+        border = BorderStroke(1.dp, tokens.accentRing),
         shadowElevation = 8.dp
     ) {
         Row(

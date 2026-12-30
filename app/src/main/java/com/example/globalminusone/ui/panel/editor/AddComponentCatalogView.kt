@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -18,32 +19,40 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.globalminusone.ActionPickerKind
+import com.example.globalminusone.core.ports.ActionPickerKind
 import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.policy.AppQuickSearchMatcher
+import com.example.globalminusone.data.style.GmoMetricsDp
+import com.example.globalminusone.theme.GmoColors
+import com.example.globalminusone.theme.GmoTheme
+import com.example.globalminusone.theme.GmoTypography
 import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.PlatformPinyinProvider
-import com.example.globalminusone.ui.panel.container.FolderReturnState
+import com.example.globalminusone.ui.panel.FolderReturnState
+import com.example.globalminusone.ui.shared.GmoSegmentOption
+import com.example.globalminusone.ui.shared.GmoSegmentedControl
 
 @Immutable
 internal data class AddCatalogPalette(
@@ -70,7 +79,6 @@ internal class AddCatalogHost(
     val onDismiss: () -> Unit
 )
 
-@Suppress("LongParameterList")
 @Composable
 internal fun AddComponentCatalogView(
     categories: List<AddCategoryItem>,
@@ -82,6 +90,7 @@ internal fun AddComponentCatalogView(
     onSelectGroup: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val gmo = GmoTheme.colors
     val trimmedQuery = query.trim()
     val filtered = rememberFilteredCatalogItems(categories, trimmedQuery, selectedGroup)
     val grouped = remember(filtered, trimmedQuery) {
@@ -93,17 +102,18 @@ internal fun AddComponentCatalogView(
     val onTrigger: (Int) -> Unit = { id -> dispatchCatalogCategory(id, context, host) }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        CatalogSearchField(query = query, onQueryChange = onQueryChange)
+        CatalogSearchField(query = query, colors = colors, gmo = gmo, onQueryChange = onQueryChange)
         if (trimmedQuery.isEmpty()) {
-            CatalogFilterTabRow(selectedGroup = selectedGroup, colors = colors, onSelectGroup = onSelectGroup)
+            CatalogFilterTabRow(selectedGroup = selectedGroup, gmo = gmo, onSelectGroup = onSelectGroup)
         }
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(10.dp))
         CatalogGridContent(
             filtered = filtered,
             grouped = grouped,
             heroFeatured = heroFeatured,
             showHero = trimmedQuery.isEmpty() && selectedGroup == "全部",
             colors = colors,
+            gmo = gmo,
             onTrigger = onTrigger,
             modifier = Modifier.weight(1f).fillMaxWidth()
         )
@@ -152,56 +162,76 @@ private fun scoreCatalogCategories(
 
 @NonRestartableComposable
 @Composable
-private fun CatalogSearchField(query: String, onQueryChange: (String) -> Unit) {
-    OutlinedTextField(
-        value = query,
-        onValueChange = { onQueryChange(it.take(40)) },
-        modifier = Modifier.fillMaxWidth(),
-        singleLine = true,
-        shape = RoundedCornerShape(14.dp),
-        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
-        placeholder = { Text("搜索组件、拼音缩写或功能…", fontSize = 12.sp) },
-        trailingIcon = if (query.isNotEmpty()) {
-            {
-                IconButton(onClick = { onQueryChange("") }, modifier = Modifier.size(28.dp)) {
-                    Icon(Icons.Rounded.Close, "清空搜索", modifier = Modifier.size(16.dp))
-                }
+private fun CatalogSearchField(
+    query: String,
+    colors: AddCatalogPalette,
+    gmo: GmoColors,
+    onQueryChange: (String) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 40.dp)
+            .clip(RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp))
+            .background(colors.inputBg)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Icon(Icons.Rounded.Search, contentDescription = null, tint = gmo.textMuted, modifier = Modifier.size(17.dp))
+        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+            if (query.isEmpty()) {
+                Text("搜索组件、拼音缩写或功能…", color = gmo.textMuted, fontSize = 12.5.sp, maxLines = 1)
             }
-        } else null
-    )
-}
-
-@NonRestartableComposable
-@Composable
-private fun CatalogFilterTabRow(selectedGroup: String, colors: AddCatalogPalette, onSelectGroup: (String) -> Unit) {
-    val filterTabs = listOf(
-        "全部" to "全部",
-        "常用直达" to "直达",
-        "容器与排版" to "容器",
-        "系统控制与状态" to "控制",
-        "内容与高级工具" to "工具"
-    )
-    Row(modifier = Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        filterTabs.forEach { (groupKey, tabLabel) ->
-            val active = selectedGroup == groupKey
-            val bg = if (active) colors.accent else colors.inputBg
-            val fg = if (active) Color.White else colors.secondaryText
-            val weight = if (active) FontWeight.Bold else FontWeight.Medium
-            Surface(
-                onClick = { onSelectGroup(groupKey) },
-                modifier = Modifier.weight(1f).height(32.dp),
-                shape = RoundedCornerShape(10.dp),
-                color = bg
+            BasicTextField(
+                value = query,
+                onValueChange = { onQueryChange(it.take(40)) },
+                singleLine = true,
+                textStyle = TextStyle(color = colors.primaryText, fontSize = 13.sp),
+                cursorBrush = SolidColor(colors.accent),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+        if (query.isNotEmpty()) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(gmo.surfaceControl)
+                    .clickable { onQueryChange("") }
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Text(tabLabel, color = fg, fontSize = 11.5.sp, fontWeight = weight)
-                }
+                Icon(Icons.Rounded.Close, "清空搜索", tint = colors.secondaryText, modifier = Modifier.size(13.dp))
             }
         }
     }
 }
 
-@Suppress("LongParameterList")
+@NonRestartableComposable
+@Composable
+private fun CatalogFilterTabRow(
+    selectedGroup: String,
+    gmo: GmoColors,
+    onSelectGroup: (String) -> Unit
+) {
+    val options = remember {
+        listOf(
+            GmoSegmentOption("全部", "全部"),
+            GmoSegmentOption("常用直达", "直达"),
+            GmoSegmentOption("容器与排版", "容器"),
+            GmoSegmentOption("系统控制与状态", "控制"),
+            GmoSegmentOption("内容与高级工具", "工具")
+        )
+    }
+    GmoSegmentedControl(
+        options = options,
+        selected = selectedGroup,
+        onSelect = onSelectGroup,
+        modifier = Modifier.padding(top = 8.dp),
+        colors = gmo
+    )
+}
+
 @NonRestartableComposable
 @Composable
 private fun CatalogGridContent(
@@ -210,6 +240,7 @@ private fun CatalogGridContent(
     heroFeatured: List<AddCategoryItem>,
     showHero: Boolean,
     colors: AddCatalogPalette,
+    gmo: GmoColors,
     onTrigger: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -227,10 +258,15 @@ private fun CatalogGridContent(
     ) {
         if (showHero && heroFeatured.isNotEmpty()) {
             item(key = "hero_header", span = { GridItemSpan(2) }) {
-                Text("高频推荐", color = colors.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    text = "高频推荐",
+                    color = colors.secondaryText,
+                    style = GmoTypography.sectionCaption,
+                    modifier = Modifier.padding(start = 4.dp)
+                )
             }
             item(key = "hero_row", span = { GridItemSpan(2) }) {
-                CatalogHeroRow(heroFeatured = heroFeatured, colors = colors, onTrigger = onTrigger)
+                CatalogHeroRow(heroFeatured = heroFeatured, colors = colors, gmo = gmo, onTrigger = onTrigger)
             }
         }
         grouped.forEach { (groupTitle, groupItems) ->
@@ -238,15 +274,14 @@ private fun CatalogGridContent(
                 item(key = "header_$groupTitle", span = { GridItemSpan(2) }) {
                     Text(
                         text = groupTitle,
-                        color = colors.accent,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+                        color = colors.secondaryText,
+                        style = GmoTypography.sectionCaption,
+                        modifier = Modifier.padding(start = 4.dp, top = 4.dp, bottom = 1.dp)
                     )
                 }
             }
             items(groupItems, key = { it.id }) { cat ->
-                CatalogGridCard(cat = cat, colors = colors, onClick = { onTrigger(cat.id) })
+                CatalogGridCard(cat = cat, colors = colors, gmo = gmo, onClick = { onTrigger(cat.id) })
             }
         }
     }
@@ -254,26 +289,40 @@ private fun CatalogGridContent(
 
 @NonRestartableComposable
 @Composable
-private fun CatalogHeroRow(heroFeatured: List<AddCategoryItem>, colors: AddCatalogPalette, onTrigger: (Int) -> Unit) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+private fun CatalogHeroRow(
+    heroFeatured: List<AddCategoryItem>,
+    colors: AddCatalogPalette,
+    gmo: GmoColors,
+    onTrigger: (Int) -> Unit
+) {
+    val cardBorder = if (gmo.isDark) null else BorderStroke(0.5.dp, gmo.cardBorder)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         heroFeatured.forEach { hero ->
             Surface(
                 onClick = { onTrigger(hero.id) },
                 modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(14.dp),
                 color = colors.itemBg,
-                border = BorderStroke(0.8.dp, colors.accent.copy(alpha = 0.28f))
+                border = cardBorder
             ) {
                 Column(
-                    Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+                    Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    Icon(hero.icon, hero.name, tint = colors.accent, modifier = Modifier.size(20.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(gmo.accentSoft),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(hero.icon, hero.name, tint = colors.accent, modifier = Modifier.size(18.dp))
+                    }
                     Text(
-                        hero.name,
+                        text = hero.name,
                         color = colors.primaryText,
-                        fontSize = 11.sp,
+                        fontSize = 11.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -286,16 +335,26 @@ private fun CatalogHeroRow(heroFeatured: List<AddCategoryItem>, colors: AddCatal
 
 @NonRestartableComposable
 @Composable
-private fun CatalogGridCard(cat: AddCategoryItem, colors: AddCatalogPalette, onClick: () -> Unit) {
+private fun CatalogGridCard(
+    cat: AddCategoryItem,
+    colors: AddCatalogPalette,
+    gmo: GmoColors,
+    onClick: () -> Unit
+) {
+    val cardBorder = if (gmo.isDark) null else BorderStroke(0.5.dp, colors.itemBorderColor)
     Surface(
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick),
-        shape = RoundedCornerShape(12.dp),
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
         color = colors.itemBg,
-        border = BorderStroke(0.8.dp, colors.itemBorderColor)
+        border = cardBorder
     ) {
-        Row(modifier = Modifier.padding(horizontal = 9.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(modifier = Modifier.padding(horizontal = 9.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
-                modifier = Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)).background(colors.accent.copy(alpha = 0.12f)),
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(gmo.accentSoft),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(cat.icon, cat.name, tint = colors.accent, modifier = Modifier.size(18.dp))
@@ -303,7 +362,7 @@ private fun CatalogGridCard(cat: AddCategoryItem, colors: AddCatalogPalette, onC
             Spacer(modifier = Modifier.width(8.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    cat.name,
+                    text = cat.name,
                     color = colors.primaryText,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -311,7 +370,7 @@ private fun CatalogGridCard(cat: AddCategoryItem, colors: AddCatalogPalette, onC
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    cat.desc,
+                    text = cat.desc,
                     color = colors.secondaryText,
                     fontSize = 10.5.sp,
                     lineHeight = 13.sp,

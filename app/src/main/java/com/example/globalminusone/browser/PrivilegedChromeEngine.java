@@ -11,6 +11,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Process;
 import android.os.SystemClock;
+import android.util.Log;
 import android.view.InputDevice;
 import android.view.InputEvent;
 import android.view.KeyEvent;
@@ -100,116 +101,144 @@ public final class PrivilegedChromeEngine {
             throw new IllegalArgumentException("Only http, https and about:blank can be opened");
         return value;
     }
+    @FunctionalInterface
+    interface OpenSurfaceBody<S> {
+        String run(java.util.function.Consumer<S> adoptSurface) throws Exception;
+    }
+
+    /** Enforces single-owner Surface consumption across validation, adoption, and failure paths. */
+    static <S> String consumeOpenSurface(
+            S target,
+            java.util.function.Consumer<S> release,
+            OpenSurfaceBody<S> body) throws Exception {
+        try (EmbeddedSurfaceInput<S> incoming = new EmbeddedSurfaceInput<>(target, release)) {
+            return body.run(adopted -> {
+                if (adopted != target) throw new IllegalArgumentException("Unexpected surface adopted");
+                incoming.transfer();
+            });
+        }
+    }
+
     public synchronized String open(Surface target, int width, int height, int density, String pkg, String url) throws Exception {
-        if (!CHROME.contains(pkg)) throw new SecurityException("Only an installed Chrome channel may be embedded");
-        return openWindow(target, width, height, density, pkg, url, null);
+        return consumeOpenSurface(target, Surface::release, adopt -> {
+            if (!CHROME.contains(pkg)) throw new SecurityException("Only an installed Chrome channel may be embedded");
+            adopt.accept(target);
+            return openWindow(target, width, height, density, pkg, url, null);
+        });
     }
     public synchronized String openApp(Surface target, int width, int height, int density, android.content.ComponentName component) throws Exception {
-        if (component == null) throw new IllegalArgumentException("Missing explicit app component");
-        if (CHROME.contains(component.getPackageName())) component = new android.content.ComponentName(
-                component.getPackageName(), "org.chromium.chrome.browser.ChromeTabbedActivity");
-        return openWindow(target, width, height, density, component.getPackageName(), "about:blank", component);
+        return consumeOpenSurface(target, Surface::release, adopt -> {
+            if (component == null) throw new IllegalArgumentException("Missing explicit app component");
+            android.content.ComponentName resolved = CHROME.contains(component.getPackageName())
+                    ? new android.content.ComponentName(component.getPackageName(), "org.chromium.chrome.browser.ChromeTabbedActivity")
+                    : component;
+            adopt.accept(target);
+            return openWindow(target, width, height, density, resolved.getPackageName(), "about:blank", resolved);
+        });
     }
     private synchronized String openWindow(Surface target, int width, int height, int density, String pkg, String url,
             android.content.ComponentName component) throws Exception {
-        size(width, height, density); checkedUrl(url);
-        if (target == null || !target.isValid()) throw new IllegalArgumentException("Browser surface is unavailable");
-        if (ownerContext.getApplicationInfo().uid / 100000 != 0) throw new IllegalStateException("This backend has not yet verified work-profile browser isolation");
-        if (!privileged) throw new SecurityException("应用小窗需要已授权的 Shizuku 或 Root；未启动外部应用");
-        if (launchGate.isOpening()) throw new IllegalStateException("Window launch is already in progress");
-        close();
-        if (taskAnchor != null || borrowedTaskId > 0) throw new IllegalStateException("上次小窗或借用任务回收尚未确认；未再次启动应用");
-        closingTasks = null;
-        long attempt = launchGate.begin();
-        this.chromePackage = pkg; this.width = width; this.height = height; this.canvasDensity = density;
-        this.chromeRoute = CHROME.contains(pkg);
-        this.chromeNativeHome = chromeRoute && component != null;
-        this.appComponent = chromeRoute ? null : component;
-        this.borrowedTaskId = -1;
-        this.appIsolatedTask = true;
-        launchSession = java.util.UUID.randomUUID().toString();
-        try {
-            Context context = displayContext();
-            android.content.ComponentName tabbed = chromeRoute ? new android.content.ComponentName(chromePackage,
-                    "org.chromium.chrome.browser.ChromeTabbedActivity") : appComponent;
-            android.content.pm.ActivityInfo info = context.getPackageManager().getActivityInfo(tabbed, 0);
-            targetUid = info.applicationInfo.uid;
-            boolean resizable = EmbeddedAppDisplaySupport.isActivityResizable(info);
-            if (chromeRoute && chromeNativeHome && !EmbeddedAppDisplaySupport.isChromeAppRouteSupported(context, chromePackage, info, resizable)) {
-                chromeRoute = false; chromeNativeHome = false; appComponent = component;
-                info = context.getPackageManager().getActivityInfo(component, 0);
-                resizable = EmbeddedAppDisplaySupport.isActivityResizable(info);
-            }
-            if (chromeRoute && !chromeNativeHome) {
-                int major = EmbeddedBrowserVersion.major(context.getPackageManager().getPackageInfo(chromePackage, 0).versionName);
-                ChromeLaunchPlan.requireBrowser(Build.VERSION.SDK_INT, major, info.launchMode, info.enabled && info.exported, resizable);
-            } else if (!chromeRoute) {
-                appIsolatedTask = EmbeddedAppLaunchPlan.supportsIsolatedTask(info.launchMode, info.documentLaunchMode, resizable);
-                appFlags = EmbeddedAppLaunchPlan.genericFlags(Build.VERSION.SDK_INT, info.launchMode, info.documentLaunchMode, info.enabled && info.exported, resizable);
-            }
-            if (!context.getPackageManager().hasSystemFeature(PackageManager.FEATURE_ACTIVITIES_ON_SECONDARY_DISPLAYS))
-                throw new IllegalStateException("Device does not support activities on secondary displays");
-            // The API-only probe uses a private display. Authorized embedding must also
-            // admit the user's IME UID; PUBLIC therefore needs explicit destroy-on-close.
-            int flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY;
-            if (privileged) {
-                int trusted = optionalFlag("VIRTUAL_DISPLAY_FLAG_TRUSTED");
-                if (trusted == 0) throw new IllegalStateException("Trusted secondary display API is unavailable");
-                int destroy = optionalFlag("VIRTUAL_DISPLAY_FLAG_DESTROY_CONTENT_ON_REMOVAL");
-                if (destroy == 0) throw new IllegalStateException("Safe browser display removal API is unavailable");
-                flags |= trusted | DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC | destroy;
-                // Preserve the remote focused editor while a physical touch first
-                // passes through the host display on its way to this surface.
-                flags |= optionalFlag("VIRTUAL_DISPLAY_FLAG_OWN_FOCUS");
-            }
-            surface = target;
-            virtualDisplay = ((DisplayManager) context.getSystemService(Context.DISPLAY_SERVICE)).createVirtualDisplay(
-                    "GlobalMinusOne-Chrome-" + Process.myPid(), width, height, density, target, flags);
-            if (virtualDisplay == null) throw new IllegalStateException("Android did not create the browser display");
-            // Server links the owner's lifetime Binder. Time without a host
-            // heartbeat is not permission loss and must not retire this task.
-            openedAt = lastContact = SystemClock.elapsedRealtime();
-            int displayId = virtualDisplay.getDisplay().getDisplayId();
-            EmbeddedAppDisplaySupport.configureImeBestEffort(displayId);
-            taskAnchor = EmbeddedAppDisplaySupport.createAnchorForWindow(
-                    displayId, width, height, chromeRoute && !chromeNativeHome, chromeRoute || appIsolatedTask);
-            EmbeddedAppDisplaySupport.collectPreexistingTasks(context, preexistingTaskIds, chromeRoute && !chromeNativeHome);
-            if (!launchGate.isCurrent(attempt)) throw new IllegalStateException("Window launch was cancelled");
-            int existingTask = (!chromeRoute && !appIsolatedTask)
-                    ? EmbeddedAppDisplaySupport.findExistingTopLevelTaskId(context, appComponent)
-                    : EmbeddedAppDisplaySupport.TASK_NONE;
-            if (existingTask == EmbeddedAppDisplaySupport.TASK_UNSAFE_OR_AMBIGUOUS)
-                throw new IllegalStateException("该应用当前在主屏有多个任务或处于分屏中，暂不支持无损切入小窗");
-            if (existingTask > 0) {
-                borrowedTaskId = existingTask;
-                if (!EmbeddedAppDisplaySupport.moveTaskToDisplay(existingTask, displayId)) {
-                    borrowedTaskId = -1;
-                    throw new IllegalStateException("系统未允许将现有应用任务移入小窗，未改动原窗口");
+        return consumeOpenSurface(target, Surface::release, adopt -> {
+            size(width, height, density); checkedUrl(url);
+            if (target == null || !target.isValid()) throw new IllegalArgumentException("Browser surface is unavailable");
+            if (ownerContext.getApplicationInfo().uid / 100000 != 0) throw new IllegalStateException("This backend has not yet verified work-profile browser isolation");
+            if (!privileged) throw new SecurityException("应用小窗需要已授权的 Shizuku 或 Root；未启动外部应用");
+            if (launchGate.isOpening()) throw new IllegalStateException("Window launch is already in progress");
+            close();
+            if (taskAnchor != null || borrowedTaskId > 0) throw new IllegalStateException("上次小窗或借用任务回收尚未确认；未再次启动应用");
+            closingTasks = null;
+            long attempt = launchGate.begin();
+            this.chromePackage = pkg; this.width = width; this.height = height; this.canvasDensity = density;
+            this.chromeRoute = CHROME.contains(pkg);
+            this.chromeNativeHome = chromeRoute && component != null;
+            this.appComponent = chromeRoute ? null : component;
+            this.borrowedTaskId = -1;
+            this.appIsolatedTask = true;
+            launchSession = java.util.UUID.randomUUID().toString();
+            try {
+                Context context = displayContext();
+                android.content.ComponentName tabbed = chromeRoute ? new android.content.ComponentName(chromePackage,
+                        "org.chromium.chrome.browser.ChromeTabbedActivity") : appComponent;
+                android.content.pm.ActivityInfo info = context.getPackageManager().getActivityInfo(tabbed, 0);
+                targetUid = info.applicationInfo.uid;
+                boolean resizable = EmbeddedAppDisplaySupport.isActivityResizable(info);
+                if (chromeRoute && chromeNativeHome && !EmbeddedAppDisplaySupport.isChromeAppRouteSupported(context, chromePackage, info, resizable)) {
+                    chromeRoute = false; chromeNativeHome = false; appComponent = component;
+                    info = context.getPackageManager().getActivityInfo(component, 0);
+                    resizable = EmbeddedAppDisplaySupport.isActivityResizable(info);
                 }
-            } else launch(checkedUrl(url), true);
-            long deadline = SystemClock.elapsedRealtime() + 8_000;
-            ActivityManager.RunningTaskInfo task;
-            while (true) {
+                if (chromeRoute && !chromeNativeHome) {
+                    int major = EmbeddedBrowserVersion.major(context.getPackageManager().getPackageInfo(chromePackage, 0).versionName);
+                    ChromeLaunchPlan.requireBrowser(Build.VERSION.SDK_INT, major, info.launchMode, info.enabled && info.exported, resizable);
+                } else if (!chromeRoute) {
+                    appIsolatedTask = EmbeddedAppLaunchPlan.supportsIsolatedTask(info.launchMode, info.documentLaunchMode, resizable);
+                    appFlags = EmbeddedAppLaunchPlan.genericFlags(Build.VERSION.SDK_INT, info.launchMode, info.documentLaunchMode, info.enabled && info.exported, resizable);
+                }
+                if (!context.getPackageManager().hasSystemFeature(PackageManager.FEATURE_ACTIVITIES_ON_SECONDARY_DISPLAYS))
+                    throw new IllegalStateException("Device does not support activities on secondary displays");
+                // The API-only probe uses a private display. Authorized embedding must also
+                // admit the user's IME UID; PUBLIC therefore needs explicit destroy-on-close.
+                int flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY;
+                if (privileged) {
+                    int trusted = optionalFlag("VIRTUAL_DISPLAY_FLAG_TRUSTED");
+                    if (trusted == 0) throw new IllegalStateException("Trusted secondary display API is unavailable");
+                    int destroy = optionalFlag("VIRTUAL_DISPLAY_FLAG_DESTROY_CONTENT_ON_REMOVAL");
+                    if (destroy == 0) throw new IllegalStateException("Safe browser display removal API is unavailable");
+                    flags |= trusted | DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC | destroy;
+                    // Preserve the remote focused editor while a physical touch first
+                    // passes through the host display on its way to this surface.
+                    flags |= optionalFlag("VIRTUAL_DISPLAY_FLAG_OWN_FOCUS");
+                }
+                adopt.accept(target);
+                surface = target;
+                virtualDisplay = ((DisplayManager) context.getSystemService(Context.DISPLAY_SERVICE)).createVirtualDisplay(
+                        "GlobalMinusOne-Chrome-" + Process.myPid(), width, height, density, target, flags);
+                if (virtualDisplay == null) throw new IllegalStateException("Android did not create the browser display");
+                // Server links the owner's lifetime Binder. Time without a host
+                // heartbeat is not permission loss and must not retire this task.
+                openedAt = lastContact = SystemClock.elapsedRealtime();
+                int displayId = virtualDisplay.getDisplay().getDisplayId();
+                EmbeddedAppDisplaySupport.configureImeBestEffort(displayId);
+                taskAnchor = EmbeddedAppDisplaySupport.createAnchorForWindow(
+                        displayId, width, height, chromeRoute && !chromeNativeHome, chromeRoute || appIsolatedTask);
+                EmbeddedAppDisplaySupport.collectPreexistingTasks(context, preexistingTaskIds, chromeRoute && !chromeNativeHome);
                 if (!launchGate.isCurrent(attempt)) throw new IllegalStateException("Window launch was cancelled");
-                task = findOwnedTask(context);
-                if (task != null || SystemClock.elapsedRealtime() >= deadline) break;
-                if (((chromeRoute && !chromeNativeHome) || appIsolatedTask) && hasEscapedLaunch(context)) {
-                    throw new IllegalStateException("应用未进入面板显示区域，已结束本次窗口；没有外部启动回退");
+                int existingTask = (!chromeRoute && !appIsolatedTask)
+                        ? EmbeddedAppDisplaySupport.findExistingTopLevelTaskId(context, appComponent)
+                        : EmbeddedAppDisplaySupport.TASK_NONE;
+                if (existingTask == EmbeddedAppDisplaySupport.TASK_UNSAFE_OR_AMBIGUOUS)
+                    throw new IllegalStateException("该应用当前在主屏有多个任务或处于分屏中，暂不支持无损切入小窗");
+                if (existingTask > 0) {
+                    borrowedTaskId = existingTask;
+                    if (!EmbeddedAppDisplaySupport.moveTaskToDisplay(existingTask, displayId)) {
+                        borrowedTaskId = -1;
+                        throw new IllegalStateException("系统未允许将现有应用任务移入小窗，未改动原窗口");
+                    }
+                } else launch(checkedUrl(url), true);
+                long deadline = SystemClock.elapsedRealtime() + 8_000;
+                ActivityManager.RunningTaskInfo task;
+                while (true) {
+                    if (!launchGate.isCurrent(attempt)) throw new IllegalStateException("Window launch was cancelled");
+                    task = findOwnedTask(context);
+                    if (task != null || SystemClock.elapsedRealtime() >= deadline) break;
+                    if (((chromeRoute && !chromeNativeHome) || appIsolatedTask) && hasEscapedLaunch(context)) {
+                        throw new IllegalStateException("应用未进入面板显示区域，已结束本次窗口；没有外部启动回退");
+                    }
+                    wait(100);
                 }
-                wait(100);
-            }
-            if (task == null) throw new IllegalStateException(chromeRoute
-                    ? "Chrome 未提供可用新窗口，可能达到其多实例上限（部分版本为20个窗口）。请检查 Chrome 自身窗口列表；未删除旧窗口或个人数据"
-                    : "未确认应用小窗任务；已释放本次显示区域，请检查应用兼容性");
-            lastError = "";
-            launchGate.finish(attempt);
-            return status();
-        } catch (Exception failure) {
-            String originalFailure = failureMessage(failure);
-            if (launchGate.isCurrent(attempt)) { lastError = originalFailure; close(); }
-            if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
-            throw new IllegalStateException(originalFailure, failure);
-        } finally { launchGate.finish(attempt); }
+                if (task == null) throw new IllegalStateException(chromeRoute
+                        ? "Chrome 未提供可用新窗口，可能达到其多实例上限（部分版本为20个窗口）。请检查 Chrome 自身窗口列表；未删除旧窗口或个人数据"
+                        : "未确认应用小窗任务；已释放本次显示区域，请检查应用兼容性");
+                lastError = "";
+                launchGate.finish(attempt);
+                return status();
+            } catch (Exception failure) {
+                String originalFailure = failureMessage(failure);
+                if (launchGate.isCurrent(attempt)) { lastError = originalFailure; close(); }
+                if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
+                throw new IllegalStateException(originalFailure, failure);
+            } finally { launchGate.finish(attempt); }
+        });
     }
     private void launch(String url, boolean initial) throws Exception {
         if (virtualDisplay == null) throw new IllegalStateException("Chrome display is closed");
@@ -310,109 +339,11 @@ public final class PrivilegedChromeEngine {
         if (!privileged || launchSession == null) return;
         if (closingTasks == null) closingTasks = new EmbeddedTaskCloseState(
                 launchSession, chromePackage, preexistingTaskIds, ownedTasks.snapshot());
-        EmbeddedTaskCloseState.Result result = closingTasks.verify(new EmbeddedTaskCloseState.Port() {
-            private Object service;
-            @Override public EmbeddedTaskCloseState.Snapshot snapshot() throws Exception {
-                java.util.Map<Integer, EmbeddedTaskCloseState.Evidence> tasks = new java.util.HashMap<>();
-                boolean complete = true;
-                Context context = displayContext();
-                Class<?> manager = Class.forName(Build.VERSION.SDK_INT >= 29
-                        ? "android.app.ActivityTaskManager" : "android.app.ActivityManager");
-                service = manager.getMethod("getService").invoke(null);
-                try {
-                    java.util.List<ActivityManager.RunningTaskInfo> running =
-                            ((ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE)).getRunningTasks(4096);
-                    if (running.size() >= 4096) complete = false;
-                    for (ActivityManager.RunningTaskInfo task : running)
-                        recordClosingTask(tasks, task, false);
-                } catch (Exception failure) { complete = false; }
-                try {
-                    Method recent = service.getClass().getMethod("getRecentTasks", int.class, int.class, int.class);
-                    recent.setAccessible(true);
-                    Object slice = recent.invoke(service, 4096, ActivityManager.RECENT_WITH_EXCLUDED, 0);
-                    Method getList = slice.getClass().getMethod("getList"); getList.setAccessible(true);
-                    Object items = getList.invoke(slice);
-                    if (!(items instanceof java.util.List)) throw new IllegalStateException("Unknown recent task snapshot");
-                    if (((java.util.List<?>) items).size() >= 4096) complete = false;
-                    for (Object item : (java.util.List<?>) items) {
-                        if (!(item instanceof ActivityManager.RecentTaskInfo)) {
-                            complete = false; continue;
-                        }
-                        ActivityManager.RecentTaskInfo task = (ActivityManager.RecentTaskInfo) item;
-                        int id = EmbeddedTaskInfo.taskId(task);
-                        if (!tasks.containsKey(id)) tasks.put(id, new EmbeddedTaskCloseState.Evidence(false,
-                                task.baseIntent == null ? null : task.baseIntent.getStringExtra(SESSION_EXTRA),
-                                Build.VERSION.SDK_INT >= 29 && task.baseActivity != null ? task.baseActivity.getPackageName() :
-                                        task.baseIntent != null && task.baseIntent.getComponent() != null
-                                                ? task.baseIntent.getComponent().getPackageName() : null));
-                    }
-                } catch (Exception failure) { complete = false; }
-                try {
-                    if (taskAnchor != null) for (ActivityManager.RunningTaskInfo task : taskAnchor.children())
-                        recordClosingTask(tasks, task, true);
-                } catch (Exception failure) { complete = false; }
-                return new EmbeddedTaskCloseState.Snapshot(tasks, complete);
-            }
-            @Override public EmbeddedTaskCloseState.Evidence revalidate(int id) throws Exception {
-                if (preexistingTaskIds.contains(id)) return null;
-                try {
-                    if (taskAnchor != null) for (ActivityManager.RunningTaskInfo task : taskAnchor.children()) {
-                        if (EmbeddedTaskInfo.taskId(task) == id)
-                            return new EmbeddedTaskCloseState.Evidence(true,
-                                    EmbeddedTaskInfo.baseIntent(task) == null ? null : EmbeddedTaskInfo.baseIntent(task).getStringExtra(SESSION_EXTRA),
-                                    task.baseActivity == null ? null : task.baseActivity.getPackageName());
-                    }
-                } catch (Exception unknownRoot) { /* A fresh session marker may still prove an escaped task. */ }
-                // Only escaped/finished candidates need this bounded fallback. A truncated
-                // or failed running query cannot authorize falling back to older recents.
-                final int limit = 128;
-                try {
-                    java.util.List<ActivityManager.RunningTaskInfo> running =
-                            ((ActivityManager) displayContext().getSystemService(Context.ACTIVITY_SERVICE)).getRunningTasks(limit);
-                    if (running.size() >= limit) return null;
-                    for (ActivityManager.RunningTaskInfo task : running) {
-                        if (EmbeddedTaskInfo.taskId(task) != id) continue;
-                        if (task.getClass().getField("userId").getInt(task) != 0) return null;
-                        // The current running identity wins, including mismatched/absent
-                        // markers. Never replace it with a stale matching recent Intent.
-                        return new EmbeddedTaskCloseState.Evidence(false,
-                                EmbeddedTaskInfo.baseIntent(task) == null ? null : EmbeddedTaskInfo.baseIntent(task).getStringExtra(SESSION_EXTRA),
-                                task.baseActivity == null ? null : task.baseActivity.getPackageName());
-                    }
-                    Method recent = service.getClass().getMethod("getRecentTasks", int.class, int.class, int.class);
-                    recent.setAccessible(true);
-                    Object slice = recent.invoke(service, limit, ActivityManager.RECENT_WITH_EXCLUDED, 0);
-                    Method getList = slice.getClass().getMethod("getList"); getList.setAccessible(true);
-                    Object items = getList.invoke(slice);
-                    if (!(items instanceof java.util.List) || ((java.util.List<?>) items).size() >= limit) return null;
-                    for (Object item : (java.util.List<?>) items) {
-                        if (!(item instanceof ActivityManager.RecentTaskInfo)) return null;
-                        ActivityManager.RecentTaskInfo task = (ActivityManager.RecentTaskInfo) item;
-                        if (EmbeddedTaskInfo.taskId(task) != id) continue;
-                        return new EmbeddedTaskCloseState.Evidence(false,
-                                task.baseIntent == null ? null : task.baseIntent.getStringExtra(SESSION_EXTRA),
-                                Build.VERSION.SDK_INT >= 29 && task.baseActivity != null ? task.baseActivity.getPackageName() :
-                                        task.baseIntent != null && task.baseIntent.getComponent() != null
-                                                ? task.baseIntent.getComponent().getPackageName() : null);
-                    }
-                } catch (Exception unknownTask) { /* No fresh identity; preserve evidence without deleting. */ }
-                return null;
-            }
-            @Override public boolean remove(int id) throws Exception {
-                Method remove = service.getClass().getMethod("removeTask", int.class);
-                remove.setAccessible(true);
-                return Boolean.TRUE.equals(remove.invoke(service, id));
-            }
-        });
+        EmbeddedTaskCloseState.Result result = closingTasks.verify(
+                new EmbeddedTaskCleanupPort(this::displayContext, SESSION_EXTRA, preexistingTaskIds, taskAnchor));
         if (!result.confirmed() && (lastError.isEmpty() || TASK_CLEANUP_PENDING.equals(lastError)))
             lastError = TASK_CLEANUP_PENDING;
         else if (TASK_CLEANUP_PENDING.equals(lastError)) lastError = "";
-    }
-    private void recordClosingTask(java.util.Map<Integer, EmbeddedTaskCloseState.Evidence> tasks,
-                                   ActivityManager.RunningTaskInfo task, boolean currentRoot) {
-        tasks.put(EmbeddedTaskInfo.taskId(task), new EmbeddedTaskCloseState.Evidence(currentRoot,
-                EmbeddedTaskInfo.baseIntent(task) == null ? null : EmbeddedTaskInfo.baseIntent(task).getStringExtra(SESSION_EXTRA),
-                task.baseActivity == null ? null : task.baseActivity.getPackageName()));
     }
     /** Immutable evidence survives display release and subsequent independent launches. */
     public synchronized java.util.List<EmbeddedTaskCloseState.Result> unconfirmedTaskCloses() {
@@ -458,7 +389,10 @@ public final class PrivilegedChromeEngine {
                 if (virtualDisplay == null) throw new IllegalStateException("应用显示区域已关闭");
                 if (target == null) {
                     if (parkingSurface != null && !parkingSurface.matchesSize(this.width, this.height)) {
-                        try { parkingSurface.close(); } catch (Exception ignored) { }
+                        try { parkingSurface.close(); }
+                        catch (Exception closeErr) {
+                            Log.w("GmoChromeEngine", "Parking surface close failed: " + failureMessage(closeErr));
+                        }
                         parkingSurface = null;
                     }
                     if (parkingSurface == null) parkingSurface = new ChromeParkingSurface(this.width, this.height);
@@ -548,6 +482,7 @@ public final class PrivilegedChromeEngine {
         lastContact = SystemClock.elapsedRealtime();
     }
     public synchronized String touch(MotionEvent event) throws Exception {
+        if (event == null) throw new IllegalArgumentException("Missing browser touch event");
         if (geometryUncertain) throw new IllegalStateException("画布尺寸尚待确认，未向应用发送触摸");
         int action = event.getActionMasked();
         if (event.getPointerCount() < 1 || event.getPointerCount() > 5 || !(action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE ||
@@ -637,17 +572,30 @@ public final class PrivilegedChromeEngine {
             try {
                 borrowedTaskId = EmbeddedAppDisplaySupport.detectPreexistingTaskOnDisplay(
                         displayContext(), virtualDisplay.getDisplay().getDisplayId(), chromePackage, preexistingTaskIds);
-            } catch (Exception ignored) { }
+            } catch (Exception detectErr) {
+                Log.w("GmoChromeEngine", "Preexisting task detection failed on close: " + failureMessage(detectErr));
+            }
         }
         if (borrowedTaskId > 0 && virtualDisplay != null) {
             boolean restored = false;
+            String restoreFailure = null;
             try {
                 restored = EmbeddedAppDisplaySupport.restoreBorrowedTaskToDefaultDisplay(
                         displayContext(), borrowedTaskId, virtualDisplay.getDisplay().getDisplayId());
-            } catch (Exception ignored) { }
+            } catch (Exception restoreErr) {
+                restoreFailure = failureMessage(restoreErr);
+                Log.w("GmoChromeEngine", "Borrowed task restore failed: " + restoreFailure);
+            }
             if (!restored) {
-                if (surface != null) { try { virtualDisplay.setSurface(null); surface.release(); } catch (Exception ignored) { } surface = null; }
-                lastError = "原应用任务尚未确认迁回主屏，已保留显示区域以防关闭应用；请重试关闭";
+                if (surface != null) {
+                    try { virtualDisplay.setSurface(null); surface.release(); }
+                    catch (Exception detachErr) {
+                        Log.w("GmoChromeEngine", "Surface detach during borrowed-task retention failed: " + failureMessage(detachErr));
+                    }
+                    surface = null;
+                }
+                lastError = "原应用任务尚未确认迁回主屏，已保留显示区域以防关闭应用；请重试关闭"
+                        + (restoreFailure == null ? "" : "（" + restoreFailure + "）");
                 return;
             }
         }

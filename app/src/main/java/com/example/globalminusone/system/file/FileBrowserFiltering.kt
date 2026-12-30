@@ -1,5 +1,7 @@
 package com.example.globalminusone.system.file
 
+import com.example.globalminusone.core.async.runCatchingCancellable
+
 /** Continuation adds a batch without discarding matches already published by the same query. */
 internal fun mergeFileSearchResults(previous: FileSearchResult?, page: FileSearchResult): FileSearchResult =
     page.copy(entries = (previous?.entries.orEmpty() + page.entries).distinctBy { it.location.key })
@@ -13,7 +15,7 @@ internal fun filterBrowserEntries(
     val matcher = try { FileSearchPattern(term, regex) } catch (_: RuntimeException) { return emptyList() }
     return entries.filter { entry ->
         if (!showHidden && entry.name.startsWith('.')) return@filter false
-        if (term.isNotBlank() && !runCatching { matcher.matches(entry.name) }.getOrDefault(false)) return@filter false
+        if (term.isNotBlank() && !runCatchingCancellable { matcher.matches(entry.name) }.getOrDefault(false)) return@filter false
         if (term.isBlank() && entry.isDirectory) return@filter true
         matchesQuickFilter(entry.name, quickFilter) && (category == FileCategory.ALL || FileCategory.of(entry) == category)
     }

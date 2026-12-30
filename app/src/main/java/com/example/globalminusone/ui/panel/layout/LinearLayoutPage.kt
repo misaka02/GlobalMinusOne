@@ -15,7 +15,7 @@ import com.example.globalminusone.service.WidgetHostManager
 import com.example.globalminusone.system.SystemController
 import kotlinx.coroutines.flow.collect
 import com.example.globalminusone.data.ComponentItem
-import com.example.globalminusone.data.GlobalMinusOneState
+import com.example.globalminusone.data.state.PanelPageLayoutState
 import com.example.globalminusone.data.MAX_CARD_SPACING_DP
 import com.example.globalminusone.data.MIN_CARD_SPACING_DP
 import com.example.globalminusone.data.MinusOneRepository
@@ -23,70 +23,69 @@ import com.example.globalminusone.data.PageConfig
 import com.example.globalminusone.data.policy.componentDisplayHeightDp
 import com.example.globalminusone.data.policy.isSingleIconLauncherItem
 import com.example.globalminusone.data.policy.isSliderBarType
-import com.example.globalminusone.ui.panel.gesture.LocalPanelGestureOwnership
 import com.example.globalminusone.ui.panel.gesture.LocalPanelScrollTarget
+import com.example.globalminusone.ui.panel.gesture.PanelGestureAxis
 import com.example.globalminusone.ui.panel.cards.RenderComponentItem
 import com.example.globalminusone.ui.panel.editor.cardLongPressToEdit
 import com.example.globalminusone.ui.panel.container.compactCurtainFractions
 import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
-import com.example.globalminusone.ui.panel.gesture.ownsPanelScrolling
-import com.example.globalminusone.ui.panel.gesture.panelScrollAxisForComponent
 import com.example.globalminusone.ui.panel.gesture.rememberPanelFlingBehavior
 import com.example.globalminusone.ui.panel.gesture.rememberPanelScrollTarget
+import com.example.globalminusone.ui.panel.LocalPageViewportActive
 
 @Composable
-fun LinearLayoutPage(page: PageConfig, pageIndex: Int, state: GlobalMinusOneState, repository: MinusOneRepository,
+fun LinearLayoutPage(page: PageConfig, pageIndex: Int, layoutState: PanelPageLayoutState, repository: MinusOneRepository,
     systemController: SystemController, widgetHostManager: WidgetHostManager,
     onBrightnessAdjusting: (Boolean) -> Unit, onRequestClose: () -> Unit, onOpenMainApp: () -> Unit,
     onOpenEditDialog: (ComponentItem) -> Unit, onOpenBottomNineKeyBar: () -> Unit, onOpenAddComponent: () -> Unit) {
-    val editing = state.editMode && !state.advancedConfig.layoutLocked
+    val editing = layoutState.isEditMode
     val viewport = LocalPageViewport.current ?: remember(page.id) { PageViewportMemory() }
     val componentIds = remember(page.components) { page.components.map { it.id } }
     val list = remember(page.id) { initialLinearViewport(viewport, componentIds) }
     val scrollTarget = rememberPanelScrollTarget(list)
     val visit = remember(page.id) { ViewportVisit() }
     val render: @Composable (ComponentItem) -> Unit = { item ->
-        RenderComponentItem(item, pageIndex, state, repository, systemController, widgetHostManager, editing,
-            state.selectedComponentId == item.id, onBrightnessAdjusting, onRequestClose, onOpenMainApp,
+        RenderComponentItem(item, pageIndex, repository, systemController, widgetHostManager, editing,
+            layoutState.selectedComponentId == item.id, onBrightnessAdjusting, onRequestClose, onOpenMainApp,
             onOpenEditDialog, onOpenBottomNineKeyBar, onOpenAddComponent)
     }
     if (editing) {
         val active = LocalPageViewportActive.current
+        val editingRevision = viewport.restoreRevision
         SideEffect {
             visit.active = active
             visit.editing = true
-            visit.restoreRevision = viewport.restoreRevision
+            visit.restoreRevision = editingRevision
         }
-        EditableLinearPage(page, pageIndex, state, repository, viewport.linearAnchor,
-            onViewportAnchorChanged = { if (active) viewport.linearAnchor = it }, content = render)
+        EditableLinearPage(page, layoutState, repository, viewport.linearAnchor,
+            onViewportAnchorChanged = { if (active) viewport.recordLinearAnchor(it, editingRevision) }, content = render)
         return
     }
     LinearPageViewportObserver(page.id, componentIds, viewport, list, visit)
     val density = LocalDensity.current
-    val owner = LocalPanelGestureOwnership.current
     val expansion = compactCurtainFractions(page.components)
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val columns = state.advancedConfig.gridColumns.coerceIn(8, 64)
-        val width = maxWidth.value - 24f
-        val unit = state.advancedConfig.heightUnitDp.takeIf { it > 0 }?.toFloat() ?: width / columns
-        val canScrollVertically by remember(list) {
-            derivedStateOf { list.canScrollForward || list.canScrollBackward }
-        }
+        val columns = layoutState.gridColumns.coerceIn(8, 64)
+        val width = (maxWidth.value - 24f).coerceAtLeast(1f)
         CompositionLocalProvider(LocalPanelScrollTarget provides scrollTarget) {
-        LazyColumn(state = list, flingBehavior = rememberPanelFlingBehavior(), userScrollEnabled = !owner.exclusiveVerticalActive && canScrollVertically,
-            modifier = Modifier.fillMaxSize().onSizeChanged { repository.updatePanelLayoutMetrics(with(density) { it.width.toDp().value }, density.fontScale) }
-                .cardLongPressToEdit("linear-background", !state.advancedConfig.layoutLocked, ignoreOwnedGesture = true) { repository.setEditMode(true) },
+        LazyColumn(state = list, flingBehavior = rememberPanelFlingBehavior(), userScrollEnabled = true,
+            modifier = Modifier.fillMaxSize().onSizeChanged {
+                if (it.width > 0 && density.density.isFinite() && density.density > 0f) {
+                    repository.updatePanelLayoutMetrics(with(density) { it.width.toDp().value }, density.fontScale)
+                }
+            }
+                .cardLongPressToEdit("linear-background", !layoutState.layoutLocked, ignoreOwnedGesture = true) { repository.setEditMode(true) },
             contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(state.themeConfig.cardSpacingDp.coerceIn(com.example.globalminusone.data.MIN_CARD_SPACING_DP, com.example.globalminusone.data.MAX_CARD_SPACING_DP).dp)) {
+            verticalArrangement = Arrangement.spacedBy(layoutState.cardSpacingDp.coerceIn(com.example.globalminusone.data.MIN_CARD_SPACING_DP, com.example.globalminusone.data.MAX_CARD_SPACING_DP).dp)) {
             items(page.components, key = { it.id }) { item ->
                 val fraction = item.w.coerceIn(1, columns).toFloat() / columns
-                val expected = componentDisplayHeightDp(item, width * fraction, columns, state.advancedConfig.heightUnitDp, density.fontScale, compactExpansion = expansion)
+                val expected = componentDisplayHeightDp(item, width * fraction, columns, layoutState.heightUnitDp, density.fontScale, compactExpansion = expansion)
                 Box(Modifier.fillMaxWidth(fraction).height(expected.dp)
                     .ownPanelScrollGestures(
-                        item.type.ownsPanelScrolling() && !com.example.globalminusone.data.policy.isSingleIconLauncherItem(item),
-                        lockFromDown = com.example.globalminusone.data.policy.isSliderBarType(item.type) &&
+                        enabled = item.type == ComponentType.APP_WIDGET &&
                             !com.example.globalminusone.data.policy.isSingleIconLauncherItem(item),
-                        axis = panelScrollAxisForComponent(item, width * fraction, expected)
+                        lockFromDown = false,
+                        axis = PanelGestureAxis.Both
                     )) { render(item) }
             }
         }

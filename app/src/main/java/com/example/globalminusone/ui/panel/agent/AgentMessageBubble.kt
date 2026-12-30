@@ -1,7 +1,6 @@
 package com.example.globalminusone.ui.panel.agent
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,7 +17,6 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -41,7 +39,9 @@ import com.example.globalminusone.data.agent.AgentNoticeTone
 import com.example.globalminusone.data.agent.AgentReaderTab
 import com.example.globalminusone.data.agent.classifyNoticeTone
 import com.example.globalminusone.data.agent.shouldRenderNoticeAsCard
+import com.example.globalminusone.data.style.GmoMetricsDp
 import com.example.globalminusone.system.copyTextWithToast
+import com.example.globalminusone.theme.GmoTheme
 import com.example.globalminusone.ui.AppIcons as Icons
 
 private const val LONG_REPLY_READER_HINT_CHARS = 900
@@ -66,19 +66,19 @@ internal fun AgentMessageBubble(
 @NonRestartableComposable
 @Composable
 private fun SystemNoticeItem(text: String) {
+    val gmo = GmoTheme.colors
     val trimmed = text.trim()
     if (!shouldRenderNoticeAsCard(trimmed)) {
         Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             Surface(
                 shape = RoundedCornerShape(999.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
+                color = gmo.surfaceCard
             ) {
                 SelectionContainer {
                     Text(
                         text = trimmed,
                         fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = gmo.textSecondary,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
                     )
                 }
@@ -92,23 +92,21 @@ private fun SystemNoticeItem(text: String) {
 @Composable
 private fun ExpandableNoticeCard(trimmed: String) {
     val context = LocalContext.current
-    val cs = MaterialTheme.colorScheme
+    val gmo = GmoTheme.colors
     val tone = classifyNoticeTone(trimmed)
-    val bg = if (tone == AgentNoticeTone.ERROR) cs.errorContainer.copy(alpha = 0.45f) else cs.surfaceContainerLow
-    val border = if (tone == AgentNoticeTone.ERROR) cs.error.copy(alpha = 0.55f) else cs.outlineVariant
-    val fg = if (tone == AgentNoticeTone.ERROR) cs.onErrorContainer else cs.onSurface
+    val bg = if (tone == AgentNoticeTone.ERROR) gmo.destructiveSoft else gmo.surfaceCard
+    val fg = if (tone == AgentNoticeTone.ERROR) gmo.destructive else gmo.textPrimary
     val (icon, iconTint) = when (tone) {
-        AgentNoticeTone.ERROR -> Icons.Rounded.Warning to cs.error
-        AgentNoticeTone.SUCCESS -> Icons.Rounded.CheckCircle to cs.primary
-        AgentNoticeTone.INFO -> Icons.Rounded.Info to cs.onSurfaceVariant
+        AgentNoticeTone.ERROR -> Icons.Rounded.Warning to gmo.destructive
+        AgentNoticeTone.SUCCESS -> Icons.Rounded.CheckCircle to gmo.accent
+        AgentNoticeTone.INFO -> Icons.Rounded.Info to gmo.textSecondary
     }
     var expanded by remember(trimmed) { mutableStateOf(false) }
     val summary = remember(trimmed) { com.example.globalminusone.data.agent.formatNoticeCollapsedSummary(trimmed) }
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(10.dp),
-        color = bg,
-        border = BorderStroke(0.6.dp, border)
+        shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp),
+        color = bg
     ) {
         Column(Modifier.fillMaxWidth()) {
             Row(
@@ -129,7 +127,7 @@ private fun ExpandableNoticeCard(trimmed: String) {
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                Text(if (expanded) "收起 ▴" else "明细 ▾", fontSize = 10.5.sp, color = cs.primary, fontWeight = FontWeight.Medium)
+                Text(if (expanded) "收起 ▴" else "明细 ▾", fontSize = 10.5.sp, color = gmo.accentText, fontWeight = FontWeight.Medium)
             }
             AnimatedVisibility(visible = expanded) {
                 Column(Modifier.padding(start = 10.dp, end = 10.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -151,26 +149,27 @@ private fun ExpandableNoticeCard(trimmed: String) {
 @Composable
 private fun UserChatBubble(msg: AgentChatUiMessage, onEditPrompt: (String) -> Unit) {
     val context = LocalContext.current
+    val gmo = GmoTheme.colors
     Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
         Surface(
             modifier = Modifier.widthIn(max = 310.dp),
             shape = RoundedCornerShape(16.dp, 16.dp, 4.dp, 16.dp),
-            color = MaterialTheme.colorScheme.primaryContainer
+            color = gmo.accentSoft
         ) {
             Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 msg.attachment?.let { att ->
-                    Surface(shape = RoundedCornerShape(6.dp), color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)) {
+                    Surface(shape = RoundedCornerShape(6.dp), color = gmo.accent.copy(alpha = 0.16f)) {
                         Text(
                             text = "${att.sourceLabel} · ${att.width}×${att.height}",
                             fontSize = 10.sp,
-                            color = MaterialTheme.colorScheme.primary,
+                            color = gmo.accentText,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
                 }
                 if (msg.text.isNotBlank()) {
                     SelectionContainer {
-                        Text(msg.text, fontSize = 13.sp, lineHeight = 19.sp, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                        Text(msg.text, fontSize = 13.sp, lineHeight = 19.sp, color = gmo.textPrimary)
                     }
                     Row(
                         modifier = Modifier.align(Alignment.End),
@@ -200,17 +199,13 @@ private fun AssistantChatBubble(
     repository: MinusOneRepository,
     actions: AgentBubbleActions
 ) {
-    val cs = MaterialTheme.colorScheme
-    val (bg, fg, border) = if (msg.isError) {
-        Triple(cs.errorContainer, cs.onErrorContainer, cs.error)
-    } else {
-        Triple(cs.surfaceContainerLow, cs.onSurface, cs.outlineVariant)
-    }
+    val gmo = GmoTheme.colors
+    val bg = if (msg.isError) gmo.destructiveSoft else gmo.surfaceCard
+    val fg = if (msg.isError) gmo.destructive else gmo.textPrimary
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp, 16.dp, 16.dp, 4.dp),
-        color = bg,
-        border = BorderStroke(0.6.dp, border)
+        color = bg
     ) {
         Column(Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             AssistantHeaderRow(msg, shouldShowHeaderReaderButton(msg)) {
@@ -230,6 +225,7 @@ private fun AssistantReplyTextSection(
     fg: androidx.compose.ui.graphics.Color,
     actions: AgentBubbleActions
 ) {
+    val gmo = GmoTheme.colors
     val isExtraLong = !msg.isStreaming && msg.text.length > LONG_REPLY_COLLAPSE_CHARS
     var replyCollapsed by remember(msg.id) { mutableStateOf(false) }
     val shownText = if (isExtraLong && replyCollapsed) {
@@ -241,8 +237,8 @@ private fun AssistantReplyTextSection(
     AgentMarkdownText(
         markdown = shownText,
         textColor = fg,
-        accent = MaterialTheme.colorScheme.primary,
-        codeBg = MaterialTheme.colorScheme.surfaceContainerHighest,
+        accent = gmo.accent,
+        codeBg = gmo.surfaceWell,
         onOpenCodeReader = openCode
     )
     if (isExtraLong) {
@@ -306,9 +302,10 @@ private fun AssistantReasoningAndTraces(msg: AgentChatUiMessage, onOpenReasoning
 @NonRestartableComposable
 @Composable
 private fun StreamingStatusRow(status: String) {
+    val gmo = GmoTheme.colors
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-        CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.8.dp)
-        Text(status, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+        CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.8.dp, color = gmo.accent)
+        Text(status, fontSize = 11.sp, color = gmo.accentText)
     }
 }
 
@@ -319,6 +316,7 @@ private fun AssistantHeaderRow(
     showReaderBtn: Boolean = false,
     onOpenReader: () -> Unit = {}
 ) {
+    val gmo = GmoTheme.colors
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -329,12 +327,12 @@ private fun AssistantHeaderRow(
             horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(13.dp), tint = MaterialTheme.colorScheme.primary)
+            Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(13.dp), tint = gmo.accent)
             Text(
                 text = if (msg.modelLabel.isNotBlank()) "AI 管家 · ${msg.modelLabel}" else "AI 管家",
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.primary,
+                color = gmo.accentText,
                 maxLines = 1,
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
             )
@@ -347,19 +345,20 @@ private fun AssistantHeaderRow(
 
 @Composable
 private fun ToolTraceCollapsiblePill(msg: AgentChatUiMessage) {
+    val gmo = GmoTheme.colors
     var expanded by remember { mutableStateOf(false) }
     Surface(
         onClick = { expanded = !expanded },
-        shape = RoundedCornerShape(9.dp),
-        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+        shape = RoundedCornerShape(GmoMetricsDp.PILL_RADIUS.dp),
+        color = gmo.surfaceWell
     ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 9.dp, vertical = 6.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(
                     "已执行 ${msg.traces.size} 个自身工具",
-                    fontSize = 11.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSecondaryContainer
+                    fontSize = 11.sp, fontWeight = FontWeight.Medium, color = gmo.textPrimary
                 )
-                Text(if (expanded) "▴" else "▾", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                Text(if (expanded) "▴" else "▾", fontSize = 10.5.sp, color = gmo.textSecondary)
             }
             AnimatedVisibility(visible = expanded) {
                 SelectionContainer {
@@ -368,7 +367,7 @@ private fun ToolTraceCollapsiblePill(msg: AgentChatUiMessage) {
                             Text(
                                 text = "• ${t.toolName}: ${t.summary}",
                                 fontSize = 10.5.sp,
-                                color = if (t.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                                color = if (t.isError) gmo.destructive else gmo.textSecondary
                             )
                         }
                     }
@@ -382,6 +381,7 @@ private fun ToolTraceCollapsiblePill(msg: AgentChatUiMessage) {
 @Composable
 private fun AssistantFooterActions(msg: AgentChatUiMessage, actions: AgentBubbleActions) {
     val context = LocalContext.current
+    val gmo = GmoTheme.colors
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         if (msg.text.isNotBlank()) {
             SmallActionChip(Icons.Rounded.ContentCopy, "复制") {
@@ -399,16 +399,16 @@ private fun AssistantFooterActions(msg: AgentChatUiMessage, actions: AgentBubble
         if (actions.isLastAssistant && !actions.isBusy) {
             Surface(
                 onClick = actions.onRegenerateLast,
-                shape = RoundedCornerShape(7.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh
+                shape = RoundedCornerShape(GmoMetricsDp.PILL_RADIUS.dp),
+                color = gmo.surfaceControl
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(3.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Rounded.Refresh, null, Modifier.size(11.dp), tint = MaterialTheme.colorScheme.primary)
-                    Text("重新生成", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.primary)
+                    Icon(Icons.Rounded.Refresh, null, Modifier.size(11.dp), tint = gmo.accentText)
+                    Text("重新生成", fontSize = 10.5.sp, color = gmo.accentText)
                 }
             }
         }
@@ -422,14 +422,15 @@ internal fun SmallActionChip(
     label: String,
     onClick: () -> Unit
 ) {
-    Surface(onClick = onClick, shape = RoundedCornerShape(7.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+    val gmo = GmoTheme.colors
+    Surface(onClick = onClick, shape = RoundedCornerShape(GmoMetricsDp.PILL_RADIUS.dp), color = gmo.surfaceControl) {
         Row(
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(3.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(icon, null, Modifier.size(11.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(label, fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(icon, null, Modifier.size(11.dp), tint = gmo.textSecondary)
+            Text(label, fontSize = 10.5.sp, color = gmo.textSecondary)
         }
     }
 }

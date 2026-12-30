@@ -1,47 +1,57 @@
 package com.example.globalminusone.browser
 
-import android.content.Context
-import android.graphics.Bitmap
-import android.os.Bundle
-import android.view.MotionEvent
-import android.view.View
-import android.webkit.*
+import android.content.Intent
+import android.net.Uri
+import android.os.SystemClock
+import android.webkit.CookieManager
+import android.webkit.WebStorage
+import android.webkit.WebView
 import android.widget.FrameLayout
 import android.widget.Toast
+import com.example.globalminusone.core.async.runCatchingCancellable
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
-import com.example.globalminusone.data.policy.Android17CompatPolicy
-import com.example.globalminusone.system.copyTextWithToast
-import com.example.globalminusone.ui.AppIcons
-import java.io.ByteArrayInputStream
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
-import kotlin.math.abs
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-
-private val DetachingWebViewClient = object : WebViewClient() {
-    override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean = true
-}
 
 @Composable
 internal fun IndependentBrowser(
@@ -56,7 +66,6 @@ internal fun IndependentBrowser(
     val context = LocalContext.current
     val feedback = remember { SnackbarHostState() }
     val feedbackScope = rememberCoroutineScope()
-    val closePanelForExternal = onClosePanelForExternalApp
     fun showFeedback(message: String) {
         feedback.currentSnackbarData?.dismiss()
         feedbackScope.launch { feedback.showSnackbar(message, duration = SnackbarDuration.Short) }
@@ -73,38 +82,61 @@ internal fun IndependentBrowser(
     var native by remember { mutableStateOf<WebView?>(null) }
     var nativeFrame by remember { mutableStateOf<FrameLayout?>(null) }
     var nativeNightContext by remember { mutableStateOf<NightModeWebViewContext?>(null) }
-    var pendingRestoreScrollY by remember { mutableIntStateOf(0) }
 
     var address by remember { mutableStateOf(tab.url.takeUnless { it == "about:blank" }.orEmpty()) }
+    var editingAddress by remember { mutableStateOf(false) }
     val jsDialogs = remember { BrowserJsDialogController() }
     val customViewState = remember { BrowserCustomViewState() }
     val browserOwnerId = remember { java.util.UUID.randomUUID().toString() }
     val privateUploadActive = BrowserFileChooserBridge.privateUploadOwner.collectAsState().value == browserOwnerId
     var holdPrivateForUploadReturn by remember { mutableStateOf(false) }
+    val privateGrace = remember { PrivateGraceController() }
     val currentlyVisible by rememberUpdatedState(visible)
     DisposableEffect(privateMode) {
         val modeSnapshot = privateMode
         onDispose { if (modeSnapshot) privateProfile.finishIfUnbound() }
     }
     LaunchedEffect(visible, privateMode, session.privateGracePeriodSec, privateUploadActive) {
-        if (visible || !privateMode) { holdPrivateForUploadReturn = false; return@LaunchedEffect }
-        if (privateUploadActive) { holdPrivateForUploadReturn = true; return@LaunchedEffect }
-        if (holdPrivateForUploadReturn) {
-            delay(800L); holdPrivateForUploadReturn = false
-            val keep = currentlyVisible || !privateMode || BrowserFileChooserBridge.isPreservingPrivate(browserOwnerId)
-            if (keep) return@LaunchedEffect
+        if (visible || !privateMode) {
+            holdPrivateForUploadReturn = false
+            privateGrace.cancelOnVisible()
+            return@LaunchedEffect
         }
-        when (resolvePrivateHideAction(visible, privateMode, session.privateGracePeriodSec)) {
-            PrivateHideAction.CLEAR_IMMEDIATELY -> { privateMode = false; privateTab = BrowserTab(); address = "" }
-            PrivateHideAction.START_GRACE_TIMER -> {
-                delay(session.privateGracePeriodSec * 1000L)
-                if (!currentlyVisible && privateMode) { privateMode = false; privateTab = BrowserTab(); address = "" }
+        if (privateUploadActive) {
+            holdPrivateForUploadReturn = true
+            privateGrace.cancelOnVisible()
+            return@LaunchedEffect
+        }
+        if (holdPrivateForUploadReturn) {
+            delay(800L)
+            holdPrivateForUploadReturn = false
+            val keep = currentlyVisible || !privateMode || BrowserFileChooserBridge.isPreservingPrivate(browserOwnerId)
+            if (keep) {
+                privateGrace.cancelOnVisible()
+                return@LaunchedEffect
             }
-            PrivateHideAction.KEEP_ACTIVE -> Unit
+        }
+        val hideAction = privateGrace.resolveForHide(session.privateGracePeriodSec, SystemClock.elapsedRealtime())
+        if (hideAction == PrivateHideAction.START_GRACE_TIMER) {
+            while (!privateGrace.isExpired(SystemClock.elapsedRealtime())) {
+                val waitMs = privateGrace.remainingDelayMs(SystemClock.elapsedRealtime()) ?: break
+                delay(waitMs.coerceAtLeast(1L))
+            }
+        }
+        if (hideAction != PrivateHideAction.KEEP_ACTIVE &&
+            !currentlyVisible &&
+            privateMode &&
+            !BrowserFileChooserBridge.isPreservingPrivate(browserOwnerId)
+        ) {
+            BrowserFileChooserBridge.cancelForOwner(browserOwnerId)
+            privateGrace.cancelOnVisible()
+            privateMode = false
+            privateTab = BrowserTab()
+            editingAddress = false
+            address = session.active.url.takeUnless { it == "about:blank" }.orEmpty()
         }
     }
 
-    var editingAddress by remember { mutableStateOf(false) }
     var progress by remember { mutableIntStateOf(100) }
     var canForward by remember { mutableStateOf(false) }
     var tabsOpen by remember { mutableStateOf(false) }
@@ -122,7 +154,6 @@ internal fun IndependentBrowser(
     var matches by remember { mutableStateOf("0 / 0") }
     val findFocusRequester = remember { FocusRequester() }
 
-    // Native Compose Reader Mode states
     var readerArticle by remember { mutableStateOf<ReaderArticle?>(null) }
     var readerLoading by remember { mutableStateOf(false) }
     var readerTheme by remember { mutableStateOf(if (session.nightMode) ReaderPaperTheme.NIGHT else ReaderPaperTheme.SEPIA) }
@@ -170,11 +201,12 @@ internal fun IndependentBrowser(
     }
 
     fun navigationState(view: WebView) { canForward = view.canGoForward() }
-
     fun leaveEditor() { keyboard?.hide(); focus.clearFocus(); editingAddress = false }
+
     fun togglePrivateMode() {
         leaveEditor()
         if (privateMode) {
+            BrowserFileChooserBridge.cancelForOwner(browserOwnerId)
             val deletion = privateProfile.finishIfUnbound()
             privateMode = false
             privateTab = BrowserTab()
@@ -187,11 +219,18 @@ internal fun IndependentBrowser(
                 }
             )
         } else {
-            val started = runCatching { privateProfile.start() }.getOrDefault(false)
+            val started = runCatchingCancellable { privateProfile.start() }.onFailure { err ->
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.BROWSER,
+                    "BROWSER_PRIVATE_START_FAIL",
+                    "${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}"
+                )
+            }.getOrDefault(false)
             if (!started) {
                 showFeedback("当前网页组件不支持独立无痕存储")
                 return
             }
+            privateGrace.cancelOnVisible()
             privateTab = BrowserTab()
             privateMode = true
             address = ""
@@ -200,6 +239,7 @@ internal fun IndependentBrowser(
         tabsOpen = false; libraryPane = null; confirmDataClear = false; confirmHistoryClear = false; pendingExternalOpenUrl = null
         error = null; progress = 100
     }
+
     fun extractReaderContent(view: WebView?) {
         val targetView = view ?: return
         if (!tab.readerMode || tab.url == "about:blank") return
@@ -210,14 +250,19 @@ internal fun IndependentBrowser(
         readerLoading = true
         val pToken = tab.callbacks.currentPageToken()
         val vToken = (targetView.tag as? Long) ?: -1L
-        runCatching {
+        runCatchingCancellable {
             targetView.evaluateJavascript(BrowserDomStyles.extractReaderArticleScript()) { raw ->
                 if (native === targetView && tab.callbacks.acceptsPage(vToken, pToken)) {
                     readerArticle = parseReaderArticleJson(raw, tab.title) ?: ReaderArticle(tab.title, "", emptyList())
                     readerLoading = false
                 }
             }
-        }.onFailure {
+        }.onFailure { err ->
+            AppRuntimeLogStore.warn(
+                RuntimeLogCategory.BROWSER,
+                "BROWSER_READER_EXTRACT_FAIL",
+                "${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}"
+            )
             readerArticle = ReaderArticle(tab.title, "", emptyList())
             readerLoading = false
         }
@@ -246,7 +291,7 @@ internal fun IndependentBrowser(
     LaunchedEffect(findOpen) {
         if (findOpen) {
             hostInput(true)
-            runCatching { findFocusRequester.requestFocus() }
+            runCatchingCancellable { findFocusRequester.requestFocus() }
             if (findText.isNotEmpty()) native?.findAllAsync(findText)
         }
     }
@@ -259,7 +304,7 @@ internal fun IndependentBrowser(
         }
         val target = desktopPreferredUrl(resolved, tab.desktop)
         leaveEditor(); jsDialogs.dismissAll(); customViewState.hide()
-        error = null; tab.restorationError = null; findOpen = false; tab.blockedCount = 0; pendingRestoreScrollY = 0
+        error = null; tab.restorationError = null; findOpen = false; tab.blockedCount = 0
         if (target == "about:blank") {
             tab.readerMode = false
             readerArticle = null
@@ -280,18 +325,23 @@ internal fun IndependentBrowser(
     }
 
     fun launchExternalBrowserIntent(safeUrl: String) {
-        runCatching {
-            val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(safeUrl)).apply {
-                addCategory(android.content.Intent.CATEGORY_BROWSABLE)
-                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatchingCancellable {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)).apply {
+                addCategory(Intent.CATEGORY_BROWSABLE)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
         }.onSuccess {
             leaveEditor()
             Toast.makeText(context, "已交给外部浏览器打开", Toast.LENGTH_SHORT).show()
-            closePanelForExternal?.invoke()
-        }.onFailure {
-            val message = "无法启动外部浏览器：${it.message ?: "未找到可用浏览器"}"
+            onClosePanelForExternalApp?.invoke()
+        }.onFailure { err ->
+            AppRuntimeLogStore.warn(
+                RuntimeLogCategory.BROWSER,
+                "BROWSER_EXTERNAL_OPEN_FAIL",
+                "${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}"
+            )
+            val message = "无法启动外部浏览器：${err.message ?: "未找到可用浏览器"}"
             error = message; showFeedback(message)
         }
     }
@@ -315,7 +365,7 @@ internal fun IndependentBrowser(
             if (!visible) view?.clearFocus()
             view?.onPause()
         }
-        onDispose { runCatching { view?.onPause() } }
+        onDispose { runCatchingCancellable { view?.onPause() } }
     }
     LaunchedEffect(visible) {
         if (!visible) {
@@ -338,6 +388,7 @@ internal fun IndependentBrowser(
         when {
             customViewState.customView != null -> { customViewState.hide(); true }
             jsDialogs.activeDialog != null -> { jsDialogs.cancel(); true }
+            pendingExternalOpenUrl != null -> { pendingExternalOpenUrl = null; true }
             confirmDataClear -> { confirmDataClear = false; true }
             confirmHistoryClear -> { confirmHistoryClear = false; true }
             menuOpen -> { menuOpen = false; true }
@@ -388,709 +439,291 @@ internal fun IndependentBrowser(
         }
     }
 
-    val useDarkChrome = session.nightMode
-    com.example.globalminusone.theme.SettingsTheme(darkTheme = useDarkChrome) {
-        CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
-            Box(modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
-                Column(Modifier.fillMaxSize()) {
-                    if (!session.bottomAddressBar) renderTopOrBottomAddressBar()
-                    if (findOpen) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 6.dp).height(46.dp),
-                            verticalAlignment = Alignment.CenterVertically
+    val webViewCallbacks = remember(tab, session, privateMode) {
+        BrowserWebViewHostCallbacks(
+            onNativeChanged = { native = it },
+            onNativeFrameChanged = { nativeFrame = it },
+            onNativeNightContextChanged = { nativeNightContext = it },
+            onNavigationState = ::navigationState,
+            onProgressChanged = { progress = it },
+            progressProvider = { progress },
+            onErrorChanged = { error = it },
+            errorProvider = { error },
+            onMatchesChanged = { matches = it },
+            onPagePercentChanged = { pagePercent = it },
+            onProviderUnavailable = { providerAvailable = false },
+            onHostInputRequested = { hostInput(true) },
+            onClearFocus = { focus.clearFocus() },
+            onSyncNightMode = ::syncNightMode,
+            onExtractReaderContent = ::extractReaderContent,
+            onCancelAndApplyZoom = { web, token ->
+                cancelZoom?.invoke()
+                cancelZoom = web.applyPageZoom(tab.forcePageZoom, tab.pageZoomTarget, { tab.callbacks.accepts(token) }) { error = it }
+            },
+            onCancelZoomOnly = {
+                runCatchingCancellable { cancelZoom?.invoke() }
+                cancelZoom = null
+            },
+            isCurrentlyVisible = { currentlyVisible },
+            onPrivateProfileFailure = ::showFeedback,
+            onPrivateSessionEnded = {
+                BrowserFileChooserBridge.cancelForOwner(browserOwnerId)
+                privateMode = false
+                privateTab = BrowserTab()
+                editingAddress = false
+                address = session.active.url.takeUnless { it == "about:blank" }.orEmpty()
+            }
+        )
+    }
+
+    CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
+        Box(modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
+            Column(Modifier.fillMaxSize()) {
+                if (!session.bottomAddressBar) renderTopOrBottomAddressBar()
+                if (findOpen) {
+                    BrowserFindBar(
+                        findText = findText,
+                        matches = matches,
+                        findFocusRequester = findFocusRequester,
+                        onQueryChange = { query ->
+                            findText = query
+                            if (query.isEmpty()) {
+                                matches = "0 / 0"
+                                native?.clearMatches()
+                            } else {
+                                native?.findAllAsync(query)
+                            }
+                        },
+                        onRequestHostInput = { hostInput(true) },
+                        onFindPrev = { native?.findNext(false) },
+                        onFindNext = { native?.findNext(true) },
+                        onCloseFind = { findOpen = false; native?.clearMatches(); leaveEditor() }
+                    )
+                }
+                if (progress in 1..99) {
+                    LinearProgressIndicator(
+                        progress = { progress / 100f },
+                        modifier = Modifier.fillMaxWidth().height(2.dp)
+                    )
+                }
+                error?.let { BrowserErrorBanner(errorMessage = it, onDismiss = { error = null }) }
+
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    if (providerAvailable && !tab.renderFailed && (tab.url != "about:blank" || native != null || tab.state != null)) {
+                        IndependentBrowserWebViewHost(
+                            context = context,
+                            tab = tab,
+                            session = session,
+                            library = library,
+                            privateProfile = privateProfile,
+                            privateMode = privateMode,
+                            visible = visible,
+                            browserOwnerId = browserOwnerId,
+                            jsDialogs = jsDialogs,
+                            customViewState = customViewState,
+                            callbacks = webViewCallbacks,
+                            webViewportModifier = webViewportModifier
+                        )
+                    } else if (tab.url != "about:blank") {
+                        Column(
+                            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            BrowserFindField(
-                                findText,
-                                { query ->
-                                    findText = query
-                                    if (query.isEmpty()) {
-                                        matches = "0 / 0"
-                                        native?.clearMatches()
-                                    } else {
-                                        native?.findAllAsync(query)
-                                    }
-                                },
-                                { hostInput(true) },
-                                Modifier.weight(1f), editorFocusRequester = findFocusRequester
+                            Text(
+                                if (tab.renderFailed) "网页渲染进程已退出" else "系统网页组件不可用",
+                                style = MaterialTheme.typography.titleMedium
                             )
-                            Text(matches, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 4.dp))
-                            TextButton(
-                                onClick = { native?.findNext(false) },
-                                enabled = findText.isNotBlank(),
-                                modifier = Modifier.width(42.dp).heightIn(min = 44.dp),
-                                contentPadding = PaddingValues(2.dp)
-                            ) { Text("上个", fontSize = 12.sp) }
-                            TextButton(
-                                onClick = { native?.findNext(true) },
-                                enabled = findText.isNotBlank(),
-                                modifier = Modifier.width(42.dp).heightIn(min = 44.dp),
-                                contentPadding = PaddingValues(2.dp)
-                            ) { Text("下个", fontSize = 12.sp) }
-                            IconButton(
-                                onClick = { findOpen = false; native?.clearMatches(); leaveEditor() },
-                                modifier = Modifier.size(36.dp)
-                            ) { Icon(AppIcons.Close, "关闭查找", Modifier.size(18.dp)) }
+                            BrowserTonalAction(
+                                onClick = { tab.renderFailed = false; providerAvailable = true; tab.state = null; error = null },
+                                emphasized = true
+                            ) {
+                                Text("重新加载当前网页")
+                            }
                         }
                     }
-                    if (progress in 1..99) {
-                        LinearProgressIndicator(
-                            progress = { progress / 100f },
-                            modifier = Modifier.fillMaxWidth().height(2.dp)
+
+                    if (tab.readerMode && tab.url != "about:blank") {
+                        ReaderModeOverlay(
+                            article = readerArticle,
+                            loading = readerLoading,
+                            javascriptEnabled = tab.javascriptEnabled,
+                            paperTheme = readerTheme,
+                            fontSp = session.readerFontSp,
+                            onSelectTheme = { readerTheme = it },
+                            onDecreaseFont = { session.updateReaderFontSp(session.readerFontSp - 2) },
+                            onIncreaseFont = { session.updateReaderFontSp(session.readerFontSp + 2) },
+                            onEnableJsAndExtract = {
+                                tab.javascriptEnabled = true
+                                native?.settings?.javaScriptEnabled = true
+                                extractReaderContent(native)
+                            },
+                            onRefreshExtract = { extractReaderContent(native) },
+                            onExit = { tab.readerMode = false }
                         )
                     }
-                    error?.let {
-                        Surface(
-                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    it,
-                                    Modifier.weight(1f),
-                                    color = MaterialTheme.colorScheme.onErrorContainer,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                IconButton(onClick = { error = null }, modifier = Modifier.size(30.dp)) {
-                                    Icon(AppIcons.Close, "关闭错误提示", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onErrorContainer)
-                                }
-                            }
-                        }
-                    }
-                    Box(Modifier.weight(1f).fillMaxWidth()) {
-                        if (providerAvailable && !tab.renderFailed && (tab.url != "about:blank" || native != null || tab.state != null)) {
-                            key(tab.id, privateMode) {
-                                AndroidView(
-                                    factory = { androidContext ->
-                                        FrameLayout(androidContext).apply {
-                                            tag = if (privateMode) privateProfile.activeName else null
-                                            var creating: WebView? = null
-                                            try {
-                                                val hostFrame = this
-                                                val defaultUa = runCatching { WebSettings.getDefaultUserAgent(androidContext) }.getOrNull()
-                                                val initialNight = session.nightMode
-                                                val nightCtx = NightModeWebViewContext(androidContext, initialNight)
-                                                val view = (runCatching { WebView(nightCtx) }.getOrElse { WebView(androidContext) }).also { creating = it }
-                                                if (privateMode) privateProfile.bind(view)
-                                                nativeNightContext = nightCtx
-                                                nativeFrame = hostFrame
-                                                val token = tab.callbacks.attach()
-                                                val blockedCounter = AtomicInteger(tab.blockedCount)
-                                                val blockedUiSyncPending = AtomicBoolean(false)
-                                                val nightStageSynced = AtomicInteger(0)
-                                                view.tag = token
-                                                val resolvedDefaultUa = defaultUa ?: view.settings.userAgentString.orEmpty()
-                                                view.settings.apply {
-                                                    javaScriptEnabled = tab.javascriptEnabled
-                                                    domStorageEnabled = true
-                                                    allowFileAccess = false
-                                                    allowContentAccess = false
-                                                    @Suppress("DEPRECATION")
-                                                    runCatching {
-                                                        allowFileAccessFromFileURLs = false
-                                                        allowUniversalAccessFromFileURLs = false
-                                                    }
-                                                    @Suppress("DEPRECATION")
-                                                    saveFormData = false
-                                                    mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                                                    setSupportZoom(true); builtInZoomControls = true; displayZoomControls = false
-                                                    useWideViewPort = true; loadWithOverviewMode = true
-                                                    loadsImagesAutomatically = true
-                                                    blockNetworkImage = session.noImageVolatile
-                                                    textZoom = tab.textZoom
-                                                    userAgentString = if (tab.desktop) desktopAgent(resolvedDefaultUa) else resolvedDefaultUa
-                                                }
-                                                PrivateWebProfile.configureThirdPartyCookies(view, privateProfile, privateMode)
-                                                BrowserWebViewDarkController.applyNativeWebViewDarkSettings(view, hostFrame, nightCtx, initialNight)
-                                                view.setDownloadListener { downloadUrl, _, _, _, _ ->
-                                                    if (tab.callbacks.accepts(token)) {
-                                                        val safeDownload = resolveBrowserDestination(downloadUrl)
-                                                        error = if (safeDownload != null && safeDownload != "about:blank") {
-                                                            "已拦截自动下载请求，如需下载请在菜单选择「外部打开」"
-                                                        } else {
-                                                            "已拦截不安全的下载请求"
-                                                        }
-                                                    }
-                                                }
-                                                view.setOnTouchListener { _, event ->
-                                                    if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-                                                        hostInput(true); focus.clearFocus()
-                                                    }
-                                                    false
-                                                }
-                                                view.setFindListener { index, count, _ ->
-                                                    if (tab.callbacks.accepts(token)) {
-                                                        matches = if (count == 0) "0 / 0" else "${index + 1} / $count"
-                                                    }
-                                                }
-                                                view.webViewClient = object : WebViewClient() {
-                                                    override fun shouldInterceptRequest(web: WebView, request: WebResourceRequest): WebResourceResponse? {
-                                                        if (!request.isForMainFrame &&
-                                                            BrowserAdBlocker.shouldBlockRequest(request.url?.toString(), session.adBlockVolatile)
-                                                        ) {
-                                                            val latestCount = blockedCounter.incrementAndGet()
-                                                            if (blockedUiSyncPending.compareAndSet(false, true)) {
-                                                                web.postDelayed({
-                                                                    blockedUiSyncPending.set(false)
-                                                                    if (tab.callbacks.accepts(token)) {
-                                                                        tab.blockedCount = blockedCounter.get()
-                                                                    }
-                                                                }, 250L)
-                                                            } else if (latestCount == 1) {
-                                                                web.post {
-                                                                    if (tab.callbacks.accepts(token)) tab.blockedCount = blockedCounter.get()
-                                                                }
-                                                            }
-                                                            return WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
-                                                        }
-                                                        return super.shouldInterceptRequest(web, request)
-                                                    }
 
-                                                    override fun shouldOverrideUrlLoading(web: WebView, request: WebResourceRequest): Boolean {
-                                                        val allowed = request.url.scheme?.lowercase() in setOf("http", "https") ||
-                                                            request.url.toString() == "about:blank"
-                                                        if (!allowed && request.isForMainFrame && tab.callbacks.accepts(token)) {
-                                                            error = "已拦截打开外部应用的请求，留在当前浏览器"
-                                                        }
-                                                        return !allowed
-                                                    }
-
-                                                    override fun onPageStarted(web: WebView, url: String, icon: Bitmap?) {
-                                                        if (!tab.callbacks.accepts(token)) return
-                                                        val pageToken = tab.callbacks.advancePage()
-                                                        blockedCounter.set(0)
-                                                        nightStageSynced.set(0)
-                                                        tab.blockedCount = 0
-                                                        tab.url = url
-                                                        error = null
-                                                        progress = 5
-                                                        navigationState(web)
-                                                        val needImmediateFilter = session.nightMode && !tab.javascriptEnabled && url != "about:blank"
-                                                        BrowserWebViewDarkController.applyCspColorFilterFallback(web, hostFrame, needImmediateFilter, session.nightMode)
-                                                        BrowserWebViewDarkController.applyNativeWebViewDarkSettings(web, hostFrame, nightCtx, session.nightMode)
-                                                        if (session.nightMode && tab.javascriptEnabled && url != "about:blank") {
-                                                            web.postDelayed({
-                                                                if (tab.callbacks.acceptsPage(token, pageToken)) {
-                                                                    syncNightMode(web, hostFrame, nightCtx, syncDom = true)
-                                                                }
-                                                            }, 90L)
-                                                        }
-                                                    }
-
-                                                    override fun onPageFinished(web: WebView, url: String) {
-                                                        if (!tab.callbacks.accepts(token)) return
-                                                        val pageToken = tab.callbacks.currentPageToken()
-                                                        tab.url = web.url ?: url
-                                                        tab.blockedCount = blockedCounter.get()
-                                                        progress = 100
-                                                        navigationState(web)
-                                                        if (error == null && !session.incognitoMode && hostFrame.tag !is String) {
-                                                            library.visit(web.title.orEmpty(), tab.url)
-                                                        }
-                                                        if (tab.javascriptEnabled && tab.url != "about:blank") {
-                                                            runCatching {
-                                                                web.evaluateJavascript(BrowserDomStyles.desktopViewportScript(tab.desktop), null)
-                                                            }
-                                                        }
-                                                        syncNightMode(web, hostFrame, nightCtx, syncDom = true)
-                                                        if (tab.url != "about:blank") {
-                                                            web.postDelayed({
-                                                                if (tab.callbacks.acceptsPage(token, pageToken)) {
-                                                                    syncNightMode(web, hostFrame, nightCtx, syncDom = true)
-                                                                }
-                                                            }, 300L)
-                                                        }
-                                                        if (pendingRestoreScrollY > 0) {
-                                                            val targetY = pendingRestoreScrollY
-                                                            pendingRestoreScrollY = 0
-                                                            web.postDelayed({
-                                                                if (tab.callbacks.acceptsPage(token, pageToken)) web.scrollTo(0, targetY)
-                                                            }, 80L)
-                                                        }
-                                                        if (tab.readerMode && tab.url != "about:blank") {
-                                                            extractReaderContent(web)
-                                                        }
-                                                        cancelZoom?.invoke()
-                                                        cancelZoom = null
-                                                        if (currentlyVisible && tab.url != "about:blank" && (tab.forcePageZoom || tab.pageZoomTarget != null)) {
-                                                            cancelZoom = web.applyPageZoom(tab.forcePageZoom, tab.pageZoomTarget, { tab.callbacks.accepts(token) }) { error = it }
-                                                        }
-                                                    }
-
-                                                    override fun onScaleChanged(web: WebView, oldScale: Float, newScale: Float) {
-                                                        if (tab.callbacks.accepts(token)) {
-                                                            pagePercent = BrowserPageZoom.percent(newScale, web.resources.displayMetrics.density)
-                                                        }
-                                                    }
-
-                                                    override fun onReceivedError(web: WebView, request: WebResourceRequest, problem: WebResourceError) {
-                                                        if (request.isForMainFrame && tab.callbacks.accepts(token)) {
-                                                            error = Android17CompatPolicy.formatBrowserMainFrameError(
-                                                                android.os.Build.VERSION.SDK_INT, request.url?.toString(),
-                                                                problem.errorCode, problem.description
-                                                            )
-                                                            progress = 100
-                                                        }
-                                                    }
-
-                                                    override fun onReceivedHttpError(web: WebView, request: WebResourceRequest, response: WebResourceResponse) {
-                                                        if (request.isForMainFrame && tab.callbacks.accepts(token)) {
-                                                            error = "服务器返回 HTTP ${response.statusCode}"
-                                                        }
-                                                    }
-
-                                                    override fun onReceivedSslError(web: WebView, handler: SslErrorHandler, problem: android.net.http.SslError) {
-                                                        handler.cancel()
-                                                        if (tab.callbacks.accepts(token)) {
-                                                            error = "网站证书验证失败，已停止加载"
-                                                            progress = 100
-                                                        }
-                                                    }
-
-                                                    override fun onRenderProcessGone(web: WebView, detail: RenderProcessGoneDetail): Boolean {
-                                                        if (tab.callbacks.accepts(token)) {
-                                                            tab.renderFailed = true
-                                                            tab.state = null
-                                                            progress = 100
-                                                            error = "网页渲染进程已退出"
-                                                        }
-                                                        return true
-                                                    }
-                                                }
-                                                view.webChromeClient = createBrowserWebChromeClient(
-                                                    context, tab, token, session, nightCtx, hostFrame,
-                                                    jsDialogs, customViewState, { progress },
-                                                    { progress = it }, ::navigationState, browserOwnerId, privateMode
-                                                ) { w, f, nCtx, v ->
-                                                    syncNightStageIfNeeded(
-                                                        w, f, nCtx, v, nightStageSynced, ::syncNightMode
-                                                    )
-                                                }
-                                                addView(view, FrameLayout.LayoutParams(-1, -1))
-                                                native = view
-                                                if (tab.state?.let { view.restoreState(it) } == null) view.loadUrl(tab.url)
-                                                navigationState(view)
-                                            } catch (failure: Exception) {
-                                                var deletion: Boolean? = null
-                                                creating?.let { view ->
-                                                    (view.tag as? Long)?.let(tab.callbacks::detach)
-                                                    runCatching { removeView(view) }
-                                                    if (runCatching { view.destroy() }.isSuccess && privateMode) {
-                                                        deletion = privateProfile.onViewDestroyed(view)
-                                                    }
-                                                    if (native === view) native = null
-                                                }
-                                                if (privateMode) {
-                                                    deletion = deletion ?: privateProfile.finishIfUnbound()
-                                                    privateMode = false
-                                                    privateTab = BrowserTab()
-                                                    if (deletion == false) showFeedback("独立无痕数据删除未确认；下次启动将重试")
-                                                }
-                                                providerAvailable = false
-                                                error = "无法创建系统网页组件：${failure.message ?: failure.javaClass.simpleName}"
-                                            }
-                                        }
-                                    },
-                                    update = { frame ->
-                                        val targetA11y = if (visible && tab.url != "about:blank") {
-                                            View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
-                                        } else {
-                                            View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-                                        }
-                                        if (frame.importantForAccessibility != targetA11y) {
-                                            frame.importantForAccessibility = targetA11y
-                                        }
-                                        if (!visible) {
-                                            (frame.getChildAt(0) as? WebView)?.onPause()
-                                        }
-                                    },
-                                    onRelease = { frame ->
-                                        val view = frame.getChildAt(0) as? WebView
-                                        if (view != null) {
-                                            val token = view.tag as? Long
-                                            val wasPrivate = frame.tag is String
-                                            try {
-                                                if (token != null && tab.callbacks.detach(token) && !tab.renderFailed && !wasPrivate) {
-                                                    if (tab.url != "about:blank") {
-                                                        tab.pageZoomTarget = BrowserPageZoom.percent(view.scale, view.resources.displayMetrics.density)
-                                                    }
-                                                    tab.state = Bundle().also { view.saveState(it) }
-                                                }
-                                            } catch (failure: Exception) {
-                                                tab.state = null
-                                                tab.restorationError = "标签导航状态未能保存：${failure.message ?: failure.javaClass.simpleName}"
-                                            } finally {
-                                                runCatching {
-                                                    BrowserWebViewDarkController.applyCspColorFilterFallback(view, frame, false, session.nightMode)
-                                                }
-                                                if (native === view) {
-                                                    runCatching { cancelZoom?.invoke() }
-                                                    cancelZoom = null
-                                                    nativeNightContext = null
-                                                    if (nativeFrame === frame) nativeFrame = null
-                                                }
-                                                try {
-                                                    runCatching { view.setLayerType(View.LAYER_TYPE_NONE, null) }
-                                                    runCatching { view.setOnTouchListener(null); view.setFindListener(null); view.setDownloadListener(null) }
-                                                    runCatching { view.webChromeClient = null; view.webViewClient = DetachingWebViewClient }
-                                                    jsDialogs.dismissAll()
-                                                    customViewState.hide()
-                                                    BrowserFileChooserBridge.cancelForOwner(browserOwnerId)
-                                                    runCatching { view.stopLoading(); view.onPause() }
-                                                } finally {
-                                                    runCatching { frame.removeView(view) }
-                                                    val destroyed = runCatching { view.destroy() }.isSuccess
-                                                    if (native === view) native = null
-                                                    if (wasPrivate) {
-                                                        val deleted = if (destroyed) privateProfile.onViewDestroyed(view) else null
-                                                        if (deleted != null) {
-                                                            showFeedback(
-                                                                if (deleted) "独立无痕网站数据已删除" else "独立无痕数据删除未确认；下次启动将重试"
-                                                            )
-                                                        } else if (!destroyed) {
-                                                            showFeedback("独立无痕窗口销毁未确认；下次启动将重试清理")
-                                                        }
-                                                        if (privateMode) {
-                                                            privateMode = false
-                                                            privateTab = BrowserTab()
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    },
-                                    modifier = Modifier.fillMaxSize().then(webViewportModifier)
-                                )
-                            }
-                        } else if (tab.url != "about:blank") {
-                            Column(
-                                Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Text(if (tab.renderFailed) "网页渲染进程已退出" else "系统网页组件不可用", style = MaterialTheme.typography.titleMedium)
-                                Button(onClick = { tab.renderFailed = false; providerAvailable = true; tab.state = null; error = null }) {
-                                    Text("重新加载当前网页")
-                                }
-                            }
-                        }
-
-                        if (tab.readerMode && tab.url != "about:blank") {
-                            ReaderModeOverlay(
-                                article = readerArticle,
-                                loading = readerLoading,
-                                javascriptEnabled = tab.javascriptEnabled,
-                                paperTheme = readerTheme,
-                                fontSp = session.readerFontSp,
-                                onSelectTheme = { readerTheme = it },
-                                onDecreaseFont = { session.updateReaderFontSp(session.readerFontSp - 2) },
-                                onIncreaseFont = { session.updateReaderFontSp(session.readerFontSp + 2) },
-                                onEnableJsAndExtract = {
-                                    tab.javascriptEnabled = true
-                                    native?.settings?.javaScriptEnabled = true
-                                    extractReaderContent(native)
-                                },
-                                onRefreshExtract = { extractReaderContent(native) },
-                                onExit = { tab.readerMode = false }
-                            )
-                        }
-
-                        if (tab.url == "about:blank") {
-                            BrowserHome(
-                                query = address,
-                                onQueryChange = { address = it },
-                                requestHostInput = { hostInput(true) },
-                                onSearch = { navigate(address) },
-                                onEditingChanged = { editingAddress = it },
-                                bookmarks = if (privateMode) emptyList() else library.bookmarks,
-                                onOpen = { navigate(it) },
-                                onBookmarks = { if (!privateMode) { leaveEditor(); libraryPane = "书签" } },
-                                selectedEngine = session.searchEngine,
-                                onSelectEngine = { session.searchEngine = it },
-                                nightMode = session.nightMode,
-                                onToggleNightMode = { toggleNightModeWithFeedback() },
-                                incognitoMode = session.incognitoMode,
-                                onToggleIncognito = {
-                                    session.incognitoMode = !session.incognitoMode
-                                    Toast.makeText(
-                                        context,
-                                        if (session.incognitoMode) "已暂停本地历史；登录、Cookie 和网站数据仍共享" else "已恢复记录本地历史",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                },
-                                privateMode = privateMode,
-                                privateAvailable = privateMode || privateAvailable,
-                                onTogglePrivate = { togglePrivateMode() }
-                            )
-                        }
-                    }
-
-                    if (session.bottomAddressBar) {
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .25f))
-                        renderTopOrBottomAddressBar()
-                    }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .35f))
-                    Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
-                        BrowserBarButton(
-                            if (findOpen) "收起查找" else if (tab.readerMode && tab.url != "about:blank") "退出阅读" else "后退",
-                            AppIcons.KeyboardArrowLeft,
-                            findOpen || tab.url != "about:blank",
-                            Modifier.weight(1f)
-                        ) {
-                            leaveEditor()
-                            when {
-                                findOpen -> { findOpen = false; native?.clearMatches() }
-                                tab.readerMode && tab.url != "about:blank" -> tab.readerMode = false
-                                else -> handleBrowserPageBack(
-                                    tab.url,
-                                    { native?.canGoBack() == true },
-                                    { native?.goBack() },
-                                    { navigate("about:blank") }
-                                )
-                            }
-                        }
-                        BrowserBarButton("前进", AppIcons.KeyboardArrowRight, canForward, Modifier.weight(1f)) {
-                            leaveEditor(); native?.goForward()
-                        }
-                        BrowserBarButton("主页", AppIcons.Home, true, Modifier.weight(1f)) { navigate("about:blank") }
-                        IconButton(
-                            onClick = { leaveEditor(); tabsOpen = true },
-                            enabled = !privateMode,
-                            modifier = Modifier.weight(1f).height(48.dp).semantics { contentDescription = "标签页 ${session.tabs.size}" }
-                        ) {
-                            Box(
-                                Modifier.size(22.dp).border(
-                                    1.5.dp,
-                                    if (privateMode || session.incognitoMode) MaterialTheme.colorScheme.primary else LocalContentColor.current,
-                                    RoundedCornerShape(5.dp)
-                                ),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text("${session.tabs.size}", style = MaterialTheme.typography.labelSmall)
-                            }
-                        }
-                        BrowserBarButton("菜单", AppIcons.Menu, true, Modifier.weight(1f)) {
-                            leaveEditor(); menuOpen = true
-                        }
+                    if (tab.url == "about:blank") {
+                        BrowserHome(
+                            query = address,
+                            onQueryChange = { address = it },
+                            requestHostInput = { hostInput(true) },
+                            onSearch = { navigate(address) },
+                            onEditingChanged = { editingAddress = it },
+                            bookmarks = if (privateMode) emptyList() else library.bookmarks,
+                            onOpen = { navigate(it) },
+                            onBookmarks = { if (!privateMode) { leaveEditor(); libraryPane = "书签" } },
+                            selectedEngine = session.searchEngine,
+                            onSelectEngine = { session.searchEngine = it },
+                            nightMode = session.nightMode,
+                            onToggleNightMode = { toggleNightModeWithFeedback() },
+                            incognitoMode = session.incognitoMode,
+                            onToggleIncognito = {
+                                session.incognitoMode = !session.incognitoMode
+                                Toast.makeText(
+                                    context,
+                                    if (session.incognitoMode) "已暂停本地历史；登录、Cookie 和网站数据仍共享" else "已恢复记录本地历史",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            },
+                            privateMode = privateMode,
+                            privateAvailable = privateMode || privateAvailable,
+                            onTogglePrivate = { togglePrivateMode() }
+                        )
                     }
                 }
 
-                if (menuOpen) {
-                    val bookmarked = library.bookmarks.any { it.url == tab.url }
-                    val commonTools = listOf(
-                        BrowserTool("夜间模式", AppIcons.DarkMode, active = session.nightMode, group = BrowserToolGroup.DISPLAY) {
-                            toggleNightModeWithFeedback()
-                        },
-                        BrowserTool("阅读提纯", AppIcons.EditNote, enabled = tab.url != "about:blank", active = tab.readerMode, group = BrowserToolGroup.DISPLAY) {
-                            tab.readerMode = !tab.readerMode
-                        },
-                        BrowserTool("桌面网页", AppIcons.Language, active = tab.desktop, group = BrowserToolGroup.DISPLAY) {
-                            tab.desktop = !tab.desktop
-                            tab.pageZoomTarget = null
-                            native?.let { view ->
-                                val baseUa = runCatching { WebSettings.getDefaultUserAgent(context) }
-                                    .getOrDefault(view.settings.userAgentString.orEmpty())
-                                view.settings.userAgentString = if (tab.desktop) desktopAgent(baseUa) else baseUa
-                                view.settings.useWideViewPort = true
-                                view.settings.loadWithOverviewMode = true
-                                if (tab.url != "about:blank") {
-                                    val nextUrl = desktopPreferredUrl(tab.url, tab.desktop)
-                                    if (nextUrl != tab.url) {
-                                        tab.url = nextUrl
-                                        address = nextUrl
-                                        view.loadUrl(nextUrl)
-                                    } else {
-                                        if (!tab.desktop && tab.javascriptEnabled) {
-                                            runCatching { view.evaluateJavascript(BrowserDomStyles.desktopViewportScript(false), null) }
-                                        }
-                                        view.reload()
-                                    }
-                                }
-                            }
-                            Toast.makeText(context, if (tab.desktop) "已切换为桌面版网页" else "已恢复为手机版网页", Toast.LENGTH_SHORT).show()
-                        },
-                        BrowserTool("暂停本地历史", AppIcons.Shield, active = session.incognitoMode, group = BrowserToolGroup.PRIVACY) {
-                            session.incognitoMode = !session.incognitoMode
-                            Toast.makeText(
-                                context,
-                                if (session.incognitoMode) "已暂停本地历史；登录、Cookie 和网站数据仍共享" else "已恢复记录本地历史",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        },
-                        BrowserTool(
-                            if (privateMode) "关闭独立无痕" else if (privateAvailable) "独立无痕" else "无痕不可用",
-                            AppIcons.Shield,
-                            enabled = privateMode || privateAvailable,
-                            active = privateMode,
-                            group = BrowserToolGroup.PRIVACY
-                        ) { togglePrivateMode() },
-                        BrowserTool(
-                            if (session.privateGracePeriodSec > 0) "无痕保留${session.privateGracePeriodSec}s" else "无痕收起即清",
-                            AppIcons.Shield, active = session.privateGracePeriodSec == 0, group = BrowserToolGroup.PRIVACY
-                        ) {
-                            session.privateGracePeriodSec =
-                                if (session.privateGracePeriodSec > 0) 0 else IndependentBrowserSession.DEFAULT_PRIVATE_GRACE_SEC
-                        },
-                        BrowserTool("新标签", AppIcons.Add, enabled = !privateMode, group = BrowserToolGroup.LIBRARY) {
-                            if (!session.openTab()) tabsOpen = true
-                        },
-                        BrowserTool("书签", BrowserIcons.Bookmark, enabled = !privateMode, group = BrowserToolGroup.LIBRARY) { libraryPane = "书签" },
-                        BrowserTool("历史", AppIcons.History, enabled = !privateMode, group = BrowserToolGroup.LIBRARY) { libraryPane = "历史" },
-                        BrowserTool(
-                            if (bookmarked) "已收藏" else "添加收藏",
-                            BrowserIcons.Star,
-                            enabled = !privateMode && tab.url != "about:blank" && error == null,
-                            active = bookmarked,
-                            group = BrowserToolGroup.LIBRARY
-                        ) {
-                            if (bookmarked) {
-                                library.removeBookmark(tab.url)
-                                showFeedback("已取消收藏")
-                            } else {
-                                library.bookmark(tab.title, tab.url)
-                                showFeedback("已加入书签收藏")
-                            }
-                        },
-                        BrowserTool(
-                            if (session.adBlockEnabled) {
-                                if (tab.blockedCount > 99) "拦截99+" else "拦截(${tab.blockedCount})"
-                            } else "广告拦截",
-                            AppIcons.Shield,
-                            active = session.adBlockEnabled,
-                            group = BrowserToolGroup.PRIVACY
-                        ) {
-                            session.adBlockEnabled = !session.adBlockEnabled
-                            if (tab.url != "about:blank") native?.reload()
-                            Toast.makeText(
-                                context,
-                                if (session.adBlockEnabled) "已开启广告与追踪器拦截" else "已关闭广告拦截",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        },
-                        BrowserTool("无图省流", AppIcons.Image, active = session.noImageMode, group = BrowserToolGroup.PRIVACY) {
-                            session.noImageMode = !session.noImageMode
-                            native?.let { view ->
-                                view.settings.loadsImagesAutomatically = true
-                                view.settings.blockNetworkImage = session.noImageMode
-                                if (!session.noImageMode && tab.url != "about:blank") view.reload()
-                            }
-                            Toast.makeText(
-                                context,
-                                if (session.noImageMode) "已开启无图省流（拦截网络图片）" else "已恢复加载网络图片",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        },
-                        BrowserTool("字号缩放", AppIcons.Search, enabled = native != null && tab.url != "about:blank", group = BrowserToolGroup.DISPLAY) {
-                            zoomOpen = true
-                        },
-                        BrowserTool("页内查找", AppIcons.Search, enabled = native != null && tab.url != "about:blank", active = findOpen) {
+                if (session.bottomAddressBar) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .25f))
+                    renderTopOrBottomAddressBar()
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .35f))
+                BrowserBottomNavigationBar(
+                    findOpen = findOpen,
+                    readerModeActive = tab.readerMode && tab.url != "about:blank",
+                    onBlankPage = tab.url == "about:blank",
+                    canForward = canForward,
+                    tabCount = session.tabs.size,
+                    privateMode = privateMode,
+                    incognitoMode = session.incognitoMode,
+                    onBackClick = {
+                        leaveEditor()
+                        when {
+                            findOpen -> { findOpen = false; native?.clearMatches() }
+                            tab.readerMode && tab.url != "about:blank" -> tab.readerMode = false
+                            else -> handleBrowserPageBack(
+                                tab.url,
+                                { native?.canGoBack() == true },
+                                { native?.goBack() },
+                                { navigate("about:blank") }
+                            )
+                        }
+                    },
+                    onForwardClick = { leaveEditor(); native?.goForward() },
+                    onHomeClick = { navigate("about:blank") },
+                    onTabsClick = { leaveEditor(); tabsOpen = true },
+                    onMenuClick = { leaveEditor(); menuOpen = true }
+                )
+            }
+
+            if (menuOpen) {
+                val commonTools = buildBrowserTools(
+                    BrowserMenuContext(
+                        context = context,
+                        session = session,
+                        tab = tab,
+                        library = library,
+                        native = native,
+                        privateMode = privateMode,
+                        privateAvailable = privateAvailable,
+                        findOpen = findOpen,
+                        progress = progress,
+                        error = error,
+                        onAddressUpdated = { address = it },
+                        onToggleNightMode = ::toggleNightModeWithFeedback,
+                        onTogglePrivateMode = ::togglePrivateMode,
+                        onOpenTabs = { tabsOpen = true },
+                        onOpenLibrary = { libraryPane = it },
+                        onOpenZoom = { zoomOpen = true },
+                        onToggleFind = {
                             findOpen = !findOpen
                             if (!findOpen) {
                                 native?.clearMatches()
                                 leaveEditor()
                             }
                         },
-                        BrowserTool(if (tab.javascriptEnabled) "JS:开启" else "JS:已禁", AppIcons.Code, active = tab.javascriptEnabled, group = BrowserToolGroup.PRIVACY) {
-                            tab.javascriptEnabled = !tab.javascriptEnabled
-                            native?.let { view ->
-                                view.settings.javaScriptEnabled = tab.javascriptEnabled
-                                if (tab.url != "about:blank") view.reload()
-                            }
-                            Toast.makeText(
-                                context,
-                                if (tab.javascriptEnabled) "已允许当前标签执行 JS 脚本" else "已禁止当前标签执行 JS 脚本",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        },
-                        BrowserTool(if (session.bottomAddressBar) "顶栏地址" else "底栏地址", AppIcons.SwapVert, active = session.bottomAddressBar, group = BrowserToolGroup.DISPLAY) {
-                            session.bottomAddressBar = !session.bottomAddressBar
-                        },
-                        BrowserTool("复制链接", AppIcons.ContentCopy, enabled = tab.url != "about:blank") {
-                            copyTextWithToast(context, tab.title, tab.url, "已复制当前网址")
-                        },
-                        BrowserTool(if (privateMode) "外部打开(普通)" else "外部打开", AppIcons.OpenInNew, enabled = tab.url != "about:blank") {
-                            openInExternalBrowser(tab.url)
-                        },
-                        BrowserTool("清理数据…", AppIcons.Delete, enabled = !privateMode, destructive = true, group = BrowserToolGroup.PRIVACY) {
-                            confirmDataClear = true
-                        },
-                        BrowserTool(
-                            if (progress < 100) "停止加载" else "刷新页面",
-                            if (progress < 100) AppIcons.Close else AppIcons.Refresh,
-                            enabled = tab.url != "about:blank"
-                        ) {
+                        onOpenExternal = ::openInExternalBrowser,
+                        onConfirmDataClear = { confirmDataClear = true },
+                        onReloadOrStop = {
                             error = null
                             if (progress < 100) { native?.stopLoading(); progress = 100 } else native?.reload()
-                        }
+                        },
+                        onShowFeedback = ::showFeedback
                     )
-                    CompactBrowserPanel("", { menuOpen = false }) {
-                        CompactBrowserToolMenu(commonTools) { tool ->
-                            menuOpen = false
-                            tool.action()
-                        }
+                )
+                CompactBrowserPanel("", { menuOpen = false }) {
+                    CompactBrowserToolMenu(commonTools) { tool ->
+                        menuOpen = false
+                        tool.action()
                     }
                 }
-
-                if (zoomOpen) {
-                    BrowserZoomSheet(
-                        pagePercent = pagePercent, textZoom = tab.textZoom, forcePageZoom = tab.forcePageZoom,
-                        onDismiss = { zoomOpen = false },
-                        onTextZoomChange = { nextZoom -> tab.textZoom = nextZoom; native?.settings?.textZoom = nextZoom },
-                        onPageZoomRequest = { req -> zoom(req) },
-                        onForcePageZoomChange = { checked -> tab.forcePageZoom = checked; zoom() }
-                    )
-                }
-                if (tabsOpen) BrowserTabsSheet(session = session, onDismiss = { tabsOpen = false })
-                libraryPane?.let { pane ->
-                    BrowserLibrarySheet(
-                        pane = pane, entries = if (pane == "书签") library.bookmarks else library.history,
-                        onDismiss = { libraryPane = null }, onRequestHistoryClear = { confirmHistoryClear = true },
-                        onOpenUrl = { url -> libraryPane = null; navigate(url) },
-                        onRemoveBookmark = { url -> library.removeBookmark(url) }
-                    )
-                }
-
-                if (confirmHistoryClear) {
-                    BrowserClearHistoryDialog(
-                        historySize = library.history.size,
-                        onDismiss = { confirmHistoryClear = false },
-                        onConfirmClear = { library.clearHistory(); confirmHistoryClear = false }
-                    )
-                }
-
-                if (confirmDataClear) {
-                    BrowserClearDataDialog(
-                        onDismiss = { confirmDataClear = false },
-                        onConfirmClear = {
-                            confirmDataClear = false
-                            val viewSnapshot = native
-                            BrowserDataCleaner.clearBrowserWebData(
-                                hasWebView = viewSnapshot != null,
-                                clearCacheAction = { viewSnapshot?.clearCache(true) },
-                                clearFormDataAction = { viewSnapshot?.clearFormData() },
-                                removeCookiesAsync = { cb -> CookieManager.getInstance().removeAllCookies { cb(it) } },
-                                flushCookies = { CookieManager.getInstance().flush() },
-                                clearWebStorageAction = { android.webkit.WebStorage.getInstance().deleteAllData() },
-                                onResult = { receipt -> Toast.makeText(context, receipt.detailMessage, Toast.LENGTH_SHORT).show() }
-                            )
-                        }
-                    )
-                }
-
-                pendingExternalOpenUrl?.let { targetUrl ->
-                    BrowserPrivateExternalOpenDialog(
-                        url = targetUrl,
-                        onDismiss = { pendingExternalOpenUrl = null },
-                        onConfirmOpen = { pendingExternalOpenUrl = null; launchExternalBrowserIntent(targetUrl) }
-                    )
-                }
-
-                BrowserFullscreenVideoOverlay(customViewState); BrowserJsDialogOverlay(jsDialogs)
-                SnackbarHost(feedback, Modifier.align(Alignment.BottomCenter).imePadding().padding(12.dp))
             }
+
+            if (zoomOpen) {
+                BrowserZoomSheet(
+                    pagePercent = pagePercent, textZoom = tab.textZoom, forcePageZoom = tab.forcePageZoom,
+                    onDismiss = { zoomOpen = false },
+                    onTextZoomChange = { nextZoom -> tab.textZoom = nextZoom; native?.settings?.textZoom = nextZoom },
+                    onPageZoomRequest = { req -> zoom(req) },
+                    onForcePageZoomChange = { checked -> tab.forcePageZoom = checked; zoom() }
+                )
+            }
+            if (tabsOpen) BrowserTabsSheet(session = session, onDismiss = { tabsOpen = false })
+            libraryPane?.let { pane ->
+                BrowserLibrarySheet(
+                    pane = pane, entries = if (pane == "书签") library.bookmarks else library.history,
+                    onDismiss = { libraryPane = null }, onRequestHistoryClear = { confirmHistoryClear = true },
+                    onOpenUrl = { url -> libraryPane = null; navigate(url) },
+                    onRemoveBookmark = { url -> library.removeBookmark(url) }
+                )
+            }
+
+            if (confirmHistoryClear) {
+                BrowserClearHistoryDialog(
+                    historySize = library.history.size,
+                    onDismiss = { confirmHistoryClear = false },
+                    onConfirmClear = { library.clearHistory(); confirmHistoryClear = false }
+                )
+            }
+
+            if (confirmDataClear) {
+                BrowserClearDataDialog(
+                    onDismiss = { confirmDataClear = false },
+                    onConfirmClear = {
+                        confirmDataClear = false
+                        val viewSnapshot = native
+                        BrowserDataCleaner.clearBrowserWebData(
+                            hasWebView = viewSnapshot != null,
+                            clearCacheAction = { viewSnapshot?.clearCache(true) },
+                            clearFormDataAction = { viewSnapshot?.clearFormData() },
+                            removeCookiesAsync = { cb -> CookieManager.getInstance().removeAllCookies { cb(it) } },
+                            flushCookies = { CookieManager.getInstance().flush() },
+                            clearWebStorageAction = { WebStorage.getInstance().deleteAllData() },
+                            onResult = { receipt -> Toast.makeText(context, receipt.detailMessage, Toast.LENGTH_SHORT).show() }
+                        )
+                    }
+                )
+            }
+
+            pendingExternalOpenUrl?.let { targetUrl ->
+                BrowserPrivateExternalOpenDialog(
+                    url = targetUrl,
+                    onDismiss = { pendingExternalOpenUrl = null },
+                    onConfirmOpen = { pendingExternalOpenUrl = null; launchExternalBrowserIntent(targetUrl) }
+                )
+            }
+
+            BrowserFullscreenVideoOverlay(customViewState); BrowserJsDialogOverlay(jsDialogs)
+            SnackbarHost(feedback, Modifier.align(Alignment.BottomCenter).imePadding().padding(12.dp))
         }
     }
 }

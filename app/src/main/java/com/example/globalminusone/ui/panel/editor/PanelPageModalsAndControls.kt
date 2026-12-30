@@ -11,17 +11,16 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -32,24 +31,31 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.PageLayoutType
 import com.example.globalminusone.data.policy.PagePresetOption
+import com.example.globalminusone.data.style.GmoMetricsDp
+import com.example.globalminusone.theme.GmoColors
+import com.example.globalminusone.theme.GmoTheme
+import com.example.globalminusone.theme.GmoTypography
 import com.example.globalminusone.ui.AppIcons as Icons
-import com.example.globalminusone.ui.panel.LocalPanelPalette
 import com.example.globalminusone.ui.panel.PanelAlertDialog
-import com.example.globalminusone.ui.panel.PanelPalette
+import com.example.globalminusone.ui.shared.GmoDestructivePill
+import com.example.globalminusone.ui.shared.GmoSectionCaption
+import com.example.globalminusone.ui.shared.gmoDragPeekChromeFade
 
 // -----------------------------------------------------------------------------------------
-// 32 等分点阵「自由布局」引擎 (FreeLayoutPage)
+// 紧凑数值步进器 (NumberStepper)
 // -----------------------------------------------------------------------------------------
 
 @Composable
@@ -58,94 +64,67 @@ fun NumberStepper(
     value: Int,
     onValueChange: (Int) -> Unit,
     modifier: Modifier = Modifier,
-    minimum: Int = 0, maximum: Int = Int.MAX_VALUE
+    minimum: Int = 0,
+    maximum: Int = Int.MAX_VALUE
 ) {
-    val palette = LocalPanelPalette.current
+    val colors = GmoTheme.colors
     var inputOpen by remember { mutableStateOf(false) }
     if (inputOpen) ExactNumberInput(label, value, minimum, maximum, onValueChange) { inputOpen = false }
-    val slotBg = if (palette.isDark) Color(0xFF282E38) else Color(0xFFF3F5F8)
-    val slotBorder = BorderStroke(0.8.dp, palette.cardBorder.copy(alpha = 0.55f))
-    val valuePillBg = palette.accent.copy(alpha = 0.12f)
+    val wellShape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp)
 
-    Surface(
-        modifier = modifier.clip(RoundedCornerShape(10.dp)),
-        color = slotBg,
-        shape = RoundedCornerShape(10.dp),
-        border = slotBorder
+    Box(
+        modifier = modifier
+            .gmoDragPeekChromeFade()
+            .clip(wellShape)
+            .background(colors.surfaceWell)
     ) {
-        BoxWithConstraints(Modifier.padding(horizontal = 6.dp, vertical = 4.dp)) {
+        BoxWithConstraints(Modifier.padding(horizontal = 6.dp, vertical = 5.dp)) {
             val inlineRow = maxWidth >= 175.dp
             val ultraNarrow = maxWidth < 130.dp
-            val narrowStepW = if (ultraNarrow) 26.dp else 32.dp
+            val stepWidth = if (ultraNarrow) 26.dp else 30.dp
             val valuePadH = if (ultraNarrow) 4.dp else 8.dp
-            val number: @Composable (Modifier) -> Unit = { numberModifier ->
-                Box(
-                    numberModifier
-                        .height(32.dp)
-                        .clip(RoundedCornerShape(7.dp))
-                        .background(valuePillBg)
-                        .clickable { inputOpen = true }
-                        .semantics { contentDescription = "输入$label" },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        "$value",
-                        modifier = Modifier.padding(horizontal = valuePadH),
-                        color = palette.accent,
-                        fontSize = if (ultraNarrow) 11.5.sp else 12.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1
-                    )
-                }
-            }
-            val step: @Composable (Boolean, Modifier) -> Unit = { increase, stepModifier ->
-                val canStep = if (increase) value < maximum else value > minimum
-                IconButton(
-                    enabled = canStep,
-                    onClick = {
-                        val next = value.toLong() + if (increase) 1L else -1L
-                        onValueChange(next.coerceIn(minimum.toLong(), maximum.toLong()).toInt())
-                    },
-                    modifier = stepModifier.height(34.dp)
-                ) {
-                    Icon(
-                        if (increase) Icons.Rounded.Add else Icons.Rounded.Remove,
-                        "$label ${if (increase) "增加" else "减少"}",
-                        tint = palette.textPrimary.copy(alpha = if (canStep) 1f else .35f),
-                        modifier = Modifier.size(15.dp)
-                    )
-                }
-            }
             if (inlineRow) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     Text(
                         text = label,
-                        color = palette.textPrimary,
+                        style = GmoTypography.rowLabel,
                         fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.weight(1f).padding(start = 2.dp, end = 6.dp),
+                        color = colors.textPrimary,
+                        modifier = Modifier.weight(1f).padding(start = 2.dp, end = 4.dp),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    step(false, Modifier.width(34.dp))
-                    number(Modifier.widthIn(min = 44.dp))
-                    step(true, Modifier.width(34.dp))
+                    StepperNudgeButton(label, value, minimum, maximum, false, colors, Modifier.width(30.dp), onValueChange)
+                    StepperValuePill(label, value, valuePadH, ultraNarrow, colors, Modifier.widthIn(min = 44.dp)) {
+                        inputOpen = true
+                    }
+                    StepperNudgeButton(label, value, minimum, maximum, true, colors, Modifier.width(30.dp), onValueChange)
                 }
             } else {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         text = label,
-                        color = palette.textSecondary,
-                        fontSize = 10.5.sp,
+                        style = GmoTypography.hint,
                         fontWeight = FontWeight.Medium,
+                        color = colors.textSecondary,
                         modifier = Modifier.padding(start = 2.dp),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        step(false, Modifier.width(narrowStepW))
-                        number(Modifier.weight(1f))
-                        step(true, Modifier.width(narrowStepW))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        StepperNudgeButton(label, value, minimum, maximum, false, colors, Modifier.width(stepWidth), onValueChange)
+                        StepperValuePill(label, value, valuePadH, ultraNarrow, colors, Modifier.weight(1f)) {
+                            inputOpen = true
+                        }
+                        StepperNudgeButton(label, value, minimum, maximum, true, colors, Modifier.width(stepWidth), onValueChange)
                     }
                 }
             }
@@ -153,9 +132,69 @@ fun NumberStepper(
     }
 }
 
-// -----------------------------------------------------------------------------------------
-// 主题外观微调弹窗 (ThemeAppearanceModal)
-// -----------------------------------------------------------------------------------------
+@Composable
+private fun StepperValuePill(
+    label: String,
+    value: Int,
+    padH: Dp,
+    ultraNarrow: Boolean,
+    colors: GmoColors,
+    modifier: Modifier,
+    onClick: () -> Unit
+) {
+    val pillShape = RoundedCornerShape(GmoMetricsDp.PILL_RADIUS.dp)
+    Box(
+        modifier = modifier
+            .height(28.dp)
+            .clip(pillShape)
+            .background(colors.accentSoft)
+            .clickable(onClick = onClick)
+            .semantics { contentDescription = "输入$label" },
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = "$value",
+            modifier = Modifier.padding(horizontal = padH),
+            color = colors.accentText,
+            style = if (ultraNarrow) GmoTypography.numericValueCompact else GmoTypography.numericValue,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun StepperNudgeButton(
+    label: String,
+    value: Int,
+    minimum: Int,
+    maximum: Int,
+    increase: Boolean,
+    colors: GmoColors,
+    modifier: Modifier,
+    onValueChange: (Int) -> Unit
+) {
+    val canStep = if (increase) value < maximum else value > minimum
+    val pillShape = RoundedCornerShape(GmoMetricsDp.PILL_RADIUS.dp)
+    Box(
+        modifier = modifier
+            .height(28.dp)
+            .clip(pillShape)
+            .background(colors.surfaceControl)
+            .clickable(enabled = canStep) {
+                val next = value.toLong() + if (increase) 1L else -1L
+                onValueChange(next.coerceIn(minimum.toLong(), maximum.toLong()).toInt())
+            }
+            .alpha(if (canStep) 1f else 0.36f),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = if (increase) Icons.Rounded.Add else Icons.Rounded.Remove,
+            contentDescription = "$label ${if (increase) "增加" else "减少"}",
+            tint = colors.textPrimary,
+            modifier = Modifier.size(14.dp)
+        )
+    }
+}
 
 // -----------------------------------------------------------------------------------------
 // 删除该页确认弹窗 (DeletePageConfirmModal)
@@ -163,165 +202,236 @@ fun NumberStepper(
 
 @Composable
 fun DeletePageConfirmModal(onConfirm: () -> Unit, onDismiss: () -> Unit) {
-    PanelAlertDialog(onDismissRequest = onDismiss,
+    val colors = GmoTheme.colors
+    PanelAlertDialog(
+        onDismissRequest = onDismiss,
         title = { Text("删除页面？") },
-        text = { Text("确定删除吗？这将无法恢复！") },
-        confirmButton = { TextButton(onClick = onConfirm) { Text("确定删除", color = MaterialTheme.colorScheme.error) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } })
+        text = { Text("确定删除吗？这将无法恢复！", color = colors.textSecondary) },
+        confirmButton = {
+            GmoDestructivePill(label = "确定删除", onClick = onConfirm)
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("取消", color = colors.textSecondary)
+            }
+        }
+    )
+}
+
+internal fun dispatchNewPageSelection(
+    option: PagePresetOption,
+    rawPageName: String,
+    onSelectPreset: ((PagePresetOption, String) -> Unit)?,
+    onSelectType: (PageLayoutType, String) -> Unit
+) {
+    val cleanName = rawPageName.trim()
+    if (onSelectPreset != null) onSelectPreset(option, cleanName)
+    else onSelectType(option.layoutType, cleanName)
 }
 
 @Composable
 fun NewPageTypeModal(
-    onSelectType: (PageLayoutType) -> Unit = {},
+    onSelectType: (PageLayoutType, String) -> Unit = { _, _ -> },
     onSelectPreset: ((PagePresetOption, String) -> Unit)? = null,
     onImportFromBackup: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     var pageNameInput by remember { mutableStateOf("") }
-    val palette = LocalPanelPalette.current
+    val colors = GmoTheme.colors
     val presets = remember { PagePresetOption.entries.filter { it.isPreset } }
     val blanks = remember { PagePresetOption.entries.filter { !it.isPreset } }
+    val pickOption: (PagePresetOption) -> Unit = { option ->
+        dispatchNewPageSelection(option, pageNameInput, onSelectPreset, onSelectType)
+    }
+
     PanelAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("新建一页") },
         text = {
             Column(
-                Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                Modifier.fillMaxWidth().heightIn(max = 380.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = palette.cardBackground.copy(alpha = 0.72f),
-                    border = BorderStroke(0.8.dp, palette.cardBorder.copy(alpha = 0.7f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    androidx.compose.foundation.text.BasicTextField(
-                        value = pageNameInput,
-                        onValueChange = { pageNameInput = it },
-                        singleLine = true,
-                        textStyle = androidx.compose.ui.text.TextStyle(color = palette.textPrimary, fontSize = 12.sp),
-                        cursorBrush = androidx.compose.ui.graphics.SolidColor(palette.accent),
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 9.dp),
-                        decorationBox = { inner ->
-                            Box {
-                                if (pageNameInput.isEmpty()) {
-                                    Text(
-                                        "可选：输入新页面名称（留空自动命名）",
-                                        color = palette.textSecondary,
-                                        fontSize = 12.sp
-                                    )
-                                }
-                                inner()
-                            }
-                        }
-                    )
-                }
-
-                Text(
-                    "实用布局预设",
-                    color = palette.accent,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                presets.forEach { preset ->
-                    Surface(
-                        onClick = {
-                            if (onSelectPreset != null) onSelectPreset(preset, pageNameInput)
-                            else onSelectType(preset.layoutType)
-                        },
-                        shape = RoundedCornerShape(11.dp),
-                        color = palette.cardBackground,
-                        border = BorderStroke(0.8.dp, palette.cardBorder.copy(alpha = 0.75f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    preset.title,
-                                    color = palette.textPrimary,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    preset.subtitle,
-                                    color = palette.textSecondary,
-                                    fontSize = 10.sp,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = palette.accent.copy(alpha = 0.12f)
-                            ) {
-                                Text(
-                                    preset.badge,
-                                    color = palette.accent,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-                                )
-                            }
-                        }
+                NewPageNameWell(pageNameInput, colors) { pageNameInput = it }
+                GmoSectionCaption(title = "实用布局预设")
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    presets.forEach { preset ->
+                        NewPagePresetRow(preset, colors) { pickOption(preset) }
                     }
                 }
-
-                Text(
-                    "空白页面",
-                    color = palette.textSecondary,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                blanks.forEach { blank ->
-                    OutlinedButton(
-                        onClick = {
-                            if (onSelectPreset != null) onSelectPreset(blank, pageNameInput)
-                            else onSelectType(blank.layoutType)
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("${blank.title}（${blank.subtitle.substringBefore('·').trim()}）", fontSize = 12.sp)
+                GmoSectionCaption(title = "空白页面")
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    blanks.forEach { blank ->
+                        NewPageBlankRow(blank, colors) { pickOption(blank) }
                     }
                 }
                 if (onImportFromBackup != null) {
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        "从备份导入",
-                        color = palette.accent,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Surface(
-                        onClick = onImportFromBackup,
-                        shape = RoundedCornerShape(11.dp),
-                        color = palette.cardBackground,
-                        border = BorderStroke(0.8.dp, palette.accent.copy(alpha = 0.45f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Text(
-                                "导入页面配置（.zip / .json / .bkp）",
-                                color = palette.textPrimary,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                "跳转备份选择器并默认按“追加单页”导入，若面板尺寸不适配会自动提示",
-                                color = palette.textSecondary,
-                                fontSize = 10.sp
-                            )
-                        }
-                    }
+                    GmoSectionCaption(title = "从备份导入")
+                    NewPageBackupImportRow(colors, onImportFromBackup)
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("取消", color = colors.textSecondary)
+            }
+        }
     )
+}
+
+@Composable
+private fun NewPageNameWell(
+    value: String,
+    colors: GmoColors,
+    onValueChange: (String) -> Unit
+) {
+    val shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 38.dp)
+            .clip(shape)
+            .background(colors.surfaceWell)
+            .padding(horizontal = 10.dp, vertical = 9.dp),
+        contentAlignment = Alignment.CenterStart
+    ) {
+        if (value.isEmpty()) {
+            Text(
+                text = "可选：输入新页面名称（留空自动命名）",
+                color = colors.textMuted,
+                fontSize = 12.sp
+            )
+        }
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = true,
+            textStyle = TextStyle(color = colors.textPrimary, fontSize = 12.5.sp),
+            cursorBrush = SolidColor(colors.accent),
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
+
+@Composable
+private fun NewPagePresetRow(
+    preset: PagePresetOption,
+    colors: GmoColors,
+    onClick: () -> Unit
+) {
+    val shape = RoundedCornerShape(12.dp)
+    val cardBorder = if (colors.isDark) null else BorderStroke(0.5.dp, colors.cardBorder)
+    Surface(
+        onClick = onClick,
+        shape = shape,
+        color = colors.surfaceCard,
+        border = cardBorder,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = preset.title,
+                    color = colors.textPrimary,
+                    style = GmoTypography.rowLabel,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = preset.subtitle,
+                    color = colors.textSecondary,
+                    style = GmoTypography.hint,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(GmoMetricsDp.PILL_RADIUS.dp))
+                    .background(colors.accentSoft)
+                    .padding(horizontal = 7.dp, vertical = 3.dp)
+            ) {
+                Text(
+                    text = preset.badge,
+                    color = colors.accentText,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun NewPageBlankRow(
+    blank: PagePresetOption,
+    colors: GmoColors,
+    onClick: () -> Unit
+) {
+    val shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 38.dp)
+            .clip(shape)
+            .background(colors.surfaceControl)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = "${blank.title}（${blank.subtitle.substringBefore('·').trim()}）",
+            color = colors.textPrimary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun NewPageBackupImportRow(
+    colors: GmoColors,
+    onClick: () -> Unit
+) {
+    val shape = RoundedCornerShape(12.dp)
+    val cardBorder = if (colors.isDark) null else BorderStroke(0.5.dp, colors.cardBorder)
+    Surface(
+        onClick = onClick,
+        shape = shape,
+        color = colors.surfaceCard,
+        border = cardBorder,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "导入页面配置（.zip / .json / .bkp）",
+                    color = colors.textPrimary,
+                    style = GmoTypography.rowLabel,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "按“追加单页”导入，若面板尺寸不适配会自动提示",
+                    color = colors.textSecondary,
+                    style = GmoTypography.hint
+                )
+            }
+            Spacer(Modifier.width(2.dp))
+            Icon(
+                imageVector = Icons.Rounded.KeyboardArrowRight,
+                contentDescription = null,
+                tint = colors.textSecondary,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+    }
 }

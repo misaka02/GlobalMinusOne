@@ -1,5 +1,8 @@
 package com.example.globalminusone.data.customcard
 
+import com.example.globalminusone.core.async.runCatchingCancellable
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import java.io.File
 import java.io.IOException
 import java.util.UUID
@@ -99,13 +102,13 @@ internal class CustomCardPackageStore(internal val rootDir: File) {
 
     internal var recoveryAttempted = false
 
-    fun inspectPackage(rawBytes: ByteArray, fileName: String): Result<StagedCustomCardPackage> = runCatching {
+    fun inspectPackage(rawBytes: ByteArray, fileName: String): Result<StagedCustomCardPackage> = runCatchingCancellable {
         require(rawBytes.isNotEmpty()) { "卡片文件为空" }
         require(rawBytes.size <= MAX_PACKAGE_BYTES) { "卡片包体积超过 5 MB 上限" }
         val isZip = CustomCardFileOps.hasZipMagic(rawBytes) ||
             fileName.endsWith(".zip", ignoreCase = true) ||
             fileName.endsWith(".gmocard", ignoreCase = true)
-        if (isZip) return@runCatching parseZipCardBundle(rawBytes, json)
+        if (isZip) return@runCatchingCancellable parseZipCardBundle(rawBytes, json)
         val cleanedBytes = CustomCardInputNormalizer.stripMarkdownAndProse(rawBytes.toString(Charsets.UTF_8))
             .toByteArray(Charsets.UTF_8)
         require(cleanedBytes.isNotEmpty()) { "卡片代码内容为空" }
@@ -126,8 +129,8 @@ internal class CustomCardPackageStore(internal val rootDir: File) {
         overrideMeta: CustomCardInstallMeta? = null,
         sourceHint: String = "",
         preservePreviousStorageOnPublisherChange: Boolean = false
-    ): Result<CustomCardInstallRecord> = runCatching {
-        synchronized(storeLock) {
+    ): Result<CustomCardInstallRecord> = runCatchingCancellable {
+        val installed = synchronized(storeLock) {
             ensureRootReadyForImport(this, rootDir)
             val cardId = staged.manifest.id
             require(CustomCardManifestValidator.ID_REGEX.matches(cardId)) { "非法卡片 id：$cardId" }
@@ -139,6 +142,8 @@ internal class CustomCardPackageStore(internal val rootDir: File) {
             )
             commitPreparedImport(cardId, targetDir, rootDir, staged, plan, json)
         }
+        CustomCardStoreRegistry.notifyChanged(installed.manifest.id)
+        installed
     }
 
     fun listInstalled(): List<CustomCardInstallRecord> = synchronized(storeLock) {
@@ -160,8 +165,15 @@ internal class CustomCardPackageStore(internal val rootDir: File) {
         val entryFile = CustomCardFileOps.resolveContainedFile(dir, record.manifest.entry) ?: return@synchronized null
         if (!entryFile.isFile) return@synchronized null
         val spec = if (record.manifest.runtime == CustomCardRuntime.DECLARATIVE) {
-            runCatching {
+            runCatchingCancellable {
                 json.decodeFromString(DeclarativeCardSpec.serializer(), entryFile.readText(Charsets.UTF_8))
+            }.onFailure { err ->
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.CUSTOM_CARD,
+                    "CARD_SPEC_DECODE_FAIL",
+                    "声明式卡片规范损坏(${err.javaClass.simpleName})",
+                    refId = cardId
+                )
             }.getOrNull() ?: return@synchronized null
         } else {
             null
@@ -174,7 +186,7 @@ internal class CustomCardPackageStore(internal val rootDir: File) {
         val record = readInstallRecordFromDir(dir, json) ?: return@synchronized ""
         val entryFile = CustomCardFileOps.resolveContainedFile(dir, record.manifest.entry) ?: return@synchronized ""
         if (!entryFile.isFile) return@synchronized ""
-        runCatching { entryFile.readText(Charsets.UTF_8).take(maxChars) }.getOrDefault("")
+        runCatchingCancellable { entryFile.readText(Charsets.UTF_8).take(maxChars) }.getOrDefault("")
     }
 
     fun setEnabled(cardId: String, enabled: Boolean): Boolean =
@@ -192,19 +204,31 @@ internal class CustomCardPackageStore(internal val rootDir: File) {
     fun updateInstallMeta(
         cardId: String,
         transform: (CustomCardInstallMeta) -> CustomCardInstallMeta
-    ): Boolean = synchronized(storeLock) {
-        val dir = findSafeCardDir(this, rootDir, cardId) ?: return@synchronized false
-        val record = readInstallRecordFromDir(dir, json) ?: return@synchronized false
-        val updated = transform(record.meta)
-        CustomCardFileOps.atomicWriteText(
-            File(dir, FILE_META),
-            json.encodeToString(CustomCardInstallMeta.serializer(), updated)
-        )
-        CustomCardStoreRegistry.notifyChanged(cardId)
-        true
+    ): Boolean {
+        val written = synchronized(storeLock) {
+            val dir = findSafeCardDir(this, rootDir, cardId) ?: return@synchronized false
+            val record = readInstallRecordFromDir(dir, json) ?: return@synchronized false
+            val updated = transform(record.meta)
+            runCatchingCancellable {
+                CustomCardFileOps.atomicWriteText(
+                    File(dir, FILE_META),
+                    json.encodeToString(CustomCardInstallMeta.serializer(), updated)
+                )
+                true
+            }.onFailure { err ->
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.CUSTOM_CARD,
+                    "CARD_META_WRITE_FAIL",
+                    "${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}",
+                    refId = cardId
+                )
+            }.getOrDefault(false)
+        }
+        if (written) CustomCardStoreRegistry.notifyChanged(cardId)
+        return written
     }
 
-    fun exportCardZipBytes(cardId: String): Result<ByteArray> = runCatching {
+    fun exportCardZipBytes(cardId: String): Result<ByteArray> = runCatchingCancellable {
         synchronized(storeLock) {
             val dir = findSafeCardDir(this, rootDir, cardId) ?: error("卡片不存在：$cardId")
             CustomCardFileOps.packCardDirectoryToZip(dir)
@@ -212,35 +236,54 @@ internal class CustomCardPackageStore(internal val rootDir: File) {
     }
 
     fun recordError(cardId: String, message: String) {
-        synchronized(storeLock) {
-            val dir = findSafeCardDir(this, rootDir, cardId) ?: return
-            val record = readInstallRecordFromDir(dir, json) ?: return
+        val updatedError = synchronized(storeLock) {
+            val dir = findSafeCardDir(this, rootDir, cardId) ?: return@synchronized false
+            val record = readInstallRecordFromDir(dir, json) ?: return@synchronized false
             val trimmed = com.example.globalminusone.data.diagnostics.AgentLogRedactor.redact(message, maxChars = 500)
-            if (record.meta.lastError == trimmed) return
+            if (record.meta.lastError == trimmed) return@synchronized false
             if (trimmed.isNotEmpty()) {
-                com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.warn(
-                    com.example.globalminusone.data.diagnostics.RuntimeLogCategory.CUSTOM_CARD,
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.CUSTOM_CARD,
                     "CARD_RUNTIME_ERR",
                     trimmed,
                     refId = cardId
                 )
             }
             val updated = record.meta.copy(lastError = trimmed)
-            runCatching {
+            runCatchingCancellable {
                 CustomCardFileOps.atomicWriteText(
                     File(dir, FILE_META),
                     json.encodeToString(CustomCardInstallMeta.serializer(), updated)
                 )
-                CustomCardStoreRegistry.notifyErrorChanged()
-            }
+                true
+            }.onFailure { err ->
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.CUSTOM_CARD,
+                    "CARD_META_WRITE_FAIL",
+                    "${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}",
+                    refId = cardId
+                )
+            }.getOrDefault(false)
         }
+        if (updatedError) CustomCardStoreRegistry.notifyErrorChanged()
     }
 
-    fun deleteCard(cardId: String): Boolean = synchronized(storeLock) {
-        val dir = findSafeCardDir(this, rootDir, cardId) ?: return@synchronized false
-        val removed = dir.deleteRecursively()
+    fun deleteCard(cardId: String): Boolean {
+        val removed = synchronized(storeLock) {
+            val dir = findSafeCardDir(this, rootDir, cardId) ?: return@synchronized false
+            val ok = dir.deleteRecursively()
+            if (!ok) {
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.CUSTOM_CARD,
+                    "CARD_DELETE_FAIL",
+                    "卸载自定义卡片目录未完全删除",
+                    refId = cardId
+                )
+            }
+            ok
+        }
         if (removed) CustomCardStoreRegistry.notifyChanged(cardId)
-        removed
+        return removed
     }
 
     fun readStorageResult(cardId: String): CustomCardStorageReadResult = synchronized(storeLock) {
@@ -259,8 +302,8 @@ internal class CustomCardPackageStore(internal val rootDir: File) {
     fun mutateStorage(
         cardId: String,
         mutator: (MutableMap<String, String>) -> Unit
-    ): Result<Map<String, String>> = runCatching {
-        synchronized(storeLock) {
+    ): Result<Map<String, String>> = runCatchingCancellable {
+        val snapshot = synchronized(storeLock) {
             val dir = findSafeCardDir(this, rootDir, cardId) ?: error("卡片不存在：$cardId")
             val updated = when (val read = readStorageResultFromCardDir(dir, json)) {
                 CustomCardStorageReadResult.Missing -> LinkedHashMap()
@@ -277,9 +320,10 @@ internal class CustomCardPackageStore(internal val rootDir: File) {
                 "卡片私有存储超过 256 KB 上限"
             }
             CustomCardFileOps.atomicWriteText(File(dir, FILE_STORAGE), encoded)
-            CustomCardStoreRegistry.notifyStorageMutated(cardId)
             updated.toMap()
         }
+        CustomCardStoreRegistry.notifyStorageMutated(cardId)
+        snapshot
     }
 
     companion object {
@@ -403,18 +447,43 @@ private fun parseZipCardBundle(rawBytes: ByteArray, json: Json): StagedCustomCar
 private fun readInstallRecordFromDir(dir: File, json: Json): CustomCardInstallRecord? {
     val manifestFile = File(dir, CustomCardPackageStore.FILE_MANIFEST)
     if (!manifestFile.isFile) return null
-    val manifest = runCatching {
+    val manifest = runCatchingCancellable {
         json.decodeFromString(CustomCardManifest.serializer(), manifestFile.readText(Charsets.UTF_8))
+    }.onFailure { err ->
+        AppRuntimeLogStore.warn(
+            RuntimeLogCategory.CUSTOM_CARD,
+            "CARD_MANIFEST_DECODE_FAIL",
+            "卡片清单损坏(${err.javaClass.simpleName})",
+            refId = dir.name
+        )
     }.getOrNull() ?: return null
-    val rawMeta = File(dir, CustomCardPackageStore.FILE_META).takeIf { it.isFile }?.let { f ->
-        runCatching { json.decodeFromString(CustomCardInstallMeta.serializer(), f.readText(Charsets.UTF_8)) }.getOrNull()
-    } ?: CustomCardInstallMeta(enabled = true)
+    val metaFile = File(dir, CustomCardPackageStore.FILE_META)
+    var metaCorrupt = false
+    val rawMeta = if (!metaFile.isFile) {
+        CustomCardInstallMeta(enabled = true)
+    } else {
+        runCatchingCancellable {
+            json.decodeFromString(CustomCardInstallMeta.serializer(), metaFile.readText(Charsets.UTF_8))
+        }.onFailure { err ->
+            metaCorrupt = true
+            AppRuntimeLogStore.warn(
+                RuntimeLogCategory.CUSTOM_CARD,
+                "CARD_META_DECODE_FAIL",
+                "卡片元数据损坏(${err.javaClass.simpleName})，已自动停用并收回权限",
+                refId = dir.name
+            )
+        }.getOrNull() ?: CustomCardInstallMeta(
+            enabled = false,
+            lastError = "卡片元数据损坏，已自动停用并收回权限",
+            revokedPermissions = manifest.parsedPermissions().map { it.key }.sorted()
+        )
+    }
     val sanitizedError = com.example.globalminusone.data.diagnostics.AgentLogRedactor.redact(rawMeta.lastError, maxChars = 500)
-    val meta = if (sanitizedError != rawMeta.lastError) {
+    val meta = if (!metaCorrupt && sanitizedError != rawMeta.lastError) {
         val scrubbed = rawMeta.copy(lastError = sanitizedError)
-        runCatching {
+        runCatchingCancellable {
             CustomCardFileOps.atomicWriteText(
-                File(dir, CustomCardPackageStore.FILE_META),
+                metaFile,
                 json.encodeToString(CustomCardInstallMeta.serializer(), scrubbed)
             )
         }

@@ -1,16 +1,24 @@
 package com.example.globalminusone.system.agent
 
 import android.content.Context
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.agent.AgentDeletedCardBackup
 import com.example.globalminusone.data.agent.AgentUndoSnapshot
 import com.example.globalminusone.data.customcard.CustomCardPackageStore
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.data.storage.TransferStashStore
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import java.io.File
+import java.io.FileOutputStream
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.UUID
 
 private const val MAX_TRACKED_UNDO_SESSIONS = 8
 private const val AGENT_UNDO_STASH_ROOT = "agent_undo_stash"
@@ -117,7 +125,14 @@ internal object SelfAgentUndoAndApprovalSupport {
 
     fun clearUndoStashForOperation(context: Context, operationId: String) {
         if (operationId.isBlank()) return
-        runCatching { undoStashDirForOperation(context, operationId).deleteRecursively() }
+        runCatchingCancellable { undoStashDirForOperation(context, operationId).deleteRecursively() }
+            .onFailure { err ->
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.AI_AGENT,
+                    "AGENT_UNDO_CACHE_CLEAR_FAIL",
+                    "${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}"
+                )
+            }
     }
 
     fun restoreSecondaryUndoState(
@@ -125,9 +140,16 @@ internal object SelfAgentUndoAndApprovalSupport {
         snapshot: AgentUndoSnapshot
     ): AgentUndoRestoreReport {
         val failures = ArrayList<String>()
-        val failedStashFiles = restoreStashBackupFiles(snapshot.preTransferStashFilePaths, failures)
+        val failedStashFiles = restoreStashBackupFiles(context, snapshot.preTransferStashFilePaths, failures)
         val stashManifestFailed = snapshot.preTransferStashJson?.let { raw ->
-            val ok = runCatching { TransferStashStore.restoreEncodedSnapshot(context, raw) }.getOrDefault(false)
+            val ok = runCatchingCancellable { TransferStashStore.restoreEncodedSnapshot(context, raw) }
+                .onFailure { err ->
+                    AppRuntimeLogStore.warn(
+                        RuntimeLogCategory.AI_AGENT,
+                        "AGENT_UNDO_STASH_RESTORE_FAIL",
+                        "${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}"
+                    )
+                }.getOrDefault(false)
             if (!ok) failures += "中转站条目清单"
             !ok
         } ?: false
@@ -136,15 +158,30 @@ internal object SelfAgentUndoAndApprovalSupport {
         } else emptyList()
         var keepAliveFailed = false
         snapshot.preAccessibilityKeepAlive?.let { prev ->
-            runCatching {
+            runCatchingCancellable {
                 com.example.globalminusone.system.accessibility.AccessibilityKeepAliveStore.setEnabled(context, prev)
-            }.onFailure { failures += "无障碍保活开关"; keepAliveFailed = true }
+            }.onFailure { err ->
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.AI_AGENT,
+                    "AGENT_UNDO_KEEPALIVE_FAIL",
+                    "${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}"
+                )
+                failures += "无障碍保活开关"
+                keepAliveFailed = true
+            }
         }
         val failedRemoves = ArrayList<String>()
         if (snapshot.installedCardIdsToRemove.isNotEmpty()) {
             val store = CustomCardPackageStore.forAppFilesDir(context.filesDir)
             snapshot.installedCardIdsToRemove.forEach { cardId ->
-                val ok = runCatching { store.deleteCard(cardId) }.getOrDefault(false)
+                val ok = runCatchingCancellable { store.deleteCard(cardId) }
+                    .onFailure { err ->
+                        AppRuntimeLogStore.warn(
+                            RuntimeLogCategory.AI_AGENT,
+                            "AGENT_UNDO_CARD_REMOVE_FAIL",
+                            "cardId=$cardId ${err.javaClass.simpleName}"
+                        )
+                    }.getOrDefault(false)
                 if (!ok) { failures += "卸载新增卡片($cardId)"; failedRemoves += cardId }
             }
         }
@@ -205,29 +242,81 @@ internal object SelfAgentUndoAndApprovalSupport {
     }
 
     private fun restoreStashBackupFiles(
+        context: Context,
         backupPaths: Map<String, String>,
         failures: MutableList<String>
     ): Map<String, String> {
+        if (backupPaths.isEmpty()) return emptyMap()
+        val stashCacheRoot = runCatchingCancellable { TransferStashStore.stashCacheDir(context).canonicalFile }.getOrNull()
+        val undoRoot = runCatchingCancellable { undoStashRootDir(context).canonicalFile }.getOrNull()
+        val undoRootPrefix = undoRoot?.path?.plus(File.separator)
         val failed = LinkedHashMap<String, String>()
         backupPaths.forEach { (origPath, backupPath) ->
-            val backupFile = File(backupPath)
-            if (!backupFile.isFile) {
-                failures += "中转站附件(${File(origPath).name} 缓存已缺失)"
+            val origCanonical = runCatchingCancellable { File(origPath).canonicalFile }.getOrNull()
+            val backupCanonical = runCatchingCancellable { File(backupPath).canonicalFile }.getOrNull()
+            val inBounds = stashCacheRoot != null &&
+                undoRootPrefix != null &&
+                origCanonical != null &&
+                origCanonical.parentFile == stashCacheRoot &&
+                backupCanonical != null &&
+                backupCanonical.path.startsWith(undoRootPrefix)
+            if (!inBounds) {
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.AI_AGENT,
+                    "AGENT_UNDO_FILE_BOUNDARY_REJECT",
+                    "拒绝恢复越界路径：target=${File(origPath).name}"
+                )
+                failures += "中转站附件(${File(origPath).name} 路径越界已拦截)"
                 failed[origPath] = backupPath
                 return@forEach
             }
-            val ok = runCatching {
-                val target = File(origPath).apply { parentFile?.mkdirs() }
-                backupFile.inputStream().use { input -> target.outputStream().use { out -> input.copyTo(out) } }
-                backupFile.delete()
+            val safeTarget = origCanonical!!
+            val safeBackup = backupCanonical!!
+            if (!safeBackup.isFile) {
+                failures += "中转站附件(${safeTarget.name} 缓存已缺失)"
+                failed[origPath] = backupPath
+                return@forEach
+            }
+            val ok = runCatchingCancellable {
+                atomicCopyRestoreFile(safeBackup, safeTarget, stashCacheRoot!!)
+                safeBackup.delete()
                 true
+            }.onFailure { err ->
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.AI_AGENT,
+                    "AGENT_UNDO_FILE_RESTORE_FAIL",
+                    "${safeTarget.name}: ${err.javaClass.simpleName}"
+                )
             }.getOrDefault(false)
             if (!ok) {
-                failures += "中转站附件(${File(origPath).name})"
+                failures += "中转站附件(${safeTarget.name})"
                 failed[origPath] = backupPath
             }
         }
         return failed
+    }
+
+    private fun atomicCopyRestoreFile(backupFile: File, targetFile: File, stashCacheRoot: File) {
+        stashCacheRoot.mkdirs()
+        val tmp = File(stashCacheRoot, "${targetFile.name}.restore-${UUID.randomUUID()}.tmp")
+        var committed = false
+        try {
+            backupFile.inputStream().use { input ->
+                FileOutputStream(tmp).use { fos ->
+                    input.copyTo(fos)
+                    fos.flush()
+                    fos.fd.sync()
+                }
+            }
+            try {
+                Files.move(tmp.toPath(), targetFile.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(tmp.toPath(), targetFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+            committed = true
+        } finally {
+            if (!committed) runCatchingCancellable { tmp.delete() }
+        }
     }
 
     private fun restoreDeletedCardBackups(
@@ -238,9 +327,17 @@ internal object SelfAgentUndoAndApprovalSupport {
         val store = CustomCardPackageStore.forAppFilesDir(context.filesDir)
         val failed = ArrayList<AgentDeletedCardBackup>()
         backups.forEach { backup ->
-            val ok = runCatching {
+            val existedBefore = runCatchingCancellable {
+                store.listInstalled().any { it.manifest.id == backup.cardId }
+            }.getOrDefault(false)
+            var committed = false
+            val ok = runCatchingCancellable {
                 val staged = store.inspectPackage(backup.zipBytes, "${backup.cardId}.zip").getOrThrow()
-                store.commitImport(staged).getOrThrow()
+                require(staged.manifest.id == backup.cardId) {
+                    "备份卡片 ID(${staged.manifest.id})与目标(${backup.cardId})不匹配"
+                }
+                store.commitImport(staged, preservePreviousStorageOnPublisherChange = true).getOrThrow()
+                committed = true
                 if (backup.storage.isNotEmpty()) {
                     store.writeStorage(backup.cardId, backup.storage).getOrThrow()
                 }
@@ -250,6 +347,28 @@ internal object SelfAgentUndoAndApprovalSupport {
                     }
                 ) { "meta update failed" }
                 true
+            }.onFailure { err ->
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.AI_AGENT,
+                    "AGENT_UNDO_CARD_RESTORE_FAIL",
+                    "cardId=${backup.cardId} ${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}"
+                )
+                if (committed && !existedBefore) {
+                    val cleaned = runCatchingCancellable { store.deleteCard(backup.cardId) }.onFailure { cleanErr ->
+                        AppRuntimeLogStore.warn(
+                            RuntimeLogCategory.AI_AGENT,
+                            "AGENT_UNDO_CARD_CLEANUP_FAIL",
+                            "清理半安装卡片(${backup.cardId})失败：${cleanErr.javaClass.simpleName}"
+                        )
+                    }.getOrDefault(true)
+                    if (!cleaned) {
+                        AppRuntimeLogStore.warn(
+                            RuntimeLogCategory.AI_AGENT,
+                            "AGENT_UNDO_CARD_CLEANUP_FAIL",
+                            "清理半安装卡片(${backup.cardId})删除返回 false"
+                        )
+                    }
+                }
             }.getOrDefault(false)
             if (!ok) {
                 failures += "自定义卡片(${backup.cardId})"

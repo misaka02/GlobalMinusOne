@@ -1,5 +1,6 @@
 package com.example.globalminusone.system.privilege
 
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.topjohnwu.superuser.Shell
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -35,10 +36,13 @@ internal class LibsuRootTransport private constructor(private val shell: Shell) 
                     val errorReader = Thread {
                         try {
                             var bytes = 0
+                            var lines = 0
                             while (true) {
                                 val line = boundedRootLine(errorPipe, 16_384)
                                 if (line == "$token:STDERRDONE") break
-                                bytes += line.length; check(bytes <= 16_384) { "Root协议stderr超限" }
+                                lines++
+                                bytes += line.length + 1
+                                check(lines <= 4_096 && bytes <= 16_384) { "Root协议stderr超限" }
                             }
                         } catch (e: Throwable) { taskFailure.set(e); close() }
                     }.apply { name = "GmoRootTaskErrors"; isDaemon = true; start() }
@@ -54,31 +58,44 @@ internal class LibsuRootTransport private constructor(private val shell: Shell) 
                         val exit = end.substringAfterLast(':').toIntOrNull() ?: error("Root退出码无效")
                         errorReader.join(1000)
                         check(!errorReader.isAlive && taskFailure.get() == null) { "Root协议stderr未结束" }
-                        check(output.size <= maxBytes && errors.size <= 16_384) { "Root输出超过限额；未返回部分内容" }
-                        result.set(RootProcessOutcome(exit, output, errors.toString(Charsets.UTF_8), exit == 124 || exit == 137))
+                        val outcome = evaluateRootTransportPayload(exit, output, errors, maxBytes)
+                        result.set(outcome)
                     } finally { if (errorReader.isAlive) { close(); errorReader.interrupt() } }
                 }
                 result.get() ?: error("Root shell未执行任务")
             }
             Thread(future, "GmoRootTask").apply { isDaemon = true; start() }
             val deadline = System.nanoTime() + timeoutMs * 1_000_000
+            var completed = false
             try {
-                while (true) {
+                var resolved: RootProcessOutcome? = null
+                while (resolved == null) {
                     currentCoroutineContext().ensureActive()
                     if (System.nanoTime() >= deadline) {
                         close(); future.cancel(true)
-                        return@withContext RootProcessOutcome(null, stderr = "Root命令超时；会话已结束，恢复备份需重新显式授权", timedOut = true)
+                        completed = true
+                        resolved = RootProcessOutcome(null, stderr = "Root命令超时；会话已结束，恢复备份需重新显式授权", timedOut = true)
+                    } else {
+                        try {
+                            resolved = future.get(40, TimeUnit.MILLISECONDS)
+                            completed = true
+                        } catch (_: TimeoutException) {
+                            continue
+                        }
                     }
-                    try { return@withContext future.get(40, TimeUnit.MILLISECONDS) }
-                    catch (_: TimeoutException) { }
                 }
-                @Suppress("UNREACHABLE_CODE") error("unreachable")
-            } catch (e: Exception) { close(); future.cancel(true); throw e }
+                resolved
+            } finally {
+                if (!completed) {
+                    close()
+                    future.cancel(true)
+                }
+            }
         }
     }
 
     companion object {
-        private val retirement = RootShellRetirement<Shell> { runCatching { it.close() }; Unit }
+        private val retirement = RootShellRetirement<Shell> { runCatchingCancellable { it.close() }; Unit }
         // MainShell keeps BuilderImpl by reference; replacing its builder after creation would throw.
         private val bootstrap = RootShellBootstrap(object : RootMainShellApi<Shell> {
             private val builder by lazy { Shell.Builder.create() }
@@ -131,4 +148,27 @@ internal fun rootTaskScript(command: String, scratch: String, token: String, max
         "printf '$token:BEGIN\\n'; base64 \"\$d/out\" | tr -d '\\n'; printf '\\n$token:ERR\\n'; " +
         "head -c 16385 \"\$d/err\" | base64 | tr -d '\\n'; printf '\\n$token:END:%s\\n' \"\$c\"; " +
         "); printf '$token:STDERRDONE\\n' >&2\n"
+}
+
+/**
+ * Evaluates a cleanly-framed libsu payload against the byte limits. When framing succeeded cleanly
+ * (`END` + `STDERRDONE` already verified), an over-limit stdout/stderr is returned as a structured
+ * failure outcome rather than throwing and tearing down the healthy `su` broker.
+ */
+internal fun evaluateRootTransportPayload(
+    exitCode: Int,
+    output: ByteArray,
+    errors: ByteArray,
+    maxBytes: Int
+): RootProcessOutcome {
+    val stderrText = errors.toString(Charsets.UTF_8)
+    if (output.size > maxBytes || errors.size > 16_384) {
+        return RootProcessOutcome(
+            exitCode = null,
+            bytes = byteArrayOf(),
+            stderr = stderrText + "Root输出超过单次资源上限；未返回部分内容",
+            timedOut = false
+        )
+    }
+    return RootProcessOutcome(exitCode, output, stderrText, exitCode == 124 || exitCode == 137)
 }

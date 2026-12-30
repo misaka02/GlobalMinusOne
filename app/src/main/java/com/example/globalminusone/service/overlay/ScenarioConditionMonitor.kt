@@ -12,10 +12,11 @@ import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
-import android.util.Log
 import androidx.core.content.ContextCompat
 import com.example.globalminusone.data.GlobalMinusOneState
 import com.example.globalminusone.data.ScenarioModeItem
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.data.policy.ScenarioRuntimeSignals
 import com.example.globalminusone.data.policy.ScenarioSystemCondition
 import com.example.globalminusone.data.policy.hasActiveConditionalScenarioRules
@@ -164,7 +165,12 @@ internal class ScenarioConditionMonitor(
             ContextCompat.registerReceiver(context, receiver, filter, flags)
             true
         }.onFailure { err ->
-            Log.w(TAG, "Scenario receiver registration failed; retry scheduled", err)
+            if (err is Error) throw err
+            AppRuntimeLogStore.warn(
+                RuntimeLogCategory.SCENARIO,
+                "SCENARIO_RECEIVER_REG_FAIL",
+                "${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}"
+            )
         }.getOrDefault(false)
         return receiverRegistered
     }
@@ -175,7 +181,12 @@ internal class ScenarioConditionMonitor(
             am.registerAudioDeviceCallback(audioCallback, Handler(Looper.getMainLooper()))
             true
         }.onFailure { err ->
-            Log.w(TAG, "AudioDeviceCallback registration failed; retry scheduled", err)
+            if (err is Error) throw err
+            AppRuntimeLogStore.warn(
+                RuntimeLogCategory.SCENARIO,
+                "SCENARIO_AUDIO_CB_REG_FAIL",
+                "${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}"
+            )
         }.getOrDefault(false)
         return audioCallbackRegistered
     }

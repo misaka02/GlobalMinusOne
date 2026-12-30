@@ -95,6 +95,3 @@ internal class PanelGeometryGesture(
         return PanelGeometryFinish(if (cancelled) startTheme else latest, !cancelled && latest != startTheme)
     }
 }
-
-internal fun themeForPanelBounds(base: ThemeConfig, bounds: PanelBounds, width: Float, height: Float, right: Boolean): ThemeConfig =
-    themeForPanelAnchorBounds(base, bounds, width, height, if (right) PanelAnchor.RIGHT else PanelAnchor.LEFT)

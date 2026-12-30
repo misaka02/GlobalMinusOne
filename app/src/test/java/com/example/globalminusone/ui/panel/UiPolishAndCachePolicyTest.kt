@@ -1,12 +1,11 @@
 package com.example.globalminusone.ui.panel
 
 import androidx.compose.ui.graphics.CompositingStrategy
-import com.example.globalminusone.MemoryPreferences
+import com.example.globalminusone.testsupport.MemoryPreferences
 import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.ComponentType
 import com.example.globalminusone.data.ContainerLayoutType
 import com.example.globalminusone.data.GlobalMinusOneState
-import com.example.globalminusone.data.MAX_GRID_GAP_DP
 import com.example.globalminusone.data.MIN_CARD_SPACING_DP
 import com.example.globalminusone.data.MIN_GRID_GAP_DP
 import com.example.globalminusone.data.MIN_ICON_LABEL_GAP_DP
@@ -34,7 +33,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import com.example.globalminusone.ui.panel.cards.UserIconCache
-import com.example.globalminusone.ui.panel.container.collectComponentTreeIcons
+import com.example.globalminusone.data.operations.collectComponentTreeIcons
 import com.example.globalminusone.ui.panel.layout.computePageTransitionSpec
 import com.example.globalminusone.ui.panel.editor.previousPropertySection
 import com.example.globalminusone.ui.panel.layout.resolveTransitionCompositingStrategy

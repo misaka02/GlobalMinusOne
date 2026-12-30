@@ -69,7 +69,8 @@ fun containerPopupAdaptiveReferenceInnerWidthDp(
     gridColumns: Int = 32
 ): Float {
     shrunkWideFolderContentWidthDp(item, gridColumns) ?: return 0f
-    return WIDE_CARD_REFERENCE_INNER_DP.coerceAtMost((availableWidthDp - POPUP_HORIZONTAL_CHROME_DP).coerceAtLeast(1f))
+    val safeAvail = availableWidthDp.sanitizePositiveFinite(WIDE_CARD_REFERENCE_POPUP_WIDTH_DP)
+    return WIDE_CARD_REFERENCE_INNER_DP.coerceAtMost((safeAvail - POPUP_HORIZONTAL_CHROME_DP).coerceAtLeast(1f))
 }
 
 fun containerPopupColumns(item: ComponentItem, gridColumns: Int = 32): Int {
@@ -171,13 +172,16 @@ fun containerPopupWidthDp(
         shrunkWideInner != null -> SHRUNK_WIDE_MIN_POPUP_WIDTH_DP
         else -> DEFAULT_MIN_POPUP_WIDTH_DP
     }
-    return desired.coerceAtLeast(finalFloor).coerceAtMost(availableWidthDp.coerceAtLeast(1f))
+    val safeAvailable = availableWidthDp.sanitizeFiniteAtLeast(1f, WIDE_CARD_REFERENCE_POPUP_WIDTH_DP)
+    return desired.coerceAtLeast(finalFloor).coerceAtMost(safeAvailable)
 }
 
 /** Zero means content height, with the available screen/panel height as the final limit. */
-fun containerPopupHeightDp(item: ComponentItem, availableHeightDp: Float): Float =
-    (if (item.containerPopupHeightDp > 0) item.containerPopupHeightDp.coerceIn(160, 1200).toFloat()
-    else availableHeightDp).coerceAtMost(availableHeightDp.coerceAtLeast(1f))
+fun containerPopupHeightDp(item: ComponentItem, availableHeightDp: Float): Float {
+    val safeAvailable = availableHeightDp.sanitizeFiniteAtLeast(1f, 640f)
+    return (if (item.containerPopupHeightDp > 0) item.containerPopupHeightDp.coerceIn(160, 1200).toFloat()
+    else safeAvailable).coerceAtMost(safeAvailable)
+}
 
 data class ContainerCompactMetrics(
     val widthDp: Float,

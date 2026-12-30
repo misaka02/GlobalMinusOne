@@ -24,8 +24,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.MinusOneRepository
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.system.file.BrowserLocation
 import com.example.globalminusone.system.file.FileBrowserIo
 import com.example.globalminusone.system.file.FileManagerIo
@@ -113,17 +116,18 @@ fun FileBrowserPanel(
     var receipt by remember { mutableStateOf<FileWorkspaceTransferReceipt?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var preparingTransfer by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf("") }
     var transferJob by remember { mutableStateOf<Job?>(null) }
     fun activate(pane: Int) {
-        if (busy || closeCheckingPane != null || pane == active) return
+        if (busy || preparingTransfer || closeCheckingPane != null || pane == active) return
         if (editing[active].value) {
             notice = "请先保存或关闭当前编辑页"
             closeHandlers[active]?.invoke()
         } else { active = pane; notice = null }
     }
     fun requestTransfer(from: Int, clip: TransferClipboard) {
-        if (busy || closeCheckingPane != null) return
+        if (busy || preparingTransfer || closeCheckingPane != null) return
         val locked = editing.indexOfFirst { it.value }
         if (locked >= 0) {
             active = locked; notice = "请先保存或关闭当前编辑页"
@@ -140,12 +144,32 @@ fun FileBrowserPanel(
             // Activation normally clears notices; target guidance must remain visible.
             notice = "请选择目标目录，源文件仍保留在${if (from == 0) "A" else "B"}"
         } else {
-            runCatching {
-                check(manager.canWrite(target)) { "目标目录只读，请先授权写入或选择其他目录" }
-                FileWorkspaceTransferPlan.create(from, clip, target)
+            preparingTransfer = true
+            scope.launch {
+                try {
+                    val writable = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        manager.canWrite(target)
+                    }
+                    if (!expanded || busy) return@launch
+                    runCatchingCancellable {
+                        check(writable) { "目标目录只读，请先授权写入或选择其他目录" }
+                        FileWorkspaceTransferPlan.create(from, clip, target)
+                    }
+                        .onSuccess { confirmation = it; notice = null }
+                        .onFailure { notice = it.message ?: "无法使用这个目标目录" }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    AppRuntimeLogStore.warn(
+                        RuntimeLogCategory.FILE,
+                        "TRANSFER_PREFLIGHT_FAIL",
+                        e.message.orEmpty().take(100)
+                    )
+                    notice = e.message ?: "无法校验目标目录权限"
+                } finally {
+                    preparingTransfer = false
+                }
             }
-                .onSuccess { confirmation = it; notice = null }
-                .onFailure { notice = it.message ?: "无法使用这个目标目录" }
         }
     }
     val closeWorkspace by rememberUpdatedState<() -> Unit>({
@@ -192,7 +216,8 @@ fun FileBrowserPanel(
             }
         }
     }
-    BoxWithConstraints(Modifier.fillMaxSize().background(palette.cardBackground)) {
+    val tokens = com.example.globalminusone.ui.panel.currentPanelOverlayTokens(isDark = palette.isDark)
+    BoxWithConstraints(Modifier.fillMaxSize().background(tokens.sheetBg)) {
         val wide = maxWidth >= 640.dp
         val shortPaneLabels = fileBrowserNarrowChrome(maxWidth.value, LocalDensity.current.fontScale)
         val activateOnDown by rememberUpdatedState<(Int) -> Unit>({ pane ->
@@ -200,8 +225,7 @@ fun FileBrowserPanel(
         })
         Column(Modifier.fillMaxSize()) {
             if (!(compact && !wide && !showCloseControl && previewing[active].value)) Surface(
-                color = palette.cardBackground,
-                tonalElevation = 1.dp
+                color = tokens.surfaceCard
             ) {
                 Column(Modifier.fillMaxWidth()) {
                     Row(
@@ -212,9 +236,9 @@ fun FileBrowserPanel(
                         Row(
                             Modifier
                                 .weight(1f)
-                                .background(palette.cardBorder.copy(alpha = if (palette.isDark) 0.22f else 0.32f), RoundedCornerShape(10.dp))
-                                .padding(2.dp),
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                .background(tokens.surfaceWell, RoundedCornerShape(11.dp))
+                                .padding(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             repeat(2) { pane ->
@@ -224,10 +248,8 @@ fun FileBrowserPanel(
                                     onClick = { activate(pane) },
                                     enabled = !busy && closeCheckingPane == null,
                                     shape = RoundedCornerShape(8.dp),
-                                    color = if (isPaneActive) {
-                                        if (palette.isDark) palette.accent.copy(alpha = 0.22f) else palette.cardBackground
-                                    } else androidx.compose.ui.graphics.Color.Transparent,
-                                    shadowElevation = if (isPaneActive && !palette.isDark) 1.dp else 0.dp,
+                                    color = if (isPaneActive) tokens.segActive else androidx.compose.ui.graphics.Color.Transparent,
+                                    shadowElevation = if (isPaneActive && !tokens.isDark) 1.dp else 0.dp,
                                     modifier = Modifier.weight(1f).heightIn(min = 40.dp).semantics {
                                         contentDescription = "${if (pane == 0) "A" else "B"}窗格：$paneTitle"
                                     }
@@ -241,7 +263,7 @@ fun FileBrowserPanel(
                                             Modifier
                                                 .sizeIn(minWidth = 20.dp, minHeight = 20.dp)
                                                 .background(
-                                                    if (isPaneActive) palette.accent else palette.cardBorder.copy(alpha = 0.55f),
+                                                    if (isPaneActive) tokens.accent else tokens.surfaceControl,
                                                     RoundedCornerShape(5.dp)
                                                 ),
                                             contentAlignment = Alignment.Center
@@ -250,9 +272,7 @@ fun FileBrowserPanel(
                                                 text = if (pane == 0) "A" else "B",
                                                 fontSize = 10.sp,
                                                 fontWeight = FontWeight.Bold,
-                                                color = if (isPaneActive) {
-                                                    if (palette.isDark) androidx.compose.ui.graphics.Color(0xFF101824) else androidx.compose.ui.graphics.Color.White
-                                                } else palette.textSecondary
+                                                color = if (isPaneActive) tokens.accentFg else tokens.textSecondary
                                             )
                                         }
                                         if (!shortPaneLabels) {
@@ -262,7 +282,7 @@ fun FileBrowserPanel(
                                                 Modifier.weight(1f),
                                                 fontSize = 11.5.sp,
                                                 fontWeight = if (isPaneActive) FontWeight.SemiBold else FontWeight.Normal,
-                                                color = if (isPaneActive) palette.textPrimary else palette.textSecondary,
+                                                color = if (isPaneActive) tokens.textPrimary else tokens.textSecondary,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
@@ -414,7 +434,14 @@ fun FileBrowserPanel(
                                 manager.transfer(entry, entry.parentLocation ?: plan.clipboard.parent, plan.destination, plan.clipboard.move) { progress = it }
                                 completed += entry.location.key
                             } catch (e: CancellationException) { throw e }
-                            catch (e: Exception) { errors += "${entry.name}：${e.message ?: "操作失败"}" }
+                            catch (e: Exception) {
+                                AppRuntimeLogStore.warn(
+                                    RuntimeLogCategory.FILE,
+                                    "WORKSPACE_TRANSFER_FAIL",
+                                    "${entry.name}: ${e.javaClass.simpleName}: ${e.message.orEmpty().take(80)}"
+                                )
+                                errors += "${entry.name}：${e.message ?: "操作失败"}"
+                            }
                         }
                     } catch (e: CancellationException) { cancelled = true; throw e }
                     finally {

@@ -1,5 +1,6 @@
 package com.example.globalminusone.system.ai
 
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.ai.AiGenerationParams
 import com.example.globalminusone.data.ai.AiReasoningEffort
 import kotlinx.serialization.json.JsonNull
@@ -137,7 +138,7 @@ internal object AiClientCompatPolicy {
     fun normalizeEndpointKey(baseUrl: String): String {
         val raw = baseUrl.trim()
         if (raw.isEmpty()) return ""
-        return runCatching {
+        return runCatchingCancellable {
             val uri = URI(raw)
             val scheme = uri.scheme?.lowercase(Locale.ROOT).orEmpty()
             val host = uri.host?.lowercase(Locale.ROOT).orEmpty()
@@ -254,7 +255,7 @@ internal object AiClientCompatPolicy {
 
     fun checkInitialSseErrorLine(line: String, json: kotlinx.serialization.json.Json) {
         if (!line.trimStart().startsWith("{")) return
-        val obj = runCatching { json.parseToJsonElement(line) as? JsonObject }.getOrNull() ?: return
+        val obj = runCatchingCancellable { json.parseToJsonElement(line) as? JsonObject }.getOrNull() ?: return
         extractApiErrorMessage(obj)?.let { throw IllegalStateException("模型接口错误：$it") }
     }
 }

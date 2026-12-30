@@ -3,6 +3,9 @@ package com.example.globalminusone.system.file
 import android.content.ContentResolver
 import android.net.Uri
 import android.provider.DocumentsContract
+import com.example.globalminusone.core.async.runCatchingCancellable
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -132,9 +135,15 @@ internal object FileManagerTransferHelper {
         } finally {
             if (!completed) {
                 withContext(NonCancellable + Dispatchers.IO) {
-                    runCatching {
+                    runCatchingCancellable {
                         adapter.deletePartial(
                             BrowserEntry(created, entry.name, entry.isDirectory, entry.mimeType, null, null)
+                        )
+                    }.onFailure { err ->
+                        AppRuntimeLogStore.warn(
+                            RuntimeLogCategory.FILE,
+                            "TRANSFER_PARTIAL_CLEANUP_FAIL",
+                            "${entry.name}: ${err.javaClass.simpleName}: ${err.message.orEmpty().take(80)}"
                         )
                     }
                 }
@@ -187,7 +196,7 @@ internal object FileManagerTransferHelper {
         listChildren: suspend (BrowserLocation) -> List<BrowserEntry>,
         onInvalidateDest: () -> Unit
     ) {
-        com.example.globalminusone.system.customcard.runCatchingCancellable {
+        runCatchingCancellable {
             verifyCopiedTreeBeforeDelete(manifest, openInput, listChildren)
         }.onFailure { err ->
             onInvalidateDest()
@@ -205,13 +214,16 @@ internal object FileManagerTransferHelper {
         onInvalidateDest: () -> Unit
     ) {
         verifyTreeStrict(entry.name, manifest, openInput, listChildren, onInvalidateDest)
-        val deleteRes = runCatching {
+        runCatchingCancellable {
             currentCoroutineContext().ensureActive()
             deleteSource()
-        }
-        deleteRes.onFailure { err ->
-            if (err is kotlinx.coroutines.CancellationException) throw err
+        }.onFailure { err ->
             onInvalidateDest()
+            AppRuntimeLogStore.warn(
+                RuntimeLogCategory.FILE,
+                "TRANSFER_MOVE_DELETE_SRC_FAIL",
+                "${entry.name}: ${err.javaClass.simpleName}: ${err.message.orEmpty().take(80)}"
+            )
             throw IOException("已复制到目标，但源项目未完全删除：${entry.name}；请检查两端，不要重复移动", err)
         }
     }
@@ -226,7 +238,6 @@ internal object FileManagerTransferHelper {
         }
     }
 
-    @Suppress("LongParameterList")
     fun tryAtomicSafMove(
         resolver: ContentResolver,
         sourceUri: Uri,

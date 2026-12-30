@@ -200,7 +200,6 @@ internal class GoogleDriveSyncClient(
         }
     }
 
-    @Suppress("LongParameterList")
     private fun executeBinaryRequest(
         url: String,
         method: String,
@@ -242,7 +241,6 @@ internal class GoogleDriveSyncClient(
         internal fun validateGoogleApiEndpoint(rawUrl: String) =
             CloudBackupArchiveHelper.validateHttpsHost(rawUrl, ALLOWED_HOSTS, "Google Drive")
 
-        @Suppress("LongParameterList")
         suspend fun exchangeAuthorizationCode(
             code: String,
             codeVerifier: String,
@@ -280,7 +278,6 @@ internal class GoogleDriveSyncClient(
             postFormTokenRequest(tokenEndpoint, params)
         }
 
-        @Suppress("LongParameterList")
         suspend fun ensureValidAccessToken(
             context: Context,
             config: GoogleDriveSyncConfig,
@@ -331,7 +328,6 @@ internal class GoogleDriveSyncClient(
             }
         }
 
-        @Suppress("LongParameterList")
         suspend fun uploadEncryptedSnapshot(
             context: Context,
             repository: MinusOneRepository,
@@ -353,12 +349,10 @@ internal class GoogleDriveSyncClient(
                 .map { meta ->
                     val summary = "$safeName · ${CloudBackupArchiveHelper.formatUploadSummary(payload, encrypted.size)}"
                     GoogleDriveAuthStore.updateLastSyncMetadata(context, summary, meta.validator, meta.remoteId)
-                    AppRuntimeLogStore.info(RuntimeLogCategory.WEBDAV, "GDRIVE_UPLOAD_OK", summary)
+                    AppRuntimeLogStore.info(RuntimeLogCategory.BACKUP, "GDRIVE_UPLOAD_OK", summary)
                     summary
                 }.onFailure { err ->
-                    AppRuntimeLogStore.error(
-                        RuntimeLogCategory.WEBDAV, "GDRIVE_UPLOAD_FAIL", err.message ?: err.javaClass.simpleName
-                    )
+                    CloudSyncErrorClassifier.logFailure(RuntimeLogCategory.BACKUP, "GDRIVE_UPLOAD_FAIL", err)
                 }
         }
 
@@ -373,12 +367,17 @@ internal class GoogleDriveSyncClient(
             }
             val client = createClient(context, config, ioDispatcher)
             val downloaded = if (targetFile != null) client.downloadFile(targetFile) else client.download()
-            val (encryptedBytes, meta) = downloaded.getOrElse { return Result.failure(it) }
+            val (encryptedBytes, meta) = downloaded.getOrElse { err ->
+                CloudSyncErrorClassifier.logFailure(RuntimeLogCategory.BACKUP, "GDRIVE_PULL_FAIL", err)
+                return Result.failure(err)
+            }
             return CloudBackupArchiveHelper.runCloudIo(ioDispatcher, "Google Drive") {
                 val decoded = CloudBackupArchiveHelper.decryptAndDecodeSnapshot(
                     encryptedBytes, config.encryptionPassphrase
                 )
                 CloudDownloadPreview(CloudBackupProvider.GOOGLE_DRIVE, decoded, meta)
+            }.onFailure { err ->
+                CloudSyncErrorClassifier.logFailure(RuntimeLogCategory.BACKUP, "GDRIVE_DECODE_FAIL", err)
             }
         }
 
@@ -403,6 +402,12 @@ internal class GoogleDriveSyncClient(
                 } finally {
                     conn.disconnect()
                 }
+            }.onFailure { err ->
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.BACKUP,
+                    "GDRIVE_REVOKE_WARN",
+                    "撤销 Google 令牌失败（已忽略）：${err.message ?: err.javaClass.simpleName}"
+                )
             }
         }
 

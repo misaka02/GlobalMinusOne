@@ -1,60 +1,206 @@
 package com.example.globalminusone.ui.panel.editor
 
 import android.widget.Toast
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.globalminusone.data.*
-import com.example.globalminusone.ui.AppIcons as Icons
-import com.example.globalminusone.data.GlobalMinusOneState
+import com.example.globalminusone.core.color.isDarkSurfaceRgb
 import com.example.globalminusone.data.LayoutMutationResult
 import com.example.globalminusone.data.MAX_CARD_SPACING_DP
 import com.example.globalminusone.data.MIN_CARD_SPACING_DP
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.PageConfig
 import com.example.globalminusone.data.PageLayoutType
-import com.example.globalminusone.data.PageTransition
 import com.example.globalminusone.data.ThemeConfig
 import com.example.globalminusone.data.operations.RepositoryStateOperations
+import com.example.globalminusone.data.operations.SubPanelConfig
 import com.example.globalminusone.data.operations.resolveSubPanelTheme
+import com.example.globalminusone.data.policy.applyGlobalCardBgAlpha
+import com.example.globalminusone.data.policy.applyGlobalCardBgColor
 import com.example.globalminusone.data.policy.derivePageGridMetrics
+import com.example.globalminusone.data.state.PanelThemeModalSlice
+import com.example.globalminusone.data.style.DarkOverlayChromeTokens
+import com.example.globalminusone.data.style.GmoAccentPreset
+import com.example.globalminusone.data.style.LightOverlayChromeTokens
+import com.example.globalminusone.data.style.resolveGmoAccentTokens
 import com.example.globalminusone.data.updateSubPanelTheme
+import com.example.globalminusone.theme.GmoTheme
+import com.example.globalminusone.theme.GmoTypography
+import com.example.globalminusone.ui.CardBgColorPicker
 import com.example.globalminusone.ui.panel.LocalPanelPalette
 import com.example.globalminusone.ui.panel.PanelPalette
-import com.example.globalminusone.ui.panel.panelOverlayTokens
+import com.example.globalminusone.ui.panel.currentPanelOverlayTokens
 import com.example.globalminusone.ui.panel.shell.InspectorSheetConfig
 import com.example.globalminusone.ui.panel.shell.InspectorSheetContainer
+import com.example.globalminusone.ui.panel.shell.LocalInspectorHintHandler
+import com.example.globalminusone.ui.shared.GmoCollapsibleSummaryCard
+import com.example.globalminusone.ui.shared.GmoCompactSwitch
+import com.example.globalminusone.ui.shared.GmoFooterBar
+import com.example.globalminusone.ui.shared.GmoHairlineDivider
+import com.example.globalminusone.ui.shared.GmoHorizontalPresetRail
+import com.example.globalminusone.ui.shared.GmoPresetChipItem
+import com.example.globalminusone.ui.shared.GmoSectionCaption
+import com.example.globalminusone.ui.shared.GmoSectionCard
+import com.example.globalminusone.ui.shared.GmoSegmentOption
+import com.example.globalminusone.ui.shared.GmoSegmentedControl
+import com.example.globalminusone.ui.shared.GmoSlimSliderRow
+import com.example.globalminusone.ui.shared.GmoTabItem
+import com.example.globalminusone.ui.shared.GmoUnderlineTabBar
+import com.example.globalminusone.ui.shared.clickableWithHint
+import com.example.globalminusone.ui.shared.gmoDragPeekChromeFade
+import kotlin.math.roundToInt
+
+private val THEME_MODAL_TABS = listOf(
+    GmoTabItem("面板", "调整当前页面排版、网格参数与面板位置大小"),
+    GmoTabItem("背景", "快速切换亮暗/半透预设、背景遮罩与底框透明度"),
+    GmoTabItem("卡片", "调节卡片底色、圆角、间距与全局文字透明度"),
+    GmoTabItem("动效", "按模块微调展开、翻页与弹窗转场动画时长")
+)
+
+private enum class AppearanceQuickPreset(
+    val label: String,
+    val dark: Boolean,
+    val cardAlpha: Int,
+    val panelAlpha: Int,
+    val swatchColor: Color,
+    val hint: String
+) {
+    PURE_LIGHT("亮色卡片", false, 100, 0, Color(0xFFFFFFFF), "纯白亮色实底卡片，无面板底框"),
+    PURE_DARK("暗色卡片", true, 100, 0, Color(0xFF26262A), "暖炭哑光实底卡片，护眼低反光"),
+    GLASS_LIGHT("半透亮色", false, 75, 0, Color(0xFFDCE3EE), "半透明轻雾亮色卡片，通透感更强"),
+    GLASS_DARK("半透暗色", true, 72, 0, Color(0xFF3E3E44), "半透明暖炭卡片，兼顾壁纸透视"),
+    ZERO_BG("全透明无底", true, 0, 0, Color(0xFF76767F), "彻底隐藏卡片与面板底色，仅保留内容")
+}
+
+private enum class MaskShadeMode { DARK, LIGHT }
+private enum class PanelFrameMode { TRANSPARENT, LIGHT, DARK }
+private enum class DockFrameMode { FOLLOW, TRANSPARENT, LIGHT, DARK }
+
+@Immutable
+private data class ThemeExactNumericTarget(
+    val label: String,
+    val value: Int,
+    val minimum: Int,
+    val maximum: Int,
+    val onApply: (Int) -> Unit
+)
+
+@Immutable
+internal data class ThemeAppearanceUndoSnapshot(
+    val theme: ThemeConfig,
+    val pageSnapshot: PageConfig? = null
+)
+
+internal sealed interface ThemeAppearanceScope {
+    data object Root : ThemeAppearanceScope
+    data class SubPanel(val config: SubPanelConfig) : ThemeAppearanceScope
+    data class MissingSubPanel(val requestedId: String) : ThemeAppearanceScope
+}
+
+/**
+ * Resolves the active appearance scope strictly fail-closed:
+ * when [activeSubPanelId] is non-null and missing from [subPanels], returns [ThemeAppearanceScope.MissingSubPanel]
+ * rather than falling back to [ThemeAppearanceScope.Root].
+ */
+internal fun resolveThemeAppearanceScope(
+    activeSubPanelId: String?,
+    subPanels: List<SubPanelConfig>
+): ThemeAppearanceScope {
+    if (activeSubPanelId == null) return ThemeAppearanceScope.Root
+    val found = subPanels.firstOrNull { it.id == activeSubPanelId }
+    return if (found != null) ThemeAppearanceScope.SubPanel(found)
+    else ThemeAppearanceScope.MissingSubPanel(activeSubPanelId)
+}
+
+/**
+ * Resolves the only page ID allowed to be edited inside [ThemeAppearanceModal].
+ * When editing an isolated sub-panel (`targetSubPanelId != null`), never falls back to a root main-panel page.
+ */
+internal fun resolveThemeAppearanceTargetPageId(
+    pages: List<PageConfig>,
+    currentPageIndex: Int,
+    targetSubPanelId: String?,
+    lockedTargetPageId: String? = null
+): String {
+    val expectedScope = targetSubPanelId.orEmpty()
+    if (!lockedTargetPageId.isNullOrBlank()) {
+        return pages.firstOrNull { it.id == lockedTargetPageId && it.subPanelId == expectedScope }?.id.orEmpty()
+    }
+    val candidate = pages.getOrNull(currentPageIndex)
+    if (candidate != null && candidate.subPanelId == expectedScope) return candidate.id
+    return pages.firstOrNull { it.subPanelId == expectedScope }?.id.orEmpty()
+}
 
 @Composable
 fun ThemeAppearanceModal(
     currentPageIndex: Int,
-    state: GlobalMinusOneState,
+    slice: PanelThemeModalSlice,
     repository: MinusOneRepository,
     initialSection: String = "",
     activeSubPanelId: String? = null,
+    lockedTargetPageId: String? = null,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    val originalPageId = remember(repository) { repository.state.value.pages.getOrNull(currentPageIndex)?.id.orEmpty() }
-    val resolvedPageIndex = state.pages.indexOfFirst { it.id == originalPageId }
+    val scope = resolveThemeAppearanceScope(activeSubPanelId, slice.subPanels)
+    if (scope is ThemeAppearanceScope.MissingSubPanel) {
+        val latestDismiss by rememberUpdatedState(onDismiss)
+        LaunchedEffect(scope.requestedId) {
+            Toast.makeText(context, "目标子面板已不存在，已关闭外观设置", Toast.LENGTH_SHORT).show()
+            latestDismiss()
+        }
+        return
+    }
+    val targetSubPanel = (scope as? ThemeAppearanceScope.SubPanel)?.config
+    val expectedScopeId = activeSubPanelId
+    val originalPageId = remember(repository, expectedScopeId, lockedTargetPageId) {
+        resolveThemeAppearanceTargetPageId(
+            pages = repository.state.value.pages,
+            currentPageIndex = currentPageIndex,
+            targetSubPanelId = expectedScopeId,
+            lockedTargetPageId = lockedTargetPageId
+        )
+    }
+    if (!lockedTargetPageId.isNullOrBlank() && originalPageId.isEmpty()) {
+        val latestDismiss by rememberUpdatedState(onDismiss)
+        LaunchedEffect(lockedTargetPageId, expectedScopeId) {
+            Toast.makeText(context, "目标页面已不存在，已关闭外观设置", Toast.LENGTH_SHORT).show()
+            latestDismiss()
+        }
+        return
+    }
+    val resolvedPageIndex = if (originalPageId.isEmpty()) -1 else slice.pages.indexOfFirst {
+        it.id == originalPageId && it.subPanelId == expectedScopeId.orEmpty()
+    }
+    val currentPage = slice.pages.getOrNull(resolvedPageIndex)
     fun reportLayoutResult(result: LayoutMutationResult) {
         if (result != LayoutMutationResult.APPLIED) {
             Toast.makeText(
@@ -66,151 +212,239 @@ fun ThemeAppearanceModal(
     }
 
     val palette = LocalPanelPalette.current
+    val tokens = currentPanelOverlayTokens(palette)
     val defaultSection = remember(initialSection) { normalizeThemeAppearanceTab(initialSection) }
     var section by remember(initialSection) { mutableStateOf(defaultSection) }
+    val scopeKey = activeSubPanelId ?: "root"
+    var exactTarget by remember(scopeKey) { mutableStateOf<ThemeExactNumericTarget?>(null) }
+
+    val theme = targetSubPanel?.let { resolveSubPanelTheme(slice.themeConfig, it) } ?: slice.themeConfig
+    val latestTheme by rememberUpdatedState(theme)
+    val latestPage by rememberUpdatedState(currentPage)
+    val undoStack = rememberSessionUndoStack<ThemeAppearanceUndoSnapshot>(key = scopeKey)
+
     PropertyModalBack {
-        onDismiss()
+        if (exactTarget != null) exactTarget = null else onDismiss()
     }
 
-    val targetSubPanel = activeSubPanelId?.let { id -> state.subPanels.firstOrNull { it.id == id } }
-    val theme = targetSubPanel?.let { resolveSubPanelTheme(state.themeConfig, it) } ?: state.themeConfig
-    val updateTheme: ((ThemeConfig) -> ThemeConfig) -> Unit = { fn ->
-        if (targetSubPanel != null) repository.updateSubPanelTheme(targetSubPanel.id, fn)
+    val rawUpdateTheme: ((ThemeConfig) -> ThemeConfig) -> Boolean = { fn ->
+        if (activeSubPanelId != null) repository.updateSubPanelTheme(activeSubPanelId, fn)
         else repository.updateThemeConfig(fn)
     }
-    val applyPreset: (Boolean, Int, Int) -> Unit = { dark, cAlpha, pAlpha ->
-        if (targetSubPanel != null) {
-            repository.updateSubPanelTheme(targetSubPanel.id) {
-                RepositoryStateOperations.lightDarkPresetTheme(it, dark, cAlpha, pAlpha)
-            }
-        } else {
-            repository.applyLightDarkPreset(dark, cAlpha, pAlpha)
+    val currentSnapshot: () -> ThemeAppearanceUndoSnapshot = {
+        ThemeAppearanceUndoSnapshot(theme = latestTheme, pageSnapshot = latestPage)
+    }
+    val commitTheme: ((ThemeConfig) -> ThemeConfig) -> Unit = { fn ->
+        val before = currentSnapshot()
+        val nextTheme = fn(before.theme)
+        if (nextTheme != before.theme && rawUpdateTheme(fn)) {
+            undoStack.recordMutation(before, before.copy(theme = nextTheme))
         }
     }
-    val currentPage = state.pages.getOrNull(resolvedPageIndex)
-    val tokens = panelOverlayTokens(palette)
-    val modalTextPrimary = tokens.textPrimary
-    val modalTextSecondary = tokens.textSecondary
-    val modalTrack = tokens.chipBg
+    val runPageMutationWithUndo: (() -> Boolean) -> Unit = { mutate ->
+        val before = currentSnapshot()
+        if (mutate()) {
+            val afterPage = repository.state.value.pages.firstOrNull {
+                it.id == originalPageId && it.subPanelId == expectedScopeId.orEmpty()
+            }
+            if (afterPage != before.pageSnapshot) {
+                undoStack.recordDiscreteMutation(before, before.copy(pageSnapshot = afterPage))
+            }
+        }
+    }
+    val applyPreset: (AppearanceQuickPreset) -> Unit = { preset ->
+        val before = currentSnapshot()
+        val nextTheme = RepositoryStateOperations.lightDarkPresetTheme(before.theme, preset.dark, preset.cardAlpha, preset.panelAlpha)
+        if (nextTheme != before.theme) {
+            val applied = rawUpdateTheme {
+                RepositoryStateOperations.lightDarkPresetTheme(it, preset.dark, preset.cardAlpha, preset.panelAlpha)
+            }
+            if (applied) {
+                undoStack.recordDiscreteMutation(before, before.copy(theme = nextTheme))
+            }
+        }
+    }
+    val onSliderDragActive: (Boolean) -> Unit = { active ->
+        if (active) undoStack.beginGesture(currentSnapshot()) else undoStack.endGesture(currentSnapshot())
+    }
+    val applyRestoredSnapshot: (ThemeAppearanceUndoSnapshot) -> Unit = { restored ->
+        if (restored.theme != latestTheme) rawUpdateTheme { restored.theme }
+        val snapPage = restored.pageSnapshot
+        if (snapPage != null && snapPage != latestPage && snapPage.subPanelId == expectedScopeId.orEmpty()) {
+            repository.restorePageSnapshot(snapPage)
+        }
+    }
+    val onUndo: () -> Unit = {
+        undoStack.undo(currentSnapshot())?.let(applyRestoredSnapshot)
+    }
+    val onRedo: () -> Unit = {
+        undoStack.redo(currentSnapshot())?.let(applyRestoredSnapshot)
+    }
 
     InspectorSheetContainer(
         config = InspectorSheetConfig(
             title = if (targetSubPanel != null) "独立面板外观 · ${targetSubPanel.name}" else "全局外观与面板",
-            subtitle = if (targetSubPanel != null) "正在编辑独立面板外观，互不干扰" else "拖动滑条自动透视画布",
+            subtitle = if (targetSubPanel != null) "独立面板外观，互不干扰" else "拖动滑条实时透视画布",
             peekLabel = "正在预览面板外观 · 点击恢复编辑"
         ),
-        accent = palette.accent,
+        accent = tokens.accent,
         tokens = tokens,
         onDismiss = onDismiss
     ) {
+        val onShowHint = LocalInspectorHintHandler.current
+        val selectedIndex = THEME_MODAL_TABS.indexOfFirst { it.label == section }.coerceAtLeast(0)
         Column(modifier = Modifier.weight(1f, fill = false)) {
-                val globalTabs = listOf("面板", "背景", "卡片", "动效")
-                Surface(
+            GmoUnderlineTabBar(
+                tabs = THEME_MODAL_TABS,
+                selectedIndex = selectedIndex,
+                onSelect = { idx -> section = THEME_MODAL_TABS[idx].label },
+                onShowHint = onShowHint
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Column(
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .verticalScroll(key(section) { rememberScrollState() }),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                ThemeAppearanceTabContent(
+                    section = section,
+                    scopeKey = scopeKey,
+                    currentPage = currentPage,
+                    originalPageId = originalPageId,
+                    resolvedPageIndex = resolvedPageIndex,
+                    theme = theme,
+                    repository = repository,
+                    onUpdateTheme = commitTheme,
+                    onRunPageMutation = runPageMutationWithUndo,
+                    onApplyPreset = applyPreset,
+                    onSliderDragActive = onSliderDragActive,
+                    onRequestExactInput = { exactTarget = it },
+                    onReportLayoutResult = ::reportLayoutResult,
+                    onShowHint = onShowHint
+                )
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            if (slice.editMode) {
+                Text(
+                    text = "预览中 · 退出编辑时统一保存或放弃",
+                    color = GmoTheme.colors.textMuted,
+                    style = GmoTypography.hint,
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 10.dp),
-                    shape = RoundedCornerShape(11.dp),
-                    color = modalTrack
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(3.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        .gmoDragPeekChromeFade()
+                        .padding(start = 4.dp, bottom = 6.dp)
+                )
+            }
+            GmoFooterBar(
+                primaryLabel = if (slice.editMode) "返回编辑" else "完成",
+                onPrimaryClick = onDismiss,
+                secondaryLabel = "撤销",
+                onSecondaryClick = onUndo,
+                secondaryEnabled = undoStack.canUndo,
+                secondaryHint = "撤销最近一步外观、布局或网格修改（最多保留 20 步）",
+                onShowHint = onShowHint,
+                leadingExtra = if (undoStack.canRedo) ({
+                    val redoClickMod = if (onShowHint != null) {
+                        Modifier.clickableWithHint(
+                            hint = "恢复刚才撤销的外观或布局修改",
+                            onShowHint = onShowHint,
+                            onClick = onRedo
+                        )
+                    } else {
+                        Modifier.clickable(onClick = onRedo)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(GmoTheme.colors.surfaceControl)
+                            .then(redoClickMod)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.Center
                     ) {
-                        globalTabs.forEach { tab ->
-                            val selectedTab = section == tab
-                            Surface(
-                                onClick = { section = tab },
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (selectedTab) palette.accent else Color.Transparent
-                            ) {
-                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 6.dp)) {
-                                    Text(
-                                        text = tab,
-                                        fontSize = 11.5.sp,
-                                        fontWeight = if (selectedTab) FontWeight.SemiBold else FontWeight.Medium,
-                                        color = if (selectedTab) Color.White else modalTextSecondary,
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-                        }
+                        Text("重做", style = GmoTypography.ctaLabel, color = GmoTheme.colors.textPrimary, maxLines = 1)
                     }
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                Column(
-                    modifier = Modifier
-                        .weight(1f, fill = false)
-                        .verticalScroll(key(section) { rememberScrollState() }),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    when (section) {
-                        "面板" -> {
-                            ThemePanelLayoutSection(
-                                currentPage = currentPage,
-                                originalPageId = originalPageId,
-                                resolvedPageIndex = resolvedPageIndex,
-                                theme = theme,
-                                repository = repository,
-                                palette = palette,
-                                modalTrack = modalTrack,
-                                modalTextPrimary = modalTextPrimary,
-                                modalTextSecondary = modalTextSecondary,
-                                onUpdateTheme = updateTheme,
-                                onReportLayoutResult = ::reportLayoutResult
-                            )
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = modalTrack,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = "触发距离、振动与自动收起请在「应用设置 → 触发与手势」中调整",
-                                    color = modalTextSecondary,
-                                    fontSize = 11.sp,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
-                                )
-                            }
-                        }
-                        "背景" -> {
-                            ThemeBackgroundSection(theme, updateTheme, applyPreset, palette, modalTrack, modalTextPrimary)
-                            HorizontalDivider(color = tokens.divider, thickness = 0.6.dp)
-                            ThemeDockAppearanceSection(theme, updateTheme, palette, modalTrack, modalTextPrimary)
-                        }
-                        "卡片" -> {
-                            ThemeCardAppearanceSection(theme, updateTheme, palette, modalTrack, modalTextPrimary)
-                            HorizontalDivider(color = tokens.divider, thickness = 0.6.dp)
-                            ThemeTypographySection(theme, updateTheme, palette, modalTrack, modalTextPrimary)
-                        }
-                        "动效" -> ThemeTransitionSection(theme, repository, updateTheme, palette, modalTrack, modalTextPrimary)
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                if (state.editMode) Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = palette.accent.copy(alpha = 0.08f),
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
-                ) {
-                    Text(
-                        "更改仅在本次编辑中预览，退出编辑时可统一保存或放弃。",
-                        color = modalTextSecondary,
-                        fontSize = 11.sp,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                    )
-                }
-                Button(
-                    onClick = onDismiss,
-                    modifier = Modifier.fillMaxWidth().height(42.dp),
-                    shape = RoundedCornerShape(11.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = Color.White)
-                ) {
-                    Text(text = if (state.editMode) "返回编辑" else "完成", fontWeight = FontWeight.SemiBold)
-                }
+                }) else null
+            )
         }
+    }
+
+    exactTarget?.let { target ->
+        ExactNumberInput(
+            label = target.label,
+            value = target.value,
+            minimum = target.minimum,
+            maximum = target.maximum,
+            onCommit = { entered -> target.onApply(entered) },
+            onDismiss = { exactTarget = null }
+        )
+    }
+}
+
+@Composable
+private fun ThemeAppearanceTabContent(
+    section: String,
+    scopeKey: String,
+    currentPage: PageConfig?,
+    originalPageId: String,
+    resolvedPageIndex: Int,
+    theme: ThemeConfig,
+    repository: MinusOneRepository,
+    onUpdateTheme: ((ThemeConfig) -> ThemeConfig) -> Unit,
+    onRunPageMutation: (() -> Boolean) -> Unit,
+    onApplyPreset: (AppearanceQuickPreset) -> Unit,
+    onSliderDragActive: (Boolean) -> Unit,
+    onRequestExactInput: (ThemeExactNumericTarget) -> Unit,
+    onReportLayoutResult: (LayoutMutationResult) -> Unit,
+    onShowHint: ((String) -> Unit)?
+) {
+    when (section) {
+        "面板" -> ThemePanelLayoutSection(
+            currentPage = currentPage,
+            originalPageId = originalPageId,
+            resolvedPageIndex = resolvedPageIndex,
+            theme = theme,
+            repository = repository,
+            onUpdateTheme = onUpdateTheme,
+            onRunPageMutation = onRunPageMutation,
+            onSliderDragActive = onSliderDragActive,
+            onRequestExactInput = onRequestExactInput,
+            onReportLayoutResult = onReportLayoutResult,
+            onShowHint = onShowHint
+        )
+        "背景" -> {
+            ThemeBackgroundSection(
+                theme = theme,
+                onUpdateTheme = onUpdateTheme,
+                onApplyPreset = onApplyPreset,
+                onSliderDragActive = onSliderDragActive,
+                onRequestExactInput = onRequestExactInput,
+                onShowHint = onShowHint
+            )
+            ThemeDockAppearanceSection(
+                theme = theme,
+                onUpdateTheme = onUpdateTheme,
+                onSliderDragActive = onSliderDragActive,
+                onRequestExactInput = onRequestExactInput,
+                onShowHint = onShowHint
+            )
+        }
+        "卡片" -> {
+            ThemeCardAppearanceSection(
+                theme = theme,
+                onUpdateTheme = onUpdateTheme,
+                onSliderDragActive = onSliderDragActive,
+                onRequestExactInput = onRequestExactInput,
+                onShowHint = onShowHint
+            )
+            ThemeTypographySection(
+                theme = theme,
+                onUpdateTheme = onUpdateTheme,
+                onSliderDragActive = onSliderDragActive,
+                onRequestExactInput = onRequestExactInput,
+                onShowHint = onShowHint
+            )
+        }
+        "动效" -> ThemeTransitionSection(theme, repository, scopeKey, onUpdateTheme)
     }
 }
 
@@ -221,443 +455,534 @@ private fun ThemePanelLayoutSection(
     resolvedPageIndex: Int,
     theme: ThemeConfig,
     repository: MinusOneRepository,
-    palette: PanelPalette,
-    modalTrack: Color,
-    modalTextPrimary: Color,
-    modalTextSecondary: Color,
     onUpdateTheme: ((ThemeConfig) -> ThemeConfig) -> Unit,
-    onReportLayoutResult: (LayoutMutationResult) -> Unit
+    onRunPageMutation: (() -> Boolean) -> Unit,
+    onSliderDragActive: (Boolean) -> Unit,
+    onRequestExactInput: (ThemeExactNumericTarget) -> Unit,
+    onReportLayoutResult: (LayoutMutationResult) -> Unit,
+    onShowHint: ((String) -> Unit)?
 ) {
-    Text(text = "当前页面排版方式", color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+    val colors = GmoTheme.colors
     val currentLayout = currentPage?.layoutType ?: PageLayoutType.FREE
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        listOf(
-            PageLayoutType.LINEAR to "线性布局",
-            PageLayoutType.GRID to "网格布局",
-            PageLayoutType.FREE to "自由布局"
-        ).forEach { (mode, label) ->
-            FilledTonalButton(
-                onClick = {
-                    if (currentLayout != mode) {
-                        onReportLayoutResult(repository.trySetPageLayoutType(originalPageId, mode))
-                    }
-                },
-                colors = ButtonDefaults.filledTonalButtonColors(
-                    containerColor = if (currentLayout == mode) palette.accent else modalTrack,
-                    contentColor = if (currentLayout == mode) Color.White else modalTextPrimary
-                ),
-                shape = RoundedCornerShape(8.dp),
-                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                modifier = Modifier.weight(1f).height(36.dp)
-            ) {
-                Text(text = label, fontSize = 11.sp, maxLines = 1)
+    var geometryExpanded by remember { mutableStateOf(false) }
+
+    if (currentPage != null && resolvedPageIndex >= 0 && originalPageId.isNotEmpty()) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            GmoSectionCaption(title = "当前页面排版")
+            GmoSectionCard(contentSpacing = 8.dp) {
+                GmoSegmentedControl(
+                    options = listOf(
+                        GmoSegmentOption(PageLayoutType.LINEAR, "线性布局", "单列纵向排布，适合大卡片与信息流"),
+                        GmoSegmentOption(PageLayoutType.GRID, "网格布局", "按固定列数自动整齐排布图标与卡片"),
+                        GmoSegmentOption(PageLayoutType.FREE, "自由布局", "任意拖放卡片位置并独立调整宽高")
+                    ),
+                    selected = currentLayout,
+                    onSelect = { mode ->
+                        if (currentLayout != mode) {
+                            onRunPageMutation {
+                                val res = repository.trySetPageLayoutType(originalPageId, mode)
+                                onReportLayoutResult(res)
+                                res == LayoutMutationResult.APPLIED
+                            }
+                        }
+                    },
+                    onShowHint = onShowHint
+                )
             }
         }
     }
 
-    if (currentLayout == PageLayoutType.GRID && currentPage != null) {
-        Text("指定列数时按当前面板宽度适配图标与间距；0 为自动列数。", color = modalTextSecondary, fontSize = 11.sp)
-        GridDimensionControls(
-            currentPage.gridColumnCount,
-            currentPage.gridIconSizeDp,
-            currentPage.gridItemGapDp,
-            onColumns = { onReportLayoutResult(repository.tryFitPageGridColumnCount(originalPageId, it, repository.estimatedPageGridWidthDp())) },
-            onIconSize = { repository.updatePageGridStyle(resolvedPageIndex, iconSizeDp = it) },
-            onGap = { repository.updatePageGridStyle(resolvedPageIndex, itemGapDp = it) },
-            rowGapDp = com.example.globalminusone.data.policy.derivePageGridMetrics(
-                repository.estimatedPageGridWidthDp(), currentPage.gridItemSizeDp, currentPage.gridItemGapDp,
-                columnCount = currentPage.gridColumnCount, iconSizeDp = currentPage.gridIconSizeDp,
-                rowGapDp = currentPage.gridRowGapDp
-            ).rowGapDp,
-            onRowGap = { repository.updatePageGridStyle(resolvedPageIndex, rowGapDp = it) },
-            rowCount = currentPage.gridRowCount,
-            autoRows = currentPage.gridAutoRows,
-            onRowCount = { count -> repository.updatePageGridStyle(resolvedPageIndex, rowCount = count, autoRows = count <= 0) },
-            onAutoRows = { auto -> repository.updatePageGridStyle(resolvedPageIndex, rowCount = if (auto) 0 else 4, autoRows = auto) }
+    if (currentLayout == PageLayoutType.GRID && currentPage != null && resolvedPageIndex >= 0) {
+        ThemePageGridSection(
+            currentPage = currentPage,
+            originalPageId = originalPageId,
+            repository = repository,
+            onRunPageMutation = onRunPageMutation,
+            onReportLayoutResult = onReportLayoutResult,
+            onShowHint = onShowHint
         )
-        OutlinedButton(
-            onClick = { repository.compactPageGridPlacements(resolvedPageIndex) },
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(10.dp)
-        ) {
-            Text("网格紧凑对齐（取消空位重排）", color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-        }
-    } else if (currentLayout == PageLayoutType.LINEAR) {
-        Column {
-            NumberStepper(
-                "线性卡片间距 (dp)",
-                theme.cardSpacingDp,
-                { v ->
-                    onUpdateTheme {
-                        it.copy(
-                            cardSpacingDp = v.coerceIn(
-                                com.example.globalminusone.data.MIN_CARD_SPACING_DP,
-                                com.example.globalminusone.data.MAX_CARD_SPACING_DP
+    } else if (currentLayout == PageLayoutType.LINEAR && currentPage != null) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            GmoSectionCaption(title = "线性间距")
+            GmoSectionCard {
+                GmoSlimSliderRow(
+                    label = "线性卡片间距",
+                    sliderId = "theme_linear_card_spacing",
+                    value = theme.cardSpacingDp.coerceIn(MIN_CARD_SPACING_DP, MAX_CARD_SPACING_DP).toFloat(),
+                    valueRange = MIN_CARD_SPACING_DP.toFloat()..MAX_CARD_SPACING_DP.toFloat(),
+                    valueText = "${theme.cardSpacingDp}dp",
+                    onValueChange = { v -> onUpdateTheme { it.copy(cardSpacingDp = v.roundToInt()) } },
+                    onValueClick = {
+                        onRequestExactInput(
+                            ThemeExactNumericTarget(
+                                label = "线性卡片间距 (dp)",
+                                value = theme.cardSpacingDp,
+                                minimum = MIN_CARD_SPACING_DP,
+                                maximum = MAX_CARD_SPACING_DP,
+                                onApply = { v -> onUpdateTheme { it.copy(cardSpacingDp = v) } }
                             )
                         )
-                    }
-                },
-                minimum = com.example.globalminusone.data.MIN_CARD_SPACING_DP,
-                maximum = com.example.globalminusone.data.MAX_CARD_SPACING_DP
-            )
-            Slider(
-                value = theme.cardSpacingDp.coerceIn(
-                    com.example.globalminusone.data.MIN_CARD_SPACING_DP,
-                    com.example.globalminusone.data.MAX_CARD_SPACING_DP
-                ).toFloat(),
-                onValueChange = { v -> onUpdateTheme { it.copy(cardSpacingDp = v.toInt()) } },
-                valueRange = com.example.globalminusone.data.MIN_CARD_SPACING_DP.toFloat()..com.example.globalminusone.data.MAX_CARD_SPACING_DP.toFloat(),
-                colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent)
-            )
+                    },
+                    onDragActiveChange = onSliderDragActive,
+                    onShowHint = onShowHint
+                )
+            }
         }
     }
 
-    Column {
-        NumberStepper(
-            "负一屏宽度 (%)",
-            theme.panelWidthPercent,
-            { v -> onUpdateTheme { it.copy(panelWidthPercent = v) } },
-            minimum = 30,
-            maximum = 100
-        )
-        Slider(
-            value = theme.panelWidthPercent.toFloat(),
-            onValueChange = { v -> onUpdateTheme { it.copy(panelWidthPercent = v.toInt()) } },
-            valueRange = 30f..100f,
-            colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent)
+    val geomSummary = "宽 ${theme.panelWidthPercent}% · 高 ${theme.panelHeightPercent}% · " +
+        "离边 ${theme.panelHorizontalOffsetPercent}% · 纵向 ${theme.panelVerticalPositionPercent}%"
+    GmoCollapsibleSummaryCard(
+        title = "位置与大小",
+        summary = geomSummary,
+        expanded = geometryExpanded,
+        onToggleExpanded = { geometryExpanded = !geometryExpanded },
+        hint = "展开精确调整负一屏宽高、离边距离、纵向位置与状态栏覆盖",
+        onShowHint = onShowHint
+    ) {
+        ThemeCollapsibleGeometryBody(
+            theme = theme,
+            onUpdateTheme = onUpdateTheme,
+            onSliderDragActive = onSliderDragActive,
+            onRequestExactInput = onRequestExactInput,
+            onShowHint = onShowHint
         )
     }
 
-    listOf(
-        "负一屏高度" to theme.panelHeightPercent,
-        "离边缘位置" to theme.panelHorizontalOffsetPercent,
-        "垂直位置" to theme.panelVerticalPositionPercent
-    ).forEachIndexed { index, (label, value) ->
-        Column {
-            NumberStepper("$label (%)", value, { v ->
-                onUpdateTheme { cfg ->
-                    when (index) {
-                        0 -> cfg.copy(panelHeightPercent = v)
-                        1 -> cfg.copy(panelHorizontalOffsetPercent = v)
-                        else -> cfg.copy(panelVerticalPositionPercent = v)
+    Text(
+        text = "触发距离、振动与自动收起可在「应用设置 → 触发」中调整",
+        color = colors.textMuted,
+        style = GmoTypography.hint,
+        modifier = Modifier
+            .gmoDragPeekChromeFade()
+            .padding(horizontal = 4.dp)
+    )
+}
+
+@Composable
+private fun ThemePageGridSection(
+    currentPage: PageConfig,
+    originalPageId: String,
+    repository: MinusOneRepository,
+    onRunPageMutation: (() -> Boolean) -> Unit,
+    onReportLayoutResult: (LayoutMutationResult) -> Unit,
+    onShowHint: ((String) -> Unit)?
+) {
+    val colors = GmoTheme.colors
+    val derivedRowGap = derivePageGridMetrics(
+        repository.estimatedPageGridWidthDp(),
+        currentPage.gridItemSizeDp,
+        currentPage.gridItemGapDp,
+        columnCount = currentPage.gridColumnCount,
+        iconSizeDp = currentPage.gridIconSizeDp,
+        rowGapDp = currentPage.gridRowGapDp
+    ).rowGapDp
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        GmoSectionCaption(
+            title = "网格参数",
+            trailing = {
+                val onCompact = {
+                    onRunPageMutation {
+                        val res = repository.tryCompactPageGridPlacements(originalPageId)
+                        onReportLayoutResult(res)
+                        res == LayoutMutationResult.APPLIED
                     }
                 }
-            }, minimum = if (index == 0) 30 else 0, maximum = 100)
-            Slider(
-                value = value.toFloat(),
-                valueRange = if (index == 0) 30f..100f else 0f..100f,
-                onValueChange = { v ->
-                    onUpdateTheme { cfg ->
-                        when (index) {
-                            0 -> cfg.copy(panelHeightPercent = v.toInt())
-                            1 -> cfg.copy(panelHorizontalOffsetPercent = v.toInt())
-                            else -> cfg.copy(panelVerticalPositionPercent = v.toInt())
-                        }
+                val clickMod = if (onShowHint != null) {
+                    Modifier.clickableWithHint(
+                        hint = "清除空白格，按当前列数重新紧凑排齐全部组件",
+                        onShowHint = onShowHint,
+                        onClick = onCompact
+                    )
+                } else {
+                    Modifier.clickable(onClick = onCompact)
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(colors.accentSoft)
+                        .then(clickMod)
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = "紧凑对齐",
+                        color = colors.accentText,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
+            }
+        )
+        GmoSectionCard {
+            GridDimensionControls(
+                columnCount = currentPage.gridColumnCount,
+                iconSizeDp = currentPage.gridIconSizeDp,
+                gapDp = currentPage.gridItemGapDp,
+                onColumns = {
+                    onRunPageMutation {
+                        val res = repository.tryFitPageGridColumnCount(originalPageId, it, repository.estimatedPageGridWidthDp())
+                        onReportLayoutResult(res)
+                        res == LayoutMutationResult.APPLIED
                     }
                 },
-                colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent)
+                onIconSize = {
+                    onRunPageMutation {
+                        val res = repository.tryUpdatePageGridStyle(originalPageId, iconSizeDp = it)
+                        onReportLayoutResult(res)
+                        res == LayoutMutationResult.APPLIED
+                    }
+                },
+                onGap = {
+                    onRunPageMutation {
+                        val res = repository.tryUpdatePageGridStyle(originalPageId, itemGapDp = it)
+                        onReportLayoutResult(res)
+                        res == LayoutMutationResult.APPLIED
+                    }
+                },
+                rowGapDp = derivedRowGap,
+                onRowGap = {
+                    onRunPageMutation {
+                        val res = repository.tryUpdatePageGridStyle(originalPageId, rowGapDp = it)
+                        onReportLayoutResult(res)
+                        res == LayoutMutationResult.APPLIED
+                    }
+                },
+                rowCount = currentPage.gridRowCount,
+                autoRows = currentPage.gridAutoRows,
+                onRowCount = { count ->
+                    onRunPageMutation {
+                        val res = repository.tryUpdatePageGridStyle(originalPageId, rowCount = count, autoRows = count <= 0)
+                        onReportLayoutResult(res)
+                        res == LayoutMutationResult.APPLIED
+                    }
+                },
+                onAutoRows = { auto ->
+                    onRunPageMutation {
+                        val res = repository.tryUpdatePageGridStyle(originalPageId, rowCount = if (auto) 0 else 4, autoRows = auto)
+                        onReportLayoutResult(res)
+                        res == LayoutMutationResult.APPLIED
+                    }
+                }
             )
         }
     }
+}
 
-    PropertySwitch("覆盖状态栏区域", theme.coverStatusBar) { value ->
-        onUpdateTheme { it.copy(coverStatusBar = value) }
-    }
+@Composable
+private fun ThemeCollapsibleGeometryBody(
+    theme: ThemeConfig,
+    onUpdateTheme: ((ThemeConfig) -> ThemeConfig) -> Unit,
+    onSliderDragActive: (Boolean) -> Unit,
+    onRequestExactInput: (ThemeExactNumericTarget) -> Unit,
+    onShowHint: ((String) -> Unit)?
+) {
+    GmoSlimSliderRow(
+        label = "负一屏宽度",
+        sliderId = "theme_geom_width",
+        value = theme.panelWidthPercent.toFloat(),
+        valueRange = 30f..100f,
+        valueText = "${theme.panelWidthPercent}%",
+        onValueChange = { v -> onUpdateTheme { it.copy(panelWidthPercent = v.roundToInt()) } },
+        onValueClick = {
+            onRequestExactInput(
+                ThemeExactNumericTarget("负一屏宽度 (%)", theme.panelWidthPercent, 30, 100) { v ->
+                    onUpdateTheme { it.copy(panelWidthPercent = v) }
+                }
+            )
+        },
+        onDragActiveChange = onSliderDragActive,
+        onShowHint = onShowHint
+    )
+    GmoSlimSliderRow(
+        label = "负一屏高度",
+        sliderId = "theme_geom_height",
+        value = theme.panelHeightPercent.toFloat(),
+        valueRange = 30f..100f,
+        valueText = "${theme.panelHeightPercent}%",
+        onValueChange = { v -> onUpdateTheme { it.copy(panelHeightPercent = v.roundToInt()) } },
+        onValueClick = {
+            onRequestExactInput(
+                ThemeExactNumericTarget("负一屏高度 (%)", theme.panelHeightPercent, 30, 100) { v ->
+                    onUpdateTheme { it.copy(panelHeightPercent = v) }
+                }
+            )
+        },
+        onDragActiveChange = onSliderDragActive,
+        onShowHint = onShowHint
+    )
+    GmoSlimSliderRow(
+        label = "离边缘位置",
+        sliderId = "theme_geom_offset",
+        value = theme.panelHorizontalOffsetPercent.toFloat(),
+        valueRange = 0f..100f,
+        valueText = "${theme.panelHorizontalOffsetPercent}%",
+        onValueChange = { v -> onUpdateTheme { it.copy(panelHorizontalOffsetPercent = v.roundToInt()) } },
+        onValueClick = {
+            onRequestExactInput(
+                ThemeExactNumericTarget("离边缘位置 (%)", theme.panelHorizontalOffsetPercent, 0, 100) { v ->
+                    onUpdateTheme { it.copy(panelHorizontalOffsetPercent = v) }
+                }
+            )
+        },
+        onDragActiveChange = onSliderDragActive,
+        onShowHint = onShowHint
+    )
+    GmoSlimSliderRow(
+        label = "垂直位置",
+        sliderId = "theme_geom_vertical",
+        value = theme.panelVerticalPositionPercent.toFloat(),
+        valueRange = 0f..100f,
+        valueText = "${theme.panelVerticalPositionPercent}%",
+        onValueChange = { v -> onUpdateTheme { it.copy(panelVerticalPositionPercent = v.roundToInt()) } },
+        onValueClick = {
+            onRequestExactInput(
+                ThemeExactNumericTarget("垂直位置 (%)", theme.panelVerticalPositionPercent, 0, 100) { v ->
+                    onUpdateTheme { it.copy(panelVerticalPositionPercent = v) }
+                }
+            )
+        },
+        onDragActiveChange = onSliderDragActive,
+        onShowHint = onShowHint
+    )
+    GmoHairlineDivider()
+    ThemeSwitchRow(
+        label = "覆盖状态栏区域",
+        checked = theme.coverStatusBar,
+        hint = "开启后面板可延伸至顶部状态栏区域",
+        onCheckedChange = { value -> onUpdateTheme { it.copy(coverStatusBar = value) } },
+        onShowHint = onShowHint
+    )
 }
 
 @Composable
 private fun ThemeBackgroundSection(
     theme: ThemeConfig,
     onUpdateTheme: ((ThemeConfig) -> ThemeConfig) -> Unit,
-    onApplyPreset: (Boolean, Int, Int) -> Unit,
-    palette: PanelPalette,
-    modalTrack: Color,
-    modalTextPrimary: Color
+    onApplyPreset: (AppearanceQuickPreset) -> Unit,
+    onSliderDragActive: (Boolean) -> Unit,
+    onRequestExactInput: (ThemeExactNumericTarget) -> Unit,
+    onShowHint: ((String) -> Unit)?
 ) {
-    PropertySwitch("面板跟随系统深色模式", theme.followSystemDark) { value ->
-        onUpdateTheme { it.copy(followSystemDark = value) }
-    }
-    Text(text = "亮色 / 暗色 / 透明一键预设", color = palette.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        val isPureLight = !theme.isDarkMode && theme.cardBgAlphaPercent >= 95
-        val isPureDark = theme.isDarkMode && theme.cardBgAlphaPercent >= 95
-        FilledTonalButton(
-            onClick = { onApplyPreset(false, 100, 0) },
-            colors = ButtonDefaults.filledTonalButtonColors(
-                containerColor = if (isPureLight) palette.accent else modalTrack,
-                contentColor = if (isPureLight) Color.White else modalTextPrimary
-            ),
-            shape = RoundedCornerShape(8.dp),
-            modifier = Modifier.weight(1f).height(36.dp),
-            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-        ) {
-            Text(text = "亮色卡片", fontSize = 11.sp, maxLines = 1)
-        }
-        FilledTonalButton(
-            onClick = { onApplyPreset(true, 100, 0) },
-            colors = ButtonDefaults.filledTonalButtonColors(
-                containerColor = if (isPureDark) palette.accent else modalTrack,
-                contentColor = if (isPureDark) Color.White else modalTextPrimary
-            ),
-            shape = RoundedCornerShape(8.dp),
-            modifier = Modifier.weight(1f).height(36.dp),
-            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-        ) {
-            Text(text = "暗色卡片", fontSize = 11.sp, maxLines = 1)
+    val selectedPreset = resolveActiveAppearancePreset(theme)
+    val presetItems = remember {
+        AppearanceQuickPreset.entries.map {
+            GmoPresetChipItem(value = it, label = it.label, swatchColor = it.swatchColor, hint = it.hint)
         }
     }
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        val isGlassLight = !theme.isDarkMode && theme.cardBgAlphaPercent in 10..94
-        val isGlassDark = theme.isDarkMode && theme.cardBgAlphaPercent in 10..94
-        val isZeroBg = theme.cardBgAlphaPercent < 10
-        FilledTonalButton(
-            onClick = { onApplyPreset(false, 75, 0) },
-            colors = ButtonDefaults.filledTonalButtonColors(
-                containerColor = if (isGlassLight) palette.accent else modalTrack,
-                contentColor = if (isGlassLight) Color.White else modalTextPrimary
-            ),
-            shape = RoundedCornerShape(8.dp),
-            modifier = Modifier.weight(1f).height(36.dp),
-            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-        ) {
-            Text(text = "半透亮色", fontSize = 11.sp, maxLines = 1)
-        }
-        FilledTonalButton(
-            onClick = { onApplyPreset(true, 72, 0) },
-            colors = ButtonDefaults.filledTonalButtonColors(
-                containerColor = if (isGlassDark) palette.accent else modalTrack,
-                contentColor = if (isGlassDark) Color.White else modalTextPrimary
-            ),
-            shape = RoundedCornerShape(8.dp),
-            modifier = Modifier.weight(1f).height(36.dp),
-            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-        ) {
-            Text(text = "半透暗色", fontSize = 11.sp, maxLines = 1)
-        }
-        FilledTonalButton(
-            onClick = { onApplyPreset(true, 0, 0) },
-            colors = ButtonDefaults.filledTonalButtonColors(
-                containerColor = if (isZeroBg) palette.accent else modalTrack,
-                contentColor = if (isZeroBg) Color.White else modalTextPrimary
-            ),
-            shape = RoundedCornerShape(8.dp),
-            modifier = Modifier.weight(1f).height(36.dp),
-            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-        ) {
-            Text(text = "全透明无底", fontSize = 11.sp, maxLines = 1)
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        GmoSectionCaption(title = "外观预设")
+        GmoSectionCard {
+            ThemeSwitchRow(
+                label = "面板跟随系统深色模式",
+                checked = theme.followSystemDark,
+                hint = "开启后随系统深浅色自动切换面板明暗",
+                onCheckedChange = { value -> onUpdateTheme { it.copy(followSystemDark = value) } },
+                onShowHint = onShowHint
+            )
+            GmoHairlineDivider()
+            GmoHorizontalPresetRail(
+                items = presetItems,
+                selected = selectedPreset,
+                onSelect = onApplyPreset,
+                onShowHint = onShowHint
+            )
         }
     }
 
-    Text(text = "背景遮罩与面板底框", color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        val isDarkMask = (theme.maskColorHex and 0x00FFFFFFL) < 0x808080L
-        FilledTonalButton(
-            onClick = { onUpdateTheme { it.copy(maskColorHex = 0xFF000000L) } },
-            colors = ButtonDefaults.filledTonalButtonColors(
-                containerColor = if (isDarkMask) palette.accent else modalTrack,
-                contentColor = if (isDarkMask) Color.White else modalTextPrimary
-            ),
-            shape = RoundedCornerShape(8.dp),
-            modifier = Modifier.weight(1f).height(36.dp),
-            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-        ) {
-            Text(text = "暗色背景遮罩", fontSize = 11.sp, maxLines = 1)
-        }
-        FilledTonalButton(
-            onClick = { onUpdateTheme { it.copy(maskColorHex = 0xFFF2F4F8L) } },
-            colors = ButtonDefaults.filledTonalButtonColors(
-                containerColor = if (!isDarkMask) palette.accent else modalTrack,
-                contentColor = if (!isDarkMask) Color.White else modalTextPrimary
-            ),
-            shape = RoundedCornerShape(8.dp),
-            modifier = Modifier.weight(1f).height(36.dp),
-            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-        ) {
-            Text(text = "亮色雾化遮罩", fontSize = 11.sp, maxLines = 1)
-        }
-    }
-
-    Column {
-        Text(text = "背景遮罩不透明度: ${theme.maskAlphaPercent}%", color = modalTextPrimary, fontSize = 12.sp)
-        Slider(
-            value = theme.maskAlphaPercent.toFloat(),
-            onValueChange = { v -> onUpdateTheme { it.copy(maskAlphaPercent = v.toInt()) } },
-            valueRange = 0f..95f,
-            colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent)
-        )
-    }
-
-    Column {
-        Text(text = "背景高斯模糊半径: ${theme.backgroundBlurRadius}dp", color = modalTextPrimary, fontSize = 12.sp)
-        Slider(
-            value = theme.backgroundBlurRadius.coerceIn(0, 50).toFloat(),
-            onValueChange = { v -> onUpdateTheme { it.copy(backgroundBlurRadius = v.toInt()) } },
-            valueRange = 0f..50f,
-            colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent)
-        )
-    }
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        val panelRgb = theme.panelBgColorHex and 0x00FFFFFFL
-        val isPanelTrans = theme.panelBgAlphaPercent == 0
-        val isPanelLight = !isPanelTrans && panelRgb > 0x808080L
-        val isPanelDark = !isPanelTrans && panelRgb <= 0x808080L
-        FilledTonalButton(
-            onClick = { onUpdateTheme { it.copy(panelBgAlphaPercent = 0) } },
-            colors = ButtonDefaults.filledTonalButtonColors(
-                containerColor = if (isPanelTrans) palette.accent else modalTrack,
-                contentColor = if (isPanelTrans) Color.White else modalTextPrimary
-            ),
-            shape = RoundedCornerShape(8.dp),
-            modifier = Modifier.weight(1f).height(36.dp),
-            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
-        ) {
-            Text(text = "透明无底框", fontSize = 11.sp, maxLines = 1)
-        }
-        FilledTonalButton(
-            onClick = {
-                onUpdateTheme {
-                    it.copy(
-                        panelBgColorHex = 0xFFF2F3F5L,
-                        panelBgAlphaPercent = if (it.panelBgAlphaPercent == 0) 85 else it.panelBgAlphaPercent
+    val maskMode = if (isDarkSurfaceRgb(theme.maskColorHex)) MaskShadeMode.DARK else MaskShadeMode.LIGHT
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        GmoSectionCaption(title = "背景遮罩与模糊")
+        GmoSectionCard {
+            GmoSegmentedControl(
+                options = listOf(
+                    GmoSegmentOption(MaskShadeMode.DARK, "暗色遮罩", "呼出时压暗下层桌面内容"),
+                    GmoSegmentOption(MaskShadeMode.LIGHT, "亮色雾化", "呼出时叠加浅色轻雾背景")
+                ),
+                selected = maskMode,
+                onSelect = { mode ->
+                    val hex = if (mode == MaskShadeMode.DARK) 0xFF000000L else LightOverlayChromeTokens.sheetBgArgb
+                    onUpdateTheme { it.copy(maskColorHex = hex) }
+                },
+                onShowHint = onShowHint
+            )
+            GmoSlimSliderRow(
+                label = "遮罩不透明度",
+                sliderId = "theme_mask_alpha",
+                value = theme.maskAlphaPercent.toFloat(),
+                valueRange = 0f..95f,
+                valueText = "${theme.maskAlphaPercent}%",
+                onValueChange = { v -> onUpdateTheme { it.copy(maskAlphaPercent = v.roundToInt()) } },
+                onValueClick = {
+                    onRequestExactInput(
+                        ThemeExactNumericTarget("遮罩不透明度 (%)", theme.maskAlphaPercent, 0, 95) { v ->
+                            onUpdateTheme { it.copy(maskAlphaPercent = v) }
+                        }
                     )
-                }
-            },
-            colors = ButtonDefaults.filledTonalButtonColors(
-                containerColor = if (isPanelLight) palette.accent else modalTrack,
-                contentColor = if (isPanelLight) Color.White else modalTextPrimary
-            ),
-            shape = RoundedCornerShape(8.dp),
-            modifier = Modifier.weight(1f).height(36.dp),
-            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
-        ) {
-            Text(text = "亮色面板底框", fontSize = 11.sp, maxLines = 1)
-        }
-        FilledTonalButton(
-            onClick = {
-                onUpdateTheme {
-                    it.copy(
-                        panelBgColorHex = 0xFF14171DL,
-                        panelBgAlphaPercent = if (it.panelBgAlphaPercent == 0) 85 else it.panelBgAlphaPercent
+                },
+                onDragActiveChange = onSliderDragActive,
+                onShowHint = onShowHint
+            )
+            GmoSlimSliderRow(
+                label = "高斯模糊半径",
+                sliderId = "theme_blur_radius",
+                value = theme.backgroundBlurRadius.coerceIn(0, 50).toFloat(),
+                valueRange = 0f..50f,
+                valueText = "${theme.backgroundBlurRadius}dp",
+                onValueChange = { v -> onUpdateTheme { it.copy(backgroundBlurRadius = v.roundToInt()) } },
+                onValueClick = {
+                    onRequestExactInput(
+                        ThemeExactNumericTarget("高斯模糊半径 (dp)", theme.backgroundBlurRadius, 0, 50) { v ->
+                            onUpdateTheme { it.copy(backgroundBlurRadius = v) }
+                        }
                     )
-                }
-            },
-            colors = ButtonDefaults.filledTonalButtonColors(
-                containerColor = if (isPanelDark) palette.accent else modalTrack,
-                contentColor = if (isPanelDark) Color.White else modalTextPrimary
-            ),
-            shape = RoundedCornerShape(8.dp),
-            modifier = Modifier.weight(1f).height(36.dp),
-            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
-        ) {
-            Text(text = "暗色面板底框", fontSize = 11.sp, maxLines = 1)
+                },
+                onDragActiveChange = onSliderDragActive,
+                onShowHint = onShowHint
+            )
         }
     }
 
-    Column {
-        Text(text = "面板底框不透明度: ${theme.panelBgAlphaPercent}%", color = modalTextPrimary, fontSize = 12.sp)
-        Slider(
-            value = theme.panelBgAlphaPercent.toFloat(),
-            onValueChange = { v ->
-                onUpdateTheme {
-                    val defaultHex = if ((it.panelBgColorHex and 0x00FFFFFFL) == 0L) {
-                        if (it.isDarkMode) 0xFF14171DL else 0xFFF2F3F5L
-                    } else it.panelBgColorHex
-                    it.copy(panelBgColorHex = defaultHex, panelBgAlphaPercent = v.toInt())
-                }
-            },
-            valueRange = 0f..100f,
-            colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent)
-        )
+    val panelFrameMode = when {
+        theme.panelBgAlphaPercent == 0 -> PanelFrameMode.TRANSPARENT
+        isDarkSurfaceRgb(theme.panelBgColorHex) -> PanelFrameMode.DARK
+        else -> PanelFrameMode.LIGHT
     }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        GmoSectionCaption(title = "面板底框")
+        GmoSectionCard {
+            GmoSegmentedControl(
+                options = listOf(
+                    GmoSegmentOption(PanelFrameMode.TRANSPARENT, "透明无底", "完全隐去面板整体底框"),
+                    GmoSegmentOption(PanelFrameMode.LIGHT, "亮色底框", "为整块负一屏添加浅色底框"),
+                    GmoSegmentOption(PanelFrameMode.DARK, "暗色底框", "为整块负一屏添加深炭色底框")
+                ),
+                selected = panelFrameMode,
+                onSelect = { mode ->
+                    onUpdateTheme { cur ->
+                        val fallbackAlpha = if (cur.panelBgAlphaPercent == 0) 85 else cur.panelBgAlphaPercent
+                        when (mode) {
+                            PanelFrameMode.TRANSPARENT -> cur.copy(panelBgAlphaPercent = 0)
+                            PanelFrameMode.LIGHT -> cur.copy(panelBgColorHex = LightOverlayChromeTokens.sheetBgArgb, panelBgAlphaPercent = fallbackAlpha)
+                            PanelFrameMode.DARK -> cur.copy(panelBgColorHex = DarkOverlayChromeTokens.sheetBgArgb, panelBgAlphaPercent = fallbackAlpha)
+                        }
+                    }
+                },
+                onShowHint = onShowHint
+            )
+            GmoSlimSliderRow(
+                label = "底框不透明度",
+                sliderId = "theme_panel_bg_alpha",
+                value = theme.panelBgAlphaPercent.toFloat(),
+                valueRange = 0f..100f,
+                valueText = "${theme.panelBgAlphaPercent}%",
+                onValueChange = { v ->
+                    onUpdateTheme {
+                        val defaultHex = if ((it.panelBgColorHex and 0x00FFFFFFL) == 0L) {
+                            if (it.isDarkMode) DarkOverlayChromeTokens.sheetBgArgb else LightOverlayChromeTokens.sheetBgArgb
+                        } else it.panelBgColorHex
+                        it.copy(panelBgColorHex = defaultHex, panelBgAlphaPercent = v.roundToInt())
+                    }
+                },
+                onValueClick = {
+                    onRequestExactInput(
+                        ThemeExactNumericTarget("底框不透明度 (%)", theme.panelBgAlphaPercent, 0, 100) { v ->
+                            onUpdateTheme {
+                                val defaultHex = if ((it.panelBgColorHex and 0x00FFFFFFL) == 0L) {
+                                    if (it.isDarkMode) DarkOverlayChromeTokens.sheetBgArgb else LightOverlayChromeTokens.sheetBgArgb
+                                } else it.panelBgColorHex
+                                it.copy(panelBgColorHex = defaultHex, panelBgAlphaPercent = v)
+                            }
+                        }
+                    )
+                },
+                onDragActiveChange = onSliderDragActive,
+                onShowHint = onShowHint
+            )
+        }
+    }
+}
+
+private fun resolveActiveAppearancePreset(theme: ThemeConfig): AppearanceQuickPreset? = when {
+    theme.cardBgAlphaPercent < 10 -> AppearanceQuickPreset.ZERO_BG
+    !theme.isDarkMode && theme.cardBgAlphaPercent >= 95 -> AppearanceQuickPreset.PURE_LIGHT
+    theme.isDarkMode && theme.cardBgAlphaPercent >= 95 -> AppearanceQuickPreset.PURE_DARK
+    !theme.isDarkMode -> AppearanceQuickPreset.GLASS_LIGHT
+    else -> AppearanceQuickPreset.GLASS_DARK
 }
 
 @Composable
 private fun ThemeDockAppearanceSection(
     theme: ThemeConfig,
     onUpdateTheme: ((ThemeConfig) -> ThemeConfig) -> Unit,
-    palette: PanelPalette,
-    modalTrack: Color,
-    modalTextPrimary: Color
+    onSliderDragActive: (Boolean) -> Unit,
+    onRequestExactInput: (ThemeExactNumericTarget) -> Unit,
+    onShowHint: ((String) -> Unit)?
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(text = "底部工具栏底框", color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-        ThemeDockModeButtonsRow(theme, onUpdateTheme, palette, modalTrack, modalTextPrimary)
-        Column {
-            Text(text = "工具栏不透明度: ${theme.dockBgAlphaPercent}%", color = modalTextPrimary, fontSize = 12.sp)
-            Slider(
-                value = theme.dockBgAlphaPercent.toFloat(),
-                onValueChange = { v -> onUpdateTheme { it.copy(dockBgAlphaPercent = v.toInt()) } },
-                valueRange = 0f..100f,
-                colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent)
-            )
-        }
-        Column {
-            Text(text = "工具栏圆角: ${theme.dockCornerRadiusDp}dp", color = modalTextPrimary, fontSize = 12.sp)
-            Slider(
-                value = theme.dockCornerRadiusDp.toFloat(),
-                onValueChange = { v -> onUpdateTheme { it.copy(dockCornerRadiusDp = v.toInt()) } },
-                valueRange = 0f..28f,
-                colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent)
-            )
-        }
+    val dockMode = when {
+        theme.dockBgAlphaPercent == 0 -> DockFrameMode.TRANSPARENT
+        theme.dockBgColorHex == null -> DockFrameMode.FOLLOW
+        !isDarkSurfaceRgb(theme.dockBgColorHex) -> DockFrameMode.LIGHT
+        else -> DockFrameMode.DARK
     }
-}
-
-@Composable
-private fun ThemeDockModeButtonsRow(
-    theme: ThemeConfig,
-    onUpdateTheme: ((ThemeConfig) -> ThemeConfig) -> Unit,
-    palette: PanelPalette,
-    modalTrack: Color,
-    modalTextPrimary: Color
-) {
-    val dockIdx = when {
-        theme.dockBgAlphaPercent == 0 -> 1
-        theme.dockBgColorHex == null -> 0
-        (theme.dockBgColorHex and 0x00FFFFFFL) >= 0x808080L -> 2
-        else -> 3
-    }
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-        listOf("跟随主题", "透明无底", "亮色", "暗色").forEachIndexed { idx, label ->
-            val selected = dockIdx == idx
-            FilledTonalButton(
-                onClick = { applyModalDockMode(onUpdateTheme, idx) },
-                colors = ButtonDefaults.filledTonalButtonColors(
-                    containerColor = if (selected) palette.accent else modalTrack,
-                    contentColor = if (selected) Color.White else modalTextPrimary
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        GmoSectionCaption(title = "底部工具栏底框")
+        GmoSectionCard {
+            GmoSegmentedControl(
+                options = listOf(
+                    GmoSegmentOption(DockFrameMode.FOLLOW, "跟随主题", "底部工具栏自动匹配当前面板亮暗极性"),
+                    GmoSegmentOption(DockFrameMode.TRANSPARENT, "透明无底", "隐藏底部工具栏底板，仅悬浮页码与图标"),
+                    GmoSegmentOption(DockFrameMode.LIGHT, "亮色", "固定雾白亮色工具栏底板"),
+                    GmoSegmentOption(DockFrameMode.DARK, "暗色", "固定暖炭暗色工具栏底板")
                 ),
-                shape = RoundedCornerShape(8.dp),
-                modifier = Modifier.weight(1f).height(34.dp),
-                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
-            ) { Text(text = label, fontSize = 11.sp, maxLines = 1) }
-        }
-    }
-}
-
-private fun applyModalDockMode(onUpdateTheme: ((ThemeConfig) -> ThemeConfig) -> Unit, idx: Int) {
-    onUpdateTheme { cur ->
-        val alpha = if (cur.dockBgAlphaPercent == 0) 94 else cur.dockBgAlphaPercent
-        when (idx) {
-            0 -> cur.copy(dockBgColorHex = null, dockBgAlphaPercent = alpha)
-            1 -> cur.copy(dockBgAlphaPercent = 0)
-            2 -> cur.copy(dockBgColorHex = 0xFFF6F7F5L, dockBgAlphaPercent = alpha)
-            else -> cur.copy(dockBgColorHex = 0xFF181E27L, dockBgAlphaPercent = alpha)
+                selected = dockMode,
+                onSelect = { mode ->
+                    onUpdateTheme { cur ->
+                        val alpha = if (cur.dockBgAlphaPercent == 0) 94 else cur.dockBgAlphaPercent
+                        when (mode) {
+                            DockFrameMode.FOLLOW -> cur.copy(dockBgColorHex = null, dockBgAlphaPercent = alpha)
+                            DockFrameMode.TRANSPARENT -> cur.copy(dockBgAlphaPercent = 0)
+                            DockFrameMode.LIGHT -> cur.copy(dockBgColorHex = LightOverlayChromeTokens.sheetBgArgb, dockBgAlphaPercent = alpha)
+                            DockFrameMode.DARK -> cur.copy(dockBgColorHex = DarkOverlayChromeTokens.sheetBgArgb, dockBgAlphaPercent = alpha)
+                        }
+                    }
+                },
+                onShowHint = onShowHint
+            )
+            GmoSlimSliderRow(
+                label = "工具栏不透明度",
+                sliderId = "theme_dock_alpha",
+                value = theme.dockBgAlphaPercent.toFloat(),
+                valueRange = 0f..100f,
+                valueText = "${theme.dockBgAlphaPercent}%",
+                onValueChange = { v -> onUpdateTheme { it.copy(dockBgAlphaPercent = v.roundToInt()) } },
+                onValueClick = {
+                    onRequestExactInput(
+                        ThemeExactNumericTarget("工具栏不透明度 (%)", theme.dockBgAlphaPercent, 0, 100) { v ->
+                            onUpdateTheme { it.copy(dockBgAlphaPercent = v) }
+                        }
+                    )
+                },
+                onDragActiveChange = onSliderDragActive,
+                onShowHint = onShowHint
+            )
+            GmoSlimSliderRow(
+                label = "工具栏圆角",
+                sliderId = "theme_dock_radius",
+                value = theme.dockCornerRadiusDp.toFloat(),
+                valueRange = 0f..28f,
+                valueText = "${theme.dockCornerRadiusDp}dp",
+                onValueChange = { v -> onUpdateTheme { it.copy(dockCornerRadiusDp = v.roundToInt()) } },
+                onValueClick = {
+                    onRequestExactInput(
+                        ThemeExactNumericTarget("工具栏圆角 (dp)", theme.dockCornerRadiusDp, 0, 28) { v ->
+                            onUpdateTheme { it.copy(dockCornerRadiusDp = v) }
+                        }
+                    )
+                },
+                onDragActiveChange = onSliderDragActive,
+                onShowHint = onShowHint
+            )
         }
     }
 }
@@ -666,58 +991,86 @@ private fun applyModalDockMode(onUpdateTheme: ((ThemeConfig) -> ThemeConfig) -> 
 private fun ThemeCardAppearanceSection(
     theme: ThemeConfig,
     onUpdateTheme: ((ThemeConfig) -> ThemeConfig) -> Unit,
-    palette: PanelPalette,
-    modalTrack: Color,
-    modalTextPrimary: Color
+    onSliderDragActive: (Boolean) -> Unit,
+    onRequestExactInput: (ThemeExactNumericTarget) -> Unit,
+    onShowHint: ((String) -> Unit)?
 ) {
-    Text(text = "全局卡片底色与不透明度", color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-    com.example.globalminusone.ui.CardBgColorPicker(
-        selectedHex = theme.defaultCardBgColorHex,
-        accent = palette.accent,
-        trackColor = modalTrack,
-        textPrimary = modalTextPrimary,
-        textSecondary = modalTextPrimary.copy(alpha = 0.68f),
-        onSelect = { hex ->
-            hex?.let { chosen ->
-                onUpdateTheme { com.example.globalminusone.data.policy.applyGlobalCardBgColor(it, chosen) }
-            }
-        }
-    )
-
+    val colors = GmoTheme.colors
     val effectiveCardAlpha = if (theme.cardBackground) theme.cardBgAlphaPercent else 0
-    Column {
-        Text(text = "卡片背景不透明度: ${effectiveCardAlpha}%", color = modalTextPrimary, fontSize = 11.sp)
-        Slider(
-            value = effectiveCardAlpha.toFloat(),
-            onValueChange = { v ->
-                onUpdateTheme { com.example.globalminusone.data.policy.applyGlobalCardBgAlpha(it, v.toInt()) }
-            },
-            valueRange = 0f..100f,
-            colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent)
-        )
-    }
-
-    Column {
-        Text(text = "卡片圆角: ${theme.cardCornerRadiusDp}dp", color = modalTextPrimary, fontSize = 11.sp)
-        Slider(
-            value = theme.cardCornerRadiusDp.toFloat(),
-            onValueChange = { v -> onUpdateTheme { it.copy(cardCornerRadiusDp = v.toInt()) } },
-            valueRange = 0f..36f,
-            colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent)
-        )
-    }
-
-    Column {
-        Text(text = "线性卡片间距: ${theme.cardSpacingDp}dp", color = modalTextPrimary, fontSize = 11.sp)
-        Slider(
-            value = theme.cardSpacingDp.coerceIn(
-                com.example.globalminusone.data.MIN_CARD_SPACING_DP,
-                com.example.globalminusone.data.MAX_CARD_SPACING_DP
-            ).toFloat(),
-            onValueChange = { v -> onUpdateTheme { it.copy(cardSpacingDp = v.toInt()) } },
-            valueRange = com.example.globalminusone.data.MIN_CARD_SPACING_DP.toFloat()..com.example.globalminusone.data.MAX_CARD_SPACING_DP.toFloat(),
-            colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent)
-        )
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        GmoSectionCaption(title = "全局卡片底色与形状")
+        GmoSectionCard {
+            Box(modifier = Modifier.fillMaxWidth().gmoDragPeekChromeFade()) {
+                CardBgColorPicker(
+                    selectedHex = theme.defaultCardBgColorHex,
+                    accent = colors.accent,
+                    trackColor = colors.surfaceWell,
+                    textPrimary = colors.textPrimary,
+                    textSecondary = colors.textSecondary,
+                    onSelect = { hex ->
+                        hex?.let { chosen ->
+                            onUpdateTheme { applyGlobalCardBgColor(it, chosen) }
+                        }
+                    }
+                )
+            }
+            GmoHairlineDivider()
+            GmoSlimSliderRow(
+                label = "卡片不透明度",
+                sliderId = "theme_card_alpha",
+                value = effectiveCardAlpha.toFloat(),
+                valueRange = 0f..100f,
+                valueText = "$effectiveCardAlpha%",
+                onValueChange = { v -> onUpdateTheme { applyGlobalCardBgAlpha(it, v.roundToInt()) } },
+                onValueClick = {
+                    onRequestExactInput(
+                        ThemeExactNumericTarget("卡片不透明度 (%)", effectiveCardAlpha, 0, 100) { v ->
+                            onUpdateTheme { applyGlobalCardBgAlpha(it, v) }
+                        }
+                    )
+                },
+                onDragActiveChange = onSliderDragActive,
+                onShowHint = onShowHint
+            )
+            GmoSlimSliderRow(
+                label = "卡片圆角",
+                sliderId = "theme_card_radius",
+                value = theme.cardCornerRadiusDp.toFloat(),
+                valueRange = 0f..36f,
+                valueText = "${theme.cardCornerRadiusDp}dp",
+                onValueChange = { v -> onUpdateTheme { it.copy(cardCornerRadiusDp = v.roundToInt()) } },
+                onValueClick = {
+                    onRequestExactInput(
+                        ThemeExactNumericTarget("卡片圆角 (dp)", theme.cardCornerRadiusDp, 0, 36) { v ->
+                            onUpdateTheme { it.copy(cardCornerRadiusDp = v) }
+                        }
+                    )
+                },
+                onDragActiveChange = onSliderDragActive,
+                onShowHint = onShowHint
+            )
+            GmoSlimSliderRow(
+                label = "线性卡片间距",
+                sliderId = "theme_card_spacing",
+                value = theme.cardSpacingDp.coerceIn(MIN_CARD_SPACING_DP, MAX_CARD_SPACING_DP).toFloat(),
+                valueRange = MIN_CARD_SPACING_DP.toFloat()..MAX_CARD_SPACING_DP.toFloat(),
+                valueText = "${theme.cardSpacingDp}dp",
+                onValueChange = { v -> onUpdateTheme { it.copy(cardSpacingDp = v.roundToInt()) } },
+                onValueClick = {
+                    onRequestExactInput(
+                        ThemeExactNumericTarget(
+                            label = "线性卡片间距 (dp)",
+                            value = theme.cardSpacingDp,
+                            minimum = MIN_CARD_SPACING_DP,
+                            maximum = MAX_CARD_SPACING_DP,
+                            onApply = { v -> onUpdateTheme { it.copy(cardSpacingDp = v) } }
+                        )
+                    )
+                },
+                onDragActiveChange = onSliderDragActive,
+                onShowHint = onShowHint
+            )
+        }
     }
 }
 
@@ -725,59 +1078,97 @@ private fun ThemeCardAppearanceSection(
 private fun ThemeTypographySection(
     theme: ThemeConfig,
     onUpdateTheme: ((ThemeConfig) -> ThemeConfig) -> Unit,
-    palette: PanelPalette,
-    modalTrack: Color,
-    modalTextPrimary: Color
+    onSliderDragActive: (Boolean) -> Unit,
+    onRequestExactInput: (ThemeExactNumericTarget) -> Unit,
+    onShowHint: ((String) -> Unit)?
 ) {
-    Text(text = "全局文字与标题颜色及不透明度", color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-    val textColors = listOf(
-        "深炭黑字" to 0xFF1F2329L,
-        "纯白亮字" to 0xFFFFFFFFL,
-        "柔和灰白" to 0xFFD0D5DDL,
-        "科技蓝字" to 0xFF2196F3L
-    )
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        textColors.forEach { (label, hex) ->
-            val selected = (theme.defaultTextColorHex and 0x00FFFFFFL) == (hex and 0x00FFFFFFL)
-            FilledTonalButton(
-                onClick = {
-                    onUpdateTheme {
-                        it.copy(defaultTextColorHex = hex, titleColorHex = hex)
-                    }
-                },
-                colors = ButtonDefaults.filledTonalButtonColors(
-                    containerColor = if (selected) palette.accent else modalTrack,
-                    contentColor = if (selected) Color.White else modalTextPrimary
-                ),
-                shape = RoundedCornerShape(8.dp),
-                modifier = Modifier.weight(1f).height(36.dp),
-                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
-            ) {
-                Text(text = label, fontSize = 11.sp, maxLines = 1)
-            }
-        }
-    }
-
-    Column {
-        Text(text = "文字内容不透明度: ${theme.textAlphaPercent}%", color = modalTextPrimary, fontSize = 12.sp)
-        Slider(
-            value = theme.textAlphaPercent.toFloat(),
-            onValueChange = { v -> onUpdateTheme { it.copy(textAlphaPercent = v.toInt()) } },
-            valueRange = 10f..100f,
-            colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent)
+    val mistBlueHex = resolveGmoAccentTokens(GmoAccentPreset.MIST_BLUE, isDark = true).accentArgb
+    val textColorItems = remember(mistBlueHex) {
+        listOf(
+            GmoPresetChipItem(LightOverlayChromeTokens.textPrimaryArgb, "深炭黑字", Color(LightOverlayChromeTokens.textPrimaryArgb)),
+            GmoPresetChipItem(0xFFFFFFFFL, "纯白亮字", Color(0xFFFFFFFF)),
+            GmoPresetChipItem(DarkOverlayChromeTokens.textPrimaryArgb, "柔和灰白", Color(DarkOverlayChromeTokens.textPrimaryArgb)),
+            GmoPresetChipItem(mistBlueHex, "雾蓝强调", Color(mistBlueHex))
         )
     }
+    val matchedHex = textColorItems.firstOrNull {
+        (theme.defaultTextColorHex and 0x00FFFFFFL) == (it.value and 0x00FFFFFFL)
+    }?.value
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        GmoSectionCaption(title = "全局文字与标题")
+        GmoSectionCard {
+            GmoHorizontalPresetRail(
+                items = textColorItems,
+                selected = matchedHex,
+                onSelect = { hex ->
+                    onUpdateTheme { it.copy(defaultTextColorHex = hex, titleColorHex = hex) }
+                },
+                onShowHint = onShowHint
+            )
+            GmoHairlineDivider()
+            GmoSlimSliderRow(
+                label = "文字内容不透明度",
+                sliderId = "theme_text_alpha",
+                value = theme.textAlphaPercent.toFloat(),
+                valueRange = 10f..100f,
+                valueText = "${theme.textAlphaPercent}%",
+                onValueChange = { v -> onUpdateTheme { it.copy(textAlphaPercent = v.roundToInt()) } },
+                onValueClick = {
+                    onRequestExactInput(
+                        ThemeExactNumericTarget("文字内容不透明度 (%)", theme.textAlphaPercent, 10, 100) { v ->
+                            onUpdateTheme { it.copy(textAlphaPercent = v) }
+                        }
+                    )
+                },
+                onDragActiveChange = onSliderDragActive,
+                onShowHint = onShowHint
+            )
+            GmoSlimSliderRow(
+                label = "卡片标题不透明度",
+                sliderId = "theme_title_alpha",
+                value = theme.titleAlphaPercent.toFloat(),
+                valueRange = 10f..100f,
+                valueText = "${theme.titleAlphaPercent}%",
+                onValueChange = { v -> onUpdateTheme { it.copy(titleAlphaPercent = v.roundToInt()) } },
+                onValueClick = {
+                    onRequestExactInput(
+                        ThemeExactNumericTarget("卡片标题不透明度 (%)", theme.titleAlphaPercent, 10, 100) { v ->
+                            onUpdateTheme { it.copy(titleAlphaPercent = v) }
+                        }
+                    )
+                },
+                onDragActiveChange = onSliderDragActive,
+                onShowHint = onShowHint
+            )
+        }
+    }
+}
 
-    Column {
-        Text(text = "卡片标题不透明度: ${theme.titleAlphaPercent}%", color = modalTextPrimary, fontSize = 12.sp)
-        Slider(
-            value = theme.titleAlphaPercent.toFloat(),
-            onValueChange = { v -> onUpdateTheme { it.copy(titleAlphaPercent = v.toInt()) } },
-            valueRange = 10f..100f,
-            colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent)
+@Composable
+private fun ThemeSwitchRow(
+    label: String,
+    checked: Boolean,
+    hint: String?,
+    onCheckedChange: (Boolean) -> Unit,
+    onShowHint: ((String) -> Unit)?
+) {
+    val colors = GmoTheme.colors
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = label,
+            style = GmoTypography.rowLabel,
+            color = colors.textPrimary,
+            modifier = Modifier.weight(1f).gmoDragPeekChromeFade()
+        )
+        GmoCompactSwitch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            hint = hint,
+            onShowHint = onShowHint
         )
     }
 }
@@ -786,12 +1177,15 @@ private fun ThemeTypographySection(
 private fun ThemeTransitionSection(
     theme: ThemeConfig,
     repository: MinusOneRepository,
-    onUpdateTheme: ((ThemeConfig) -> ThemeConfig) -> Unit,
-    palette: PanelPalette,
-    modalTrack: Color,
-    modalTextPrimary: Color
+    scopeKey: String,
+    onUpdateTheme: ((ThemeConfig) -> ThemeConfig) -> Unit
 ) {
-    PanelAnimationSettingsSection(theme, repository, palette, modalTrack, modalTextPrimary, onUpdateTheme)
+    PanelAnimationSettingsSection(
+        theme = theme,
+        repository = repository,
+        scopeKey = scopeKey,
+        onUpdateTheme = onUpdateTheme
+    )
 }
 
 internal fun normalizeThemeAppearanceTab(initialSection: String): String = when (initialSection) {

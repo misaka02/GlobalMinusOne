@@ -18,6 +18,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.NonRestartableComposable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -26,9 +30,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.globalminusone.FileAccessActivity
+import com.example.globalminusone.core.async.runCatchingCancellable
+import com.example.globalminusone.core.ports.FileAccessRequest
 import com.example.globalminusone.data.policy.formatMarkdownTemplateEntry
-import com.example.globalminusone.system.startActivitySafely
+import com.example.globalminusone.ui.panel.PanelConfirmDialog
+import com.example.globalminusone.ui.shared.GmoConfirmSpec
+import com.example.globalminusone.ui.shared.activityEntryRequestsOrNull
 import com.example.globalminusone.data.policy.resolveBoundMarkdownLabel
 import com.example.globalminusone.data.policy.resolveMarkdownDailyFileName
 import com.example.globalminusone.data.policy.shouldPrefixLeadingNewline
@@ -94,7 +101,7 @@ internal suspend fun appendNoteToMarkdownUri(
     val now = Date()
     val formatted = formatMarkdownTemplateEntry(rawNote, entryTemplate, now)
     if (formatted.isEmpty()) return@withContext Result.failure(IllegalArgumentException("便签内容为空"))
-    val boundUri = runCatching { Uri.parse(uriString) }.getOrNull()
+    val boundUri = runCatchingCancellable { Uri.parse(uriString) }.getOrNull()
         ?: return@withContext Result.failure(IllegalArgumentException("Markdown 文件地址无效"))
     runMarkdownIo {
         val (targetUri, resolvedName) = resolveTargetMarkdownDocument(context, boundUri, fileTemplate, now)
@@ -223,16 +230,14 @@ internal fun launchNoteMarkdownPicker(
     componentId: String,
     pickDirectory: Boolean = false
 ) {
-    val intent = Intent(context, FileAccessActivity::class.java).apply {
-        action = if (pickDirectory) FileAccessActivity.ACTION_PICK_NOTE_MARKDOWN_TREE else FileAccessActivity.ACTION_PICK_NOTE_MARKDOWN
-        putExtra(FileAccessActivity.EXTRA_PAGE_ID, pageId)
-        putExtra(FileAccessActivity.EXTRA_COMPONENT_ID, componentId)
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+    val launched = context.activityEntryRequestsOrNull()?.openFileAccess(
+        FileAccessRequest.PickNoteMarkdown(pageId, componentId, pickDirectory)
+    ) == true
+    if (!launched) {
+        Toast.makeText(context, "无法打开文件选择器", Toast.LENGTH_SHORT).show()
     }
-    startActivitySafely(context, intent, failureMessage = "无法打开文件选择器")
 }
 
-@NonRestartableComposable
 @Composable
 internal fun NoteMarkdownBindingSection(
     pageId: String,
@@ -243,7 +248,6 @@ internal fun NoteMarkdownBindingSection(
     fileTemplate: String,
     entryTemplate: String,
     accent: Color,
-    track: Color,
     textPrimary: Color,
     textSecondary: Color,
     onFileTemplateChange: (String) -> Unit,
@@ -253,6 +257,7 @@ internal fun NoteMarkdownBindingSection(
     val context = LocalContext.current
     val boundLabel = resolveBoundMarkdownLabel(boundUri, boundSubtitle)
     val isBound = boundLabel.isNotEmpty()
+    var confirmUnbind by remember(boundUri) { mutableStateOf(false) }
     val statusText = if (isBound) "已绑定：$boundLabel" else "未绑定 .md 文件或日记目录（适配 Obsidian/Logseq）"
     val statusColor = if (isBound) textPrimary else textSecondary
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -271,23 +276,26 @@ internal fun NoteMarkdownBindingSection(
                 modifier = Modifier.weight(1f)
             )
             if (isBound) {
-                TextButton(onClick = onClearBinding, modifier = Modifier.height(30.dp)) {
-                    Text("解绑", fontSize = 11.sp, color = textSecondary)
+                com.example.globalminusone.ui.shared.GmoTextButton(
+                    onClick = { confirmUnbind = true },
+                    contentColor = textSecondary
+                ) {
+                    Text("解绑", fontSize = 11.sp)
                 }
             }
-            FilledTonalButton(
+            com.example.globalminusone.ui.shared.GmoTonalButton(
                 onClick = { onPickMarkdownClick(context, pendingDraft, pageId, componentId, pickDirectory = false) },
+                tone = com.example.globalminusone.ui.shared.GmoButtonTone.ACCENT_SOFT,
                 shape = RoundedCornerShape(8.dp),
-                modifier = Modifier.height(30.dp),
-                colors = ButtonDefaults.filledTonalButtonColors(containerColor = track, contentColor = accent)
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 4.dp)
             ) {
                 Text("选 .md", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
             }
-            FilledTonalButton(
+            com.example.globalminusone.ui.shared.GmoTonalButton(
                 onClick = { onPickMarkdownClick(context, pendingDraft, pageId, componentId, pickDirectory = true) },
+                tone = com.example.globalminusone.ui.shared.GmoButtonTone.ACCENT_SOFT,
                 shape = RoundedCornerShape(8.dp),
-                modifier = Modifier.height(30.dp),
-                colors = ButtonDefaults.filledTonalButtonColors(containerColor = track, contentColor = accent)
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 4.dp)
             ) {
                 Text("选目录", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
             }
@@ -295,6 +303,18 @@ internal fun NoteMarkdownBindingSection(
         if (isBound) {
             NoteMarkdownTemplateFields(fileTemplate, entryTemplate, onFileTemplateChange, onEntryTemplateChange)
         }
+    }
+    if (confirmUnbind) {
+        PanelConfirmDialog(
+            spec = GmoConfirmSpec(
+                title = "解除 Markdown 绑定？",
+                message = "确定要解除与「$boundLabel」的速记绑定吗？（不会删除本地文件）",
+                confirmLabel = "确认解绑",
+                destructive = true,
+                onConfirm = onClearBinding
+            ),
+            onDismiss = { confirmUnbind = false }
+        )
     }
 }
 
@@ -307,14 +327,14 @@ private fun NoteMarkdownTemplateFields(
     onEntryTemplateChange: (String) -> Unit
 ) {
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        OutlinedTextField(
+        com.example.globalminusone.ui.shared.GmoTextField(
             value = fileTemplate,
             onValueChange = onFileTemplateChange,
             label = { Text("目录日记文件名模板（默认 yyyy-MM-dd.md）", fontSize = 11.sp) },
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
-        OutlinedTextField(
+        com.example.globalminusone.ui.shared.GmoTextField(
             value = entryTemplate,
             onValueChange = onEntryTemplateChange,
             label = { Text("条目模板（支持 {{date}} {{time}} {{datetime}} {{content}}）", fontSize = 11.sp) },

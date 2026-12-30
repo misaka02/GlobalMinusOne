@@ -96,8 +96,10 @@ internal object ScreenTextInpainter {
                 val c = regionPixels[rowOff + dx]
                 if (colorDiff(c, rowBg) > fgThresh || abs(luma(c) - rowBgL) > fgThresh) {
                     rowInk[dy]++; colInk[dx]++; inkCount++
-                    if (dx < minFgX) minFgX = dx; if (dx > maxFgX) maxFgX = dx
-                    if (dy < minFgY) minFgY = dy; if (dy > maxFgY) maxFgY = dy
+                    if (dx < minFgX) minFgX = dx
+                    if (dx > maxFgX) maxFgX = dx
+                    if (dy < minFgY) minFgY = dy
+                    if (dy > maxFgY) maxFgY = dy
                 }
             }
         }
@@ -428,8 +430,12 @@ internal object ScreenTextInpainter {
     private fun detectInkBands(rowInk: IntArray, startY: Int, endY: Int, minBandSize: Int): List<Pair<Int, Int>> {
         val bands = ArrayList<Pair<Int, Int>>(); var runStart = -1
         for (y in startY..endY) {
-            if (rowInk[y] > 0) { if (runStart < 0) runStart = y }
-            else if (runStart >= 0) { if (y - runStart >= minBandSize) bands += runStart to (y - 1); runStart = -1 }
+            if (rowInk[y] > 0) {
+                if (runStart < 0) runStart = y
+            } else if (runStart >= 0) {
+                if (y - runStart >= minBandSize) bands += runStart to (y - 1)
+                runStart = -1
+            }
         }
         if (runStart >= 0 && endY - runStart + 1 >= minBandSize) bands += runStart to endY
         return bands

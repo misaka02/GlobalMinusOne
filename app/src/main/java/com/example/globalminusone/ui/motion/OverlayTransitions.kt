@@ -188,6 +188,29 @@ internal fun settingsScreenDepth(screen: String): Int = when (screen) {
     else -> 1
 }
 
+private fun workspaceTabOrder(screen: String): Int? = when (screen) {
+    "OVERVIEW" -> 0
+    "TRIGGER" -> 1
+    "APPEARANCE" -> 2
+    "TOOLS" -> 3
+    else -> null
+}
+
+/**
+ * Resolves spatial slide direction for settings transitions:
+ * workspace tabs slide left/right along their bottom-bar order, while nested legacy routes
+ * continue to slide by hierarchy depth.
+ */
+internal fun isSettingsTransitionForward(initialScreen: String, targetScreen: String): Boolean {
+    val fromTab = workspaceTabOrder(initialScreen)
+    val toTab = workspaceTabOrder(targetScreen)
+    return if (fromTab != null && toTab != null) {
+        toTab >= fromTab
+    } else {
+        settingsScreenDepth(targetScreen) >= settingsScreenDepth(initialScreen)
+    }
+}
+
 @Composable
 internal fun SettingsScreenTransition(
     targetScreen: String,
@@ -200,7 +223,7 @@ internal fun SettingsScreenTransition(
             if (animMs <= 0) {
                 (EnterTransition.None togetherWith ExitTransition.None)
             } else {
-                val forward = settingsScreenDepth(targetState) >= settingsScreenDepth(initialState)
+                val forward = isSettingsTransitionForward(initialState, targetState)
                 val slideInSpec = MotionTokens.screenSlideEnterSpring(animMs)
                 val slideOutSpec = MotionTokens.screenSlideExitSpring(animMs)
                 val fadeInSpec = MotionTokens.overlayEnterSpring(animMs)

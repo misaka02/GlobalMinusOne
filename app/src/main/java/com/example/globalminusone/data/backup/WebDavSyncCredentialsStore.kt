@@ -56,7 +56,8 @@ internal fun resetWebDavFlagMirrorForTest() {
 }
 
 internal object WebDavSyncCredentialsStore {
-    private val secretBox = AndroidKeyStoreSecretBox("gmo_webdav_sync_secret_v1", "WebDavSyncStore")
+    internal const val KEYSTORE_ALIAS = "gmo_webdav_sync_secret_v1"
+    private val secretBox = AndroidKeyStoreSecretBox(KEYSTORE_ALIAS, "WebDavSyncStore")
 
     private const val KEY_SERVER_URL = "server_url"
     private const val KEY_USERNAME = "username"
@@ -282,7 +283,6 @@ internal object WebDavSyncCredentialsStore {
     }
 }
 
-@Suppress("LongParameterList")
 private fun commitPendingAutoSyncLocked(app: Context, pending: Boolean): Boolean =
     runCatching {
         webDavPrefs(app).edit().putBoolean("pending_auto_sync", pending).commit()

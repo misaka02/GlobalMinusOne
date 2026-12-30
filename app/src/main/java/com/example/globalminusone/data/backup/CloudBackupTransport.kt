@@ -1,14 +1,18 @@
 package com.example.globalminusone.data.backup
 
 import android.content.Context
+import com.example.globalminusone.core.async.runCatchingCancellable
+import com.example.globalminusone.core.result.AppErrorKind
 import com.example.globalminusone.data.MinusOneRepository
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import java.security.GeneralSecurityException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -125,11 +129,9 @@ internal object CloudBackupArchiveHelper {
         require(passphrase.length >= MIN_PASSPHRASE_LENGTH) {
             "请先设置至少 $MIN_PASSPHRASE_LENGTH 位端到端加密口令"
         }
-        val backup = NativeBackupStore(context, repository).captureStrictForSync()
-        val rawOut = ByteArrayOutputStream()
-        NativeBackupCodec.write(rawOut, backup)
-        val encrypted = WebDavEncryptedArchiveCodec.encryptSnapshot(rawOut.toByteArray(), passphrase)
-        return backup.payload to encrypted
+        val (payload, rawBytes) = captureStrictSnapshotBytes(context, repository)
+        val encrypted = WebDavEncryptedArchiveCodec.encryptSnapshot(rawBytes, passphrase)
+        return payload to encrypted
     }
 
     fun decryptAndDecodeSnapshot(
@@ -143,21 +145,14 @@ internal object CloudBackupArchiveHelper {
         return NativeBackupCodec.read(ByteArrayInputStream(plainZip))
     }
 
-    fun readBoundedBytes(conn: HttpURLConnection, maxBytes: Int = MAX_ENCRYPTED_BYTES): ByteArray {
-        val out = ByteArrayOutputStream()
-        val buf = ByteArray(16 * 1024)
-        var total = 0L
+    fun readBoundedBytes(conn: HttpURLConnection, maxBytes: Int = MAX_ENCRYPTED_BYTES): ByteArray =
         conn.inputStream.use { input ->
-            while (true) {
-                val read = input.read(buf)
-                if (read < 0) break
-                total += read
-                if (total > maxBytes) throw IllegalArgumentException("远端备份体积超出安全上限，已中止下载")
-                out.write(buf, 0, read)
+            try {
+                NativeBackupCodec.readBounded(input, maxBytes)
+            } catch (e: IllegalArgumentException) {
+                throw IllegalArgumentException("远端备份体积超出安全上限，已中止下载", e)
             }
         }
-        return out.toByteArray()
-    }
 
     fun readErrorSnippet(conn: HttpURLConnection, maxChars: Int = 240): String = try {
         conn.errorStream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText().take(maxChars) }.orEmpty()
@@ -181,12 +176,16 @@ internal object CloudBackupArchiveHelper {
         }
     }
 
-    fun formatUploadSummary(payload: NativeBackupPayload, encryptedBytes: Int): String {
+    fun formatUploadSummary(
+        payload: NativeBackupPayload,
+        encryptedBytes: Int,
+        suffix: String = ""
+    ): String {
         val stamp = SimpleDateFormat("MM-dd HH:mm", Locale.ROOT).format(Date())
         val cards = if (payload.customCardPackages.isNotEmpty()) {
             " · ${payload.customCardPackages.size} 张自定义卡片"
         } else ""
-        return "$stamp 已上传（${payload.state.pages.size} 页$cards · ${encryptedBytes / 1024} KB）"
+        return "$stamp 已上传（${payload.state.pages.size} 页$cards · ${encryptedBytes / 1024} KB$suffix）"
     }
 
     suspend fun <T> runCloudIo(
@@ -194,16 +193,83 @@ internal object CloudBackupArchiveHelper {
         label: String,
         block: () -> T
     ): Result<T> = withContext(dispatcher) {
-        try {
-            Result.success(block())
-        } catch (e: IOException) {
-            Result.failure(IllegalStateException(e.message ?: "$label 网络请求失败", e))
-        } catch (e: SerializationException) {
-            Result.failure(IllegalStateException("$label 响应解析失败：${e.message}", e))
-        } catch (e: IllegalArgumentException) {
-            Result.failure(e)
-        } catch (e: IllegalStateException) {
-            Result.failure(e)
+        runCatchingCancellable(block).fold(
+            onSuccess = { Result.success(it) },
+            onFailure = { Result.failure(mapCloudFailure(label, it)) }
+        )
+    }
+
+    internal fun mapCloudFailure(label: String, err: Throwable): Throwable = when (err) {
+        is WebDavHttpException -> err
+        is IOException -> IllegalStateException(err.message ?: "$label 网络请求失败", err)
+        is SerializationException -> IllegalStateException("$label 响应解析失败：${err.message}", err)
+        is GeneralSecurityException -> IllegalArgumentException("$label 加密或校验失败：${err.message}", err)
+        else -> err
+    }
+}
+
+internal inline fun findCauseInChain(
+    err: Throwable,
+    maxDepth: Int = 8,
+    predicate: (Throwable) -> Boolean
+): Throwable? {
+    var cur: Throwable? = err
+    var depth = 0
+    val seen = HashSet<Throwable>(4)
+    while (cur != null && depth < maxDepth && seen.add(cur)) {
+        if (predicate(cur)) return cur
+        cur = cur.cause
+        depth++
+    }
+    return null
+}
+
+internal object CloudSyncErrorClassifier {
+    private val AUTH_ERROR_MARKERS = listOf("HTTP 401", "HTTP 403", "invalid_grant", "认证失败", "授权", "令牌")
+    private val CONFLICT_ERROR_MARKERS = listOf("HTTP 409", "HTTP 412", "冲突")
+
+    fun classify(err: Throwable): AppErrorKind {
+        val httpErr = findCauseInChain(err) { it is WebDavHttpException } as? WebDavHttpException
+        if (httpErr != null) {
+            return classifyHttpStatus(httpErr.statusCode)
         }
+        if (isValidationFailure(err)) {
+            return AppErrorKind.VALIDATION
+        }
+        return when {
+            hasCauseMessageMarker(err, AUTH_ERROR_MARKERS) -> AppErrorKind.AUTH
+            hasCauseMessageMarker(err, CONFLICT_ERROR_MARKERS) -> AppErrorKind.CONFLICT
+            findCauseInChain(err) { it is IOException } != null -> AppErrorKind.NETWORK
+            else -> AppErrorKind.STORAGE
+        }
+    }
+
+    private fun hasCauseMessageMarker(err: Throwable, markers: List<String>): Boolean =
+        findCauseInChain(err) { cause ->
+            val msg = cause.message.orEmpty()
+            msg.isNotEmpty() && markers.any { msg.contains(it, ignoreCase = true) }
+        } != null
+
+    private fun classifyHttpStatus(code: Int): AppErrorKind = when (code) {
+        401, 403 -> AppErrorKind.AUTH
+        409, 412 -> AppErrorKind.CONFLICT
+        else -> AppErrorKind.NETWORK
+    }
+
+    private fun isValidationFailure(err: Throwable): Boolean =
+        findCauseInChain(err) {
+            it is IllegalArgumentException || it is SerializationException || it is GeneralSecurityException
+        } != null
+
+    fun logFailure(
+        category: RuntimeLogCategory,
+        code: String,
+        err: Throwable,
+        contextPrefix: String = ""
+    ) {
+        val kind = classify(err)
+        val detail = err.message ?: err.javaClass.simpleName
+        val prefix = if (contextPrefix.isNotBlank()) "$contextPrefix：" else ""
+        AppRuntimeLogStore.error(category, code, "[${kind.name}] $prefix$detail")
     }
 }

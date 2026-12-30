@@ -323,11 +323,21 @@ internal object SubPanelOperations {
                 spot
             }
         }
+        val activePage = current.pages.getOrNull(current.currentPageIndex)
+        val nextPageIndex = if (activePage != null && activePage.subPanelId != subPanelId) {
+            var keptBefore = 0
+            for (i in 0 until current.currentPageIndex) {
+                if (current.pages[i].subPanelId != subPanelId) keptBefore++
+            }
+            keptBefore
+        } else {
+            cleanedPages.indexOfFirst { it.subPanelId.isEmpty() }.coerceAtLeast(0)
+        }
         return current.copy(
             subPanels = current.subPanels.filterNot { it.id == subPanelId },
             pages = cleanedPages,
             triggerSpots = cleanedSpots,
-            currentPageIndex = current.currentPageIndex.coerceIn(0, (cleanedPages.size - 1).coerceAtLeast(0)),
+            currentPageIndex = nextPageIndex,
             selectedComponentId = null
         )
     }

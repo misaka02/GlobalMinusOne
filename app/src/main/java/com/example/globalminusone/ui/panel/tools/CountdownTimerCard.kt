@@ -29,6 +29,9 @@ import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -42,7 +45,9 @@ import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.policy.CountdownTimerController
 import com.example.globalminusone.data.policy.CountdownTimerScheduler
 import com.example.globalminusone.data.policy.GlobalCountdownTimer
+import com.example.globalminusone.ui.panel.PanelConfirmDialog
 import com.example.globalminusone.ui.panel.cards.LocalCardColors
+import com.example.globalminusone.ui.shared.GmoConfirmSpec
 import com.example.globalminusone.ui.panel.cards.LocalIsEditMode
 import com.example.globalminusone.ui.panel.gesture.PanelGestureAxis
 import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
@@ -154,6 +159,7 @@ internal fun CountdownTimerCardContent(expandedState: (() -> StateFlow<Boolean>)
     LaunchedEffect(context) { initGlobalCountdownTimerRuntime(context) }
     val timerState by controller.state.collectAsState()
     val isExpanded = if (expandedState != null) expandedState().collectAsState().value else true
+    var confirmResetRunning by remember { mutableStateOf(false) }
 
     CountdownTickEffects(controller, timerState.running, timerState.endElapsedMs, isExpanded)
     LaunchedEffect(timerState.finished) {
@@ -181,7 +187,10 @@ internal fun CountdownTimerCardContent(expandedState: (() -> StateFlow<Boolean>)
                 onAdjustMinus = { controller.adjustSeconds(-60) },
                 onAdjustPlus = { controller.adjustSeconds(60) },
                 onToggleRun = { if (timerState.running) controller.pause() else controller.startOrResume() },
-                onReset = { controller.reset() }
+                onReset = {
+                    if (timerState.running) confirmResetRunning = true
+                    else controller.reset()
+                }
             )
         }
         LinearProgressIndicator(
@@ -195,6 +204,18 @@ internal fun CountdownTimerCardContent(expandedState: (() -> StateFlow<Boolean>)
             accent = palette.accent,
             textPrimary = palette.textPrimary,
             onSelectMinutes = { controller.selectPresetSeconds(it * 60) }
+        )
+    }
+    if (confirmResetRunning) {
+        PanelConfirmDialog(
+            spec = GmoConfirmSpec(
+                title = "重置运行中的倒计时？",
+                message = "倒计时正在进行中（剩余 ${CountdownTimerController.formatCountdown(timerState.remainingMs)}），确定要重置吗？",
+                confirmLabel = "确认重置",
+                destructive = true,
+                onConfirm = { controller.reset() }
+            ),
+            onDismiss = { confirmResetRunning = false }
         )
     }
 }

@@ -295,8 +295,23 @@ class WidgetHostManager private constructor(context: Context) {
             } catch (e: IllegalArgumentException) {
                 AppRuntimeLogStore.warn(RuntimeLogCategory.OVERLAY, "WIDGET_SIZE_REJECTED", "widget=$appWidgetId size=$size: ${e.message}")
             } catch (e: Exception) {
-                Log.w(TAG, "Failed to report size for widget $appWidgetId", e)
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.OVERLAY,
+                    "WIDGET_SIZE_UPDATE_FAIL",
+                    "widget=$appWidgetId ${e.javaClass.simpleName}: ${e.message.orEmpty().take(120)}"
+                )
             }
+        }
+
+        private var loggedLayoutFailure = false
+        private var loggedDrawFailure = false
+        @Volatile
+        var isDisposed: Boolean = false
+            private set
+
+        internal fun markDisposed() {
+            isDisposed = true
+            clearHostCallbacks()
         }
 
         override fun updateAppWidget(remoteViews: RemoteViews?) {
@@ -310,14 +325,18 @@ class WidgetHostManager private constructor(context: Context) {
                     Log.d(TAG, "Widget $appWidgetId received RemoteViews, children=$childCount")
                 }
             } catch (e: IllegalArgumentException) {
-                Log.e(TAG, "SafeAppWidgetHostView: RemoteViews rejected (API 37 limit)", e)
                 AppRuntimeLogStore.warn(
                     RuntimeLogCategory.OVERLAY,
                     "WIDGET_REMOTEVIEWS_LIMIT",
                     "widget=$appWidgetId: ${e.message ?: "IllegalArgumentException"}"
                 )
             } catch (e: Throwable) {
-                Log.e(TAG, "SafeAppWidgetHostView: updateAppWidget caught exception", e)
+                if (e is Error && e !is OutOfMemoryError) throw e
+                AppRuntimeLogStore.error(
+                    RuntimeLogCategory.OVERLAY,
+                    "WIDGET_UPDATE_FAIL",
+                    "widget=$appWidgetId ${e.javaClass.simpleName}: ${e.message.orEmpty().take(120)}"
+                )
             }
         }
 
@@ -325,7 +344,15 @@ class WidgetHostManager private constructor(context: Context) {
             try {
                 super.onLayout(changed, left, top, right, bottom)
             } catch (e: Throwable) {
-                Log.e(TAG, "SafeAppWidgetHostView: onLayout caught exception", e)
+                if (e is Error && e !is OutOfMemoryError) throw e
+                if (!loggedLayoutFailure) {
+                    loggedLayoutFailure = true
+                    AppRuntimeLogStore.error(
+                        RuntimeLogCategory.OVERLAY,
+                        "WIDGET_LAYOUT_FAIL",
+                        "widget=$appWidgetId ${e.javaClass.simpleName}: ${e.message.orEmpty().take(120)}"
+                    )
+                }
             }
         }
 
@@ -333,7 +360,15 @@ class WidgetHostManager private constructor(context: Context) {
             try {
                 super.dispatchDraw(canvas)
             } catch (e: Throwable) {
-                Log.e(TAG, "SafeAppWidgetHostView: dispatchDraw caught exception", e)
+                if (e is Error && e !is OutOfMemoryError) throw e
+                if (!loggedDrawFailure) {
+                    loggedDrawFailure = true
+                    AppRuntimeLogStore.error(
+                        RuntimeLogCategory.OVERLAY,
+                        "WIDGET_DRAW_FAIL",
+                        "widget=$appWidgetId ${e.javaClass.simpleName}: ${e.message.orEmpty().take(120)}"
+                    )
+                }
             }
         }
     }
@@ -344,7 +379,12 @@ class WidgetHostManager private constructor(context: Context) {
             appWidgetHost.startListening()
             listening = true
         } catch (e: Throwable) {
-            Log.w(TAG, "startListening error", e)
+            if (e is Error) throw e
+            AppRuntimeLogStore.warn(
+                RuntimeLogCategory.OVERLAY,
+                "WIDGET_HOST_START_FAIL",
+                "${e.javaClass.simpleName}: ${e.message.orEmpty().take(120)}"
+            )
         }
     }
 
@@ -355,7 +395,12 @@ class WidgetHostManager private constructor(context: Context) {
         try {
             appWidgetHost.stopListening()
         } catch (e: Throwable) {
-            Log.w(TAG, "pauseListening error", e)
+            if (e is Error) throw e
+            AppRuntimeLogStore.warn(
+                RuntimeLogCategory.OVERLAY,
+                "WIDGET_HOST_PAUSE_FAIL",
+                "${e.javaClass.simpleName}: ${e.message.orEmpty().take(120)}"
+            )
         }
     }
 
@@ -364,10 +409,15 @@ class WidgetHostManager private constructor(context: Context) {
         try {
             appWidgetHost.stopListening()
         } catch (e: Throwable) {
-            Log.w(TAG, "stopListening error", e)
+            if (e is Error) throw e
+            AppRuntimeLogStore.warn(
+                RuntimeLogCategory.OVERLAY,
+                "WIDGET_HOST_STOP_FAIL",
+                "${e.javaClass.simpleName}: ${e.message.orEmpty().take(120)}"
+            )
         }
         hostViewCache.values.forEach { view ->
-            view.clearHostCallbacks()
+            view.markDisposed()
             (view.parent as? ViewGroup)?.removeView(view)
         }
         hostViewCache.clear()
@@ -382,13 +432,17 @@ class WidgetHostManager private constructor(context: Context) {
     fun deleteWidgetId(appWidgetId: Int): Boolean {
         return try {
             hostViewCache.remove(appWidgetId)?.let { view ->
-                view.clearHostCallbacks()
+                view.markDisposed()
                 (view.parent as? ViewGroup)?.removeView(view)
             }
             appWidgetHost.deleteAppWidgetId(appWidgetId)
             true
         } catch (e: Exception) {
-            Log.w(TAG, "deleteWidgetId error for id: $appWidgetId", e)
+            AppRuntimeLogStore.warn(
+                RuntimeLogCategory.OVERLAY,
+                "WIDGET_DELETE_FAIL",
+                "widget=$appWidgetId ${e.javaClass.simpleName}: ${e.message.orEmpty().take(120)}"
+            )
             false
         }
     }
@@ -403,7 +457,12 @@ class WidgetHostManager private constructor(context: Context) {
         val info = try {
             appWidgetManager.getAppWidgetInfo(appWidgetId)
         } catch (e: Throwable) {
-            Log.e(TAG, "Failed to get AppWidgetInfo for widgetId: $appWidgetId", e)
+            if (e is Error) throw e
+            AppRuntimeLogStore.error(
+                RuntimeLogCategory.OVERLAY,
+                "WIDGET_INFO_FAIL",
+                "widget=$appWidgetId ${e.javaClass.simpleName}: ${e.message.orEmpty().take(120)}"
+            )
             null
         } ?: return null
 
@@ -416,7 +475,12 @@ class WidgetHostManager private constructor(context: Context) {
             hostViewCache[appWidgetId] = hostView
             hostView
         } catch (e: Throwable) {
-            Log.e(TAG, "Failed to create AppWidgetHostView for widgetId: $appWidgetId", e)
+            if (e is Error && e !is OutOfMemoryError) throw e
+            AppRuntimeLogStore.error(
+                RuntimeLogCategory.OVERLAY,
+                "WIDGET_VIEW_CREATE_FAIL",
+                "widget=$appWidgetId ${e.javaClass.simpleName}: ${e.message.orEmpty().take(120)}"
+            )
             null
         }
     }

@@ -1,7 +1,10 @@
 package com.example.globalminusone.ui.settings
 
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.data.policy.AppQuickSearchMatcher
 import com.example.globalminusone.data.policy.PinyinIndexProvider
+import java.io.InputStream
 
 /** Searchable setting descriptor used by the home settings search bar for direct jump navigation. */
 data class SettingsSearchEntry(
@@ -23,10 +26,9 @@ object SettingsSearchIndex {
     private val defaultPinyinProvider = PinyinIndexProvider()
 
     val entries: List<SettingsSearchEntry> by lazy {
-        val raw = checkNotNull(
+        loadSettingsSearchEntries {
             SettingsSearchIndex::class.java.getResourceAsStream("/gmo_catalog/catalog.tsv")
-        ) { "Missing /gmo_catalog/catalog.tsv" }.bufferedReader(Charsets.UTF_8).use { it.readText() }
-        parseSettingsSearchTable(raw.split('\u001C')[0])
+        }
     }
 
     fun search(query: String): List<SettingsSearchEntry> = search(query, defaultPinyinProvider)
@@ -95,6 +97,27 @@ object SettingsSearchIndex {
         }.sortedByDescending { it.second }.map { it.first }
     }
 }
+
+internal fun loadSettingsSearchEntries(openStream: () -> InputStream?): List<SettingsSearchEntry> =
+    runCatching {
+        val stream = openStream() ?: run {
+            AppRuntimeLogStore.error(
+                RuntimeLogCategory.STORAGE,
+                "SEARCH_CATALOG_MISSING",
+                "Missing /gmo_catalog/catalog.tsv resource; search index degraded to empty list"
+            )
+            return emptyList()
+        }
+        val raw = stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        parseSettingsSearchTable(raw.split('\u001C')[0])
+    }.getOrElse { err ->
+        AppRuntimeLogStore.error(
+            RuntimeLogCategory.STORAGE,
+            "SEARCH_CATALOG_LOAD_FAIL",
+            "${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}"
+        )
+        emptyList()
+    }
 
 internal fun parseSettingsSearchTable(raw: String): List<SettingsSearchEntry> =
     raw.lineSequence().mapNotNull { line ->

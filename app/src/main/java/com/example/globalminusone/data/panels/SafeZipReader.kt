@@ -188,7 +188,7 @@ object SafeZipReader {
                             }
                         }
                     } catch (e: java.util.zip.DataFormatException) {
-                        throw ZipException("压缩数据格式错误：${e.message ?: entry.name}")
+                        throw ZipException("压缩数据格式错误：${e.message ?: entry.name}").apply { initCause(e) }
                     } finally {
                         inflater.end()
                     }
@@ -263,7 +263,7 @@ object SafeZipReader {
                             output.write(inflateBuffer, 0, count)
                         }
                     } catch (e: java.util.zip.DataFormatException) {
-                        throw ZipException("压缩数据格式错误：${e.message ?: entry.name}")
+                        throw ZipException("压缩数据格式错误：${e.message ?: entry.name}").apply { initCause(e) }
                     } finally { inflater.end() }
                     output.toByteArray()
                 }
@@ -376,8 +376,8 @@ object SafeZipReader {
             .onUnmappableCharacter(CodingErrorAction.REPORT)
         return try {
             utf8Decoder.decode(ByteBuffer.wrap(bytes)).toString()
-        } catch (e: Exception) {
-            if (utf8Flag) throw ZipException("ZIP 文件名 UTF-8 编码损坏")
+        } catch (e: java.nio.charset.CharacterCodingException) {
+            if (utf8Flag) throw ZipException("ZIP 文件名 UTF-8 编码损坏").apply { initCause(e) }
             String(bytes, Charsets.ISO_8859_1)
         }
     }

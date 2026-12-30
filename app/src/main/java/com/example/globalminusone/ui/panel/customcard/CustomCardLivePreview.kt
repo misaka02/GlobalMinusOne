@@ -4,7 +4,6 @@ import android.content.Context
 import android.view.ViewGroup
 import android.webkit.WebView
 import android.widget.Toast
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,7 +20,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.DisposableEffect
@@ -55,34 +53,58 @@ import com.example.globalminusone.data.customcard.DeclarativeEvalContext
 import com.example.globalminusone.data.customcard.DeclarativeTemplateEvaluator
 import com.example.globalminusone.data.customcard.LoadedCustomCard
 import com.example.globalminusone.data.customcard.StagedCustomCardPackage
+import com.example.globalminusone.data.style.GmoAccentPreset
+import com.example.globalminusone.data.style.resolveGmoAccentTokens
+import com.example.globalminusone.data.style.resolveOverlayChromeTokens
 import com.example.globalminusone.system.copyTextWithToast
 import com.example.globalminusone.system.customcard.CustomCardHostGateway
 import com.example.globalminusone.system.customcard.CustomCardWebSecurity
 import com.example.globalminusone.system.customcard.WebCardThemeTokens
+import com.example.globalminusone.theme.GmoTheme
 import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.panel.cards.CardColorPalette
 import java.io.File
 import java.util.Locale
+import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
 
-internal fun previewCardColors(isDark: Boolean, accent: Color): CardColorPalette = if (isDark) {
-    CardColorPalette(
-        Color(0xFFF3F6FA), Color(0xFFB3BCCB), Color(0xFFFFFFFF),
-        Color(0xFF7B8596), Color(0xFF282E3A), Color(0xFF394150), accent
+private fun Long.toRgbHexString(): String =
+    String.format(Locale.ROOT, "#%06X", (this and 0xFFFFFFL).toInt())
+
+internal fun previewCardColors(isDark: Boolean, accent: Color): CardColorPalette {
+    val tokens = resolveOverlayChromeTokens(isDark = isDark)
+    return CardColorPalette(
+        textPrimary = Color(tokens.textPrimaryArgb),
+        textSecondary = Color(tokens.textSecondaryArgb),
+        titleColor = Color(tokens.textPrimaryArgb),
+        textPlaceholder = Color(tokens.textMutedArgb),
+        iconBackground = Color(tokens.surfaceControlArgb),
+        trackColor = Color(tokens.surfaceTrackArgb),
+        accent = accent
     )
-} else {
-    CardColorPalette(accent = accent)
 }
 
 internal fun previewWebTokens(isDark: Boolean, accent: Color): WebCardThemeTokens {
+    val tokens = resolveOverlayChromeTokens(isDark = isDark)
     val ac = String.format(
         Locale.ROOT, "rgba(%d,%d,%d,1.000)",
-        (accent.red * 255).toInt(), (accent.green * 255).toInt(), (accent.blue * 255).toInt()
+        (accent.red * 255f).roundToInt().coerceIn(0, 255),
+        (accent.green * 255f).roundToInt().coerceIn(0, 255),
+        (accent.blue * 255f).roundToInt().coerceIn(0, 255)
     )
-    return if (isDark) WebCardThemeTokens("#1E222B", "#282E3A", "#F3F6FA", "#B3BCCB", ac, "#394150", 14, true)
-    else WebCardThemeTokens("#FFFFFF", "#F2F3F5", "#1F2329", "#4E5969", ac, "#E5E6EB", 14, false)
+    return WebCardThemeTokens(
+        bgHex = tokens.surfaceCardArgb.toRgbHexString(),
+        surfaceHex = tokens.surfaceWellArgb.toRgbHexString(),
+        fgHex = tokens.textPrimaryArgb.toRgbHexString(),
+        fgMutedHex = tokens.textSecondaryArgb.toRgbHexString(),
+        accentHex = ac,
+        borderHex = tokens.surfaceTrackArgb.toRgbHexString(),
+        radiusDp = 14,
+        isDark = isDark
+    )
 }
 
 internal fun stageLoadedCardForPreview(loaded: LoadedCustomCard): StagedCustomCardPackage {
@@ -137,12 +159,12 @@ internal fun CustomCardLivePreviewBox(
     val manifest = effectiveStaged.manifest
     var reloadNonce by remember(manifest.id, effectiveStaged.files.size) { mutableIntStateOf(0) }
     var diagnostic by remember(manifest.id, effectiveStaged.files.size, reloadNonce) { mutableStateOf<String?>(null) }
-    val previewBg = if (webTokens.isDark) Color(0xFF1A1E26) else Color(0xFFF9FAFC)
-    val borderCol = if (webTokens.isDark) Color(0xFF394150) else Color(0xFFDDE2EA)
+    val previewTokens = com.example.globalminusone.ui.panel.currentPanelOverlayTokens(isDark = webTokens.isDark)
 
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Surface(
-            shape = RoundedCornerShape(12.dp), color = previewBg, border = BorderStroke(1.dp, borderCol),
+            shape = RoundedCornerShape(12.dp),
+            color = previewTokens.surfaceWell,
             modifier = Modifier.fillMaxWidth().height(190.dp)
         ) {
             Column(modifier = Modifier.fillMaxSize().padding(8.dp)) {
@@ -277,7 +299,10 @@ private fun PreviewDeclarativeSurface(
                 val url = DeclarativeTemplateEvaluator.renderText(src.url, ctx)
                 CustomCardHostGateway.fetchHttpsJson(src, manifest, url)
                     .onSuccess { remoteData = it; latestDiag(null) }
-                    .onFailure { latestDiag("请求失败：${it.message ?: "未知错误"}") }
+                    .onFailure { err ->
+                        if (err is CancellationException) throw err
+                        latestDiag("请求失败：${err.message ?: "未知错误"}")
+                    }
             }
         }
     }
@@ -376,14 +401,15 @@ private fun updatePreviewStorageList(
 @NonRestartableComposable
 @Composable
 private fun PreviewDiagnosticStrip(context: Context, manifest: CustomCardManifest, diagnostic: String?) {
+    val gmo = GmoTheme.colors
     if (diagnostic.isNullOrBlank()) {
-        Text("✓ 渲染正常 · 实时交互已就绪", color = Color(0xFF16A34A), fontSize = 11.sp)
+        val okColor = Color(resolveGmoAccentTokens(GmoAccentPreset.SAGE, isDark = gmo.isDark).textArgb)
+        Text("✓ 渲染正常 · 实时交互已就绪", color = okColor, fontSize = 11.sp)
         return
     }
     Surface(
         shape = RoundedCornerShape(8.dp),
-        color = Color(0x18DC2626),
-        border = BorderStroke(0.8.dp, Color(0x55DC2626)),
+        color = gmo.destructiveSoft,
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
@@ -391,12 +417,15 @@ private fun PreviewDiagnosticStrip(context: Context, manifest: CustomCardManifes
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Text(diagnostic, color = Color(0xFFDC2626), fontSize = 11.sp, modifier = Modifier.weight(1f))
-            TextButton(onClick = {
-                val prompt = "卡片 ${manifest.name}(${manifest.id}) 异常：$diagnostic\n" +
-                    "permissions=${manifest.permissions}, allowedDomains=${manifest.allowedDomains}\n请修复后输出完整代码。"
-                copyTextWithToast(context, "gmo_diag", prompt, "已复制报错给 AI 修复")
-            }) { Text("复制给 AI", fontSize = 11.sp) }
+            Text(diagnostic, color = gmo.destructive, fontSize = 11.sp, modifier = Modifier.weight(1f))
+            com.example.globalminusone.ui.shared.GmoTextButton(
+                contentColor = gmo.accentText,
+                onClick = {
+                    val prompt = "卡片 ${manifest.name}(${manifest.id}) 异常：$diagnostic\n" +
+                        "permissions=${manifest.permissions}, allowedDomains=${manifest.allowedDomains}\n请修复后输出完整代码。"
+                    copyTextWithToast(context, "gmo_diag", prompt, "已复制报错给 AI 修复")
+                }
+            ) { Text("复制给 AI", fontSize = 11.sp) }
         }
     }
 }

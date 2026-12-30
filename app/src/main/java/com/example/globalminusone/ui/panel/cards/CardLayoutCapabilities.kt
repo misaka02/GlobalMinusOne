@@ -9,6 +9,7 @@ import com.example.globalminusone.data.LayoutMutationResult
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.PageConfig
 import com.example.globalminusone.data.ThemeConfig
+import com.example.globalminusone.data.operations.findComponent
 import com.example.globalminusone.data.resolvedContainerPopupMs
 
 /** Only layout/tree data: no configuration owner, persistence, clipboard, profiles or platform services. */
@@ -40,6 +41,96 @@ internal interface CardLayoutActions {
     fun compactContainerGridPlacements(pageIndex: Int, containerId: String, widthDp: Float, stepYDp: Float, iconColumns: Int): Boolean
     fun moveComponentOrderInLinearPage(pageIndex: Int, componentId: String, moveUp: Boolean) {}
     fun updateThemeConfig(transform: (ThemeConfig) -> ThemeConfig): Boolean = false
+}
+
+internal fun resolveSourcePageId(
+    pages: List<PageConfig>,
+    pageIndex: Int,
+    componentId: String
+): String? =
+    pages.getOrNull(pageIndex)?.takeIf { it.components.findComponent(componentId) != null }?.id
+        ?: pages.firstOrNull { it.components.findComponent(componentId) != null }?.id
+
+internal fun resolveTargetPageIndex(
+    pages: List<PageConfig>,
+    sourcePageId: String?
+): Int = if (sourcePageId.isNullOrBlank()) -1 else pages.indexOfFirst { it.id == sourcePageId }
+
+/**
+ * Resolves the live page index for an open container/folder popup even if pages were reordered
+ * or earlier pages were deleted while the popup remained open. Fails closed (`-1`) whenever
+ * the page list is empty or the referenced component/page no longer exists.
+ */
+internal fun resolveLiveEffectivePageIndex(
+    pages: List<PageConfig>,
+    sourcePageId: String?,
+    fallbackPageIndex: Int,
+    componentId: String? = null
+): Int {
+    if (pages.isEmpty()) return -1
+    val byId = resolveTargetPageIndex(pages, sourcePageId)
+    if (byId >= 0 && (componentId.isNullOrBlank() || pages[byId].components.findComponent(componentId) != null)) {
+        return byId
+    }
+    if (!componentId.isNullOrBlank()) {
+        return pages.indexOfFirst { it.components.findComponent(componentId) != null }
+    }
+    if (!sourcePageId.isNullOrBlank()) return -1
+    return fallbackPageIndex.takeIf { it in pages.indices } ?: -1
+}
+
+/**
+ * Single source of truth for whether a mounted container/folder/quick-layout host may render
+ * interactive children or dispatch mutations against [effectivePageIndex].
+ */
+internal fun isLiveContainerAccessible(hasLayoutActions: Boolean, effectivePageIndex: Int): Boolean =
+    !hasLayoutActions || effectivePageIndex >= 0
+
+internal data class LiveContainerResolution(
+    val sourcePageId: String?,
+    val effectivePageIndex: Int,
+    val accessible: Boolean
+)
+
+internal fun resolveLiveContainer(
+    pages: List<PageConfig>,
+    pageIndex: Int,
+    containerId: String,
+    hasLayoutActions: Boolean
+): LiveContainerResolution {
+    val sourcePageId = resolveSourcePageId(pages, pageIndex, containerId)
+    val effectivePageIndex = if (hasLayoutActions) {
+        resolveLiveEffectivePageIndex(pages, sourcePageId, pageIndex, containerId)
+    } else {
+        pageIndex
+    }
+    return LiveContainerResolution(
+        sourcePageId = sourcePageId,
+        effectivePageIndex = effectivePageIndex,
+        accessible = isLiveContainerAccessible(hasLayoutActions, effectivePageIndex)
+    )
+}
+
+internal fun CardLayoutActions.updateComponentByPageId(
+    sourcePageId: String?,
+    fallbackPageIndex: Int,
+    componentId: String,
+    transform: (ComponentItem) -> ComponentItem
+): Boolean {
+    val pages = current.pages
+    val targetIndex = if (!sourcePageId.isNullOrBlank()) {
+        resolveTargetPageIndex(pages, sourcePageId)
+    } else {
+        val verifiedFallback = pages.getOrNull(fallbackPageIndex)
+            ?.takeIf { it.components.findComponent(componentId) != null }
+        if (verifiedFallback != null) {
+            fallbackPageIndex
+        } else {
+            pages.indexOfFirst { it.components.findComponent(componentId) != null }
+        }
+    }
+    if (targetIndex < 0) return false
+    return updateComponent(targetIndex, componentId, transform)
 }
 
 @Composable

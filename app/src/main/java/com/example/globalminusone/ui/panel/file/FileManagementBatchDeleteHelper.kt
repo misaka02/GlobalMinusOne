@@ -112,8 +112,7 @@ internal object FileManagementBatchDeleteHelper {
                     DeleteOutcome.FAILED -> failures += msg.orEmpty()
                 }
             } catch (e: CancellationException) {
-                checkCurrent()
-                applyDeletedToAnalyzer(analyzer, deleted)
+                analyzer.invalidate()
                 throw e
             }
         }
@@ -140,8 +139,7 @@ internal object FileManagementBatchDeleteHelper {
                 currentTaskIO { manager.deleteKeepingAnalyzerCache(cand.entry) }
                 deleted.add(cand.entry)
             } catch (e: CancellationException) {
-                checkCurrent()
-                applyDeletedToAnalyzer(analyzer, deleted)
+                analyzer.invalidate()
                 throw e
             } catch (e: java.io.IOException) {
                 failures += "${cand.entry.name}：${e.message}"

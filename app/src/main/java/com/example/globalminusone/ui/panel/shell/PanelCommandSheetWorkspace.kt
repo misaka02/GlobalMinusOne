@@ -1,6 +1,7 @@
 package com.example.globalminusone.ui.panel.shell
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -17,6 +18,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -26,6 +28,7 @@ import androidx.compose.ui.unit.sp
 import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.panel.PanelOverlayRadii
 import com.example.globalminusone.ui.panel.PanelOverlayTokens
+import com.example.globalminusone.ui.shared.clickableWithHint
 
 @Immutable
 private class CommandTileSpec(
@@ -40,7 +43,6 @@ private class CommandTileSpec(
 @NonRestartableComposable @Composable
 internal fun CommandWorkspaceGrid(
     layoutLocked: Boolean,
-    accent: Color,
     tokens: PanelOverlayTokens,
     actions: PanelCommandSheetActions
 ) {
@@ -70,7 +72,7 @@ internal fun CommandWorkspaceGrid(
         rows.forEach { pair ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 pair.forEach { spec ->
-                    CommandTile(spec = spec, accent = accent, tokens = tokens, modifier = Modifier.weight(1f))
+                    CommandTile(spec = spec, tokens = tokens, modifier = Modifier.weight(1f))
                 }
             }
         }
@@ -80,15 +82,18 @@ internal fun CommandWorkspaceGrid(
 @NonRestartableComposable @Composable
 private fun CommandTile(
     spec: CommandTileSpec,
-    accent: Color,
     tokens: PanelOverlayTokens,
     modifier: Modifier = Modifier
 ) {
-    val bg = if (spec.active) accent.copy(alpha = 0.14f) else tokens.elevatedSurface
-    val border = if (spec.active) accent.copy(alpha = 0.48f) else tokens.border
+    val bg = if (spec.active) tokens.accentSoft else tokens.surfaceCard
+    val border = when {
+        spec.active -> BorderStroke(1.dp, tokens.accentRing)
+        tokens.isDark -> null
+        else -> BorderStroke(0.5.dp, tokens.cardBorder)
+    }
     val fg = when {
-        !spec.enabled -> tokens.textDisabled
-        spec.active -> accent
+        !spec.enabled -> tokens.textMuted
+        spec.active -> tokens.accentText
         else -> tokens.textPrimary
     }
     Surface(
@@ -97,14 +102,20 @@ private fun CommandTile(
         modifier = modifier,
         shape = RoundedCornerShape(PanelOverlayRadii.Control),
         color = bg,
-        border = BorderStroke(0.75.dp, border)
+        border = border,
+        shadowElevation = if (tokens.isDark || spec.active) 0.dp else 1.dp
     ) {
         Row(
             Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Icon(spec.icon, null, tint = if (spec.enabled) accent else tokens.textDisabled, modifier = Modifier.size(19.dp))
+            Icon(
+                spec.icon,
+                null,
+                tint = if (spec.enabled) tokens.accent else tokens.textMuted,
+                modifier = Modifier.size(19.dp)
+            )
             Column(Modifier.weight(1f)) {
                 Text(
                     spec.title,
@@ -116,7 +127,7 @@ private fun CommandTile(
                 )
                 Text(
                     spec.subtitle,
-                    color = if (spec.enabled) tokens.textSecondary else tokens.textDisabled,
+                    color = if (spec.enabled) tokens.textSecondary else tokens.textMuted,
                     fontSize = 10.5.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -127,13 +138,17 @@ private fun CommandTile(
 }
 
 @NonRestartableComposable @Composable
-internal fun CommandBottomUtilityRow(accent: Color, tokens: PanelOverlayTokens, actions: PanelCommandSheetActions) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-        UtilityChip(Icons.Rounded.AutoAwesome, "AI", accent, tokens, actions.onOpenAiAgent, Modifier.weight(1f))
-        UtilityChip(Icons.Rounded.Folder, "文件", accent, tokens, actions.onOpenFileBrowser, Modifier.weight(1f))
-        UtilityChip(Icons.Rounded.Language, "浏览器", accent, tokens, actions.onOpenBrowser, Modifier.weight(1f))
-        UtilityChip(Icons.Rounded.VisibilityOff, "停60s", tokens.textSecondary, tokens, actions.onTempDisable, Modifier.weight(1f))
-        UtilityChip(Icons.Rounded.Settings, "设置", accent, tokens, actions.onOpenSettings, Modifier.weight(1f))
+internal fun CommandBottomUtilityRow(
+    tokens: PanelOverlayTokens,
+    actions: PanelCommandSheetActions,
+    onShowHint: (String) -> Unit = {}
+) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        UtilityChip(Icons.Rounded.AutoAwesome, "AI", "打开 AI 管家进行问答、操作面板与运行诊断", tokens.accent, tokens, actions.onOpenAiAgent, onShowHint, Modifier.weight(1f))
+        UtilityChip(Icons.Rounded.Folder, "文件", "打开面板内独立文件工作区浏览与预览文件", tokens.accent, tokens, actions.onOpenFileBrowser, onShowHint, Modifier.weight(1f))
+        UtilityChip(Icons.Rounded.Language, "浏览器", "打开面板内轻量独立浏览器浮窗", tokens.accent, tokens, actions.onOpenBrowser, onShowHint, Modifier.weight(1f))
+        UtilityChip(Icons.Rounded.VisibilityOff, "停60s", "临时暂停边缘手势触发 60 秒，适合游戏或全屏操作", tokens.textSecondary, tokens, actions.onTempDisable, onShowHint, Modifier.weight(1f))
+        UtilityChip(Icons.Rounded.Settings, "设置", "打开完整应用设置中心配置触发、外观与备份", tokens.accent, tokens, actions.onOpenSettings, onShowHint, Modifier.weight(1f))
     }
 }
 
@@ -141,32 +156,32 @@ internal fun CommandBottomUtilityRow(accent: Color, tokens: PanelOverlayTokens, 
 private fun UtilityChip(
     icon: ImageVector,
     label: String,
+    hint: String,
     tint: Color,
     tokens: PanelOverlayTokens,
     onClick: () -> Unit,
+    onShowHint: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        onClick = onClick,
-        modifier = modifier.heightIn(min = 38.dp),
-        shape = RoundedCornerShape(PanelOverlayRadii.Chip),
-        color = tokens.chipBg,
-        border = BorderStroke(0.6.dp, tokens.border)
+    val shape = RoundedCornerShape(PanelOverlayRadii.Control)
+    Row(
+        modifier = modifier
+            .heightIn(min = 38.dp)
+            .clip(shape)
+            .background(tokens.surfaceCard)
+            .clickableWithHint(hint = hint, onShowHint = onShowHint, onClick = onClick)
+            .padding(horizontal = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)
     ) {
-        Row(
-            Modifier.padding(horizontal = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)
-        ) {
-            Icon(icon, null, tint = tint, modifier = Modifier.size(14.dp))
-            Text(
-                label,
-                color = tokens.textPrimary,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
+        Icon(icon, null, tint = tint, modifier = Modifier.size(14.dp))
+        Text(
+            label,
+            color = tokens.textPrimary,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }

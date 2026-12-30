@@ -20,14 +20,17 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import com.example.globalminusone.data.AdvancedConfig
-import com.example.globalminusone.data.GlobalMinusOneState
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.PageConfig
 import com.example.globalminusone.data.operations.findComponent
 import com.example.globalminusone.data.operations.flattenComponents
 import com.example.globalminusone.data.isContainerType
+import com.example.globalminusone.theme.GmoTheme
 import com.example.globalminusone.ui.collectStateSlice
+import com.example.globalminusone.ui.shared.GmoHairlineDivider
+import com.example.globalminusone.ui.shared.GmoSegmentOption
+import com.example.globalminusone.ui.shared.GmoSegmentedControl
+import com.example.globalminusone.ui.shared.WorkspaceDialogFrame
 
 private data class PanelsImportSlice(
     val pages: List<PageConfig>,
@@ -58,11 +61,16 @@ internal fun PanelsImportEntry(repository: MinusOneRepository) {
             finally { busy = false }
         }
     }
-    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("迁移 Panels 布局", style = MaterialTheme.typography.titleMedium)
-        Text("选择 .bkp，预览后可将整页导入为独立页面、网格容器或网格文件夹，也可导入单个文件夹。", style = MaterialTheme.typography.bodySmall)
-        OutlinedButton(onClick = { picker.launch(arrayOf("*/*")) }, enabled = !busy) { Text(if (busy) "正在读取…" else "选择 Panels 配置文件") }
-        message?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
+    val colors = GmoTheme.colors
+    Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("迁移 Panels 布局", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
+        Text("选择 .bkp，预览后导入为独立页面、网格容器或文件夹。", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+        SyncActionButton(
+            label = if (busy) "正在读取…" else "选择 Panels 配置文件",
+            onClick = { picker.launch(arrayOf("*/*")) },
+            enabled = !busy
+        )
+        message?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.accentText) }
     }
     archive?.let { data ->
         PanelsImportHostDialog(
@@ -96,22 +104,11 @@ internal fun PanelsImportHostDialog(
             layoutLocked = it.advancedConfig.layoutLocked
         )
     }
-    val importState = remember(slice) {
-        GlobalMinusOneState(
-            pages = slice.pages,
-            currentPageIndex = slice.currentPageIndex,
-            editMode = slice.editMode,
-            advancedConfig = AdvancedConfig(
-                gridColumns = slice.gridColumns,
-                layoutLocked = slice.layoutLocked
-            )
-        )
-    }
     var busy by remember(archive) { mutableStateOf(false) }
     var dialogError by remember(archive) { mutableStateOf<String?>(null) }
     PanelsImportDialog(
         archive = archive,
-        state = importState,
+        slice = slice,
         busy = busy,
         bannerHint = bannerHint,
         errorMessage = dialogError,
@@ -176,7 +173,7 @@ private data class PanelsSelection(
 )
 
 @Composable
-private fun PanelsImportDialog(archive: PanelsImportArchive, state: GlobalMinusOneState, busy: Boolean,
+private fun PanelsImportDialog(archive: PanelsImportArchive, slice: PanelsImportSlice, busy: Boolean,
     bannerHint: String? = null, errorMessage: String?,
     onDismiss: () -> Unit, onConfirm: (PanelsSelection) -> Unit) {
     var folderMode by remember { mutableStateOf(false) }
@@ -184,21 +181,21 @@ private fun PanelsImportDialog(archive: PanelsImportArchive, state: GlobalMinusO
     var pages by remember(archive) { mutableStateOf(setOfNotNull(archive.pages.firstOrNull()?.id)) }
     var folderId by remember(archive) { mutableStateOf(archive.folders.firstOrNull()?.id) }
     var targetPageId by remember(archive) {
-        mutableStateOf(state.pages.getOrElse(state.currentPageIndex) { state.pages.first() }.id)
+        mutableStateOf(slice.pages.getOrNull(slice.currentPageIndex)?.id ?: slice.pages.firstOrNull()?.id.orEmpty())
     }
     var targetContainerId by remember(archive) { mutableStateOf<String?>(null) }
     var chooseTarget by remember { mutableStateOf(false) }
     var warningsExpanded by remember { mutableStateOf(false) }
     var preview by remember { mutableStateOf("") }
     var previewValid by remember { mutableStateOf(false) }
-    val target = state.pages.firstOrNull { it.id == targetPageId }
+    val target = slice.pages.firstOrNull { it.id == targetPageId }
     val container = targetContainerId?.let { target?.components?.findComponent(it) }
     val needsTarget = folderMode || pageImportMode != PanelsPageImportMode.STANDALONE_PAGE
-    LaunchedEffect(archive, folderMode, pageImportMode, pages, folderId, target?.name, container?.title, state.advancedConfig.gridColumns) {
+    LaunchedEffect(archive, folderMode, pageImportMode, pages, folderId, target?.name, container?.title, slice.gridColumns) {
         previewValid = false
         try {
             preview = withContext(Dispatchers.Default) {
-                val cols = state.advancedConfig.gridColumns
+                val cols = slice.gridColumns
                 when {
                     folderMode -> {
                         val roots = listOfNotNull(folderId?.let { archive.convertFolder(it, gridColumns = cols) })
@@ -235,7 +232,7 @@ private fun PanelsImportDialog(archive: PanelsImportArchive, state: GlobalMinusO
         onDismiss = { if (!busy) onDismiss() },
         dismissOnClickOutside = !busy,
         confirmButton = {
-            val ready = !busy && previewValid && !state.advancedConfig.layoutLocked && !state.editMode &&
+            val ready = !busy && previewValid && !slice.layoutLocked && !slice.editMode &&
                 (!folderMode || folderId != null) && (!needsTarget || (target != null && (targetContainerId == null || container != null)))
             TextButton(
                 onClick = {
@@ -253,42 +250,42 @@ private fun PanelsImportDialog(archive: PanelsImportArchive, state: GlobalMinusO
             bannerHint?.let {
                 Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
             }
-            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                FilterChip(selected = !folderMode, onClick = { if (!busy) folderMode = false }, label = { Text("整页（可多选）", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) })
-                FilterChip(selected = folderMode, onClick = { if (!busy) folderMode = true }, label = { Text("单个文件夹", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) })
-            }
+            GmoSegmentedControl(
+                options = listOf(
+                    GmoSegmentOption(false, "整页（可多选）", enabled = !busy),
+                    GmoSegmentOption(true, "单个文件夹", enabled = !busy)
+                ),
+                selected = folderMode,
+                onSelect = { folderMode = it }
+            )
             if (!folderMode) {
-                Text("整页导入方式", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    PanelsPageImportMode.entries.forEach { mode ->
-                        FilterChip(
-                            selected = pageImportMode == mode,
-                            onClick = { if (!busy) pageImportMode = mode },
-                            label = { Text(mode.label, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
-                        )
-                    }
-                }
+                Text("整页导入方式", style = MaterialTheme.typography.labelMedium, color = GmoTheme.colors.accentText)
+                GmoSegmentedControl(
+                    options = PanelsPageImportMode.entries.map { GmoSegmentOption(it, it.label, enabled = !busy) },
+                    selected = pageImportMode,
+                    onSelect = { pageImportMode = it }
+                )
                 TextButton(onClick = { pages = if (pages.size == archive.pages.size) emptySet() else archive.pages.map { it.id }.toSet() }, enabled = !busy) { Text("全选 / 清除") }
                 archive.pages.forEach { page ->
                     Row(Modifier.fillMaxWidth().clickable(enabled = !busy) { pages = if (page.id in pages) pages - page.id else pages + page.id }, verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(page.id in pages, onCheckedChange = null)
+                        com.example.globalminusone.ui.shared.GmoCheckbox(page.id in pages, onCheckedChange = null)
                         Text("组${page.setId} · ${page.title} #${page.id}\n${page.columns}列 · ${page.itemCount}项${if (page.isAppDrawer) " · 应用抽屉" else ""}", style = MaterialTheme.typography.bodySmall)
                     }
                 }
             } else {
                 archive.folders.forEach { folder ->
                     Row(Modifier.fillMaxWidth().clickable(enabled = !busy) { folderId = folder.id }, verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(folder.id == folderId, onClick = null)
+                        com.example.globalminusone.ui.shared.GmoRadioButton(folder.id == folderId, onClick = null)
                         Text("${folder.title} #${folder.id} · ${folder.itemCount}项\n来源页${folder.panelId} · ${folder.columns}列", style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
             if (needsTarget) {
-                HorizontalDivider()
+                GmoHairlineDivider()
                 Text("添加到：${target?.name ?: "目标页面已失效"} / ${container?.title ?: "页顶层"}")
                 TextButton(onClick = { chooseTarget = !chooseTarget }, enabled = !busy) { Text(if (chooseTarget) "收起目标位置" else "选择目标位置") }
                 if (chooseTarget) {
-                    state.pages.forEach { page -> TextButton(onClick = { targetPageId = page.id; targetContainerId = null }, enabled = !busy) { Text("${if (page.id == targetPageId) "✓ " else ""}${page.name}") } }
+                    slice.pages.forEach { page -> TextButton(onClick = { targetPageId = page.id; targetContainerId = null }, enabled = !busy) { Text("${if (page.id == targetPageId) "✓ " else ""}${page.name}") } }
                     target?.let { page ->
                         val topLabel = when {
                             folderMode || pageImportMode == PanelsPageImportMode.GRID_FOLDER -> "添加为页面顶层文件夹"
@@ -301,7 +298,7 @@ private fun PanelsImportDialog(archive: PanelsImportArchive, state: GlobalMinusO
                     }
                 }
             }
-            HorizontalDivider()
+            GmoHairlineDivider()
             Text(preview, style = MaterialTheme.typography.bodySmall)
             errorMessage?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             if (archive.warnings.isNotEmpty()) {
@@ -309,8 +306,8 @@ private fun PanelsImportDialog(archive: PanelsImportArchive, state: GlobalMinusO
                 if (warningsExpanded) archive.warnings.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
             }
             Text("缺失应用保留条目；系统小部件需在本应用重新绑定。源应用的触发器、权限和手势不会被执行或覆盖。", style = MaterialTheme.typography.bodySmall)
-            if (state.advancedConfig.layoutLocked) Text("当前布局已锁定，请先解锁再导入", color = MaterialTheme.colorScheme.error)
-            if (state.editMode) Text("请先保存或取消当前编辑，再导入", color = MaterialTheme.colorScheme.error)
+            if (slice.layoutLocked) Text("当前布局已锁定，请先解锁再导入", color = MaterialTheme.colorScheme.error)
+            if (slice.editMode) Text("请先保存或取消当前编辑，再导入", color = MaterialTheme.colorScheme.error)
         }
     }
 }

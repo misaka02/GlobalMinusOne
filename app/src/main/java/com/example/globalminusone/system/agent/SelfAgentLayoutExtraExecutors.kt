@@ -1,6 +1,7 @@
 package com.example.globalminusone.system.agent
 
 import android.content.Context
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.ComponentType
 import com.example.globalminusone.data.MinusOneRepository
@@ -9,6 +10,7 @@ import com.example.globalminusone.data.agent.PendingAgentAction
 import com.example.globalminusone.data.backup.WebDavSyncClient
 import com.example.globalminusone.data.backup.WebDavSyncCredentialsStore
 import com.example.globalminusone.data.backup.WebDavUploadOutcome
+import com.example.globalminusone.data.policy.EndpointUrlPolicy
 import com.example.globalminusone.data.operations.findComponent
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -178,14 +180,15 @@ internal object SelfAgentLayoutExtraExecutors {
         target: com.example.globalminusone.data.backup.WebDavTargetMetadata? = null
     ): String {
         val resolved = target ?: context?.let { ctx ->
-            runCatching { WebDavSyncCredentialsStore.loadTargetMetadataFast(ctx) }.getOrNull()
+            runCatchingCancellable { WebDavSyncCredentialsStore.loadTargetMetadataFast(ctx) }.getOrNull()
         }
         val serverUrl = resolved?.serverUrl.orEmpty().trim()
         val remotePath = resolved?.remotePath.orEmpty().trim()
         val hostLabel = if (serverUrl.isBlank()) {
             "已配置 WebDAV 服务端"
         } else {
-            val host = runCatching { URI(serverUrl).host?.takeIf { it.isNotBlank() } }.getOrNull() ?: serverUrl.take(40)
+            val host = runCatchingCancellable { URI(serverUrl).host?.takeIf { it.isNotBlank() } }.getOrNull()
+                ?: EndpointUrlPolicy.formatForSafeDisplay(serverUrl).take(40)
             if (remotePath.isNotBlank()) "$host ($remotePath)" else host
         }
         return "将全量加密备份（含面板、浏览器与自定义卡片）上传至 WebDAV（$hostLabel）；远端写入不可由本地一键撤销"
@@ -322,7 +325,7 @@ internal fun execAgentProfileAction(repo: MinusOneRepository, args: JsonObject):
 
 private fun resolveAppLabel(context: Context?, packageName: String): String? {
     val pm = context?.packageManager ?: return null
-    return runCatching {
+    return runCatchingCancellable {
         val info = pm.getApplicationInfo(packageName, 0)
         pm.getApplicationLabel(info).toString().trim().takeIf { it.isNotEmpty() }
     }.getOrNull()

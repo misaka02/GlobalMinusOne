@@ -1,6 +1,7 @@
 package com.example.globalminusone.data.customcard
 
 import androidx.compose.runtime.Immutable
+import com.example.globalminusone.core.async.runCatchingCancellable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -210,7 +211,7 @@ internal object DeclarativeTemplateEvaluator {
         }
         if (trimmed.startsWith("storage.")) {
             val raw = ctx.storage[trimmed.removePrefix("storage.")].orEmpty().trim()
-            return (runCatching { propsJson.parseToJsonElement(raw) as? JsonArray }.getOrNull()) ?: emptyList()
+            return (runCatchingCancellable { propsJson.parseToJsonElement(raw) as? JsonArray }.getOrNull()) ?: emptyList()
         }
         val clean = trimmed.removePrefix("data.")
         return (stepJsonPath(ctx.data, clean) as? JsonArray)?.toList() ?: emptyList()
@@ -227,7 +228,7 @@ internal object DeclarativeTemplateEvaluator {
             }.filter { it.isFinite() }.take(64)
         }
         val text = renderText(trimmed, ctx)
-        val parsedJson = runCatching { propsJson.parseToJsonElement(text) as? JsonArray }.getOrNull()
+        val parsedJson = runCatchingCancellable { propsJson.parseToJsonElement(text) as? JsonArray }.getOrNull()
         if (parsedJson != null) {
             return parsedJson.mapNotNull { el ->
                 (el as? JsonPrimitive)?.contentOrNull?.trim()?.toFloatOrNull()
@@ -243,7 +244,7 @@ internal object DeclarativeTemplateEvaluator {
         val merged = linkedMapOf<String, String>()
         manifest.propsSchema.forEach { field -> merged[field.key] = field.defaultValue }
         if (rawPropsJson.isBlank()) return merged
-        val parsed = runCatching { propsJson.parseToJsonElement(rawPropsJson).jsonObject }.getOrNull()
+        val parsed = runCatchingCancellable { propsJson.parseToJsonElement(rawPropsJson).jsonObject }.getOrNull()
             ?: return merged
         for (field in manifest.propsSchema) {
             val primitive = parsed[field.key] as? JsonPrimitive ?: continue

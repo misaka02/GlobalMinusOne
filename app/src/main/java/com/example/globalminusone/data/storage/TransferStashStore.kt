@@ -297,7 +297,6 @@ private fun commitAutoExpireDaysOnExecutor(
     if (runCleanupNow) StashArtifactCleanupCoordinator.runCleanupPass(app, prefs, pruned, expectedPersistSeq)
 }
 
-@Suppress("LongParameterList", "ReturnCount")
 private fun finalizeAutoExpireUnderStateLock(
     app: Context,
     sanitized: Int,
@@ -444,7 +443,6 @@ private fun handleStashWaitTimeoutOrInterrupt(
     return (execState.get() == 3) to false
 }
 
-@Suppress("LongParameterList")
 private fun handleTimedOutStashWriteCompletion(
     app: Context,
     prefs: android.content.SharedPreferences,

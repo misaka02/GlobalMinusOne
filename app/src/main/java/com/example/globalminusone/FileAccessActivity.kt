@@ -12,6 +12,7 @@ import androidx.activity.addCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.lifecycleScope
 import com.example.globalminusone.browser.BrowserFileChooserBridge
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.FileBrowserRoot
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.PendingDocumentAccess
@@ -22,13 +23,8 @@ import com.example.globalminusone.service.OverlayService
 import com.example.globalminusone.system.ai.ScreenCaptureAiBridge
 import com.example.globalminusone.system.ai.importAiAttachmentFromUri
 import com.example.globalminusone.system.file.PanelFileBrowser
-import com.example.globalminusone.system.file.dispatchAiAttachmentPickCompletion
 import com.example.globalminusone.system.file.inspectBackupPageUriForPanel
 import com.example.globalminusone.system.file.inspectCustomCardUriForPanel
-import com.example.globalminusone.system.file.isAiAttachmentPickAction
-import com.example.globalminusone.system.file.isOneShotPanelImportAction
-import com.example.globalminusone.system.file.readAiCaptureReturnTarget
-import com.example.globalminusone.system.file.readCustomCardImportTarget
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -53,6 +49,7 @@ class FileAccessActivity : ComponentActivity() {
     private var launched = false
     private var completed = false
     private var browserUploadClosedPanel = false
+    private var browserUploadFinished = false
     private var pendingDocument: PendingDocumentAccess? = null
     private var documentProcessing = false
 
@@ -61,70 +58,112 @@ class FileAccessActivity : ComponentActivity() {
         val uri = data?.data
         if (result.resultCode != RESULT_OK || uri == null) {
             finishAccess("已取消添加目录")
-        } else {
-            lifecycleScope.launch {
-                val alreadyPersisted = contentResolver.persistedUriPermissions.any { it.uri == uri }
-                var persistedNow = false
-                var grantedFlags = 0
-                try {
-                    val root = withContext(Dispatchers.IO) {
-                        check(uri.scheme == "content" && DocumentsContract.isTreeUri(uri)) { "系统返回的目录无效" }
-                        val flags = data?.flags ?: 0
-                        check(flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0) { "未获得目录读取权限" }
-                        check(flags and Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION != 0) { "系统未提供持续授权，请重新选择目录" }
-                        val document = DocumentsContract.buildDocumentUriUsingTree(uri, DocumentsContract.getTreeDocumentId(uri))
-                        val columns = arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE)
-                        val title = contentResolver.query(document, columns, null, null, null)?.use { cursor ->
-                            check(cursor.moveToFirst() && cursor.getString(1) == DocumentsContract.Document.MIME_TYPE_DIR) { "无法读取选择的目录" }
-                            cursor.getString(0)?.takeIf { it.isNotBlank() } ?: "已授权目录"
-                        } ?: error("无法读取选择的目录")
-                        val requestedWrite = intent.action == ACTION_ADD_WRITABLE_DIRECTORY ||
-                            intent.action == ACTION_PICK_NOTE_MARKDOWN_TREE
-                        val returned = flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-                        grantedFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                            (if (requestedWrite) returned and Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
-                        contentResolver.takePersistableUriPermission(uri, grantedFlags)
+        } else if (!completed) {
+            handleTreeSelection(uri, data?.flags ?: 0)
+        }
+    }
+
+    private fun handleTreeSelection(uri: Uri, flags: Int) {
+        if (completed || documentProcessing) return
+        documentProcessing = true
+        lifecycleScope.launch {
+            var alreadyPersisted = false
+            var persistedNow = false
+            var grantedFlags = 0
+            val rollbackGrant = {
+                if (persistedNow && !alreadyPersisted) releasePersistedQuietly(contentResolver, uri, grantedFlags)
+            }
+            try {
+                val (root, writable) = withContext(Dispatchers.IO) {
+                    alreadyPersisted = contentResolver.persistedUriPermissions.any { it.uri == uri }
+                    val validated = validateAndPersistTreeUri(uri, flags) { granted ->
+                        grantedFlags = granted
                         persistedNow = true
-                        FileBrowserRoot(uri.toString(), title)
                     }
-                    if (intent.action == ACTION_PICK_NOTE_MARKDOWN_TREE) {
-                        val targetPage = intent.getStringExtra(EXTRA_PAGE_ID) ?: error("目标页面已失效")
-                        val targetCard = intent.getStringExtra(EXTRA_COMPONENT_ID) ?: error("目标卡片已失效")
-                        val saved = repository.bindNoteCardMarkdownFile(targetPage, targetCard, "目录 · ${root.title}", root.uri)
-                        if (!saved && persistedNow && !alreadyPersisted) releasePersistedQuietly(contentResolver, uri, grantedFlags)
-                        val writable = contentResolver.persistedUriPermissions.any { it.uri.toString() == root.uri && it.isWritePermission }
-                        finishAccess(if (saved) "已绑定日记目录：${root.title}${if (writable) "" else "（仅只读；未授写入）"}" else "布局已锁定或目标卡片已删除，未保存")
-                        return@launch
-                    }
-                    val replace = intent.getStringExtra(EXTRA_REPLACE_URI)
-                    val accepted = repository.updateFileBrowserConfig { config ->
-                        config.copy(roots = com.example.globalminusone.data.mergeGrantedFileRoot(config.roots, root, replace))
-                    }
-                    if (!accepted) {
-                        if (persistedNow && !alreadyPersisted) releasePersistedQuietly(contentResolver, uri, grantedFlags)
-                        finishAccess("目录配置未保存，请重试；原有目录配置已保留")
-                        return@launch
-                    }
-                    if (!replace.isNullOrBlank() && replace != root.uri &&
-                        repository.state.value.fileBrowserConfig.roots.none { it.uri == replace }
-                    ) {
-                        val heldFlags = contentResolver.persistedUriPermissions.firstOrNull { it.uri.toString() == replace }?.let { perm ->
-                            (if (perm.isReadPermission) Intent.FLAG_GRANT_READ_URI_PERMISSION else 0) or
-                                (if (perm.isWritePermission) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
-                        } ?: (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-                        releasePersistedQuietly(contentResolver, Uri.parse(replace), heldFlags)
-                    }
-                    val writable = contentResolver.persistedUriPermissions.any { it.uri.toString() == root.uri && it.isWritePermission }
-                    finishAccess("已添加${if (writable) "可管理" else "只读"}目录：${root.title}")
-                } catch (e: CancellationException) {
-                    if (persistedNow && !alreadyPersisted) releasePersistedQuietly(contentResolver, uri, grantedFlags)
-                    throw e
-                } catch (e: Exception) {
-                    if (persistedNow && !alreadyPersisted) releasePersistedQuietly(contentResolver, uri, grantedFlags)
-                    finishAccess("目录授权失败：${e.message ?: "请重新选择目录"}")
+                    validated to hasPersistedWriteGrant(validated.uri)
                 }
+                if (completed) {
+                    rollbackGrant()
+                    return@launch
+                }
+                commitTreeSelection(root, writable, rollbackGrant)
+            } catch (e: CancellationException) {
+                rollbackGrant()
+                throw e
+            } catch (e: Exception) {
+                rollbackGrant()
+                finishAccess("目录授权失败：${e.message ?: "请重新选择目录"}")
+            } finally {
+                documentProcessing = false
             }
         }
+    }
+
+    private fun validateAndPersistTreeUri(
+        uri: Uri,
+        flags: Int,
+        onPersisted: (Int) -> Unit
+    ): FileBrowserRoot {
+        check(uri.scheme == "content" && DocumentsContract.isTreeUri(uri)) { "系统返回的目录无效" }
+        check(flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0) { "未获得目录读取权限" }
+        check(flags and Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION != 0) { "系统未提供持续授权，请重新选择目录" }
+        val document = DocumentsContract.buildDocumentUriUsingTree(uri, DocumentsContract.getTreeDocumentId(uri))
+        val columns = arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE)
+        val title = contentResolver.query(document, columns, null, null, null)?.use { cursor ->
+            check(cursor.moveToFirst() && cursor.getString(1) == DocumentsContract.Document.MIME_TYPE_DIR) { "无法读取选择的目录" }
+            cursor.getString(0)?.takeIf { it.isNotBlank() } ?: "已授权目录"
+        } ?: error("无法读取选择的目录")
+        val requestedWrite = intent.action == ACTION_ADD_WRITABLE_DIRECTORY ||
+            intent.action == ACTION_PICK_NOTE_MARKDOWN_TREE
+        val returned = flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        val granted = Intent.FLAG_GRANT_READ_URI_PERMISSION or
+            (if (requestedWrite) returned and Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
+        contentResolver.takePersistableUriPermission(uri, granted)
+        onPersisted(granted)
+        return FileBrowserRoot(uri.toString(), title)
+    }
+
+    private fun hasPersistedWriteGrant(uriString: String): Boolean =
+        contentResolver.persistedUriPermissions.any { it.uri.toString() == uriString && it.isWritePermission }
+
+    private suspend fun commitTreeSelection(root: FileBrowserRoot, writable: Boolean, rollbackGrant: () -> Unit) {
+        if (intent.action == ACTION_PICK_NOTE_MARKDOWN_TREE) {
+            commitNoteMarkdownTree(root, writable, rollbackGrant)
+            return
+        }
+        val replace = intent.getStringExtra(EXTRA_REPLACE_URI)
+        val accepted = repository.updateFileBrowserConfig { config ->
+            config.copy(roots = com.example.globalminusone.data.mergeGrantedFileRoot(config.roots, root, replace))
+        }
+        if (!accepted) {
+            rollbackGrant()
+            finishAccess("目录配置未保存，请重试；原有目录配置已保留")
+            return
+        }
+        withContext(Dispatchers.IO) { releaseReplacedRootGrantIfUnused(replace, root.uri) }
+        finishAccess("已添加${if (writable) "可管理" else "只读"}目录：${root.title}")
+    }
+
+    private fun commitNoteMarkdownTree(root: FileBrowserRoot, writable: Boolean, rollbackGrant: () -> Unit) {
+        val targetPage = intent.getStringExtra(EXTRA_PAGE_ID) ?: error("目标页面已失效")
+        val targetCard = intent.getStringExtra(EXTRA_COMPONENT_ID) ?: error("目标卡片已失效")
+        val saved = repository.bindNoteCardMarkdownFile(targetPage, targetCard, "目录 · ${root.title}", root.uri)
+        if (!saved) rollbackGrant()
+        val suffix = if (writable) "" else "（仅只读；未授写入）"
+        finishAccess(if (saved) "已绑定日记目录：${root.title}$suffix" else "布局已锁定或目标卡片已删除，未保存")
+    }
+
+    private fun releaseReplacedRootGrantIfUnused(replace: String?, addedUri: String) {
+        if (replace.isNullOrBlank() || replace == addedUri) return
+        if (repository.state.value.fileBrowserConfig.roots.any { it.uri == replace }) return
+        val perm = contentResolver.persistedUriPermissions.firstOrNull { it.uri.toString() == replace }
+        val heldFlags = if (perm != null) {
+            (if (perm.isReadPermission) Intent.FLAG_GRANT_READ_URI_PERMISSION else 0) or
+                (if (perm.isWritePermission) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
+        } else {
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        }
+        releasePersistedQuietly(contentResolver, Uri.parse(replace), heldFlags)
     }
 
     private val documentPicker = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -165,16 +204,20 @@ class FileAccessActivity : ComponentActivity() {
         val preferImage = intent.action == ACTION_PICK_AI_IMAGE
         lifecycleScope.launch {
             try {
-                val pending = ScreenCaptureAiBridge.consumePendingRequest()
-                val res = withContext(Dispatchers.IO) {
-                    importAiAttachmentFromUri(
-                        this@FileAccessActivity, uri, preferImage,
-                        pending?.targetSessionId.orEmpty(), pending?.requestId ?: 0L
-                    )
+                val res = runCatchingCancellable {
+                    val pending = ScreenCaptureAiBridge.consumePendingRequest()
+                    withContext(Dispatchers.IO) {
+                        importAiAttachmentFromUri(
+                            this@FileAccessActivity, uri, preferImage,
+                            pending?.targetSessionId.orEmpty(), pending?.requestId ?: 0L
+                        )
+                    }.getOrThrow()
                 }
-                val att = res.getOrNull()
-                val msg = att?.let { "已附加：${it.sourceLabel}" }
-                    ?: (res.exceptionOrNull()?.message ?: "读取文件失败")
+                if (completed) return@launch
+                val msg = res.fold(
+                    onSuccess = { "已附加：${it.sourceLabel}" },
+                    onFailure = { it.message ?: "读取文件失败" }
+                )
                 finishAiAttachmentPick(msg)
             } finally {
                 documentProcessing = false
@@ -218,12 +261,13 @@ class FileAccessActivity : ComponentActivity() {
         documentProcessing = true
         lifecycleScope.launch {
             val uri = Uri.parse(selection.uri)
-            val alreadyPersisted = contentResolver.persistedUriPermissions.any { it.uri == uri }
+            var alreadyPersisted = false
             var persistedNow = false
             var grantFlags = 0
             try {
                 val imageRequest = intent.action in setOf(ACTION_PICK_IMAGE, ACTION_PICK_COMPONENT_ICON, ACTION_PICK_APP_ICON)
-                val title = withContext(Dispatchers.IO) {
+                val (title, writable) = withContext(Dispatchers.IO) {
+                    alreadyPersisted = contentResolver.persistedUriPermissions.any { it.uri == uri }
                     check(uri.scheme == "content") { "系统返回的文件无效" }
                     check((selection.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0) { "未获得文件读取权限" }
                     val returned = selection.flags
@@ -239,7 +283,8 @@ class FileAccessActivity : ComponentActivity() {
                         if (wantsWrite) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
                     contentResolver.takePersistableUriPermission(uri, grantFlags)
                     persistedNow = true
-                    name
+                    val hasWrite = contentResolver.persistedUriPermissions.any { it.uri == uri && it.isWritePermission }
+                    name to hasWrite
                 }
                 if (completed) {
                     if (persistedNow && !alreadyPersisted) releasePersistedQuietly(contentResolver, uri, grantFlags)
@@ -247,7 +292,6 @@ class FileAccessActivity : ComponentActivity() {
                 }
                 val saved = saveValidatedDocument(uri, title)
                 if (!saved && persistedNow && !alreadyPersisted) releasePersistedQuietly(contentResolver, uri, grantFlags)
-                val writable = contentResolver.persistedUriPermissions.any { it.uri == uri && it.isWritePermission }
                 val isFileTarget = intent.action == ACTION_PICK_FILE || intent.action == ACTION_PICK_NOTE_MARKDOWN
                 finishAccess(if (saved) if (intent.action in setOf(ACTION_PICK_COMPONENT_ICON, ACTION_PICK_APP_ICON)) "已更新图标" else "已保存文件：$title${if (isFileTarget) if (writable) "（已授读写，实际写入由提供方决定）" else "（仅只读；提供方未授写入）" else ""}"
                     else "布局已锁定或目标页面/卡片已删除，未保存")
@@ -343,6 +387,10 @@ class FileAccessActivity : ComponentActivity() {
                         isBrowserUpload -> finishBrowserUpload()
                         isAiAttachmentPickAction(intent.action) -> {
                             ScreenCaptureAiBridge.consumePendingRequest(clearPreserveContext = true); finishAiAttachmentPick("面板尚未收起，请重试")
+                        }
+                        isOneShotPanelImportAction(intent.action) -> {
+                            publishPanelImportCancelled(intent)
+                            finishAccess("面板尚未收起，已取消打开选择器，请重试")
                         }
                         else -> finishAccess("面板尚未收起，已取消打开选择器，请重试")
                     }
@@ -444,13 +492,20 @@ class FileAccessActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        if (isFinishing && !completed && intent.action == ACTION_PICK_BROWSER_UPLOAD) {
-            finishBrowserUpload(finishActivity = false)
+        if (isFinishing && !completed) {
+            when {
+                intent.action == ACTION_PICK_BROWSER_UPLOAD -> finishBrowserUpload(finishActivity = false)
+                isAiAttachmentPickAction(intent.action) ->
+                    ScreenCaptureAiBridge.consumePendingRequest(clearPreserveContext = true)
+                isOneShotPanelImportAction(intent.action) -> publishPanelImportCancelled(intent)
+            }
         }
         super.onDestroy()
     }
 
     private fun finishBrowserUpload(resultCode: Int? = null, data: Intent? = null, finishActivity: Boolean = true) {
+        if (browserUploadFinished) return
+        browserUploadFinished = true
         val reopen = browserUploadClosedPanel; browserUploadClosedPanel = false
         if (finishActivity) { completed = true; finishAndRemoveTask() }
         BrowserFileChooserBridge.finishUploadStep(intent, resultCode, data, reopenPanel = reopen) {

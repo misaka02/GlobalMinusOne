@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.NonRestartableComposable
@@ -22,6 +21,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.example.globalminusone.data.backup.WebDavSyncConfig
 import com.example.globalminusone.data.backup.WebDavSyncCredentialsStore
+import com.example.globalminusone.theme.GmoTheme
+import com.example.globalminusone.ui.shared.GmoCompactSwitch
 
 @NonRestartableComposable @Composable
 internal fun WebDavAutoSyncEntryRow(
@@ -49,7 +50,7 @@ internal fun WebDavAutoSyncEntryRow(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
-        Switch(
+        GmoCompactSwitch(
             checked = config.autoSyncWifiEnabled,
             enabled = enabled && ready,
             onCheckedChange = { checked ->
@@ -64,7 +65,8 @@ internal fun WebDavAutoSyncEntryRow(
                         }
                     }
                 }
-            }
+            },
+            colors = GmoTheme.colors
         )
     }
 }

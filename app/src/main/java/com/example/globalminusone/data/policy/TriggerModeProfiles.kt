@@ -32,6 +32,7 @@ data class EdgeTriggerModeProfile(
     val touchOffsetPercent: Int = 70,
     val touchVisible: Boolean = true,
     val touchAlpha: Float = 0.45f,
+    val touchColorHex: Long = 0xFFDFDFDD,
     val vibrate: Boolean = true,
     val useSystemVibrate: Boolean = false,
     val avoidInputMethod: Boolean = true,
@@ -60,6 +61,7 @@ internal object TriggerModeProfilePolicy {
         touchOffsetPercent = config.touchOffsetPercent,
         touchVisible = config.touchVisible,
         touchAlpha = config.touchAlpha,
+        touchColorHex = config.touchColorHex,
         vibrate = config.vibrate,
         useSystemVibrate = config.useSystemVibrate,
         avoidInputMethod = config.avoidInputMethod,
@@ -113,13 +115,15 @@ internal object TriggerModeProfilePolicy {
         return sanitizeForWay(merged, targetWay).syncLegacyMirrors()
     }
 
-    private fun applyProfile(config: TriggerConfig, p: EdgeTriggerModeProfile): TriggerConfig =
-        config.withPosition(p.triggerPosition)
+    private fun applyProfile(config: TriggerConfig, rawProfile: EdgeTriggerModeProfile): TriggerConfig {
+        val p = normalizeModeProfile(config.triggerWay.name, rawProfile)
+        return config.withPosition(p.triggerPosition)
             .withTouchGeometry(p.touchOffsetPercent, p.touchHeightPercent, p.touchWidthPercent)
             .copy(
                 defaultShowSide = p.defaultShowSide,
                 touchVisible = p.touchVisible,
                 touchAlpha = p.touchAlpha,
+                touchColorHex = p.touchColorHex,
                 vibrate = p.vibrate,
                 useSystemVibrate = p.useSystemVibrate,
                 avoidInputMethod = p.avoidInputMethod,
@@ -134,6 +138,7 @@ internal object TriggerModeProfilePolicy {
                 swipeLeftAction = p.swipeLeftAction,
                 swipeRightAction = p.swipeRightAction
             ).syncLegacyMirrors()
+    }
 
     private fun sanitizeForWay(config: TriggerConfig, way: TriggerWay): TriggerConfig =
         if (way == TriggerWay.SIDE_PULLDOWN &&
@@ -147,18 +152,69 @@ internal object TriggerModeProfilePolicy {
     fun effectiveTriggerPosition(config: TriggerConfig): TriggerPosition =
         sanitizeForWay(config, config.triggerWay).triggerPosition
 
-    fun normalizeTriggerConfig(config: TriggerConfig): TriggerConfig {
-        val sidePullKey = TriggerWay.SIDE_PULLDOWN.name
-        val sidePullProfile = config.modeProfiles[sidePullKey]
-        val normalizedProfiles = if (sidePullProfile != null &&
-            sidePullProfile.triggerPosition !in setOf(TriggerPosition.LEFT, TriggerPosition.RIGHT, TriggerPosition.BOTH)
+    private fun normalizeModeProfile(wayKey: String, profile: EdgeTriggerModeProfile): EdgeTriggerModeProfile {
+        val safePosition = if (wayKey == TriggerWay.SIDE_PULLDOWN.name &&
+            profile.triggerPosition !in setOf(TriggerPosition.LEFT, TriggerPosition.RIGHT, TriggerPosition.BOTH)
         ) {
-            config.modeProfiles + (sidePullKey to sidePullProfile.copy(triggerPosition = TriggerPosition.LEFT))
+            TriggerPosition.LEFT
         } else {
-            config.modeProfiles
+            profile.triggerPosition
         }
-        return sanitizeForWay(config.copy(modeProfiles = normalizedProfiles), config.triggerWay).copy(
-            sidePullHorizontalOffsetDp = config.sidePullHorizontalOffsetDp.coerceIn(-1, 160)
+        return profile.copy(
+            triggerPosition = safePosition,
+            touchWidthPercent = profile.touchWidthPercent.coerceIn(MIN_TOUCH_WIDTH_PERCENT, MAX_TOUCH_WIDTH_PERCENT),
+            touchHeightPercent = profile.touchHeightPercent.coerceIn(MIN_TOUCH_HEIGHT_PERCENT, MAX_TOUCH_HEIGHT_PERCENT),
+            touchOffsetPercent = profile.touchOffsetPercent.coerceIn(MIN_TOUCH_OFFSET_PERCENT, MAX_TOUCH_OFFSET_PERCENT),
+            touchAlpha = profile.touchAlpha.sanitizeFiniteIn(MIN_TOUCH_ALPHA, MAX_TOUCH_ALPHA, DEFAULT_TOUCH_ALPHA),
+            minimumSwipeDistanceDp = profile.minimumSwipeDistanceDp.coerceIn(MIN_TRIGGER_SWIPE_DP, MAX_TRIGGER_SWIPE_DP),
+            secondSlideTimeoutMs = profile.secondSlideTimeoutMs.coerceIn(
+                MIN_SECOND_SLIDE_TIMEOUT_MS,
+                MAX_SECOND_SLIDE_TIMEOUT_MS
+            ),
+            sidePullHorizontalOffsetDp = profile.sidePullHorizontalOffsetDp.coerceIn(
+                MIN_SIDE_PULL_OFFSET_DP,
+                MAX_SIDE_PULL_OFFSET_DP
+            )
+        )
+    }
+
+    /**
+     * Normalizes trigger geometry, alpha, timeout, and every stored [EdgeTriggerModeProfile] against
+     * single-source policy bounds.
+     *
+     * [clampMinimumSwipeDistance] defaults to `false` on decode paths so current-schema (`v2`) out-of-range
+     * `minimumSwipeDistanceDp` values remain caught by [com.example.globalminusone.data.storage.ConfigurationStateValidator],
+     * while pre-v2 legacy configs (`12..15`) are migrated beforehand by `ConfigurationCodec` and runtime
+     * preference updates pass `clampMinimumSwipeDistance = true`.
+     */
+    fun normalizeTriggerConfig(
+        config: TriggerConfig,
+        clampMinimumSwipeDistance: Boolean = false
+    ): TriggerConfig {
+        val normalizedProfiles = if (config.modeProfiles.isEmpty()) {
+            config.modeProfiles
+        } else {
+            config.modeProfiles.mapValues { (wayKey, profile) -> normalizeModeProfile(wayKey, profile) }
+        }
+        val base = sanitizeForWay(config.copy(modeProfiles = normalizedProfiles), config.triggerWay)
+        return base.copy(
+            touchWidthPercent = base.touchWidthPercent.coerceIn(MIN_TOUCH_WIDTH_PERCENT, MAX_TOUCH_WIDTH_PERCENT),
+            touchHeightPercent = base.touchHeightPercent.coerceIn(MIN_TOUCH_HEIGHT_PERCENT, MAX_TOUCH_HEIGHT_PERCENT),
+            touchOffsetPercent = base.touchOffsetPercent.coerceIn(MIN_TOUCH_OFFSET_PERCENT, MAX_TOUCH_OFFSET_PERCENT),
+            touchAlpha = base.touchAlpha.sanitizeFiniteIn(MIN_TOUCH_ALPHA, MAX_TOUCH_ALPHA, DEFAULT_TOUCH_ALPHA),
+            minimumSwipeDistanceDp = if (clampMinimumSwipeDistance) {
+                base.minimumSwipeDistanceDp.coerceIn(MIN_TRIGGER_SWIPE_DP, MAX_TRIGGER_SWIPE_DP)
+            } else {
+                base.minimumSwipeDistanceDp
+            },
+            secondSlideTimeoutMs = base.secondSlideTimeoutMs.coerceIn(
+                MIN_SECOND_SLIDE_TIMEOUT_MS,
+                MAX_SECOND_SLIDE_TIMEOUT_MS
+            ),
+            sidePullHorizontalOffsetDp = base.sidePullHorizontalOffsetDp.coerceIn(
+                MIN_SIDE_PULL_OFFSET_DP,
+                MAX_SIDE_PULL_OFFSET_DP
+            )
         ).syncLegacyMirrors()
     }
 
@@ -169,10 +225,16 @@ internal object TriggerModeProfilePolicy {
         ShowSideMode.LEFT -> PanelAnchor.LEFT
         ShowSideMode.RIGHT -> PanelAnchor.RIGHT
         ShowSideMode.BOTTOM -> PanelAnchor.BOTTOM
-        ShowSideMode.FOLLOW_TRIGGER -> if (ball.posXPercent >= 0.5f) PanelAnchor.RIGHT else PanelAnchor.LEFT
+        ShowSideMode.FOLLOW_TRIGGER ->
+            if (sanitizeBallPosPercent(ball.posXPercent, DEFAULT_BALL_POS_X_PERCENT) >= 0.5f) {
+                PanelAnchor.RIGHT
+            } else {
+                PanelAnchor.LEFT
+            }
     }
 
     fun resolveBallLongPressOutcome(ball: SuspensionBallConfig, dragged: Boolean): GestureAction? {
+        if (ball.interactionMode == SuspensionBallInteractionMode.SIMPLE_TAP) return null
         if (!ball.positionLocked || dragged) return null
         return ball.longPressAction.takeIf { it != GestureAction.NONE }
     }

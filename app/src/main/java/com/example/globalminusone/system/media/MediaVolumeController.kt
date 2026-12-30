@@ -2,6 +2,9 @@ package com.example.globalminusone.system.media
 
 import android.media.AudioManager
 import android.os.Build
+import com.example.globalminusone.core.async.runCatchingCancellable
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
+import com.example.globalminusone.system.SystemDiagnostics
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -77,15 +80,15 @@ internal class AndroidMediaVolumeBackend(
 ) : MediaVolumeBackend {
 
     override fun isVolumeFixed(): Boolean =
-        runCatching { audioManager.isVolumeFixed }.getOrDefault(false)
+        runCatchingCancellable { audioManager.isVolumeFixed }.getOrDefault(false)
 
     override fun readBoundsOrNull(): Pair<Int, Int>? {
         val minVol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            runCatching { audioManager.getStreamMinVolume(AudioManager.STREAM_MUSIC) }.getOrNull() ?: return null
+            runCatchingCancellable { audioManager.getStreamMinVolume(AudioManager.STREAM_MUSIC) }.getOrNull() ?: return null
         } else {
             0
         }
-        val maxVol = runCatching { audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC) }.getOrNull()
+        val maxVol = runCatchingCancellable { audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC) }.getOrNull()
             ?: return null
         return if (maxVol >= minVol) minVol to maxVol else null
     }
@@ -93,19 +96,19 @@ internal class AndroidMediaVolumeBackend(
     override fun bounds(): Pair<Int, Int> = readBoundsOrNull() ?: (0 to 15)
 
     override fun readCurrentIndexOrNull(): Int? =
-        runCatching { audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) }.getOrNull()
+        runCatchingCancellable { audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) }.getOrNull()
 
     override fun currentIndex(): Int = readCurrentIndexOrNull() ?: 0
 
     override fun setStreamVolume(index: Int): Boolean {
         val (minVol, maxVol) = bounds()
-        return runCatching {
+        return runCatchingCancellable {
             audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, index, 0)
             true
         }.getOrElse { err ->
             if (err is SecurityException && index <= minVol && maxVol > minVol) {
                 val safeMin = minOf(maxVol, maxOf(1, minVol))
-                runCatching {
+                runCatchingCancellable {
                     audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, safeMin, 0)
                     true
                 }.getOrDefault(false)
@@ -116,7 +119,7 @@ internal class AndroidMediaVolumeBackend(
     }
 
     override fun adjustStreamVolumeStep(direction: Int): Boolean =
-        runCatching {
+        runCatchingCancellable {
             audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, 0)
             true
         }.getOrDefault(false)
@@ -133,12 +136,14 @@ internal class AndroidMediaVolumeBackend(
     }
 
     override fun openSystemVolumePanel() {
-        runCatching {
+        runCatchingCancellable {
             audioManager.adjustStreamVolume(
                 AudioManager.STREAM_MUSIC,
                 AudioManager.ADJUST_SAME,
                 AudioManager.FLAG_SHOW_UI
             )
+        }.onFailure { failure ->
+            SystemDiagnostics.warn(RuntimeLogCategory.OVERLAY, "VOLUME_PANEL_OPEN_FAIL", "呼出系统音量面板失败", failure)
         }
     }
 }
@@ -157,9 +162,8 @@ internal fun isVolumeReadbackAcceptable(
     val tolerance = if (span > 30) (span / 15).coerceAtLeast(2) else 1
     if (before == target) return abs(after - target) <= tolerance
     if (after == before) return false
-    return abs(after - target) <= tolerance ||
-        (target > before && after > before) ||
-        (target < before && after < before)
+    val movedTowardTarget = (target > before && after > before) || (target < before && after < before)
+    return movedTowardTarget && abs(after - target) <= tolerance
 }
 
 /**
@@ -177,20 +181,23 @@ internal class MediaVolumeController(
 
     fun isFixed(): Boolean = backend.isVolumeFixed()
 
-    fun getPercent(): Int = runCatching {
+    fun getPercent(): Int = runCatchingCancellable {
         val (minVol, maxVol) = backend.bounds()
         computeMediaVolumePercent(backend.currentIndex(), minVol, maxVol)
     }.getOrDefault(0)
 
-    fun setPercentSync(percent: Int): Boolean {
-        if (backend.isVolumeFixed()) return false
+    fun setPercentSync(percent: Int): Boolean = runCatchingCancellable {
+        if (backend.isVolumeFixed()) return@runCatchingCancellable false
         val (minVol, maxVol) = backend.bounds()
         val before = backend.currentIndex()
         val target = computeMediaVolumeIndex(percent, minVol, maxVol)
-        if (before == target) return true
+        if (before == target) return@runCatchingCancellable true
         applyTargetIndexSilentSync(before, target)
         val after = backend.currentIndex()
-        return isVolumeReadbackAcceptable(before, target, after, minVol, maxVol)
+        isVolumeReadbackAcceptable(before, target, after, minVol, maxVol)
+    }.getOrElse { failure ->
+        SystemDiagnostics.warn(RuntimeLogCategory.OVERLAY, "MEDIA_VOLUME_SYNC_FAIL", "同步调节媒体音量失败", failure)
+        false
     }
 
     fun enqueueDragPercent(percent: Int) {
@@ -202,40 +209,51 @@ internal class MediaVolumeController(
     fun commitPercentAsync(percent: Int, onResult: (MediaVolumeCommitResult) -> Unit) {
         coalescer.clearPending()
         scope.launch(ioDispatcher) {
-            val result = writeMutex.withLock {
-                val (minVol, maxVol) = backend.bounds()
-                val before = backend.currentIndex()
-                if (backend.isVolumeFixed()) {
-                    val actual = computeMediaVolumePercent(before, minVol, maxVol)
-                    return@withLock MediaVolumeCommitResult(
-                        succeeded = false,
-                        actualPercent = actual,
-                        reason = "设备当前为固定音量模式，无法直接调节"
-                    )
-                }
-                val clamped = percent.coerceIn(0, 100)
-                val target = computeMediaVolumeIndex(clamped, minVol, maxVol)
-                if (before != target) {
-                    applyTargetIndexSilentSync(before, target)
-                    val afterDirect = backend.currentIndex()
-                    if (!isVolumeReadbackAcceptable(before, target, afterDirect, minVol, maxVol)) {
-                        backend.setViaAuthorizedRoot(target)
-                    }
-                }
-                val (freshMin, freshMax) = backend.bounds()
-                val after = backend.currentIndex()
-                val actualPercent = computeMediaVolumePercent(after, freshMin, freshMax)
-                val succeeded = isVolumeReadbackAcceptable(before, target, after, freshMin, freshMax)
+            val result = runCatchingCancellable {
+                writeMutex.withLock { commitLocked(percent) }
+            }.getOrElse { failure ->
+                SystemDiagnostics.warn(RuntimeLogCategory.OVERLAY, "MEDIA_VOLUME_COMMIT_FAIL", "提交媒体音量失败", failure)
                 MediaVolumeCommitResult(
-                    succeeded = succeeded,
-                    actualPercent = actualPercent,
-                    reason = if (succeeded) "" else "系统限制后台调节媒体音量，可点击音量图标呼出系统滑条"
+                    succeeded = false,
+                    actualPercent = getPercent(),
+                    reason = "调节媒体音量失败，请重试"
                 )
             }
             withContext(mainDispatcher) {
                 onResult(result)
             }
         }
+    }
+
+    private suspend fun commitLocked(percent: Int): MediaVolumeCommitResult {
+        val (minVol, maxVol) = backend.bounds()
+        val before = backend.currentIndex()
+        if (backend.isVolumeFixed()) {
+            val actual = computeMediaVolumePercent(before, minVol, maxVol)
+            return MediaVolumeCommitResult(
+                succeeded = false,
+                actualPercent = actual,
+                reason = "设备当前为固定音量模式，无法直接调节"
+            )
+        }
+        val clamped = percent.coerceIn(0, 100)
+        val target = computeMediaVolumeIndex(clamped, minVol, maxVol)
+        if (before != target) {
+            applyTargetIndexSilentSync(before, target)
+            val afterDirect = backend.currentIndex()
+            if (!isVolumeReadbackAcceptable(before, target, afterDirect, minVol, maxVol)) {
+                backend.setViaAuthorizedRoot(target)
+            }
+        }
+        val (freshMin, freshMax) = backend.bounds()
+        val after = backend.currentIndex()
+        val actualPercent = computeMediaVolumePercent(after, freshMin, freshMax)
+        val succeeded = isVolumeReadbackAcceptable(before, target, after, freshMin, freshMax)
+        return MediaVolumeCommitResult(
+            succeeded = succeeded,
+            actualPercent = actualPercent,
+            reason = if (succeeded) "" else "系统限制后台调节媒体音量，可点击音量图标呼出系统滑条"
+        )
     }
 
     fun openSystemVolumePanel() {
@@ -246,20 +264,29 @@ internal class MediaVolumeController(
         scope.launch(ioDispatcher) {
             var restart = false
             try {
-                if (backend.isVolumeFixed()) {
+                if (runCatchingCancellable { backend.isVolumeFixed() }.getOrDefault(false)) {
                     coalescer.clearPending()
                     return@launch
                 }
                 while (true) {
                     val nextPercent = coalescer.pollNext()
                     if (nextPercent < 0) break
-                    writeMutex.withLock {
-                        val (minVol, maxVol) = backend.bounds()
-                        val before = backend.currentIndex()
-                        val target = computeMediaVolumeIndex(nextPercent, minVol, maxVol)
-                        if (before != target) {
-                            applyTargetIndexSilentSync(before, target)
+                    runCatchingCancellable {
+                        writeMutex.withLock {
+                            val (minVol, maxVol) = backend.bounds()
+                            val before = backend.currentIndex()
+                            val target = computeMediaVolumeIndex(nextPercent, minVol, maxVol)
+                            if (before != target) {
+                                applyTargetIndexSilentSync(before, target)
+                            }
                         }
+                    }.onFailure { failure ->
+                        SystemDiagnostics.warnThrottled(
+                            RuntimeLogCategory.OVERLAY,
+                            "MEDIA_VOLUME_DRAG_FAIL",
+                            "拖动调节媒体音量失败",
+                            failure
+                        )
                     }
                 }
             } finally {

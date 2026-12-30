@@ -1,6 +1,7 @@
 package com.example.globalminusone.system.agent
 
 import android.content.Context
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.ComponentType
 import com.example.globalminusone.data.ContainerLayoutType
@@ -61,7 +62,7 @@ internal object SelfAgentLayoutInspector {
         val rootAvailWidthDp = SelfAgentVisualGridFormatter.resolvePageAvailableWidthDp(
             context, state, filterSubPanelId.orEmpty(), measured
         )
-        val cards = runCatching { CustomCardPackageStore.forAppFilesDir(context.filesDir).listInstalled() }.getOrDefault(emptyList())
+        val cards = runCatchingCancellable { CustomCardPackageStore.forAppFilesDir(context.filesDir).listInstalled() }.getOrDefault(emptyList())
         val pageCtx = InspectPageContext(state, measured, fontScale, includeChildren, offset, limit, query)
 
         return buildJsonObject {
@@ -422,7 +423,7 @@ internal object SelfAgentLayoutInspector {
         }
 }
 
-private fun buildInspectorTriggerSpotsArray(state: GlobalMinusOneState): JsonArray = buildJsonArray {
+internal fun buildInspectorTriggerSpotsArray(state: GlobalMinusOneState): JsonArray = buildJsonArray {
     val synthesized = state.triggerSpots.isEmpty()
     resolveEffectiveTriggerSpots(state).forEach { sp ->
         add(buildJsonObject {

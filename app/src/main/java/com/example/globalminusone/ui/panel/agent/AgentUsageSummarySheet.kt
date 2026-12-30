@@ -1,7 +1,6 @@
 package com.example.globalminusone.ui.panel.agent
 
 import android.widget.Toast
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,10 +11,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -30,6 +25,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -43,12 +39,15 @@ import com.example.globalminusone.data.ai.AiModelUsageEntry
 import com.example.globalminusone.data.ai.AiPricingCatalog
 import com.example.globalminusone.data.ai.AiUsageBucket
 import com.example.globalminusone.data.ai.AiUsageSlot
+import com.example.globalminusone.data.style.GmoMetricsDp
 import com.example.globalminusone.system.ai.AiLivePricingStatus
 import com.example.globalminusone.system.ai.AiLivePricingStore
 import com.example.globalminusone.system.ai.AiModelPoolStore
 import com.example.globalminusone.system.ai.AiUsageParser
 import com.example.globalminusone.system.ai.AiUsageStatsStore
 import com.example.globalminusone.system.ai.updateAiDailyCostAlerts
+import com.example.globalminusone.theme.GmoTheme
+import com.example.globalminusone.ui.shared.GmoDestructivePill
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -158,15 +157,15 @@ private fun launchLivePricingRefresh(appCtx: android.content.Context, scope: kot
 @NonRestartableComposable
 @Composable
 private fun BudgetExceededBanner(today: AiUsageBucket) {
+    val gmo = GmoTheme.colors
     Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f),
-        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f))
+        shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp),
+        color = gmo.destructiveSoft
     ) {
         Text(
             "今日 AI 估算费用已达到提醒阈值（今日 ${AiPricingCatalog.formatBucketCost(today)}）",
             fontSize = 11.sp, fontWeight = FontWeight.Medium,
-            color = MaterialTheme.colorScheme.onErrorContainer,
+            color = gmo.destructive,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 7.dp)
         )
     }
@@ -187,12 +186,13 @@ private fun SessionTotalsUsageCard(sessionTotals: SessionUsageAggregate) {
 @NonRestartableComposable
 @Composable
 private fun UsagePricingNoteText(allTimeCachedTokens: Long) {
+    val gmo = GmoTheme.colors
     val cachedStr = if (allTimeCachedTokens > 0L) {
         "；累计缓存命中 ${AiPricingCatalog.formatTokenCount(allTimeCachedTokens)} tok（已按缓存折扣核算）。"
     } else "。"
     Text(
         "注：未配置单价的云端模型记为「单价未知」而非 ¥0；在线最新价/参考价仅作估算$cachedStr",
-        fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+        fontSize = 10.sp, color = gmo.textMuted
     )
 }
 
@@ -244,16 +244,16 @@ private fun summarizeSessionUsage(messages: List<AgentChatUiMessage>): SessionUs
 @NonRestartableComposable
 @Composable
 private fun UsageSummaryCard(title: String, tokensLine: String, costLine: String) {
+    val gmo = GmoTheme.colors
     Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+        shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp),
+        color = gmo.accentSoft
     ) {
         Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(title, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+            Text(title, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = gmo.accentText)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text(tokensLine, style = TextStyle(fontSize = 11.sp, fontFeatureSettings = "tnum"))
-                Text(costLine, style = TextStyle(fontSize = 12.5.sp, fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"))
+                Text(tokensLine, style = TextStyle(fontSize = 11.sp, fontFeatureSettings = "tnum", color = gmo.textPrimary))
+                Text(costLine, style = TextStyle(fontSize = 12.5.sp, fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum", color = gmo.textPrimary))
             }
         }
     }
@@ -262,17 +262,17 @@ private fun UsageSummaryCard(title: String, tokensLine: String, costLine: String
 @NonRestartableComposable
 @Composable
 private fun PeriodBucketTile(label: String, bucket: AiUsageBucket, modifier: Modifier = Modifier) {
+    val gmo = GmoTheme.colors
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant)
+        shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp),
+        color = gmo.surfaceCard
     ) {
         Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(label, fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(label, fontSize = 10.5.sp, color = gmo.textSecondary)
             Text(
                 AiPricingCatalog.formatBucketCost(bucket),
-                style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
+                style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum", color = gmo.textPrimary),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -284,7 +284,7 @@ private fun PeriodBucketTile(label: String, bucket: AiUsageBucket, modifier: Mod
             Text(
                 "${AiPricingCatalog.formatTokenCount(bucket.totalTokens)} tok · $callsText",
                 style = TextStyle(fontSize = 10.sp, fontFeatureSettings = "tnum"),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = gmo.textMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -295,21 +295,21 @@ private fun PeriodBucketTile(label: String, bucket: AiUsageBucket, modifier: Mod
 @NonRestartableComposable
 @Composable
 private fun SlotBreakdownCard(bySlot: Map<String, AiUsageBucket>) {
+    val gmo = GmoTheme.colors
     Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant)
+        shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp),
+        color = gmo.surfaceCard
     ) {
         Column(Modifier.fillMaxWidth().padding(9.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("分功能模块统计", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            Text("分功能模块统计", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = gmo.textPrimary)
             AiUsageSlot.entries.forEach { slot ->
                 val b = bySlot[slot.name] ?: AiUsageBucket()
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("${slot.label} (${b.requestCount}次)", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("${slot.label} (${b.requestCount}次)", fontSize = 11.sp, color = gmo.textSecondary)
                     Text(
                         "${AiPricingCatalog.formatTokenCount(b.totalTokens)} tok · " +
                             AiPricingCatalog.formatBucketCost(b),
-                        style = TextStyle(fontSize = 11.sp, fontFeatureSettings = "tnum")
+                        style = TextStyle(fontSize = 11.sp, fontFeatureSettings = "tnum", color = gmo.textPrimary)
                     )
                 }
             }
@@ -320,10 +320,10 @@ private fun SlotBreakdownCard(bySlot: Map<String, AiUsageBucket>) {
 @NonRestartableComposable
 @Composable
 private fun ModelUsageRow(entry: AiModelUsageEntry) {
+    val gmo = GmoTheme.colors
     Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
+        shape = RoundedCornerShape(GmoMetricsDp.PILL_RADIUS.dp),
+        color = gmo.surfaceCard
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 9.dp, vertical = 6.dp),
@@ -331,11 +331,11 @@ private fun ModelUsageRow(entry: AiModelUsageEntry) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(Modifier.weight(1f).padding(end = 8.dp)) {
-                Text(entry.model, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(entry.model, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = gmo.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
                     "${entry.providerName} · ${entry.slot.label} · ${entry.bucket.requestCount}次",
                     fontSize = 10.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = gmo.textSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -343,13 +343,13 @@ private fun ModelUsageRow(entry: AiModelUsageEntry) {
             Column(horizontalAlignment = Alignment.End) {
                 Text(
                     AiPricingCatalog.formatBucketCost(entry.bucket),
-                    style = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum")
+                    style = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum", color = gmo.textPrimary)
                 )
                 Text(
                     "${AiPricingCatalog.formatTokenCount(entry.bucket.promptTokens)}↑ " +
                         "${AiPricingCatalog.formatTokenCount(entry.bucket.completionTokens)}↓",
                     style = TextStyle(fontSize = 9.5.sp, fontFeatureSettings = "tnum"),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = gmo.textMuted
                 )
             }
         }
@@ -364,21 +364,23 @@ private fun ClearLedgerRow(
     onCancel: () -> Unit,
     onConfirmClear: () -> Unit
 ) {
+    val gmo = GmoTheme.colors
     Row(
         modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+        verticalAlignment = Alignment.CenterVertically
     ) {
         if (confirmClear) {
-            OutlinedButton(onClick = onCancel) { Text("取消", fontSize = 11.5.sp) }
-            OutlinedButton(
-                onClick = onConfirmClear,
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
-            ) { Text("确认清零", fontSize = 11.5.sp) }
+            Surface(
+                onClick = onCancel,
+                shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp),
+                color = gmo.surfaceControl
+            ) {
+                Text("取消", fontSize = 11.5.sp, color = gmo.textPrimary, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+            }
+            GmoDestructivePill(label = "确认清零", onClick = onConfirmClear, colors = gmo)
         } else {
-            OutlinedButton(
-                onClick = onRequestClear,
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
-            ) { Text("清空全局统计记录", fontSize = 11.5.sp) }
+            GmoDestructivePill(label = "清空全局统计记录", onClick = onRequestClear, colors = gmo)
         }
     }
 }
@@ -386,6 +388,7 @@ private fun ClearLedgerRow(
 @NonRestartableComposable
 @Composable
 internal fun MessageUsageMetaRow(msg: AgentChatUiMessage, modifier: Modifier = Modifier) {
+    val gmo = GmoTheme.colors
     val usage = msg.usage ?: return
     val text = AiUsageParser.formatCompactMessageUsage(
         usage = usage,
@@ -401,20 +404,20 @@ internal fun MessageUsageMetaRow(msg: AgentChatUiMessage, modifier: Modifier = M
         style = TextStyle(
             fontSize = 10.sp,
             fontFeatureSettings = "tnum",
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
+            color = gmo.textMuted
         )
     )
 }
 
 @Composable
 private fun LivePricingSyncCard(status: AiLivePricingStatus, onRefresh: () -> Unit) {
+    val gmo = GmoTheme.colors
     val timeText = remember(status.updatedAtMs) {
         if (status.updatedAtMs > 0L) SimpleDateFormat("MM-dd HH:mm", Locale.ROOT).format(Date(status.updatedAtMs)) else "未同步"
     }
     Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant)
+        shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp),
+        color = gmo.surfaceCard
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 7.dp),
@@ -422,22 +425,46 @@ private fun LivePricingSyncCard(status: AiLivePricingStatus, onRefresh: () -> Un
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(Modifier.weight(1f)) {
-                Text("在线最新价格库", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                Text("在线最新价格库", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = gmo.textPrimary)
                 val desc = if (status.modelCount > 0) {
                     "已同步 ${status.modelCount} 项（${status.sourceName.ifBlank { "在线源" }} · $timeText）"
                 } else {
                     "当前使用内置参考价表，可点击拉取全网最新价格"
                 }
                 Text(
-                    desc, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    desc, fontSize = 10.sp, color = gmo.textSecondary,
                     maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
             }
             TextButton(enabled = !status.isRefreshing, onClick = onRefresh) {
-                Text(if (status.isRefreshing) "同步中…" else "刷新价格", fontSize = 11.sp)
+                Text(if (status.isRefreshing) "同步中…" else "刷新价格", fontSize = 11.sp, color = gmo.accentText)
             }
         }
     }
+}
+
+internal data class DailyBudgetParseOutcome(
+    val alertCny: Double? = null,
+    val alertUsd: Double? = null,
+    val errorMessage: String? = null
+) {
+    val isValid: Boolean get() = errorMessage == null && alertCny != null && alertUsd != null
+}
+
+internal fun parseDailyBudgetAlertInputs(cnyRaw: String, usdRaw: String): DailyBudgetParseOutcome {
+    val cny = parseSingleBudgetField(cnyRaw, "人民币阈值")
+        ?: return DailyBudgetParseOutcome(errorMessage = "人民币阈值格式无效，请输入非负数字（或留空关闭）")
+    val usd = parseSingleBudgetField(usdRaw, "美元阈值")
+        ?: return DailyBudgetParseOutcome(errorMessage = "美元阈值格式无效，请输入非负数字（或留空关闭）")
+    return DailyBudgetParseOutcome(alertCny = cny, alertUsd = usd)
+}
+
+private fun parseSingleBudgetField(raw: String, @Suppress("UNUSED_PARAMETER") field: String): Double? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return 0.0
+    val parsed = trimmed.toDoubleOrNull() ?: return null
+    if (!parsed.isFinite() || parsed < 0.0 || parsed > 1_000_000.0) return null
+    return parsed
 }
 
 @Composable
@@ -446,29 +473,37 @@ private fun DailyBudgetAlertCard(
     alertUsd: Double,
     onSave: (Double, Double) -> Unit
 ) {
+    val gmo = GmoTheme.colors
     var cnyText by remember(alertCny) { mutableStateOf(if (alertCny > 0.0) alertCny.toString() else "") }
     var usdText by remember(alertUsd) { mutableStateOf(if (alertUsd > 0.0) alertUsd.toString() else "") }
+    var validationError by remember(alertCny, alertUsd) { mutableStateOf<String?>(null) }
+    val parsed = parseDailyBudgetAlertInputs(cnyText, usdText)
     Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant)
+        shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp),
+        color = gmo.surfaceCard
     ) {
         Column(Modifier.fillMaxWidth().padding(9.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("每日费用提醒阈值（留空关闭）", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                TextButton(onClick = {
-                    val c = cnyText.trim().toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
-                    val u = usdText.trim().toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
-                    onSave(c, u)
-                }) { Text("保存", fontSize = 11.sp) }
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                BudgetLimitField(cnyText, "每日提醒 (¥)", { cnyText = it }, Modifier.weight(1f))
-                BudgetLimitField(usdText, "每日提醒 ($)", { usdText = it }, Modifier.weight(1f))
+            DailyBudgetHeaderRow(
+                canSave = parsed.isValid,
+                onSaveClick = {
+                    val check = parseDailyBudgetAlertInputs(cnyText, usdText)
+                    if (!check.isValid) {
+                        validationError = check.errorMessage
+                    } else {
+                        validationError = null
+                        onSave(check.alertCny!!, check.alertUsd!!)
+                    }
+                }
+            )
+            DailyBudgetFieldsRow(
+                cnyText = cnyText,
+                usdText = usdText,
+                hasValidationError = validationError != null,
+                onCnyChange = { cnyText = it; validationError = null },
+                onUsdChange = { usdText = it; validationError = null }
+            )
+            (validationError ?: parsed.errorMessage)?.let { displayError ->
+                Text(displayError, fontSize = 10.5.sp, color = gmo.destructive)
             }
         }
     }
@@ -476,10 +511,65 @@ private fun DailyBudgetAlertCard(
 
 @NonRestartableComposable
 @Composable
-private fun BudgetLimitField(value: String, label: String, onValueChange: (String) -> Unit, modifier: Modifier = Modifier) {
-    OutlinedTextField(
-        value = value, onValueChange = onValueChange,
-        label = { Text(label, fontSize = 10.5.sp) }, singleLine = true,
+private fun DailyBudgetHeaderRow(canSave: Boolean, onSaveClick: () -> Unit) {
+    val gmo = GmoTheme.colors
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text("每日费用提醒阈值（留空关闭）", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = gmo.textPrimary)
+        TextButton(enabled = canSave, onClick = onSaveClick) {
+            Text("保存", fontSize = 11.sp, color = if (canSave) gmo.accentText else gmo.textMuted)
+        }
+    }
+}
+
+@NonRestartableComposable
+@Composable
+private fun DailyBudgetFieldsRow(
+    cnyText: String,
+    usdText: String,
+    hasValidationError: Boolean,
+    onCnyChange: (String) -> Unit,
+    onUsdChange: (String) -> Unit
+) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        BudgetLimitField(
+            value = cnyText,
+            label = "每日提醒 (¥)",
+            isError = hasValidationError && parseSingleBudgetField(cnyText, "") == null,
+            onValueChange = onCnyChange,
+            modifier = Modifier.weight(1f)
+        )
+        BudgetLimitField(
+            value = usdText,
+            label = "每日提醒 ($)",
+            isError = hasValidationError && parseSingleBudgetField(usdText, "") == null,
+            onValueChange = onUsdChange,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@NonRestartableComposable
+@Composable
+private fun BudgetLimitField(
+    value: String,
+    label: String,
+    isError: Boolean = false,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val gmo = GmoTheme.colors
+    com.example.globalminusone.ui.shared.GmoTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(label, fontSize = 10.5.sp, color = gmo.textSecondary) },
+        singleLine = true,
+        isError = isError,
+        shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp),
+        colors = gmo,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
         modifier = modifier
     )

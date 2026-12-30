@@ -5,13 +5,7 @@ import android.net.Uri
 import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,7 +14,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -30,23 +23,18 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -57,12 +45,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.MinusOneRepository
-import com.example.globalminusone.service.OverlayService
+import com.example.globalminusone.data.style.GmoMetricsDp
 import com.example.globalminusone.system.startActivitySafely
 import com.example.globalminusone.system.update.AppUpdateManager
+import com.example.globalminusone.theme.GmoTheme
+import com.example.globalminusone.theme.GmoTypography
 import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.collectStateSlice
+import com.example.globalminusone.ui.motion.MotionTokens
+import com.example.globalminusone.ui.shared.GmoCompactSwitch
+import com.example.globalminusone.ui.shared.GmoHairlineDivider
+import com.example.globalminusone.ui.shared.GmoSectionCaption
+import com.example.globalminusone.ui.shared.GmoSectionCard
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 @Composable
@@ -77,9 +73,11 @@ internal fun MainOverviewTab(
     onOpenBackupTools: () -> Unit,
     onOpenTutorial: () -> Unit,
     onOpenAbout: () -> Unit,
-    onOpenAiAgent: (Boolean) -> Unit = {}
+    onOpenAiAgent: (Boolean) -> Unit = {},
+    modalMenuMs: Int = 260
 ) {
     val context = LocalContext.current
+    val colors = GmoTheme.colors
     val serviceEnabled by repository.collectStateSlice { it.triggerConfig.serviceEnabled }
     val isPanelExpanded by repository.isPanelExpanded.collectAsState()
     var pendingTransition by remember { mutableStateOf(PendingOverlayTransition.NONE) }
@@ -111,26 +109,43 @@ internal fun MainOverviewTab(
         requestPrimaryOverlayPanelWithAck(context, repository, permissions.canDrawOverlays, serviceEnabled) { pendingTransition = it }
     }
     LazyColumn(
-        modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
-        contentPadding = PaddingValues(top = 6.dp, bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        modifier = Modifier.fillMaxSize().background(colors.sheetBg),
+        contentPadding = PaddingValues(top = 4.dp, bottom = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
-            OverviewServiceHeroCard(isServiceRunning, isPanelExpanded, serviceEnabled,
-                permissions.canDrawOverlays, pendingTransition, onToggleService, onPrimaryAction)
+            OverviewServiceHeroCard(
+                isServiceRunning = isServiceRunning,
+                isPanelExpanded = isPanelExpanded,
+                serviceEnabled = serviceEnabled,
+                canDrawOverlays = permissions.canDrawOverlays,
+                pendingTransition = pendingTransition,
+                onToggleService = onToggleService,
+                onPrimaryAction = onPrimaryAction
+            )
         }
         item { OverviewAiQuickRow(onOpenChat = { onOpenAiAgent(false) }, onOpenDiagnostics = { onOpenAiAgent(true) }) }
-        item { OverviewPermissionsHealthCard(permissions, permissionsExpanded, onTogglePermissions, onCollapsePermissions) }
+        item {
+            OverviewPermissionsHealthCard(
+                permissions = permissions,
+                expanded = permissionsExpanded,
+                modalMenuMs = modalMenuMs,
+                onToggleExpand = onTogglePermissions,
+                onCollapse = onCollapsePermissions
+            )
+        }
         item { OverviewDailyControlsCard(repository = repository) }
         item {
             OverviewQuickUtilityGrid(
-                { onOpenTab(MainWorkspaceTab.APPEARANCE) }, onOpenBackupTools, onOpenTutorial, onOpenAbout, cachedUpdateVersion
+                onOpenAppearance = { onOpenTab(MainWorkspaceTab.APPEARANCE) },
+                onOpenBackup = onOpenBackupTools,
+                onOpenTutorial = onOpenTutorial,
+                onOpenAbout = onOpenAbout,
+                updateAvailableVersion = cachedUpdateVersion
             )
         }
     }
 }
-
-// Hero label & toggle helpers moved cleanly to OverlayEntryFeedbackHelper.kt.
 
 @NonRestartableComposable @Composable
 private fun OverviewServiceHeroCard(
@@ -142,42 +157,33 @@ private fun OverviewServiceHeroCard(
     onToggleService: (Boolean) -> Unit,
     onPrimaryAction: () -> Unit
 ) {
+    val colors = GmoTheme.colors
     val (title, subtitle, buttonLabel) = resolveOverlayHeroLabels(
         isServiceRunning, isPanelExpanded, serviceEnabled, canDrawOverlays, pendingTransition
     )
-    val bgColor = when {
-        isServiceRunning -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
-        serviceEnabled -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.75f)
-        else -> MaterialTheme.colorScheme.surfaceContainerLow
+    val isWarning = serviceEnabled && !isServiceRunning
+    val bgColor = if (isWarning) colors.destructiveSoft else colors.surfaceCard
+    val titleColor = if (isWarning) colors.destructive else colors.textPrimary
+    val subtitleColor = if (isWarning) colors.destructive.copy(alpha = 0.82f) else colors.textSecondary
+    val dotColor = when {
+        isServiceRunning -> colors.accent
+        isWarning -> colors.destructive
+        else -> colors.textMuted
     }
-    val borderColor = when {
-        isServiceRunning -> MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)
-        serviceEnabled -> MaterialTheme.colorScheme.error.copy(alpha = 0.35f)
-        else -> MaterialTheme.colorScheme.outlineVariant
-    }
-    val fgColor = when {
-        isServiceRunning -> MaterialTheme.colorScheme.onPrimaryContainer
-        serviceEnabled -> MaterialTheme.colorScheme.onErrorContainer
-        else -> MaterialTheme.colorScheme.onSurface
-    }
-    val dotColor = if (isServiceRunning) MaterialTheme.colorScheme.primary else fgColor.copy(alpha = 0.55f)
-    val btnBg = if (isServiceRunning) MaterialTheme.colorScheme.primary else fgColor.copy(alpha = 0.14f)
-    val btnFg = if (isServiceRunning) MaterialTheme.colorScheme.onPrimary else fgColor
+    val btnBg = if (isServiceRunning) colors.ctaPrimaryBg else colors.surfaceControl
+    val btnFg = if (isServiceRunning) colors.ctaPrimaryFg else colors.textPrimary
 
     Surface(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-        shape = RoundedCornerShape(22.dp),
-        color = bgColor,
-        border = BorderStroke(0.8.dp, borderColor)
+        modifier = Modifier.fillMaxWidth().padding(horizontal = GmoMetricsDp.SHEET_HORIZONTAL_PADDING.dp),
+        shape = RoundedCornerShape(18.dp),
+        color = bgColor
     ) {
-        Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            HeroCardHeaderRow(dotColor, fgColor, title, subtitle, serviceEnabled, onToggleService)
-            HeroCardActionRow(isServiceRunning, serviceEnabled, btnBg, btnFg, fgColor, buttonLabel, onPrimaryAction, onToggleService)
+        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(11.dp)) {
+            HeroCardHeaderRow(dotColor, titleColor, subtitleColor, title, subtitle, serviceEnabled, onToggleService)
+            HeroCardActionRow(isServiceRunning, serviceEnabled, btnBg, btnFg, titleColor, buttonLabel, onPrimaryAction, onToggleService)
         }
     }
 }
-
-// Shared hero label resolver moved to OverlayEntryFeedbackHelper.kt.
 
 @NonRestartableComposable @Composable
 private fun OverviewAiQuickRow(
@@ -185,8 +191,8 @@ private fun OverviewAiQuickRow(
     onOpenDiagnostics: () -> Unit
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        modifier = Modifier.fillMaxWidth().padding(horizontal = GmoMetricsDp.SHEET_HORIZONTAL_PADDING.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         OverviewAiPill(Icons.Rounded.AutoAwesome, "AI 管家对话", onOpenChat, Modifier.weight(1f))
         OverviewAiPill(Icons.Rounded.Memory, "运行诊断与自修", onOpenDiagnostics, Modifier.weight(1f))
@@ -200,20 +206,20 @@ private fun OverviewAiPill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val colors = GmoTheme.colors
     Surface(
         onClick = onClick,
         modifier = modifier.heightIn(min = 44.dp),
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.78f),
-        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant)
+        shape = RoundedCornerShape(GmoMetricsDp.CTA_RADIUS.dp),
+        color = colors.surfaceCard
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
         ) {
-            Icon(icon, null, Modifier.size(17.dp), tint = MaterialTheme.colorScheme.primary)
-            Text(label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSecondaryContainer)
+            Icon(icon, null, Modifier.size(17.dp), tint = colors.accentText)
+            Text(label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
         }
     }
 }
@@ -221,25 +227,22 @@ private fun OverviewAiPill(
 @NonRestartableComposable @Composable
 private fun HeroCardHeaderRow(
     dotColor: Color,
-    fgColor: Color,
+    titleColor: Color,
+    subtitleColor: Color,
     title: String,
     subtitle: String,
     serviceEnabled: Boolean,
     onToggleService: (Boolean) -> Unit
 ) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Box(Modifier.size(10.dp).clip(CircleShape).background(dotColor))
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Box(Modifier.size(9.dp).clip(CircleShape).background(dotColor))
         Column(Modifier.weight(1f)) {
-            Text(title, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = fgColor)
-            Text(subtitle, fontSize = 12.sp, color = fgColor.copy(alpha = 0.78f))
+            Text(title, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = titleColor)
+            Text(subtitle, fontSize = 12.sp, color = subtitleColor)
         }
-        Switch(
+        GmoCompactSwitch(
             checked = serviceEnabled,
-            onCheckedChange = onToggleService,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                checkedTrackColor = MaterialTheme.colorScheme.primary
-            )
+            onCheckedChange = onToggleService
         )
     }
 }
@@ -258,8 +261,8 @@ private fun HeroCardActionRow(
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         FilledTonalButton(
             onClick = onPrimaryAction,
-            modifier = Modifier.weight(1f).heightIn(min = 44.dp),
-            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.weight(1f).heightIn(min = 42.dp),
+            shape = RoundedCornerShape(GmoMetricsDp.CTA_RADIUS.dp),
             colors = ButtonDefaults.filledTonalButtonColors(containerColor = btnBg, contentColor = btnFg)
         ) {
             Icon(if (isServiceRunning) Icons.OpenInNew else Icons.PowerSettingsNew, null, Modifier.size(17.dp))
@@ -276,39 +279,51 @@ private fun HeroCardActionRow(
 private fun OverviewPermissionsHealthCard(
     permissions: OverviewPermissionStatus,
     expanded: Boolean,
+    modalMenuMs: Int,
     onToggleExpand: () -> Unit,
     onCollapse: () -> Unit
 ) {
+    val colors = GmoTheme.colors
     val coreReady = permissions.canDrawOverlays && permissions.isAccessibilityEnabled
-    val statusColor = if (coreReady) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+    val statusColor = if (coreReady) colors.accentText else colors.destructive
     val arrowIcon = if (expanded) Icons.KeyboardArrowUp else Icons.KeyboardArrowDown
     Column(Modifier.fillMaxWidth()) {
         Surface(
             onClick = onToggleExpand,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-            shape = RoundedCornerShape(18.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant)
+            modifier = Modifier.fillMaxWidth().padding(horizontal = GmoMetricsDp.SHEET_HORIZONTAL_PADDING.dp),
+            shape = RoundedCornerShape(GmoMetricsDp.CARD_RADIUS.dp),
+            color = colors.surfaceCard
         ) {
             Column(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Security, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                    Icon(Icons.Security, null, tint = colors.accentText, modifier = Modifier.size(19.dp))
                     Spacer(Modifier.width(10.dp))
-                    Text("运行环境与权限", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                     Text(
-                        "必选 ${permissions.coreReadyCount}/2 · 可选 ${permissions.optionalReadyCount}/5",
-                        fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = statusColor
+                        "运行环境与权限",
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.textPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        "必选 ${permissions.coreReadyCount}/2 · 可检测增强 ${permissions.optionalReadyCount}/5",
+                        style = GmoTypography.numericValueCompact,
+                        color = statusColor
                     )
                     Spacer(Modifier.width(4.dp))
-                    Icon(arrowIcon, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                    Icon(arrowIcon, null, tint = colors.textSecondary, modifier = Modifier.size(18.dp))
                 }
                 OverviewQuickFixRow(permissions)
             }
         }
-        AnimatedVisibility(visible = expanded, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+        AnimatedVisibility(
+            visible = expanded,
+            enter = MotionTokens.expandFadeEnter(modalMenuMs),
+            exit = MotionTokens.shrinkFadeExit(modalMenuMs)
+        ) {
             PermissionsChecklistContent(
                 canDrawOverlays = permissions.canDrawOverlays,
                 isAccessibilityEnabled = permissions.isAccessibilityEnabled,
@@ -355,14 +370,15 @@ private fun OverviewQuickFixRow(permissions: OverviewPermissionStatus) {
 @NonRestartableComposable
 @Composable
 private fun OverviewQuickFixChip(label: String, onClick: () -> Unit) {
+    val colors = GmoTheme.colors
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
+        shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp),
+        color = colors.destructiveSoft
     ) {
         Text(
             text = label,
-            color = MaterialTheme.colorScheme.onErrorContainer,
+            color = colors.destructive,
             fontSize = 11.5.sp,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
@@ -373,36 +389,32 @@ private fun OverviewQuickFixChip(label: String, onClick: () -> Unit) {
 @NonRestartableComposable
 @Composable
 private fun OverviewDailyControlsCard(repository: MinusOneRepository) {
+    val colors = GmoTheme.colors
     val (layoutLocked, autoStartOnBoot) = repository.collectStateSlice {
         it.advancedConfig.layoutLocked to it.triggerConfig.autoStartOnBoot
     }.value
-    val dividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
-    Surface(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant)
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = GmoMetricsDp.SHEET_HORIZONTAL_PADDING.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Column(Modifier.fillMaxWidth()) {
-            Text(
-                "常用快捷控制",
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 2.dp)
-            )
+        GmoSectionCaption(title = "常用快捷控制", colors = colors)
+        GmoSectionCard(
+            contentPadding = PaddingValues(vertical = 4.dp),
+            contentSpacing = 0.dp,
+            colors = colors
+        ) {
             PanelOpenPagePreferenceRow(repository = repository)
-            HorizontalDivider(Modifier.padding(horizontal = 16.dp), thickness = 0.6.dp, color = dividerColor)
+            GmoHairlineDivider(Modifier.padding(horizontal = 16.dp), colors = colors)
             PreferenceSwitchItem(
                 title = "锁定面板布局",
                 summary = "防止误删、拖动或修改卡片样式",
                 checked = layoutLocked,
                 onCheckedChange = repository::setLayoutLocked
             )
-            HorizontalDivider(Modifier.padding(horizontal = 16.dp), thickness = 0.6.dp, color = dividerColor)
+            GmoHairlineDivider(Modifier.padding(horizontal = 16.dp), colors = colors)
             PreferenceSwitchItem(
                 title = "开机自动启动服务",
-                summary = "重启设备后自动恢复边缘触发与悬浮球",
+                summary = "重启后自动恢复边缘触发与悬浮球",
                 checked = autoStartOnBoot,
                 onCheckedChange = { checked -> repository.updateTriggerConfig { it.copy(autoStartOnBoot = checked) } }
             )
@@ -419,16 +431,19 @@ private fun OverviewQuickUtilityGrid(
     onOpenAbout: () -> Unit,
     updateAvailableVersion: String? = null
 ) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = GmoMetricsDp.SHEET_HORIZONTAL_PADDING.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OverviewUtilityTile(Icons.Palette, "主题与画布", "面板色板与转场动效", onOpenAppearance, Modifier.weight(1f))
+            OverviewUtilityTile(Icons.Palette, "主题与画布", "色板、强调色与动效", onOpenAppearance, Modifier.weight(1f))
             OverviewUtilityTile(Icons.Storage, "备份与恢复", "配置方案导出/导入", onOpenBackup, Modifier.weight(1f))
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OverviewUtilityTile(Icons.AutoAwesome, "使用指南", "手势与高级操作提示", onOpenTutorial, Modifier.weight(1f))
+            OverviewUtilityTile(Icons.AutoAwesome, "使用指南", "手势与操作提示", onOpenTutorial, Modifier.weight(1f))
             OverviewUtilityTile(
                 Icons.Info, "关于项目",
-                updateAvailableVersion?.let { "发现新版本 v$it" } ?: "版本、在线更新与声明",
+                updateAvailableVersion?.let { "发现新版本 v$it" } ?: "版本、更新与声明",
                 onOpenAbout, Modifier.weight(1f), showBadgeDot = updateAvailableVersion != null
             )
         }
@@ -445,12 +460,12 @@ private fun OverviewUtilityTile(
     modifier: Modifier = Modifier,
     showBadgeDot: Boolean = false
 ) {
+    val colors = GmoTheme.colors
     Surface(
         onClick = onClick,
         modifier = modifier,
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant)
+        shape = RoundedCornerShape(GmoMetricsDp.CARD_RADIUS.dp),
+        color = colors.surfaceCard
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
@@ -458,23 +473,26 @@ private fun OverviewUtilityTile(
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Box(
-                modifier = Modifier.size(34.dp).clip(RoundedCornerShape(10.dp))
-                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)),
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.accentSoft),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                Icon(icon, null, tint = colors.accentText, modifier = Modifier.size(18.dp))
                 if (showBadgeDot) {
                     Box(
                         Modifier.align(Alignment.TopEnd).padding(3.dp).size(7.dp)
-                            .clip(CircleShape).background(MaterialTheme.colorScheme.error)
+                            .clip(CircleShape).background(colors.destructive)
                     )
                 }
             }
             Column(Modifier.weight(1f)) {
-                Text(title, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+                Text(title, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
                 Text(
-                    subtitle, fontSize = 11.sp,
-                    color = if (showBadgeDot) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    subtitle,
+                    fontSize = 11.sp,
+                    color = if (showBadgeDot) colors.destructive else colors.textSecondary,
                     maxLines = 1
                 )
             }

@@ -1,6 +1,7 @@
 package com.example.globalminusone.data.backup
 
 import android.content.Context
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
 import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
@@ -65,7 +66,6 @@ internal class GitHubSyncClient(
             CloudRemoteSnapshotMeta(true, ok.remoteSha, encryptedBytes.size.toLong(), remoteId = ok.remoteSha)
         }
 
-    @Suppress("LongParameterList")
     suspend fun uploadChecked(
         encryptedBytes: ByteArray,
         expectedRemoteSha: String,
@@ -120,7 +120,6 @@ internal class GitHubSyncClient(
         }.sortedByDescending { it.name.lowercase(Locale.ROOT) }
     }
 
-    @Suppress("LongParameterList")
     internal fun uploadCheckedBlocking(
         encryptedBytes: ByteArray,
         expectedRemoteSha: String,
@@ -270,7 +269,6 @@ internal class GitHubSyncClient(
             return login
         }
 
-        @Suppress("LongParameterList")
         fun uploadEncryptedSnapshotBlocking(
             context: Context,
             repository: MinusOneRepository,
@@ -283,7 +281,7 @@ internal class GitHubSyncClient(
             if (!config.isReadyForSync) {
                 return Result.failure(IllegalArgumentException("请先登录 GitHub 并设置至少 6 位端到端加密口令"))
             }
-            val result = runCatching {
+            val result = runCatchingCancellable {
                 val (payload, encrypted) = CloudBackupArchiveHelper.captureAndEncryptSnapshot(
                     context, repository, config.encryptionPassphrase
                 )
@@ -297,12 +295,12 @@ internal class GitHubSyncClient(
                         if (out is GitHubUploadOutcome.Success) {
                             val shaToSave = if (resolvedPath == config.snapshotPath) out.remoteSha else null
                             GitHubAuthStore.updateLastSyncMetadata(context, summary, shaToSave)
-                            AppRuntimeLogStore.info(RuntimeLogCategory.WEBDAV, "GITHUB_UPLOAD_OK", summary)
+                            AppRuntimeLogStore.info(RuntimeLogCategory.BACKUP, "GITHUB_UPLOAD_OK", summary)
                         }
                     }
             }
             result.exceptionOrNull()?.let { err ->
-                AppRuntimeLogStore.error(RuntimeLogCategory.WEBDAV, "GITHUB_UPLOAD_FAIL", err.message ?: err.javaClass.simpleName)
+                CloudSyncErrorClassifier.logFailure(RuntimeLogCategory.BACKUP, "GITHUB_UPLOAD_FAIL", err)
             }
             return result
         }
@@ -313,11 +311,13 @@ internal class GitHubSyncClient(
             if (!config.isReadyForSync) {
                 return Result.failure(IllegalArgumentException("请先登录 GitHub 并输入端到端解密口令"))
             }
-            return runCatching {
+            return runCatchingCancellable {
                 val client = GitHubSyncClient(config.accessToken, config.accountLogin, config.repoName, config.snapshotPath)
                 val (encryptedBytes, meta) = client.downloadAtRefBlocking(refSha, targetPath)
                 val decoded = CloudBackupArchiveHelper.decryptAndDecodeSnapshot(encryptedBytes, config.encryptionPassphrase)
                 CloudDownloadPreview(CloudBackupProvider.GITHUB, decoded, meta)
+            }.onFailure { err ->
+                CloudSyncErrorClassifier.logFailure(RuntimeLogCategory.BACKUP, "GITHUB_PULL_FAIL", err)
             }
         }
     }
@@ -378,7 +378,6 @@ private fun probeSnapshotFile(
     return CloudRemoteSnapshotMeta(sha.isNotEmpty(), sha, size, remoteId = sha)
 }
 
-@Suppress("LongParameterList")
 private fun putSnapshotContent(
     apiBase: String, owner: String, repo: String, token: String,
     targetPath: String, encryptedBytes: ByteArray, currentRemoteSha: String, commitMessage: String
@@ -402,7 +401,6 @@ private fun putSnapshotContent(
     return GitHubUploadOutcome.Success(commitMessage, newSha)
 }
 
-@Suppress("LongParameterList")
 private fun downloadRawSnapshot(
     apiBase: String, owner: String, repo: String, token: String, targetPath: String, refSha: String?
 ): ByteArray {

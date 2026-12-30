@@ -1,6 +1,7 @@
 package com.example.globalminusone.system.customcard
 
 import android.content.Context
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.customcard.CustomCardManifest
 import com.example.globalminusone.data.customcard.CustomCardPackageStore
 import com.example.globalminusone.data.customcard.CustomCardPermission
@@ -116,7 +117,7 @@ internal object DeclarativeHostActionExecutor {
     internal fun parseJsonList(raw: String?): List<JsonElement> {
         val text = raw?.trim().orEmpty()
         if (text.isEmpty()) return emptyList()
-        return (runCatching { json.parseToJsonElement(text) as? JsonArray }.getOrNull())?.toList().orEmpty()
+        return (runCatchingCancellable { json.parseToJsonElement(text) as? JsonArray }.getOrNull())?.toList().orEmpty()
     }
 
     private val ACTION_HANDLERS: Map<String, ExtendedActionFn> = mapOf(
@@ -204,7 +205,7 @@ internal object DeclarativeHostActionExecutor {
         require(CustomCardPermission.STORAGE in perms) { "缺少 storage 权限" }
         val key = action.key.trim().ifEmpty { error("storage_list_add 操作缺少 key") }
         val rawItem = DeclarativeTemplateEvaluator.renderText(action.value, safeCtx).trim().ifEmpty { error("添加条目内容不能为空") }
-        val element = runCatching { json.parseToJsonElement(rawItem) }.getOrElse { JsonPrimitive(rawItem) }
+        val element = runCatchingCancellable { json.parseToJsonElement(rawItem) }.getOrElse { JsonPrimitive(rawItem) }
         val updated = store.mutateStorage(cardId) { current ->
             val existing = parseJsonList(current[key]).toMutableList()
             if (existing.size >= MAX_STORAGE_LIST_ITEMS) existing.removeAt(0)
@@ -287,7 +288,7 @@ internal object DeclarativeHostActionExecutor {
             val resolvedIdx = resolveStorageListUpdateIndex(action, effectiveIdx, existingList.indices)
             if (resolvedIdx in existingList.indices) {
                 val curElem = existingList[resolvedIdx]
-                val patchObj = runCatching { json.parseToJsonElement(rendered).jsonObject }.getOrNull()
+                val patchObj = runCatchingCancellable { json.parseToJsonElement(rendered).jsonObject }.getOrNull()
                 existingList[resolvedIdx] = if (curElem is JsonObject && patchObj != null) {
                     JsonObject(curElem + patchObj)
                 } else JsonPrimitive(rendered)

@@ -52,7 +52,7 @@ import kotlin.math.roundToInt
 import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.ComponentType
 import com.example.globalminusone.data.policy.GRID_SPAN_FULL_ROW
-import com.example.globalminusone.data.GlobalMinusOneState
+import com.example.globalminusone.data.state.PanelPageLayoutState
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.PageConfig
 import com.example.globalminusone.data.policy.PageGridMetrics
@@ -74,12 +74,12 @@ import com.example.globalminusone.ui.panel.editor.LocalEditDragViewport
 import com.example.globalminusone.ui.panel.editor.removeDraggedCardWithToast
 import com.example.globalminusone.ui.panel.container.LocalFolderIconSizeDp
 import com.example.globalminusone.ui.panel.container.LocalFolderItemInteraction
-import com.example.globalminusone.ui.panel.container.LocalFolderReturnState
+import com.example.globalminusone.ui.panel.LocalFolderReturnState
 import com.example.globalminusone.ui.panel.cards.LocalLayoutLocked
-import com.example.globalminusone.ui.panel.gesture.LocalPanelGestureOwnership
 import com.example.globalminusone.ui.panel.LocalPanelPalette
 import com.example.globalminusone.ui.panel.gesture.LocalPanelScrollTarget
 import com.example.globalminusone.ui.panel.cards.RenderComponentItem
+import com.example.globalminusone.ui.panel.cards.resolveTargetPageIndex
 import com.example.globalminusone.ui.panel.gesture.canCommitLayout
 import com.example.globalminusone.ui.panel.editor.cardEditDragTarget
 import com.example.globalminusone.ui.panel.editor.cardLongPressToEdit
@@ -94,12 +94,13 @@ import com.example.globalminusone.ui.panel.editor.resolveCardResizeHandleSpec
 import com.example.globalminusone.ui.panel.shell.LocalEditStudioInsets
 import com.example.globalminusone.ui.panel.gesture.rememberPanelFlingBehavior
 import com.example.globalminusone.ui.panel.gesture.rememberPanelScrollTarget
+import com.example.globalminusone.ui.panel.LocalPageViewportActive
 
 @Composable
 fun GridLayoutPage(
     page: PageConfig,
     pageIndex: Int,
-    state: GlobalMinusOneState,
+    layoutState: PanelPageLayoutState,
     repository: MinusOneRepository,
     systemController: SystemController,
     widgetHostManager: WidgetHostManager,
@@ -112,39 +113,57 @@ fun GridLayoutPage(
     onAddAboveComponent: ((String) -> Unit)? = null,
     onAddAtGridCell: ((col: Int, row: Int) -> Unit)? = null
 ) {
-    val isEditMode = state.editMode && !state.advancedConfig.layoutLocked
+    val isEditMode = layoutState.isEditMode
     val density = LocalDensity.current
     val commandContext = androidx.compose.ui.platform.LocalContext.current
     val palette = LocalPanelPalette.current
     val haptics = LocalHapticFeedback.current
-    val gestureOwnership = LocalPanelGestureOwnership.current
     val folderReturn = LocalFolderReturnState.current
-    val scrollState = rememberScrollState()
+    val pageDragTrash = LocalCardDragTrashState.current
+    val viewportMemory = LocalPageViewport.current ?: remember(page.id) { PageViewportMemory() }
+    val viewportRevision = viewportMemory.restoreRevision
+    val scrollState = remember(page.id) { initialGridViewport(viewportMemory) }
     val scrollTarget = rememberPanelScrollTarget(scrollState)
+    GridPageViewportObserver(page.id, viewportMemory, viewportRevision, scrollState)
     val dockBottomClearance = if (isEditMode) LocalEditStudioInsets.current.bottomDp else 0.dp
     val expansion = compactCurtainFractions(page.components)
 
-    var activeInteractingId by remember(page.id) { mutableStateOf<String?>(null) }
+    var interactionState by remember(page.id) { mutableStateOf(PageCardInteractionState()) }
+    val scrollFloorLatch = remember(page.id) { InteractionScrollFloorLatch() }
+    val draggingId = interactionState.draggingId
+    val activeInteractingId = interactionState.activeInteractingId
     var animateGridSettle by remember(page.id) { mutableStateOf(false) }
     var previewDropCell by remember(page.id) { mutableStateOf<Pair<Int, Int>?>(null) }
     val dropCellRef = remember(page.id) { arrayOfNulls<Pair<Int, Int>>(1) }
     var liveSpanOverride by remember(page.id) { mutableStateOf<Pair<String, Pair<Int, Int>>?>(null) }
+    var resizeStartSpanY by remember(page.id) { mutableStateOf<Pair<String, Int>?>(null) }
+    val componentIds = remember(page.components) { page.components.mapTo(HashSet()) { it.id } }
 
     LaunchedEffect(activeInteractingId, isEditMode) {
         if (activeInteractingId != null) {
             animateGridSettle = true
         } else if (animateGridSettle) {
-            val settleMs = state.themeConfig.resolvedCardReorderMs().toLong()
+            val settleMs = layoutState.cardReorderMs.toLong()
             kotlinx.coroutines.delay(maxOf(settleMs * 3L, 900L))
             animateGridSettle = false
         }
     }
-    LaunchedEffect(isEditMode) {
-        if (!isEditMode) {
-            activeInteractingId = null
+    LaunchedEffect(isEditMode, layoutState.layoutLocked, componentIds, interactionState, liveSpanOverride) {
+        val nextInteraction = if (layoutState.layoutLocked) {
+            PageCardInteractionState()
+        } else {
+            interactionState.retainValid(componentIds, allowResize = isEditMode)
+        }
+        if (nextInteraction != interactionState) interactionState = nextInteraction
+        if (!nextInteraction.isInteracting) scrollFloorLatch.reset()
+        if (nextInteraction.draggingId == null) {
             previewDropCell = null
             dropCellRef[0] = null
+        }
+        val staleSpanTarget = liveSpanOverride?.let { it.first !in componentIds } == true
+        if (layoutState.layoutLocked || !isEditMode || staleSpanTarget) {
             liveSpanOverride = null
+            resizeStartSpanY = null
         }
     }
 
@@ -156,14 +175,23 @@ fun GridLayoutPage(
         modifier = Modifier
             .fillMaxSize()
             .onSizeChanged {
-                repository.updatePanelLayoutMetrics(with(density) { it.width.toDp().value }, density.fontScale)
+                if (it.width > 0 && density.density.isFinite() && density.density > 0f) {
+                    repository.updatePanelLayoutMetrics(with(density) { it.width.toDp().value }, density.fontScale)
+                }
             }
     ) {
         val horizontalPaddingDp = 10f
         val availableWidthDp = (maxWidth.value - horizontalPaddingDp * 2f).coerceAtLeast(64f)
+        val viewportFloorDp = (maxHeight.value - 8f).coerceAtLeast(0f)
+        fun applyInteractionState(next: PageCardInteractionState) {
+            interactionState = next
+            scrollFloorLatch.onInteractionChanged(next.isInteracting) {
+                with(density) { scrollState.value.toDp().value } + viewportFloorDp
+            }
+        }
         val orderedComponents = remember(
             page.components,
-            activeInteractingId,
+            draggingId,
             previewDropCell,
             availableWidthDp,
             page.gridItemSizeDp,
@@ -172,12 +200,12 @@ fun GridLayoutPage(
             page.gridColumnCount,
             page.gridIconSizeDp,
             page.gridFillGaps,
-            state.advancedConfig.gridColumns,
-            state.advancedConfig.heightUnitDp,
+            layoutState.gridColumns,
+            layoutState.heightUnitDp,
             density.fontScale,
             expansion
         ) {
-            val dragId = activeInteractingId
+            val dragId = draggingId
             val dropCell = previewDropCell
             if (dragId != null && dropCell != null) {
                 resolvePageGridDropPlacements(
@@ -185,8 +213,8 @@ fun GridLayoutPage(
                     availableWidthDp = availableWidthDp,
                     itemSizeDp = page.gridItemSizeDp,
                     itemGapDp = page.gridItemGapDp,
-                    gridColumns = state.advancedConfig.gridColumns,
-                    configuredHeightUnitDp = state.advancedConfig.heightUnitDp,
+                    gridColumns = layoutState.gridColumns,
+                    configuredHeightUnitDp = layoutState.heightUnitDp,
                     fontScale = density.fontScale,
                     compactExpansion = expansion,
                     columnCount = page.gridColumnCount,
@@ -211,8 +239,8 @@ fun GridLayoutPage(
             availableWidthDp,
             page.gridItemSizeDp,
             page.gridItemGapDp, page.gridRowGapDp, page.gridColumnCount, page.gridIconSizeDp, page.gridFillGaps,
-            state.advancedConfig.gridColumns,
-            state.advancedConfig.heightUnitDp,
+            layoutState.gridColumns,
+            layoutState.heightUnitDp,
             density.fontScale,
             expansion,
             spanOverrides
@@ -223,8 +251,8 @@ fun GridLayoutPage(
                 itemSizeDp = page.gridItemSizeDp,
                 itemGapDp = page.gridItemGapDp,
                 rowGapDp = page.gridRowGapDp,
-                gridColumns = state.advancedConfig.gridColumns,
-                configuredHeightUnitDp = state.advancedConfig.heightUnitDp,
+                gridColumns = layoutState.gridColumns,
+                configuredHeightUnitDp = layoutState.heightUnitDp,
                 fontScale = density.fontScale,
                 compactExpansion = expansion,
                 spanOverrides = spanOverrides,
@@ -236,17 +264,15 @@ fun GridLayoutPage(
         val placementsById = remember(layoutResult.placements) {
             layoutResult.placements.associateBy { it.id }
         }
-        val selectedId = if (isEditMode) state.selectedComponentId else null
-        val selectedPlacement = selectedId?.let { placementsById[it] }
+        val selectedId = if (isEditMode) layoutState.selectedComponentId else null
 
         Box(modifier = Modifier.fillMaxSize()) {
-            val canScrollVertically by remember(scrollState) {
-                derivedStateOf { scrollState.maxValue > 0 || scrollState.value > 0 }
-            }
+            // Keep verticalScroll continuously enabled so ScrollableNode is never torn down or
+            // recreated mid-gesture on layout/maxValue transitions or card drag start/end.
             val scrollModifier = Modifier.verticalScroll(
                 state = scrollState,
                 flingBehavior = rememberPanelFlingBehavior(),
-                enabled = activeInteractingId == null && !gestureOwnership.exclusiveVerticalActive && canScrollVertically
+                enabled = true
             )
 
             Column(
@@ -255,7 +281,7 @@ fun GridLayoutPage(
                     .onGloballyPositioned { dragViewport.bounds = it.boundsInRoot() }
                     .then(scrollModifier)
                     .then(
-                        if (!state.advancedConfig.layoutLocked) {
+                        if (!layoutState.layoutLocked) {
                             Modifier.cardLongPressToEdit(
                                 key = "grid-page-background",
                                 enabled = !isEditMode,
@@ -279,16 +305,19 @@ fun GridLayoutPage(
                     isDragging = activeInteractingId != null,
                     previewDropRow = previewDropCell?.second
                 )
-                val pitchYDp = (metrics.cellHeightDp + metrics.rowGapDp).coerceAtLeast(16f)
-                val manualGridHeightDp = ((visualRows - 1).coerceAtLeast(0) * pitchYDp + metrics.cellHeightDp)
-                    .coerceAtLeast(16f)
-                val canvasHeightDp = (
-                    when {
-                        showGridGuides -> maxOf(layoutResult.contentHeightDp, manualGridHeightDp) + 16f
-                        !page.gridAutoRows -> maxOf(layoutResult.contentHeightDp, manualGridHeightDp)
-                        else -> layoutResult.contentHeightDp
-                    }
-                ).coerceAtLeast(0f).dp
+                val manualGridHeightDp = computeGridManualHeightDp(metrics, visualRows)
+                val baseCanvasHeightDp = computeGridCanvasHeightDp(
+                    contentHeightDp = layoutResult.contentHeightDp,
+                    metrics = metrics,
+                    visualRows = visualRows,
+                    showGridGuides = showGridGuides,
+                    autoRows = page.gridAutoRows
+                )
+                val canvasHeightDp = maxOf(
+                    baseCanvasHeightDp,
+                    scrollFloorLatch.effectiveFloor(interactionState.isInteracting),
+                    if (page.components.isNotEmpty()) viewportFloorDp else 0f
+                ).dp
 
                 Box(
                     modifier = Modifier
@@ -340,19 +369,13 @@ fun GridLayoutPage(
                         page.components.forEach { savedItem ->
                             val placement = placementsById[savedItem.id]
                             if (placement != null) key(savedItem.id) {
-                                val canDirectDrag = !isEditMode && !state.advancedConfig.layoutLocked &&
-                                    savedItem.type != ComponentType.APP_WIDGET
+                                val canDirectDrag = !isEditMode && !layoutState.layoutLocked &&
+                                    savedItem.type != ComponentType.APP_WIDGET &&
+                                    !com.example.globalminusone.data.policy.isSliderBarType(savedItem.type)
                                 val interaction = remember(savedItem.id) { FolderItemInteraction() }
-                                val isBareSingleCellIcon = placement.spanX == 1 && placement.spanY == 1 && (
-                                    savedItem.type in setOf(
-                                        ComponentType.APP_ICON,
-                                        ComponentType.CUSTOM_SHORTCUT,
-                                        ComponentType.STATIC_SHORTCUT,
-                                        ComponentType.WEBSITE_LINK,
-                                        ComponentType.FOLDER,
-                                        ComponentType.SUB_PANEL_ENTRY
-                                    ) || isSingleIconLauncherItem(savedItem)
-                                    )
+                                val isBareSingleCellIcon = isBareSingleCellGridIcon(
+                                    savedItem, placement.spanX, placement.spanY
+                                )
                                 CompositionLocalProvider(
                                     LocalContainerGridIconCell provides isBareSingleCellIcon,
                                     LocalFolderIconSizeDp provides metrics.iconRenderSizeDp
@@ -384,7 +407,7 @@ fun GridLayoutPage(
                                             }
                                         }) else null,
                                         onStartReorder = {
-                                            activeInteractingId = savedItem.id
+                                            applyInteractionState(interactionState.startDrag(savedItem.id))
                                             val initCell = placement.col to placement.row
                                             dropCellRef[0] = initCell
                                             previewDropCell = initCell
@@ -406,15 +429,18 @@ fun GridLayoutPage(
                                         },
                                         onFinishReorder = { commit ->
                                             val cellToCommit = dropCellRef[0] ?: previewDropCell
-                                            activeInteractingId = null
-                                            previewDropCell = null
-                                            dropCellRef[0] = null
+                                            if (interactionState.draggingId == savedItem.id) {
+                                                applyInteractionState(interactionState.endDrag(savedItem.id))
+                                                previewDropCell = null
+                                                dropCellRef[0] = null
+                                            }
                                             if (commit && cellToCommit != null) {
                                                 val latest = repository.state.value
+                                                val targetPage = resolveTargetPageIndex(latest.pages, page.id)
                                                 val allowDirect = !latest.editMode && savedItem.type != ComponentType.APP_WIDGET
-                                                if (canCommitLayout(latest.editMode || allowDirect, latest.advancedConfig.layoutLocked)) {
+                                                if (targetPage >= 0 && canCommitLayout(latest.editMode || allowDirect, latest.advancedConfig.layoutLocked)) {
                                                     repository.placeComponentInPageGrid(
-                                                        pageIndex = pageIndex,
+                                                        pageIndex = targetPage,
                                                         movedId = savedItem.id,
                                                         targetCol = cellToCommit.first,
                                                         targetRow = cellToCommit.second,
@@ -424,41 +450,54 @@ fun GridLayoutPage(
                                                 }
                                             }
                                         },
+                                        onStartResize = {
+                                            resizeStartSpanY = savedItem.id to placement.spanY
+                                            applyInteractionState(interactionState.startResize(savedItem.id))
+                                        },
                                         onPreviewSpan = { newSpanX, newSpanY ->
-                                            activeInteractingId = savedItem.id
+                                            if (resizeStartSpanY?.first != savedItem.id) {
+                                                resizeStartSpanY = savedItem.id to placement.spanY
+                                            }
+                                            if (interactionState.resizingId != savedItem.id) {
+                                                applyInteractionState(interactionState.startResize(savedItem.id))
+                                            }
                                             liveSpanOverride = savedItem.id to (newSpanX to newSpanY)
                                         },
                                         onCommitSpan = { newSpanX, newSpanY ->
-                                            activeInteractingId = null
-                                            liveSpanOverride = null
+                                            val baseSpanY = resizeStartSpanY?.takeIf { it.first == savedItem.id }?.second
+                                                ?: placement.spanY
+                                            applyInteractionState(interactionState.endResize(savedItem.id))
+                                            if (liveSpanOverride?.first == savedItem.id) liveSpanOverride = null
+                                            if (resizeStartSpanY?.first == savedItem.id) resizeStartSpanY = null
                                             val latest = repository.state.value
-                                            if (canCommitLayout(latest.editMode, latest.advancedConfig.layoutLocked)) {
-                                                repository.updateComponent(pageIndex, savedItem.id) { comp ->
-                                                    val storedSpanX = if (newSpanX >= metrics.columns && metrics.columns > 1 &&
-                                                        comp.gridSpanX >= GRID_SPAN_FULL_ROW
-                                                    ) {
-                                                        GRID_SPAN_FULL_ROW
-                                                    } else {
-                                                        newSpanX
-                                                    }
-                                                    comp.copy(
-                                                        gridSpanX = storedSpanX,
-                                                        gridSpanY = newSpanY,
-                                                        autoHeight = if (newSpanY != placement.spanY) false else comp.autoHeight
+                                            val targetPage = resolveTargetPageIndex(latest.pages, page.id)
+                                            if (targetPage >= 0 && canCommitLayout(latest.editMode, latest.advancedConfig.layoutLocked)) {
+                                                repository.updateComponent(targetPage, savedItem.id) { comp ->
+                                                    commitGridResizeSpan(
+                                                        comp = comp,
+                                                        baseSpanY = baseSpanY,
+                                                        newSpanX = newSpanX,
+                                                        newSpanY = newSpanY,
+                                                        gridColumns = metrics.columns
                                                     )
                                                 }
                                             }
                                         },
                                         onCancelSpan = {
-                                            activeInteractingId = null
-                                            liveSpanOverride = null
+                                            applyInteractionState(interactionState.endResize(savedItem.id))
+                                            if (liveSpanOverride?.first == savedItem.id) liveSpanOverride = null
+                                            if (resizeStartSpanY?.first == savedItem.id) resizeStartSpanY = null
                                         },
                                         onRemoveByTrash = {
-                                            activeInteractingId = null
-                                            previewDropCell = null
-                                            dropCellRef[0] = null
+                                            if (interactionState.draggingId == savedItem.id) {
+                                                applyInteractionState(interactionState.endDrag(savedItem.id))
+                                                previewDropCell = null
+                                                dropCellRef[0] = null
+                                            }
                                             val direct = !repository.state.value.editMode && savedItem.type != ComponentType.APP_WIDGET
-                                            removeDraggedCardWithToast(commandContext, repository, page.id, savedItem, direct)
+                                            val trash = pageDragTrash
+                                            if (trash != null) trash.requestDeleteConfirmation(page.id, savedItem, direct)
+                                            else removeDraggedCardWithToast(commandContext, repository, page.id, savedItem, direct)
                                         }
                                     ) {
                                         CompositionLocalProvider(
@@ -467,7 +506,6 @@ fun GridLayoutPage(
                                             RenderComponentItem(
                                                 item = savedItem,
                                                 pageIndex = pageIndex,
-                                                state = state,
                                                 repository = repository,
                                                 systemController = systemController,
                                                 widgetHostManager = widgetHostManager,
@@ -512,6 +550,7 @@ private fun PageGridComponentSlot(
     onStartReorder: () -> Unit,
     onDragPreviewDp: (Float, Float) -> Unit,
     onFinishReorder: (commit: Boolean) -> Unit,
+    onStartResize: () -> Unit,
     onPreviewSpan: (Int, Int) -> Unit,
     onCommitSpan: (Int, Int) -> Unit,
     onCancelSpan: () -> Unit,
@@ -536,6 +575,7 @@ private fun PageGridComponentSlot(
     val currentOnStartReorder by rememberUpdatedState(onStartReorder)
     val currentOnDragPreviewDp by rememberUpdatedState(onDragPreviewDp)
     val currentOnFinishReorder by rememberUpdatedState(onFinishReorder)
+    val currentOnStartResize by rememberUpdatedState(onStartResize)
     val currentOnPreviewSpan by rememberUpdatedState(onPreviewSpan)
     val currentOnCommitSpan by rememberUpdatedState(onCommitSpan)
     val currentOnCancelSpan by rememberUpdatedState(onCancelSpan)
@@ -571,7 +611,14 @@ private fun PageGridComponentSlot(
     DisposableEffect(placement.id) {
         onDispose {
             isHoldArmed = false
-            if (isDragging) { currentViewport?.end(); dragTrash?.cancelDrag() }
+            if (isDragging) {
+                currentViewport?.end()
+                dragTrash?.cancelDrag()
+                currentOnFinishReorder(false)
+            }
+            if (isResizing) {
+                currentOnCancelSpan()
+            }
         }
     }
     val dragTargetCoords = remember(placement.id) { arrayOfNulls<LayoutCoordinates>(1) }
@@ -654,15 +701,15 @@ private fun PageGridComponentSlot(
             },
             onDrag = { change, dragAmount ->
                 if (!isDragging) return@CardSlotDragCallbacks
+                change.consume()
                 currentViewport?.moveBy(dragAmount)
                 dragTrash?.takeIf { currentOnRemoveByTrash != null }
                     ?.trackCardMove(dragTargetCoords[0], change.position, dragAmount)
                 dragDeltaPx += dragAmount
-                val curX = (dragOriginPx.x + dragDeltaPx.x).coerceIn(0f, currentMaxCanvasXPx)
                 val scrollDelta = (currentViewport?.consumedScroll ?: 0f) - dragScrollStart
-                val curY = (dragOriginPx.y + dragDeltaPx.y + scrollDelta).coerceAtLeast(0f)
+                val clamped = clampDraggedPixelOffset(dragOriginPx, dragDeltaPx, scrollDelta, currentMaxCanvasXPx)
                 if (dragTrash?.isHoveringTrash != true) currentOnDragPreviewDp(
-                    with(density) { curX.toDp().value }, with(density) { curY.toDp().value }
+                    with(density) { clamped.x.toDp().value }, with(density) { clamped.y.toDp().value }
                 )
             },
             onDragEnd = {
@@ -671,10 +718,8 @@ private fun PageGridComponentSlot(
                     currentViewport?.end(); isDragging = false; dragDeltaPx = Offset.Zero
                     removeCb(); return@CardSlotDragCallbacks
                 }
-                val fingerOffset = Offset(
-                    (dragOriginPx.x + dragDeltaPx.x).coerceIn(0f, currentMaxCanvasXPx),
-                    (dragOriginPx.y + dragDeltaPx.y + ((currentViewport?.consumedScroll ?: 0f) - dragScrollStart)).coerceAtLeast(0f)
-                )
+                val scrollDelta = (currentViewport?.consumedScroll ?: 0f) - dragScrollStart
+                val fingerOffset = clampDraggedPixelOffset(dragOriginPx, dragDeltaPx, scrollDelta, currentMaxCanvasXPx)
                 if (isDragging) {
                     currentOnDragPreviewDp(
                         with(density) { fingerOffset.x.toDp().value },
@@ -688,10 +733,8 @@ private fun PageGridComponentSlot(
                 currentOnFinishReorder(true)
             },
             onDragCancel = {
-                val fingerOffset = Offset(
-                    (dragOriginPx.x + dragDeltaPx.x).coerceIn(0f, currentMaxCanvasXPx),
-                    (dragOriginPx.y + dragDeltaPx.y + ((currentViewport?.consumedScroll ?: 0f) - dragScrollStart)).coerceAtLeast(0f)
-                )
+                val scrollDelta = (currentViewport?.consumedScroll ?: 0f) - dragScrollStart
+                val fingerOffset = clampDraggedPixelOffset(dragOriginPx, dragDeltaPx, scrollDelta, currentMaxCanvasXPx)
                 motionController.seedDragOffset(fingerOffset)
                 currentViewport?.end(); dragTrash?.cancelDrag()
                 isDragging = false
@@ -705,9 +748,8 @@ private fun PageGridComponentSlot(
         modifier = Modifier
             .offset {
                 val offset = if (isDragging) {
-                    Offset(
-                        (dragOriginPx.x + dragDeltaPx.x).coerceIn(0f, maxCanvasXPx),
-                        (dragOriginPx.y + dragDeltaPx.y + ((currentViewport?.consumedScroll ?: 0f) - dragScrollStart)).coerceAtLeast(0f)
+                    clampDraggedPixelOffset(
+                        dragOriginPx, dragDeltaPx, (currentViewport?.consumedScroll ?: 0f) - dragScrollStart, maxCanvasXPx
                     )
                 } else {
                     motionController.currentOffsetPx
@@ -724,7 +766,7 @@ private fun PageGridComponentSlot(
             .zIndex(if (isDragging || isResizing || isHoldArmed) 3f else if (isSelected) 1.5f else 0f)
             .cardPickupVisuals(
                 motionController, placement.item.rotationDeg.toFloat(),
-                isDragging = isDragging || isHoldArmed, alwaysAttachLayer = dragEnabled
+                isDragging = isDragging || isHoldArmed, alwaysAttachLayer = effectiveEditMode
             )
             .then(if (dragEnabled && !effectiveEditMode) dragGestureModifier else Modifier)
     ) {
@@ -732,7 +774,7 @@ private fun PageGridComponentSlot(
             item = placement.item,
             widthDp = placement.widthDp,
             heightDp = placement.heightDp,
-            isEditMode = isEditMode,
+            isEditMode = effectiveEditMode,
             content = content
         )
 
@@ -767,6 +809,7 @@ private fun PageGridComponentSlot(
                                     isResizing = true
                                     resizeStartSpan = currentPlacement.spanX to currentPlacement.spanY
                                     resizeAccumPx = Offset.Zero
+                                    currentOnStartResize()
                                 },
                                 onDragEnd = {
                                     val pitchXPx = with(density) {
@@ -829,7 +872,7 @@ private fun PageGridComponentSlot(
                 ) {
                     Text(
                         text = "${placement.spanX}×${placement.spanY}",
-                        color = Color.White,
+                        color = palette.onAccent,
                         fontSize = 10.sp,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.Bold,

@@ -1,13 +1,25 @@
 package com.example.globalminusone.browser;
 
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /** Resource releases follow Binder transfers on one owner queue. Only finish() shuts it down. */
 public final class EmbeddedSerialCleanup {
+    private static final ScheduledExecutorService TIMEOUT_SCHEDULER =
+            Executors.newSingleThreadScheduledExecutor(action -> {
+                Thread thread = new Thread(action, "GmoBoundedReleaseTimer");
+                thread.setDaemon(true);
+                return thread;
+            });
+
     private EmbeddedSerialCleanup() { }
+
     public static void release(ExecutorService worker, Runnable release) {
         if (worker == null) { release.run(); return; }
         try { worker.execute(release); }
@@ -18,28 +30,32 @@ public final class EmbeddedSerialCleanup {
             release.run();
         }
     }
+
     public static void finish(ExecutorService worker) {
         if (worker != null) worker.execute(worker::shutdown);
     }
 
-    /** Releases on worker if responsive, otherwise runs fallback once after timeoutMs so blocked Binder calls cannot wedge cleanup. */
+    /**
+     * Releases on worker if responsive, otherwise runs fallback once after timeoutMs so blocked
+     * Binder calls cannot wedge cleanup. Uses a shared single daemon timer without spin-polling.
+     */
     public static void releaseBounded(ExecutorService worker, Runnable release, long timeoutMs) {
         final AtomicBoolean done = new AtomicBoolean(false);
-        Runnable once = () -> { if (done.compareAndSet(false, true)) release.run(); };
-        if (worker == null || worker.isShutdown()) { once.run(); return; }
-        try { worker.execute(once); } catch (RejectedExecutionException ended) { once.run(); return; }
-        if (timeoutMs <= 0L) return;
-        Thread guard = new Thread(() -> {
-            long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
-            while (!done.get()) {
-                long remMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
-                if (remMs <= 0L) break;
-                try { Thread.sleep(Math.min(remMs, 40L)); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); break; }
+        final AtomicReference<ScheduledFuture<?>> fallbackTask = new AtomicReference<>();
+        Runnable once = () -> {
+            if (done.compareAndSet(false, true)) {
+                ScheduledFuture<?> pending = fallbackTask.getAndSet(null);
+                if (pending != null) pending.cancel(false);
+                release.run();
             }
+        };
+        if (worker == null || worker.isShutdown() || timeoutMs <= 0L) { once.run(); return; }
+        fallbackTask.set(TIMEOUT_SCHEDULER.schedule(once, timeoutMs, TimeUnit.MILLISECONDS));
+        try {
+            worker.execute(once);
+        } catch (RejectedExecutionException ended) {
             once.run();
-        }, "GmoBoundedRelease");
-        guard.setDaemon(true);
-        guard.start();
+        }
     }
 
     /** Shuts down worker, waits up to drainTimeoutMs (forcing shutdownNow on wedge), runs closeAction and always runs finalizeAction. */
@@ -55,11 +71,26 @@ public final class EmbeddedSerialCleanup {
                     if (!drained) worker.shutdownNow();
                 }
                 if (closeAction != null) closeAction.run();
+            } catch (RuntimeException closeErr) {
+                logWarning("Embedded close action failed", closeErr);
             } finally {
-                if (finalizeAction != null) finalizeAction.run();
+                if (finalizeAction != null) {
+                    try { finalizeAction.run(); }
+                    catch (RuntimeException finalizeErr) {
+                        logWarning("Embedded finalize action failed", finalizeErr);
+                    }
+                }
             }
         }, "GmoEmbeddedClose");
         closer.setDaemon(true);
         closer.start();
+    }
+
+    private static void logWarning(String message, RuntimeException error) {
+        try {
+            android.util.Log.w("GmoSerialCleanup", message + ": " + error.getMessage(), error);
+        } catch (RuntimeException ignoredStub) {
+            // Pure-JVM unit tests run against unmocked android.jar stubs.
+        }
     }
 }

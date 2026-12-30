@@ -10,6 +10,7 @@ import android.os.Environment
 import android.os.PowerManager
 import android.os.Process
 import android.provider.Settings
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.agent.AgentPrivacySettings
 import com.example.globalminusone.data.agent.AgentPromptBuilder
@@ -75,8 +76,8 @@ internal object SelfAgentReadTools {
     fun collectHealth(context: Context, repository: MinusOneRepository): RuntimeHealthSnapshot {
         val state = repository.state.value
         val app = context.applicationContext
-        val cards = runCatching { CustomCardPackageStore.forAppFilesDir(app.filesDir).listInstalled() }.getOrDefault(emptyList())
-        val webdav = runCatching { WebDavSyncCredentialsStore.load(app) }.getOrNull()
+        val cards = runCatchingCancellable { CustomCardPackageStore.forAppFilesDir(app.filesDir).listInstalled() }.getOrDefault(emptyList())
+        val webdav = runCatchingCancellable { WebDavSyncCredentialsStore.load(app) }.getOrNull()
         val rt = Runtime.getRuntime()
         val usedMb = ((rt.totalMemory() - rt.freeMemory()).coerceAtLeast(0L)) / (1024L * 1024L)
         val maxMb = rt.maxMemory() / (1024L * 1024L)
@@ -217,14 +218,14 @@ internal object SelfAgentReadTools {
         val limit = (args["limit"]?.jsonPrimitive?.intOrNull ?: 30).coerceIn(1, 60)
         val pm = context.packageManager
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val resolved = runCatching { pm.queryIntentActivities(intent, 0) }.getOrDefault(emptyList())
+        val resolved = runCatchingCancellable { pm.queryIntentActivities(intent, 0) }.getOrDefault(emptyList())
         data class AppHit(val label: String, val pkg: String, val activity: String, val score: Int)
         val seen = HashSet<String>()
         val all = resolved.mapNotNull { ri ->
             val info = ri.activityInfo ?: return@mapNotNull null
             val pkg = info.packageName?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
             if (!seen.add(pkg)) return@mapNotNull null
-            val label = runCatching { ri.loadLabel(pm).toString().trim() }.getOrDefault("").ifBlank { pkg }
+            val label = runCatchingCancellable { ri.loadLabel(pm).toString().trim() }.getOrDefault("").ifBlank { pkg }
             val ll = label.lowercase(Locale.ROOT)
             val pl = pkg.lowercase(Locale.ROOT)
             val matchScore = when {

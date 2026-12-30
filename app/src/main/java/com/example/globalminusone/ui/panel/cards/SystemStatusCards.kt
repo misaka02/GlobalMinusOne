@@ -173,7 +173,7 @@ fun StatBatteryBarComponent(orientation: ComponentOrientation = ComponentOrienta
             fitBatteryBarFonts(measurer, density, percentage, caption, widthPx, heightPx)
         }
         val batteryScroll = rememberScrollState()
-        val canScrollBattery = !LocalIsEditMode.current && (batteryScroll.canScrollForward || batteryScroll.canScrollBackward)
+        val canScrollBattery = !LocalIsEditMode.current
         Column(Modifier.align(Alignment.Center).fillMaxWidth().heightIn(max = maxHeight)
             .ownPanelScrollGestures(
                 enabled = canScrollBattery,
@@ -235,7 +235,7 @@ fun StatBatteryDetailComponent() {
     )
     BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 6.dp, vertical = 4.dp)) {
         val columns = (maxWidth.value / (76f * density.fontScale.coerceAtLeast(1f))).toInt().coerceIn(1, 3)
-        val canScrollDetail = !editing && (scroll.canScrollForward || scroll.canScrollBackward)
+        val canScrollDetail = !editing
         Column(Modifier.fillMaxSize().ownPanelScrollGestures(
             enabled = canScrollDetail,
             canScrollVertically = { dy -> if (dy < 0f) scroll.canScrollForward else scroll.canScrollBackward },

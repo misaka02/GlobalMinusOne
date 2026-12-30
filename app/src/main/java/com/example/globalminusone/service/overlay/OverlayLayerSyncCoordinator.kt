@@ -7,6 +7,8 @@ import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
 import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.data.policy.TriggerSpotConfig
 import com.example.globalminusone.data.policy.TriggerSpotType
+import com.example.globalminusone.data.policy.edgeSpotSlotKey
+import com.example.globalminusone.data.policy.expandEdgeSpotPositions
 import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -61,7 +63,12 @@ internal fun areTriggerSpotsAttached(
     isBallAttached: (String) -> Boolean
 ): Boolean = spots.all { spot ->
     when (spot.spotType) {
-        TriggerSpotType.EDGE_BAR -> isEdgeAttached(spot.id)
+        TriggerSpotType.EDGE_BAR -> {
+            val edges = expandEdgeSpotPositions(spot)
+            edges.isNotEmpty() && edges.all { edge ->
+                isEdgeAttached(edgeSpotSlotKey(spot.id, edge)) || (edges.size == 1 && isEdgeAttached(spot.id))
+            }
+        }
         TriggerSpotType.FLOATING_BALL -> isBallAttached(spot.id)
     }
 }
@@ -97,10 +104,13 @@ internal object EdgeTriggerDetachRecovery {
         if (intentionalRemove || destroying) return false
         val inCooldown = hasRequested && (nowElapsedMs - lastRequestElapsedMs) in 0L until cooldownMs
         if (inCooldown) return false
-        hasRequested = true
-        lastRequestElapsedMs = nowElapsedMs
         onLog("position=$position unexpected detach; requesting reconcile")
-        return requestReconcile("trigger_detach")
+        val requested = requestReconcile("trigger_detach")
+        if (requested) {
+            hasRequested = true
+            lastRequestElapsedMs = nowElapsedMs
+        }
+        return requested
     }
 }
 
@@ -132,7 +142,6 @@ internal fun createCoroutineDelayScheduler(scope: CoroutineScope): (Long, () -> 
  * 2. Bounded delayed retries after `BadTokenException` fallback to `TYPE_APPLICATION_OVERLAY`.
  * 3. Deferred window rebuild/sync while an edge trigger drag is active, flushed once drag ends.
  */
-@Suppress("LongParameterList")
 internal class OverlayLayerSyncCoordinator(
     private val schedule: (delayMs: Long, block: () -> Unit) -> (() -> Unit),
     private val isActive: () -> Boolean,
@@ -143,6 +152,8 @@ internal class OverlayLayerSyncCoordinator(
     private val hasBadTokenAccessibilityFailure: () -> Boolean,
     private val performLayerSync: (resetFailures: Boolean) -> Unit,
     private val performTriggerSync: () -> Unit,
+    private val performBallSync: () -> Unit,
+    private val performConfigRestoreSync: (windowsAlreadySynced: Boolean) -> Unit,
     private val onStatusOnlySync: (resetFailures: Boolean) -> Unit,
     private val reconnectDebounceMs: Long = RECONNECT_DEBOUNCE_MS,
     private val retryDelayMs: Long = BAD_TOKEN_RETRY_DELAY_MS,
@@ -154,11 +165,17 @@ internal class OverlayLayerSyncCoordinator(
 
     private var pendingLayerSync = false
     private var pendingLayerResetFailures = false
+    private var pendingLayerAllowBadTokenRetry = false
+    private var pendingConfigRestoreSync = false
     private var pendingTriggerSync = false
+    private var pendingBallSync = false
 
-    val hasPendingSync: Boolean get() = pendingLayerSync || pendingTriggerSync
+    val hasPendingSync: Boolean
+        get() = pendingLayerSync || pendingConfigRestoreSync || pendingTriggerSync || pendingBallSync
     val pendingLayerSyncRequested: Boolean get() = pendingLayerSync
+    val pendingConfigRestoreSyncRequested: Boolean get() = pendingConfigRestoreSync
     val pendingTriggerSyncRequested: Boolean get() = pendingTriggerSync
+    val pendingBallSyncRequested: Boolean get() = pendingBallSync
     val currentRetryAttempts: Int get() = retryAttemptsUsed
 
     fun onAccessibilityConnectionChanged(connected: Boolean) {
@@ -184,6 +201,27 @@ internal class OverlayLayerSyncCoordinator(
         }
     }
 
+    fun requestWindowReconcileSync(resetFailures: Boolean = false): Boolean {
+        if (!isActive()) return false
+        if (isEdgeDragging()) {
+            pendingLayerSync = true
+            pendingLayerResetFailures = pendingLayerResetFailures || resetFailures
+            return false
+        }
+        executeLayerSyncNow(resetFailures = resetFailures, allowBadTokenRetry = false)
+        return true
+    }
+
+    fun requestConfigurationRestoreSync(): Boolean {
+        if (!isActive()) return false
+        if (isEdgeDragging()) {
+            pendingConfigRestoreSync = true
+            return false
+        }
+        performConfigRestoreSync(false)
+        return true
+    }
+
     fun requestTriggerSync(): Boolean {
         if (!isActive()) return false
         if (isEdgeDragging()) {
@@ -194,37 +232,88 @@ internal class OverlayLayerSyncCoordinator(
         return true
     }
 
+    fun requestBallSync(): Boolean {
+        if (!isActive()) return false
+        if (isEdgeDragging()) {
+            pendingBallSync = true
+            return false
+        }
+        performBallSync()
+        return true
+    }
+
+    fun requestConfigurationChangeSync(applyImmediate: () -> Unit): Boolean {
+        if (!isActive()) return false
+        if (isEdgeDragging()) {
+            pendingTriggerSync = true
+            pendingBallSync = true
+            return false
+        }
+        applyImmediate()
+        return true
+    }
+
     fun requestNarrowEdgeTriggerSync(): Boolean = requestTriggerSync()
 
     fun deferTriggerSync() {
         if (isActive()) pendingTriggerSync = true
     }
 
-    fun onEdgeDragFinished() {
-        if (!isActive() || isEdgeDragging()) return
-        if (pendingLayerSync) {
-            val resetFailures = pendingLayerResetFailures
-            pendingLayerSync = false
-            pendingLayerResetFailures = false
-            pendingTriggerSync = false
+    fun onEdgeDragFinished(): Boolean {
+        if (!isActive() || isEdgeDragging()) return false
+        val runLayerSync = pendingLayerSync
+        val resetFailures = pendingLayerResetFailures
+        val allowRetry = pendingLayerAllowBadTokenRetry
+        val runConfigRestore = pendingConfigRestoreSync
+        val runTriggerSync = pendingTriggerSync
+        val runBallSync = pendingBallSync
+        val ranAnySync = runLayerSync || runConfigRestore || runTriggerSync || runBallSync
+        clearPendingSyncFlags()
+        if (runLayerSync) {
             executeLayerSyncNow(
                 resetFailures = resetFailures,
-                allowBadTokenRetry = isAccessibilityConnected() && isHighestOverlayRequested()
+                allowBadTokenRetry = allowRetry && isAccessibilityConnected() && isHighestOverlayRequested()
             )
-            return
         }
-        if (pendingTriggerSync) {
-            pendingTriggerSync = false
-            performTriggerSync()
+        if (runConfigRestore) {
+            runOrRequeueIfDragging(
+                action = { performConfigRestoreSync(runLayerSync) },
+                requeue = { pendingConfigRestoreSync = true }
+            )
+            return true
         }
+        if (runLayerSync) return true
+        flushDeferredTriggerAndBall(runTriggerSync, runBallSync)
+        return ranAnySync
     }
 
     fun cancel() {
         cancelScheduledJobs()
         retryAttemptsUsed = 0
+        clearPendingSyncFlags()
+    }
+
+    private inline fun runOrRequeueIfDragging(action: () -> Unit, requeue: () -> Unit) {
+        if (!isActive()) return
+        if (isEdgeDragging()) requeue() else action()
+    }
+
+    private fun flushDeferredTriggerAndBall(runTriggerSync: Boolean, runBallSync: Boolean) {
+        if (runTriggerSync) {
+            runOrRequeueIfDragging(action = performTriggerSync, requeue = { pendingTriggerSync = true })
+        }
+        if (runBallSync) {
+            runOrRequeueIfDragging(action = performBallSync, requeue = { pendingBallSync = true })
+        }
+    }
+
+    private fun clearPendingSyncFlags() {
         pendingLayerSync = false
         pendingLayerResetFailures = false
+        pendingLayerAllowBadTokenRetry = false
+        pendingConfigRestoreSync = false
         pendingTriggerSync = false
+        pendingBallSync = false
     }
 
     private fun shouldSyncLayerOnConnectionChange(): Boolean =
@@ -234,6 +323,7 @@ internal class OverlayLayerSyncCoordinator(
         if (isEdgeDragging()) {
             pendingLayerSync = true
             pendingLayerResetFailures = pendingLayerResetFailures || resetFailures
+            pendingLayerAllowBadTokenRetry = pendingLayerAllowBadTokenRetry || allowBadTokenRetry
             return
         }
         executeLayerSyncNow(resetFailures = resetFailures, allowBadTokenRetry = allowBadTokenRetry)
@@ -259,6 +349,7 @@ internal class OverlayLayerSyncCoordinator(
             if (isEdgeDragging()) {
                 pendingLayerSync = true
                 pendingLayerResetFailures = true
+                pendingLayerAllowBadTokenRetry = true
                 return@schedule
             }
             executeLayerSyncNow(resetFailures = true, allowBadTokenRetry = true)
@@ -276,5 +367,26 @@ internal class OverlayLayerSyncCoordinator(
         const val RECONNECT_DEBOUNCE_MS = 200L
         const val BAD_TOKEN_RETRY_DELAY_MS = 800L
         const val MAX_BAD_TOKEN_RETRIES = 2
+    }
+}
+
+/**
+ * Reconciles edge-trigger window z-order after [OverlayService] recovers the panel window during
+ * an edge-drag prepare attempt:
+ * - If prepare succeeded, drag is about to start so trigger sync must wait until drag ends.
+ * - If prepare rolled back, no drag starts on this edge bar, so sync triggers immediately (or
+ *   defers automatically if another edge bar is actively dragging) without leaving a stranded flag.
+ */
+internal fun syncTriggerAfterPanelPrepare(
+    forEdgeDrag: Boolean,
+    windowRecovered: Boolean,
+    prepareSucceeded: Boolean,
+    coordinator: OverlayLayerSyncCoordinator
+) {
+    if (!forEdgeDrag || !windowRecovered) return
+    if (prepareSucceeded) {
+        coordinator.deferTriggerSync()
+    } else {
+        coordinator.requestTriggerSync()
     }
 }

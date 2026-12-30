@@ -3,13 +3,14 @@ package com.example.globalminusone.screenassistant
 import android.content.Context
 import android.graphics.Bitmap
 import android.util.Base64
-import android.util.Log
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.ScreenAssistantConfig
 import com.example.globalminusone.data.ScreenOcrEngine
 import com.example.globalminusone.data.ai.AiModelPoolPolicy
 import com.example.globalminusone.data.ai.AiUsageSlot
 import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
 import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
+import com.example.globalminusone.data.security.ScreenAssistantSecretStore
 import com.example.globalminusone.system.ai.AiModelPoolStore
 import com.example.globalminusone.system.ai.AiUsageParser
 import com.example.globalminusone.system.ai.AiUsageStatsStore
@@ -108,7 +109,7 @@ internal object ScreenOcrCoordinator {
         allowRootNativeOcr: Boolean = false,
         loadFallbackSnapshot: (suspend () -> AccessibilityScreenSnapshot)? = null
     ): OcrRecognitionResult {
-        val rawResult = try {
+        val rawResult = runCatchingCancellable {
             when {
                 config.ocrEngine.isInstallFreeEngine() -> {
                     fallbackToHierarchyOnFailure(
@@ -128,10 +129,7 @@ internal object ScreenOcrCoordinator {
                 config.ocrEngine == ScreenOcrEngine.CUSTOM_HTTP_OCR -> runCustomHttpOcr(context, bitmap, config)
                 else -> runAutoOcr(context, bitmap, snapshot, config, allowRootNativeOcr, loadFallbackSnapshot)
             }
-        } catch (c: CancellationException) {
-            throw c
-        } catch (failure: Throwable) {
-            Log.w(TAG, "OCR engine unavailable", failure)
+        }.getOrElse { failure ->
             AppRuntimeLogStore.warn(RuntimeLogCategory.OCR, "OCR_UNAVAILABLE", failure.message ?: "识别引擎不可用")
             val reason = failure.message?.trim()?.take(120)?.ifBlank { null }
             OcrRecognitionResult(
@@ -160,8 +158,7 @@ internal object ScreenOcrCoordinator {
 
     private suspend fun enrichWithFallback(bitmap: Bitmap, blocks: List<ScreenTextBlock>): List<ScreenTextBlock> =
         withContext(Dispatchers.Default) {
-            runCatching { ScreenTextInpainter.enrichBlocksFromBitmap(bitmap, blocks) }.getOrElse { err ->
-                if (err is CancellationException) throw err
+            runCatchingCancellable { ScreenTextInpainter.enrichBlocksFromBitmap(bitmap, blocks) }.getOrElse { err ->
                 AppRuntimeLogStore.warn(
                     RuntimeLogCategory.OCR,
                     "OCR_ENRICH_FALLBACK",
@@ -173,11 +170,17 @@ internal object ScreenOcrCoordinator {
 
     private suspend fun resolveReadyPackId(context: Context, config: ScreenAssistantConfig): String? =
         withContext(Dispatchers.IO) {
-            runCatching {
+            runCatchingCancellable {
                 val store = OcrModelStore(context)
                 listOf(config.wasmOcrPackId, config.ppOcrLangPack)
                     .firstOrNull { it.isNotBlank() && store.isModelReady(it) }
                     ?: store.firstReadyModelId()
+            }.onFailure { err ->
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.OCR,
+                    "OCR_PACK_RESOLVE_FAIL",
+                    err.message ?: err.javaClass.simpleName
+                )
             }.getOrNull()
         }
 
@@ -320,8 +323,10 @@ internal object ScreenOcrCoordinator {
         postJsonWithAuthCancellable(endpoint, apiKey, payload.toString(), timeoutMs = 28_000).fold(
             onSuccess = { body ->
                 val content = extractOpenAiContent(body)
-                val usage = AiUsageParser.parseOrEstimateFromRawJson(body, prompt, content, imageCount = 1)
-                AiUsageStatsStore.recordUsage(context, AiUsageSlot.VISION_OCR, poolTarget?.first?.profile, model, usage)
+                recordVisionOcrUsageSafely {
+                    val usage = AiUsageParser.parseOrEstimateFromRawJson(body, prompt, content, imageCount = 1)
+                    AiUsageStatsStore.recordUsage(context, AiUsageSlot.VISION_OCR, poolTarget?.first?.profile, model, usage)
+                }
                 val blocks = ScreenAssistantPolicy.parseVisionOcrJson(content, bitmap.width, bitmap.height)
                 OcrRecognitionResult(blocks, "视觉大模型 ($model)", if (blocks.isEmpty()) "模型未返回有效文本坐标" else "")
             },
@@ -384,14 +389,22 @@ internal object ScreenOcrCoordinator {
         val cancelled = AtomicBoolean(false)
         cont.invokeOnCancellation {
             cancelled.set(true)
-            activeConn.getAndSet(null)?.let { conn -> runCatching { conn.disconnect() } }
+            activeConn.getAndSet(null)?.let { conn -> runCatchingCancellable { conn.disconnect() } }
         }
+        dispatchHttpJsonPost(cont, cancelled) {
+            executeHttpJsonPost(endpoint, bearerKey, jsonBody, timeoutMs, activeConn, cancelled, connectionOpener)
+        }
+    }
+
+    private fun dispatchHttpJsonPost(
+        cont: kotlinx.coroutines.CancellableContinuation<Result<String>>,
+        cancelled: AtomicBoolean,
+        block: () -> Result<String>
+    ) {
         try {
             httpExecutor.execute {
                 if (cancelled.get() || !cont.isActive) return@execute
-                val result = executeHttpJsonPost(
-                    endpoint, bearerKey, jsonBody, timeoutMs, activeConn, cancelled, connectionOpener
-                )
+                val result = runCatchingCancellable(block).getOrElse { Result.failure(it) }
                 if (cont.isActive && !cancelled.get()) cont.resume(result)
             }
         } catch (expectedRejected: java.util.concurrent.RejectedExecutionException) {
@@ -402,7 +415,6 @@ internal object ScreenOcrCoordinator {
     fun postJsonWithAuth(endpoint: String, bearerKey: String, jsonBody: String, timeoutMs: Int): Result<String> =
         executeHttpJsonPost(endpoint, bearerKey, jsonBody, timeoutMs, null, null, null)
 
-    @Suppress("LongParameterList")
     private fun executeHttpJsonPost(
         endpoint: String,
         bearerKey: String,
@@ -414,56 +426,73 @@ internal object ScreenOcrCoordinator {
     ): Result<String> {
         var conn: HttpURLConnection? = null
         return try {
-            val parsedUrl = validateApiEndpointForConnect(endpoint).getOrThrow()
-            conn = (connectionOpener?.invoke(parsedUrl) ?: parsedUrl.openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                instanceFollowRedirects = false
-                doOutput = true
-                connectTimeout = 10_000
-                readTimeout = timeoutMs
-                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                if (bearerKey.isNotBlank()) setRequestProperty("Authorization", "Bearer $bearerKey")
-            }
-            activeConn?.set(conn)
-            if (cancelled?.get() == true) {
-                conn.disconnect()
-                return Result.failure(CancellationException("HTTP request cancelled"))
-            }
-            conn.outputStream.use { it.write(jsonBody.toByteArray(Charsets.UTF_8)) }
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val text = stream?.use { input ->
-                val out = ByteArrayOutputStream()
-                val buf = ByteArray(8192)
-                val maxBytes = 2 * 1024 * 1024
-                while (true) {
-                    val n = input.read(buf)
-                    if (n < 0) break
-                    require(out.size() + n <= maxBytes) { "响应体积超过 2 MiB 安全限制" }
-                    out.write(buf, 0, n)
+            runCatchingCancellable {
+                val parsedUrl = validateApiEndpointForConnect(endpoint).getOrThrow()
+                val opened = (connectionOpener?.invoke(parsedUrl) ?: parsedUrl.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    instanceFollowRedirects = false
+                    doOutput = true
+                    connectTimeout = 10_000
+                    readTimeout = timeoutMs
+                    setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                    if (bearerKey.isNotBlank()) setRequestProperty("Authorization", "Bearer $bearerKey")
                 }
-                out.toString("UTF-8")
-            }.orEmpty()
-            if (code !in 200..299) Result.failure(IllegalStateException("HTTP $code: ${text.take(240)}"))
-            else Result.success(text)
-        } catch (c: CancellationException) {
-            throw c
-        } catch (t: Throwable) {
-            Result.failure(t)
+                conn = opened
+                activeConn?.set(opened)
+                if (cancelled?.get() == true) {
+                    opened.disconnect()
+                    throw CancellationException("HTTP request cancelled")
+                }
+                opened.outputStream.use { it.write(jsonBody.toByteArray(Charsets.UTF_8)) }
+                val code = opened.responseCode
+                val stream = if (code in 200..299) opened.inputStream else opened.errorStream
+                val text = stream?.let { readBoundedHttpResponse(it, cancelled) }.orEmpty()
+                check(code in 200..299) { "HTTP $code: ${text.take(240)}" }
+                text
+            }
         } finally {
             activeConn?.compareAndSet(conn, null)
             conn?.disconnect()
         }
     }
 
+    private fun readBoundedHttpResponse(
+        stream: java.io.InputStream,
+        cancelled: AtomicBoolean?
+    ): String = stream.use { input ->
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        val maxBytes = 2 * 1024 * 1024
+        while (true) {
+            if (cancelled?.get() == true) throw CancellationException("HTTP request cancelled")
+            val n = input.read(buf)
+            if (n < 0) break
+            require(out.size() + n <= maxBytes) { "响应体积超过 2 MiB 安全限制" }
+            out.write(buf, 0, n)
+        }
+        out.toString("UTF-8")
+    }
+
     fun extractOpenAiContent(rawBody: String): String {
-        val root = json.parseToJsonElement(rawBody).jsonObject
-        val first = root["choices"]?.jsonArray?.firstOrNull()?.jsonObject ?: return ""
-        val message = first["message"]?.jsonObject ?: return ""
+        val root = runCatchingCancellable { json.parseToJsonElement(rawBody) }.getOrNull() as? JsonObject
+            ?: return ""
+        val first = (root["choices"] as? JsonArray)?.firstOrNull() as? JsonObject ?: return ""
+        val message = first["message"] as? JsonObject ?: return ""
         return when (val contentEl = message["content"]) {
             is JsonPrimitive -> contentEl.contentOrNull.orEmpty()
             is JsonArray -> contentEl.mapNotNull { (it as? JsonObject)?.get("text")?.jsonPrimitive?.contentOrNull }.joinToString("\n")
             else -> ""
         }
     }
+
+    internal inline fun recordVisionOcrUsageSafely(record: () -> Unit): Boolean =
+        runCatchingCancellable(record)
+            .onFailure { err ->
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.OCR,
+                    "VISION_OCR_USAGE_STAT_FAIL",
+                    "${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}"
+                )
+            }
+            .isSuccess
 }

@@ -17,12 +17,14 @@ import com.example.globalminusone.data.ThemeConfig
 import com.example.globalminusone.data.TriggerConfig
 import com.example.globalminusone.data.TriggerPosition
 import com.example.globalminusone.data.TriggerSide
-import com.example.globalminusone.data.TriggerWay
 import com.example.globalminusone.data.operations.resolveSubPanelTheme
 import com.example.globalminusone.data.policy.ActivePanelSession
 import com.example.globalminusone.data.policy.TriggerSpotConfig
 import com.example.globalminusone.data.policy.TriggerSpotType
 import com.example.globalminusone.data.policy.buildActivePanelSession
+import com.example.globalminusone.data.policy.edgeSpotSlotKey
+import com.example.globalminusone.data.policy.expandEdgeSpotPositions
+import com.example.globalminusone.data.policy.parseSpotIdFromEdgeSlotKey
 import com.example.globalminusone.data.policy.resolveEffectiveGeometryTheme
 import com.example.globalminusone.data.policy.resolveEffectiveTriggerSpots
 import com.example.globalminusone.data.policy.resolveScenarioTriggerProtection
@@ -117,15 +119,25 @@ internal class TriggerOverlayCoordinator(private val host: TriggerOverlayCoordin
     }
 
     fun updateTriggerViews(configOverride: Configuration? = null) {
+        if (host.destroying) return
         val state = repository.state.value
         val config = state.triggerConfig
         if (!config.serviceEnabled) { removeAll(); updateTriggerViewsVisibility(configOverride); publishOverlayLayerStatus(); return }
         val (screenWidth, screenHeight) = host.getScreenSize()
         val accTarget = host.resolveAccessibilityTarget()
         val edgeSpots = resolveEffectiveTriggerSpots(state).filter { it.enabled && it.spotType == TriggerSpotType.EDGE_BAR }
-        val activeIds = edgeSpots.mapTo(HashSet()) { it.id }
-        edgeSpotSlots.keys.filter { it !in activeIds }.forEach { edgeSpotSlots.remove(it)?.remove() }
-        edgeSpots.forEach { ensureOrUpdateEdgeTrigger(it, screenWidth, screenHeight, config, accTarget) }
+        val activeSlotKeys = HashSet<String>()
+        val expandedEntries = ArrayList<Pair<TriggerSpotConfig, TriggerPosition>>(edgeSpots.size)
+        edgeSpots.forEach { spot ->
+            expandEdgeSpotPositions(spot).forEach { edge ->
+                activeSlotKeys.add(edgeSpotSlotKey(spot.id, edge))
+                expandedEntries.add(spot to edge)
+            }
+        }
+        edgeSpotSlots.keys.filter { it !in activeSlotKeys }.forEach { edgeSpotSlots.remove(it)?.remove() }
+        expandedEntries.forEach { (spot, edge) ->
+            ensureOrUpdateEdgeTrigger(spot, edge, screenWidth, screenHeight, config, accTarget)
+        }
         updateTriggerViewsVisibility(configOverride)
         publishOverlayLayerStatus()
     }
@@ -139,6 +151,7 @@ internal class TriggerOverlayCoordinator(private val host: TriggerOverlayCoordin
     }
 
     fun updateSuspensionBallView(configOverride: Configuration? = null) {
+        if (host.destroying) return
         val state = repository.state.value
         val config = state.triggerConfig
         val ballSpots = if (config.serviceEnabled) {
@@ -149,6 +162,9 @@ internal class TriggerOverlayCoordinator(private val host: TriggerOverlayCoordin
         if (ballSpots.isEmpty()) {
             host.accessibilityMouse?.exit(); updateTriggerViewsVisibility(configOverride); publishOverlayLayerStatus(); return
         }
+        if (ballSpots.none { spotToSuspensionBallConfig(it, state.suspensionBallConfig).mouseMode }) {
+            host.accessibilityMouse?.exit()
+        }
         val accTarget = host.resolveAccessibilityTarget()
         val (screenWidth, screenHeight) = host.getScreenSize()
         ballSpots.forEach { ensureOrUpdateBallSpot(it, state.suspensionBallConfig, screenWidth, screenHeight, accTarget) }
@@ -156,6 +172,7 @@ internal class TriggerOverlayCoordinator(private val host: TriggerOverlayCoordin
     }
 
     fun updateTriggerViewsVisibility(configOverride: Configuration? = null) {
+        if (host.destroying) return
         val state = repository.state.value
         val currentPkg = repository.currentForegroundPackage.value
         val cfg = configOverride ?: context.resources.configuration
@@ -166,7 +183,13 @@ internal class TriggerOverlayCoordinator(private val host: TriggerOverlayCoordin
         val autoClose = OverlayVisibilityPolicy.shouldAutoClosePanelInLandscape(
             state, isLandscape, isExpanded || panelVisibleNow, isLargeScreen
         )
-        if ((OverlayVisibilityPolicy.isBlacklisted(state, currentPkg) || autoClose) && panelVisibleNow && !host.panelClosing) {
+        if (shouldAutoClosePanelDuringVisibilitySync(
+                blacklistedOrAutoClose = OverlayVisibilityPolicy.isBlacklisted(state, currentPkg) || autoClose,
+                panelVisibleNow = panelVisibleNow,
+                panelClosing = host.panelClosing,
+                hasActiveEdgeDrag = hasActiveEdgeDrag()
+            )
+        ) {
             host.animateClosePanel()
         }
         val signals = ScenarioConditionMonitor.readSignalsIfNeeded(context, state, currentPkg, isLandscape)
@@ -216,19 +239,20 @@ internal class TriggerOverlayCoordinator(private val host: TriggerOverlayCoordin
 
     private fun ensureOrUpdateEdgeTrigger(
         spot: TriggerSpotConfig,
+        safeEdge: TriggerPosition,
         screenWidth: Int,
         screenHeight: Int,
         baseConfig: TriggerConfig,
         accessibilityTarget: AccessibilityWindowTarget?
     ) {
-        val safeEdge = if (spot.edge == TriggerPosition.BOTH) TriggerPosition.LEFT else spot.edge
-        val slot = edgeSpotSlots.getOrPut(spot.id) {
+        val slotKey = edgeSpotSlotKey(spot.id, safeEdge)
+        val slot = edgeSpotSlots.getOrPut(slotKey) {
             AndroidManagedOverlaySlot(context, host.windowManager) { v -> v.updateGestureExclusion(false) }
         }
         if (slot.view != null && slot.view?.position != safeEdge) slot.remove()
-        val projected = spotToTriggerConfig(spot, baseConfig)
+        val projected = spotToTriggerConfig(spot, baseConfig, edgeOverride = safeEdge)
         val params = getTriggerLayoutParams(safeEdge, screenWidth, screenHeight, projected)
-        val edgeHost = createEdgeSpotHost(spot.id)
+        val edgeHost = createEdgeSpotHost(spot.id, safeEdge)
         slot.sync(
             highestOverlay = repository.state.value.advancedConfig.highestOverlayLevel,
             accessibilityTarget = accessibilityTarget,
@@ -254,7 +278,6 @@ internal class TriggerOverlayCoordinator(private val host: TriggerOverlayCoordin
         accessibilityTarget: AccessibilityWindowTarget?
     ) {
         val sbConfig = spotToSuspensionBallConfig(spot, baseBall)
-        if (!sbConfig.mouseMode) host.accessibilityMouse?.exit()
         val geom = computeBallWindowGeometry(
             screenWidth, screenHeight, sbConfig.radiusDp,
             context.resources.displayMetrics.density, sbConfig.posXPercent, sbConfig.posYPercent
@@ -275,7 +298,7 @@ internal class TriggerOverlayCoordinator(private val host: TriggerOverlayCoordin
         }
         val ballHost = createBallSpotHost(spot.id)
         val previous = slot.view
-        if (previous != null && previous.isSnapAnimating) {
+        if (previous != null && shouldPreserveBallWindowPosition(previous.isSnapAnimating, previous.isManuallyDragging)) {
             (previous.layoutParams as? WindowManager.LayoutParams)?.let { currentLp ->
                 params.x = currentLp.x
                 params.y = currentLp.y
@@ -313,8 +336,8 @@ internal class TriggerOverlayCoordinator(private val host: TriggerOverlayCoordin
         )
     }
 
-    private fun createEdgeSpotHost(spotId: String): EdgeTriggerHost =
-        SpotEdgeTriggerHost(spotId, context, repository, host, edgeSpotSlots) { pos, sw, sh, cfg, ins ->
+    private fun createEdgeSpotHost(spotId: String, physicalEdge: TriggerPosition): EdgeTriggerHost =
+        SpotEdgeTriggerHost(spotId, physicalEdge, context, repository, host, edgeSpotSlots) { pos, sw, sh, cfg, ins ->
             getTriggerLayoutParams(pos, sw, sh, cfg, ins)
         }
 
@@ -357,17 +380,31 @@ internal class TriggerOverlayCoordinator(private val host: TriggerOverlayCoordin
     }
 }
 
-private class SpotEdgeTriggerHost(
+internal class SpotEdgeTriggerHost(
     private val spotId: String,
+    private val physicalEdge: TriggerPosition,
     private val context: Context,
     private val repository: MinusOneRepository,
     private val host: TriggerOverlayCoordinatorHost,
     private val edgeSpotSlots: Map<String, AndroidManagedOverlaySlot<EdgeTriggerView>>,
     private val layoutParamsBuilder: (TriggerPosition, Int, Int, TriggerConfig, WindowInsetsCompat?) -> WindowManager.LayoutParams
 ) : EdgeTriggerHost {
+    private var selectedFollowAnchor: PanelAnchor? = null
+
+    private fun syncSpotSession(anchor: PanelAnchor) {
+        selectedFollowAnchor = anchor
+        host.activeAnchor = anchor
+        host.activeSide = anchor.toLegacyTriggerSide(host.activeSide)
+        val st = repository.state.value
+        host.setActiveSession(buildActivePanelSession(st, resolveSpotOrFallback(st, spotId), anchor))
+    }
+
+    private fun effectiveAnchor(): PanelAnchor = selectedFollowAnchor ?: host.activeAnchor
+
     override val triggerConfig: TriggerConfig
         get() = repository.state.value.let { st ->
-            resolveSpotOrFallback(st, spotId)?.let { spotToTriggerConfig(it, st.triggerConfig) } ?: st.triggerConfig
+            resolveSpotOrFallback(st, spotId)?.let { spotToTriggerConfig(it, st.triggerConfig, edgeOverride = physicalEdge) }
+                ?: st.triggerConfig
         }
     override val panelWidthPercent: Int get() = repository.state.value.themeConfig.panelWidthPercent
     override val forceSecondSlide: Boolean get() = evaluateSpotForceSecondSlide(context, repository, spotId)
@@ -375,38 +412,44 @@ private class SpotEdgeTriggerHost(
     override val isDestroying: Boolean get() = host.destroying
     override var activeSide: TriggerSide
         get() = host.activeSide
-        set(value) { host.activeSide = value }
+        set(value) { syncSpotSession(PanelAnchor.fromTriggerSide(value)) }
     override var activeAnchor: PanelAnchor
-        get() = host.activeAnchor
-        set(value) {
-            val st = repository.state.value
-            host.setActiveSession(buildActivePanelSession(st, resolveSpotOrFallback(st, spotId), value))
-        }
+        get() = effectiveAnchor()
+        set(value) { syncSpotSession(value) }
     override fun setOpenProgress(progress: Float) = host.setOpenProgress(progress)
     override fun getScreenSize(): Pair<Int, Int> = host.getScreenSize()
     override fun resolveTriggerOpenSide(position: TriggerPosition, action: GestureAction?): TriggerSide =
         resolveTriggerOpenAnchor(position, action).toLegacyTriggerSide(host.activeSide)
     override fun resolveTriggerOpenAnchor(position: TriggerPosition, action: GestureAction?): PanelAnchor =
         repository.state.value.let { st ->
-            resolveSpotOrFallback(st, spotId)?.let { resolveSpotOpenAnchor(it, action, host.activeAnchor) }
-                ?: OverlayVisibilityPolicy.resolveTriggerOpenAnchor(st.triggerConfig.defaultShowSide, position, action, host.activeAnchor)
+            resolveSpotOrFallback(st, spotId)?.let { resolveSpotOpenAnchor(it, action, effectiveAnchor(), triggeredEdge = position) }
+                ?: OverlayVisibilityPolicy.resolveTriggerOpenAnchor(st.triggerConfig.defaultShowSide, position, action, effectiveAnchor())
         }
-    override fun resolveFollowPanelDimensions(): Pair<Float, Float> = computeSpotFollowDimensions(context, repository, host, spotId)
+    override fun resolveFollowPanelDimensions(): Pair<Float, Float> =
+        computeSpotFollowDimensions(context, repository, host, spotId, effectiveAnchor())
     override fun preparePanelForDragging(): Boolean {
-        val st = repository.state.value
-        host.setActiveSession(buildActivePanelSession(st, resolveSpotOrFallback(st, spotId), host.activeAnchor))
+        val anchor = effectiveAnchor()
+        syncSpotSession(anchor)
         return host.preparePanelForDragging()
     }
-    override fun onEdgeDragFinished() = host.onEdgeDragFinished()
+    override fun onEdgeDragFinished() {
+        selectedFollowAnchor = null
+        host.onEdgeDragFinished()
+    }
     override fun animateOpenPanel(side: TriggerSide, initialVelocity: Float) = animateOpenPanelAnchor(
-        resolveSpotOrFallback(repository.state.value, spotId)?.let { resolveSpotOpenAnchor(it, null, PanelAnchor.fromTriggerSide(side)) }
-            ?: PanelAnchor.fromTriggerSide(side), initialVelocity
+        resolveSpotOrFallback(repository.state.value, spotId)?.let {
+            resolveSpotOpenAnchor(it, null, PanelAnchor.fromTriggerSide(side), triggeredEdge = physicalEdge)
+        } ?: PanelAnchor.fromTriggerSide(side), initialVelocity
     )
     override fun animateOpenPanelAnchor(anchor: PanelAnchor, initialVelocity: Float) {
+        selectedFollowAnchor = null
         val st = repository.state.value
         host.animateOpenPanelSession(buildActivePanelSession(st, resolveSpotOrFallback(st, spotId), anchor), initialVelocity)
     }
-    override fun animateClosePanel(initialVelocity: Float) = host.animateClosePanel(initialVelocity)
+    override fun animateClosePanel(initialVelocity: Float) {
+        selectedFollowAnchor = null
+        host.animateClosePanel(initialVelocity)
+    }
     override fun performTickHaptic(useSystemVibrate: Boolean) = host.performTickHaptic(useSystemVibrate)
     override fun executeGestureAction(
         action: GestureAction, defaultPanelSide: TriggerSide,
@@ -416,8 +459,9 @@ private class SpotEdgeTriggerHost(
         position: TriggerPosition, screenWidth: Int, screenHeight: Int, config: TriggerConfig, callbackInsets: WindowInsetsCompat?
     ): WindowManager.LayoutParams = layoutParamsBuilder(position, screenWidth, screenHeight, config, callbackInsets)
     override fun updateTriggerLayout(view: View, params: WindowManager.LayoutParams) {
+        if (host.destroying) return
         val slot = (view as? EdgeTriggerView)?.let { ev -> edgeSpotSlots.values.firstOrNull { it.view === ev } }
-        if (slot != null) slot.updateLayout(view, params) else host.windowManager.updateViewLayout(view, params)
+        slot?.updateLayout(view, params)
     }
 }
 
@@ -427,11 +471,24 @@ private fun syncSlotVisibilityMap(
     shouldShowSpot: (TriggerSpotConfig?) -> Boolean,
     host: TriggerOverlayCoordinatorHost
 ) {
-    slots.forEach { (spotId, slot) ->
+    var anyBallVisible = false
+    var hidMouseOwnerBall = false
+    slots.forEach { (slotKey, slot) ->
         val view = slot.view ?: return@forEach
-        val show = shouldShowSpot(spotsById[spotId]) || (view as? EdgeTriggerView)?.isDraggingPanel == true
+        val spotId = parseSpotIdFromEdgeSlotKey(slotKey)
+        val activeEdgeDrag = (view as? EdgeTriggerView)?.isDraggingPanel == true
+        val activeBallMotion = (view as? SuspensionBallView)?.let {
+            shouldPreserveBallWindowPosition(it.isSnapAnimating, it.isManuallyDragging)
+        } == true
+        val show = shouldShowSpot(spotsById[spotId]) || activeEdgeDrag || activeBallMotion
         val mouseHide = host.accessibilityMouse?.keepBallHiddenForClick(view) == true
-        applyEdgeOrBallVisibility(view, show, mouseHide) { host.accessibilityMouse?.exit() }
+        if (view is SuspensionBallView) {
+            if (show) anyBallVisible = true else if (mouseHide) hidMouseOwnerBall = true
+        }
+        applyEdgeOrBallVisibility(view, show, mouseHide) {}
+    }
+    if (slots.values.any { it.view is SuspensionBallView } && (hidMouseOwnerBall || !anyBallVisible)) {
+        host.accessibilityMouse?.exit()
     }
 }
 
@@ -448,16 +505,20 @@ private fun evaluateSpotForceSecondSlide(context: Context, repository: MinusOneR
 }
 
 private fun computeSpotFollowDimensions(
-    context: Context, repository: MinusOneRepository, host: TriggerOverlayCoordinatorHost, spotId: String
+    context: Context,
+    repository: MinusOneRepository,
+    host: TriggerOverlayCoordinatorHost,
+    spotId: String,
+    anchor: PanelAnchor = host.activeAnchor
 ): Pair<Float, Float> {
     val (screenW, screenH) = host.getScreenSize()
     val cfg = context.resources.configuration
     val st = repository.state.value
-    val session = buildActivePanelSession(st, resolveSpotOrFallback(st, spotId), host.activeAnchor)
+    val session = buildActivePanelSession(st, resolveSpotOrFallback(st, spotId), anchor)
     val isLarge = isLargeScreenConfiguration(cfg)
     val theme = resolveSpotDisplayThemeForDrag(st, session, screenW > screenH && screenW > 0, isLarge)
     return resolveAnchorDimensionsPx(
-        screenW, screenH, theme, host.activeAnchor,
+        screenW, screenH, theme, anchor,
         context.resources.displayMetrics.density, cfg.smallestScreenWidthDp.toFloat(), isLarge
     )
 }
@@ -478,6 +539,18 @@ private fun applyEdgeOrBallVisibility(
         (view as? EdgeTriggerView)?.updateGestureExclusion(false)
     }
 }
+
+internal fun shouldAutoClosePanelDuringVisibilitySync(
+    blacklistedOrAutoClose: Boolean,
+    panelVisibleNow: Boolean,
+    panelClosing: Boolean,
+    hasActiveEdgeDrag: Boolean
+): Boolean = blacklistedOrAutoClose && panelVisibleNow && !panelClosing && !hasActiveEdgeDrag
+
+internal fun shouldPreserveBallWindowPosition(
+    isSnapAnimating: Boolean,
+    isManuallyDragging: Boolean
+): Boolean = isSnapAnimating || isManuallyDragging
 
 private fun resolveSpotOrFallback(state: GlobalMinusOneState, spotId: String): TriggerSpotConfig? =
     resolveEffectiveTriggerSpots(state).firstOrNull { it.id == spotId }

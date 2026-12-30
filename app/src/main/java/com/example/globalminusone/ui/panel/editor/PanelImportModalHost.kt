@@ -50,13 +50,13 @@ internal fun PanelImportBridgeEffects(
     }
 }
 
-@Suppress("LongParameterList")
 @Composable
 internal fun PanelPageAndImportModals(
     layoutLocked: Boolean,
     showDeletePageConfirm: Boolean,
     showNewPageTypeDialog: Boolean,
     pendingBackupPageImport: PanelBackupPageImportResult?,
+    deleteTargetPageId: String?,
     modalRealPage: Int,
     activeScopeId: String,
     overlayAnimMs: Int,
@@ -73,7 +73,9 @@ internal fun PanelPageAndImportModals(
         DeletePageConfirmModal(
             onConfirm = {
                 onDismissDeletePage()
-                if (allowLayoutEdit()) repository.deletePage(modalRealPage)
+                if (allowLayoutEdit()) {
+                    deleteLockedPanelPage(context, repository, deleteTargetPageId, modalRealPage)
+                }
             },
             onDismiss = onDismissDeletePage
         )
@@ -81,22 +83,36 @@ internal fun PanelPageAndImportModals(
 
     if (showNewPageTypeDialog && !layoutLocked) {
         NewPageTypeModal(
-            onSelectType = { layoutType: PageLayoutType ->
-                onDismissNewPage(true)
-                if (allowLayoutEdit()) repository.addPage(layoutType, subPanelId = activeScopeId)
+            onSelectType = { layoutType: PageLayoutType, customName: String ->
+                val created = tryCommitNewPanelPage(
+                    allowLayoutEdit = allowLayoutEdit,
+                    createPage = { repository.addPage(layoutType, name = customName, subPanelId = activeScopeId) },
+                    onDismissSuccess = { onDismissNewPage(true) }
+                )
+                if (created == NewPageCommitOutcome.WRITE_FAILED) {
+                    reportNewPageResult(context, -1)
+                }
             },
             onSelectPreset = { preset, customName ->
-                onDismissNewPage(true)
-                if (allowLayoutEdit()) repository.addPagePreset(preset, customName, subPanelId = activeScopeId)
+                val created = tryCommitNewPanelPage(
+                    allowLayoutEdit = allowLayoutEdit,
+                    createPage = { repository.addPagePreset(preset, customName, subPanelId = activeScopeId) },
+                    onDismissSuccess = { onDismissNewPage(true) }
+                )
+                if (created == NewPageCommitOutcome.WRITE_FAILED) {
+                    reportNewPageResult(context, -1)
+                }
             },
             onImportFromBackup = {
-                onDismissNewPage(false)
-                launchBackupPageImportWithPrecheck(
-                    context = context,
-                    repository = repository,
-                    onScheduleAfterEditExit = onScheduleAfterEditExit,
-                    onRequestFinishEditing = onRequestFinishEditing
-                )
+                if (allowLayoutEdit()) {
+                    onDismissNewPage(false)
+                    launchBackupPageImportWithPrecheck(
+                        context = context,
+                        repository = repository,
+                        onScheduleAfterEditExit = onScheduleAfterEditExit,
+                        onRequestFinishEditing = onRequestFinishEditing
+                    )
+                }
             },
             onDismiss = { onDismissNewPage(true) }
         )
@@ -112,6 +128,47 @@ internal fun PanelPageAndImportModals(
             repository = repository,
             onDismiss = onDismissBackupImport
         )
+    }
+}
+
+private fun deleteLockedPanelPage(
+    context: Context,
+    repository: MinusOneRepository,
+    deleteTargetPageId: String?,
+    fallbackPageIndex: Int
+) {
+    val livePages = repository.state.value.pages
+    val resolvedIdx = if (!deleteTargetPageId.isNullOrBlank()) {
+        livePages.indexOfFirst { it.id == deleteTargetPageId }
+    } else {
+        fallbackPageIndex
+    }
+    if (resolvedIdx < 0 || !repository.deletePage(resolvedIdx)) {
+        Toast.makeText(context, "删除页面失败，目标页已变化或仅剩最后一页", Toast.LENGTH_SHORT).show()
+    }
+}
+
+internal enum class NewPageCommitOutcome {
+    LOCKED,
+    WRITE_FAILED,
+    CREATED
+}
+
+internal fun tryCommitNewPanelPage(
+    allowLayoutEdit: () -> Boolean,
+    createPage: () -> Int,
+    onDismissSuccess: () -> Unit
+): NewPageCommitOutcome {
+    if (!allowLayoutEdit()) return NewPageCommitOutcome.LOCKED
+    val addedIndex = createPage()
+    if (addedIndex < 0) return NewPageCommitOutcome.WRITE_FAILED
+    onDismissSuccess()
+    return NewPageCommitOutcome.CREATED
+}
+
+private fun reportNewPageResult(context: Context, addedIndex: Int) {
+    if (addedIndex < 0) {
+        Toast.makeText(context, "新建页面失败，请检查布局锁定或页面上限", Toast.LENGTH_SHORT).show()
     }
 }
 

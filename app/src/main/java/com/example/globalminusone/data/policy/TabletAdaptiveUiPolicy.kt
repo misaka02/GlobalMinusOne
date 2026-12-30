@@ -88,7 +88,6 @@ object TabletAdaptiveUiPolicy {
             WindowWidthSizeClass.MEDIUM, WindowWidthSizeClass.EXPANDED -> FLOATING_WINDOW_LARGE_MIN_WIDTH_DP
         }
 
-    @Suppress("LongParameterList")
     fun resolveFloatingWindowInitialGeometry(
         availableWidthDp: Float,
         availableHeightDp: Float,
@@ -140,7 +139,6 @@ object TabletAdaptiveUiPolicy {
         }
     }
 
-    @Suppress("LongParameterList")
     fun resolvePagerPointerStep(
         isScroll: Boolean,
         isPress: Boolean,

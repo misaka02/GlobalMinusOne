@@ -8,6 +8,7 @@ import com.example.globalminusone.data.MIN_CARD_SPACING_DP
 import com.example.globalminusone.data.PanelGeometryOverride
 import com.example.globalminusone.data.ShowSideMode
 import com.example.globalminusone.data.ThemeConfig
+import com.example.globalminusone.data.TriggerPosition
 import com.example.globalminusone.data.policy.ScreenFormFactor
 import com.example.globalminusone.data.policy.ScreenLayoutProfile
 import com.example.globalminusone.data.policy.TABLET_SMALLEST_WIDTH_DP
@@ -98,9 +99,16 @@ object CrossFormFactorBackupAdapter {
         val srcPanelDp = (srcRefW * rawPct / 100f).roundToInt().coerceAtLeast(180)
         val hostW = hostProfile.widthDp.takeIf { it.isFinite() && it >= 240f } ?: 412f
         val hostH = hostProfile.heightDp.takeIf { it.isFinite() && it >= 240f } ?: 915f
+        val isBottomMain = CrossFormFactorGeometryHelper.isBottomMainPanel(incoming)
         val dual = if (isCross) {
-            CrossFormFactorGeometryHelper.mapSidePanelDualPercents(
-                srcRefW, rawPct, hostW, hostH, specs.factor, hostProfile.formFactor
+            CrossFormFactorGeometryHelper.mapPanelDualPercents(
+                srcRefW = srcRefW,
+                srcPercent = rawPct,
+                hostW = hostW,
+                hostH = hostH,
+                srcFactor = specs.factor,
+                hostFactor = hostProfile.formFactor,
+                isBottom = isBottomMain
             )
         } else {
             DualOrientationWidths(rawPct, rawPct, srcPanelDp.toFloat())
@@ -142,7 +150,6 @@ object CrossFormFactorBackupAdapter {
         )
     }
 
-    @Suppress("LongParameterList")
     fun adaptBackupForHostDevice(
         incoming: GlobalMinusOneState,
         current: GlobalMinusOneState,
@@ -157,7 +164,7 @@ object CrossFormFactorBackupAdapter {
     ): CrossFormFactorAdaptationResult {
         val assessment = assess(incoming, sourceSummary, hostProfile)
         val missingReport = inspectMissingApps(incoming, installedPackages, crossDevice = true)
-        val shouldSmartAdapt = assessment.isCrossFormFactor || (hostProfile.isLargeScreen && !assessment.hasExplicitSourceMetrics)
+        val shouldSmartAdapt = assessment.isCrossFormFactor
         val laidOut = when (mode) {
             BackupCrossFormFactorMode.EXACT_CLONE -> incoming
             BackupCrossFormFactorMode.CONTENT_ONLY_KEEP_HOST_LAYOUT -> keepHostLayout(incoming, current)
@@ -252,15 +259,13 @@ object CrossFormFactorBackupAdapter {
                 incoming.triggerConfig.landscapeBehavior == LandscapeTriggerBehavior.HIDE
             )
         if (phoneLikeOnTablet) return ResolvedSourceSpecs(ScreenFormFactor.PHONE, true, 412, 915)
-        if (!hostProfile.isLargeScreen && incoming.themeConfig.panelWidthPercent <= 48) {
-            return ResolvedSourceSpecs(ScreenFormFactor.TABLET_OR_UNFOLDED, true, 1024, 768)
-        }
+        // Without explicit source screen metrics, never infer tablet form factor on a phone solely
+        // from a narrow panelWidthPercent (<= 48%): narrow phone sidebars are a common user setup.
         val fallbackW = hostProfile.widthDp.roundToInt().coerceAtLeast(360)
         val fallbackH = hostProfile.heightDp.roundToInt().coerceAtLeast(640)
         return ResolvedSourceSpecs(hostProfile.formFactor, false, fallbackW, fallbackH)
     }
 
-    @Suppress("LongParameterList")
     private fun formatAssessmentLine(
         isCross: Boolean, specs: ResolvedSourceSpecs, hostFactor: ScreenFormFactor,
         rawPct: Int, srcPanelDp: Int, dual: DualOrientationWidths, adaptedDp: Int
@@ -279,7 +284,6 @@ object CrossFormFactorBackupAdapter {
 
 internal object CrossFormFactorGeometryHelper {
 
-    @Suppress("LongParameterList")
     fun mapSidePanelDualPercents(
         srcRefW: Float,
         srcPercent: Int,
@@ -335,18 +339,39 @@ internal object CrossFormFactorGeometryHelper {
         }
     }
 
+    fun isBottomMainPanel(incoming: GlobalMinusOneState): Boolean =
+        incoming.triggerConfig.defaultShowSide == ShowSideMode.BOTTOM ||
+            (incoming.triggerConfig.defaultShowSide == ShowSideMode.FOLLOW_TRIGGER &&
+                incoming.triggerConfig.triggerPosition == TriggerPosition.BOTTOM)
+
+    fun mapPanelDualPercents(
+        srcRefW: Float,
+        srcPercent: Int,
+        hostW: Float,
+        hostH: Float,
+        srcFactor: ScreenFormFactor,
+        hostFactor: ScreenFormFactor,
+        isBottom: Boolean
+    ): DualOrientationWidths = if (isBottom) {
+        mapBottomPanelDualPercents(srcRefW, srcPercent, hostW, hostH, hostFactor)
+    } else {
+        mapSidePanelDualPercents(srcRefW, srcPercent, hostW, hostH, srcFactor, hostFactor)
+    }
+
     fun adaptPanelGeometry(
         source: PanelGeometryOverride,
         ctx: CrossFormFactorScreenContext,
         isBottom: Boolean = false
     ): AdaptedPanelGeometry {
-        val dual = if (isBottom) {
-            mapBottomPanelDualPercents(ctx.srcRefW, source.panelWidthPercent, ctx.hostW, ctx.hostH, ctx.hostFactor)
-        } else {
-            mapSidePanelDualPercents(
-                ctx.srcRefW, source.panelWidthPercent, ctx.hostW, ctx.hostH, ctx.srcFactor, ctx.hostFactor
-            )
-        }
+        val dual = mapPanelDualPercents(
+            srcRefW = ctx.srcRefW,
+            srcPercent = source.panelWidthPercent,
+            hostW = ctx.hostW,
+            hostH = ctx.hostH,
+            srcFactor = ctx.srcFactor,
+            hostFactor = ctx.hostFactor,
+            isBottom = isBottom
+        )
         val scale = computeMainScale(ctx.srcRefW, source.panelWidthPercent, dual.targetDp)
         val vPos = source.panelVerticalPositionPercent.coerceIn(0, 100)
         fun buildOverride(wPct: Int, sW: Float, sH: Float, land: Boolean) = PanelGeometryOverride(
@@ -365,7 +390,6 @@ internal object CrossFormFactorGeometryHelper {
         return AdaptedPanelGeometry(portrait, landscape, dual.targetDp, scale)
     }
 
-    @Suppress("LongParameterList")
     fun adaptLayout(
         incoming: GlobalMinusOneState,
         current: GlobalMinusOneState,
@@ -377,7 +401,7 @@ internal object CrossFormFactorGeometryHelper {
     ): GlobalMinusOneState {
         val hostW = hostProfile.widthDp.takeIf { it.isFinite() && it >= 240f } ?: 412f
         val hostH = hostProfile.heightDp.takeIf { it.isFinite() && it >= 240f } ?: 915f
-        val srcFactor = if (assessment.isCrossFormFactor) assessment.sourceFormFactor else ScreenFormFactor.PHONE
+        val srcFactor = assessment.sourceFormFactor
         val hasLandOvr = incoming.themeConfig.landscapeGeometryOverride != null
         val ctx = CrossFormFactorScreenContext(
             srcRefW = CrossFormFactorBackupAdapter.resolveSourceReferenceWidthDp(
@@ -388,7 +412,7 @@ internal object CrossFormFactorGeometryHelper {
             ),
             hostW = hostW, hostH = hostH, srcFactor = srcFactor, hostFactor = hostProfile.formFactor
         )
-        val isBottomMain = incoming.triggerConfig.defaultShowSide == ShowSideMode.BOTTOM
+        val isBottomMain = isBottomMainPanel(incoming)
         val mainGeo = adaptPanelGeometry(incoming.themeConfig.toGeometryOverride(), ctx, isBottomMain)
         val targetMainDp = if (useCurrentHostPanelWidth) {
             CrossFormFactorPageScaler.resolveCurrentHostMainDp(current.themeConfig, hostProfile)
@@ -423,7 +447,6 @@ internal object CrossFormFactorGeometryHelper {
         return ((targetMainDp - 20f).coerceAtLeast(160f) / (oldMainDp - 20f).coerceAtLeast(160f)).coerceIn(0.75f, 1.45f)
     }
 
-    @Suppress("LongParameterList")
     private fun adaptAllPages(
         incoming: GlobalMinusOneState,
         mainTheme: ThemeConfig,

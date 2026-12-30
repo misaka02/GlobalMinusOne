@@ -30,11 +30,12 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.example.globalminusone.data.*
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.first
 import kotlin.math.roundToInt
 import com.example.globalminusone.data.ComponentItem
-import com.example.globalminusone.data.GlobalMinusOneState
-import com.example.globalminusone.data.LinearReorderOutcome
-import com.example.globalminusone.data.LinearReorderSession
+import com.example.globalminusone.data.state.PanelPageLayoutState
+import com.example.globalminusone.data.state.LinearReorderOutcome
+import com.example.globalminusone.data.state.LinearReorderSession
 import com.example.globalminusone.data.MAX_CARD_SPACING_DP
 import com.example.globalminusone.data.MIN_CARD_SPACING_DP
 import com.example.globalminusone.data.MinusOneRepository
@@ -46,7 +47,6 @@ import com.example.globalminusone.data.resolvedCardReorderMs
 import com.example.globalminusone.ui.panel.editor.CardResizeGripMark
 import com.example.globalminusone.ui.panel.editor.ContainerDragHint
 import com.example.globalminusone.ui.panel.editor.LocalCardDragTrashState
-import com.example.globalminusone.ui.panel.editor.removeDraggedCardWithToast
 import com.example.globalminusone.ui.panel.gesture.LocalPanelGestureOwnership
 import com.example.globalminusone.ui.panel.LocalPanelPalette
 import com.example.globalminusone.ui.panel.gesture.LocalPanelScrollTarget
@@ -60,10 +60,11 @@ import com.example.globalminusone.ui.panel.editor.resolveCardResizeHandleSpec
 import com.example.globalminusone.ui.panel.gesture.rememberPanelFlingBehavior
 import com.example.globalminusone.ui.panel.gesture.rememberPanelScrollTarget
 import com.example.globalminusone.ui.panel.gesture.resizedCardSize
+import com.example.globalminusone.ui.panel.LocalPageViewportActive
 
 /** Editing mounts every card once. A drag cannot disappear when a lazy row leaves the viewport. */
 @Composable
-internal fun EditableLinearPage(page: PageConfig, pageIndex: Int, state: GlobalMinusOneState,
+internal fun EditableLinearPage(page: PageConfig, layoutState: PanelPageLayoutState,
     repository: MinusOneRepository, viewportAnchor: LinearViewportAnchor?,
     onViewportAnchorChanged: (LinearViewportAnchor) -> Unit, content: @Composable (ComponentItem) -> Unit) {
     val palette = LocalPanelPalette.current
@@ -74,13 +75,14 @@ internal fun EditableLinearPage(page: PageConfig, pageIndex: Int, state: GlobalM
     val ownership = LocalPanelGestureOwnership.current
     val expansion = compactCurtainFractions(page.components)
     val memory = LocalPageViewport.current ?: remember(page.id) { PageViewportMemory() }
-    val recordingRevision = remember(page.id) { memory.restoreRevision }
+    val recordingRevision = memory.restoreRevision
     val pageActive = LocalPageViewportActive.current
     val scroll = remember(page.id) { androidx.compose.foundation.ScrollState(memory.editScrollPx) }
     val scrollTarget = rememberPanelScrollTarget(scroll)
-    val entryAnchor = remember(page.id) { viewportAnchor }
+    val initialRevision = remember(page.id) { recordingRevision }
+    val entryAnchor = remember(page.id, recordingRevision) { viewportAnchor }
     var viewportHeightPx by remember(page.id) { mutableIntStateOf(0) }
-    var restoredAnchor by remember(page.id) { mutableStateOf(false) }
+    var restoredAnchor by remember(page.id, recordingRevision) { mutableStateOf(false) }
     val viewport = rememberEditDragViewport(scrollBy = { scroll.scrollBy(it) })
     var moving by remember(page.id) { mutableStateOf<String?>(null) }
     var previewOrder by remember(page.id) { mutableStateOf<List<String>?>(null) }
@@ -88,18 +90,29 @@ internal fun EditableLinearPage(page: PageConfig, pageIndex: Int, state: GlobalM
     var origin by remember { mutableFloatStateOf(0f) }
     var pointerOrigin by remember { mutableFloatStateOf(0f) }
     var scrollOrigin by remember { mutableFloatStateOf(0f) }
-    val selected = page.components.firstOrNull { it.id == state.selectedComponentId }
+    val selected = page.components.firstOrNull { it.id == layoutState.selectedComponentId }
     var sizePreview by remember(selected?.id) { mutableStateOf<Pair<Int, Int>?>(null) }
-    fun saveSize(w: Int, h: Int, heightChanged: Boolean = true) {
-        selected?.let { item -> repository.updateComponent(pageIndex, item.id) {
-            commitCardGeometry(it, it.x, it.y, w, h, resizeWidth = true, resizeHeight = heightChanged)
-        } }
+    fun saveSize(w: Int, h: Int, heightChanged: Boolean) {
+        val item = selected
+        if (item != null) {
+            val targetIdx = repository.state.value.pages.indexOfFirst { it.id == page.id }
+            val updated = targetIdx >= 0 && repository.updateComponent(targetIdx, item.id) {
+                commitCardGeometry(it, it.x, it.y, w, h, resizeWidth = true, resizeHeight = heightChanged)
+            }
+            if (!updated) {
+                android.widget.Toast.makeText(
+                    context, "保存卡片尺寸失败，页面已变动或布局已锁定", android.widget.Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
         sizePreview = null
     }
-    val columns = state.advancedConfig.gridColumns.coerceIn(8, 64)
+    val columns = layoutState.gridColumns.coerceIn(8, 64)
+    val componentIdSet = remember(page.components) { page.components.mapTo(HashSet()) { it.id } }
     DisposableEffect(page.id) { onDispose { viewport.end(); dragTrash?.cancelDrag() } }
-    LaunchedEffect(pageActive) {
-        if (!pageActive) {
+    LaunchedEffect(pageActive, layoutState.layoutLocked, componentIdSet, moving) {
+        val dragRemoved = moving != null && moving !in componentIdSet
+        if (!pageActive || layoutState.layoutLocked || dragRemoved) {
             moving = null; previewOrder = null; reorderSession = null; viewport.end(); dragTrash?.cancelDrag()
         }
     }
@@ -108,43 +121,63 @@ internal fun EditableLinearPage(page: PageConfig, pageIndex: Int, state: GlobalM
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val padding = with(density) { 12.dp.toPx() }
             val gap = with(density) {
-                state.themeConfig.cardSpacingDp.coerceIn(
+                layoutState.cardSpacingDp.coerceIn(
                     com.example.globalminusone.data.MIN_CARD_SPACING_DP,
                     com.example.globalminusone.data.MAX_CARD_SPACING_DP
                 ).dp.toPx()
             }
             val inset = gap.coerceAtLeast(0f)
             val availableWidth = (constraints.maxWidth - padding * 2).coerceAtLeast(1f)
-            val sx = availableWidth / columns
-            val sy = if (state.advancedConfig.heightUnitDp > 0) with(density) { state.advancedConfig.heightUnitDp.dp.toPx() } else sx
-            val order = previewOrder?.takeIf { it.toSet() == page.components.map { c -> c.id }.toSet() } ?: page.components.map { it.id }
-            val heights = page.components.associate { item ->
-                val resized = if (selected?.id == item.id) sizePreview?.let { item.copy(w = it.first, h = it.second, autoHeight = false) } ?: item else item
-                item.id to with(density) { componentDisplayHeightDp(resized, (resized.w * sx).toDp().value, columns,
-                    state.advancedConfig.heightUnitDp, density.fontScale, compactExpansion = expansion).dp.toPx() }
+            val (sx, sy) = safeGridStepPx(availableWidth, columns, layoutState.heightUnitDp, density.density)
+            val canvasLayout = remember(
+                page.components, previewOrder, selected?.id, sizePreview, availableWidth, columns,
+                layoutState.heightUnitDp, gap, density.density, density.fontScale, expansion
+            ) {
+                computeLinearCanvasLayout(
+                    components = page.components,
+                    previewOrder = previewOrder,
+                    selectedId = selected?.id,
+                    sizePreview = sizePreview,
+                    availableWidthPx = availableWidth,
+                    columns = columns,
+                    heightUnitDp = layoutState.heightUnitDp,
+                    gapPx = gap,
+                    density = density.density,
+                    fontScale = density.fontScale,
+                    compactExpansion = expansion
+                )
             }
-            val starts = mutableMapOf<String, Float>()
-            var end = inset
-            order.forEach { id -> starts[id] = end; end += ((heights[id] ?: sy) + gap).coerceAtLeast(16f) }
-            val anchorSpans = order.mapNotNull { id ->
-                // Normalize away the leading content inset: LazyList offsets are measured from
-                // after contentPadding, while this canvas starts its first card after `inset`.
-                starts[id]?.let { start -> LinearCardSpan(id, (start - inset).roundToInt(), (heights[id] ?: sy).roundToInt().coerceAtLeast(1)) }
-            }
-            SideEffect {
+            val order = canvasLayout.order
+            val heights = canvasLayout.heightsPx
+            val starts = canvasLayout.startsPx
+            val anchorSpans = canvasLayout.anchorSpans
+            val latestAnchorSpans by rememberUpdatedState(anchorSpans)
+            val latestOnViewportAnchorChanged by rememberUpdatedState(onViewportAnchorChanged)
+            LaunchedEffect(page.id, recordingRevision, entryAnchor) {
                 if (!restoredAnchor) {
-                    entryAnchor?.let { linearScrollForAnchor(it, anchorSpans)?.let { target -> scroll.dispatchRawDelta((target - scroll.value).toFloat()) } }
+                    val explicitReset = recordingRevision != initialRevision
+                    val target = entryAnchor?.let { linearScrollForAnchor(it, latestAnchorSpans) }
+                        ?: if (explicitReset) memory.editScrollPx else 0
+                    if (explicitReset || target > 0) {
+                        val applied = restoreSavedScrollOffset(scroll, target, allowZeroReset = explicitReset)
+                        if (explicitReset && !applied) {
+                            snapshotFlow { scroll.isScrollInProgress }.first { !it }
+                            restoreSavedScrollOffset(scroll, target, allowZeroReset = true)
+                        }
+                    }
                     restoredAnchor = true
                 }
             }
-            LaunchedEffect(page.id, anchorSpans, pageActive, restoredAnchor) {
+            LaunchedEffect(page.id, pageActive, recordingRevision, restoredAnchor) {
                 if (!pageActive || !restoredAnchor) return@LaunchedEffect
                 snapshotFlow { scroll.value }.collect { scrollPx ->
-                    val anchor = anchorAtLinearScroll(anchorSpans, scrollPx)
-                    if (memory.recordEditingViewport(scrollPx, anchor, recordingRevision)) anchor?.let(onViewportAnchorChanged)
+                    val anchor = anchorAtLinearScroll(latestAnchorSpans, scrollPx)
+                    if (memory.recordEditingViewport(scrollPx, anchor, recordingRevision)) {
+                        anchor?.let(latestOnViewportAnchorChanged)
+                    }
                 }
             }
-            val latestStarts by rememberUpdatedState(starts.toMap())
+            val latestStarts by rememberUpdatedState(starts)
             val latestHeights by rememberUpdatedState(heights)
             val latestOrder by rememberUpdatedState(order)
             LaunchedEffect(moving) {
@@ -163,24 +196,33 @@ internal fun EditableLinearPage(page: PageConfig, pageIndex: Int, state: GlobalM
             }
             val dragY = origin + ((viewport.pointer?.y ?: pointerOrigin) - pointerOrigin) + viewport.consumedScroll - scrollOrigin
             val toolsInset = with(density) { (dockBottomClearance + 28.dp).toPx() }
-            val baseExtent = maxOf(end + toolsInset, if (moving != null) dragY + (heights[moving] ?: sy) + gap + toolsInset else 0f)
+            val baseExtent = computeLinearDragExtentPx(
+                contentEndPx = canvasLayout.contentEndPx,
+                movingId = moving,
+                dragY = dragY,
+                heightsPx = heights,
+                fallbackStepY = sy,
+                gapPx = gap,
+                toolsInsetPx = toolsInset
+            )
             val viewportMaxHeightPx = constraints.maxHeight.toFloat()
-            val extent by remember(scroll, baseExtent, viewportMaxHeightPx) {
-                derivedStateOf { maxOf(baseExtent, scroll.value + viewportMaxHeightPx) }
-            }
+            val extent = maxOf(baseExtent, viewportMaxHeightPx)
+            val latestLayoutLocked by rememberUpdatedState(layoutState.layoutLocked)
             Box(Modifier.fillMaxSize().onGloballyPositioned {
                 viewport.bounds = it.boundsInRoot()
                 viewportHeightPx = it.size.height
             }
-                .verticalScroll(scroll, enabled = !ownership.exclusiveVerticalActive, flingBehavior = rememberPanelFlingBehavior())) {
+                .verticalScroll(scroll, enabled = true, flingBehavior = rememberPanelFlingBehavior())) {
                 Box(Modifier.fillMaxWidth().height(with(density) { extent.toDp() })) {
                     page.components.forEach { item -> key(item.id) {
+                        val latestItem by rememberUpdatedState(item)
                         var dragTargetCoordinates by remember(item.id) { mutableStateOf<LayoutCoordinates?>(null) }
                         val dragging = moving == item.id
-                        val targetY = if (dragging) dragY.coerceAtLeast(0f) else starts.getValue(item.id)
-                        val animMs = state.themeConfig.resolvedCardReorderMs()
-                        val reorderStyle = state.themeConfig.moduleAnimations.cardReorderStyle
-                        val slotOffset = Offset(padding, starts.getValue(item.id))
+                        val slotStartY = starts[item.id] ?: inset
+                        val targetY = if (dragging) dragY.coerceAtLeast(0f) else slotStartY
+                        val animMs = layoutState.cardReorderMs
+                        val reorderStyle = layoutState.cardReorderStyle
+                        val slotOffset = Offset(padding, slotStartY)
                         val motionController = rememberCardSlotMotionController(
                             key = item.id,
                             initialOffsetPx = slotOffset,
@@ -192,8 +234,8 @@ internal fun EditableLinearPage(page: PageConfig, pageIndex: Int, state: GlobalM
                             style = reorderStyle
                         )
                         val w = (if (selected?.id == item.id) sizePreview?.first ?: item.w else item.w).coerceIn(1, columns)
-                        val h = heights.getValue(item.id)
-                        if (dragging) Box(Modifier.offset { IntOffset(padding.roundToInt(), starts.getValue(item.id).roundToInt()) }
+                        val h = heights[item.id] ?: sy
+                        if (dragging) Box(Modifier.offset { IntOffset(padding.roundToInt(), slotStartY.roundToInt()) }
                             .size(with(density) { (w * sx).toDp() }, with(density) { h.toDp() })
                             .border(1.dp, palette.accent.copy(alpha = .6f), RoundedCornerShape(10.dp)))
                         Box(Modifier.offset {
@@ -203,30 +245,32 @@ internal fun EditableLinearPage(page: PageConfig, pageIndex: Int, state: GlobalM
                             .size(with(density) { (w * sx).toDp() }, with(density) { h.toDp() })
                             .zIndex(if (dragging) 2f else 0f)
                             .cardPickupVisuals(motionController, rotationDeg = 0f, isDragging = dragging, maxLiftScale = 0.025f, maxShadowDp = 10f)
-                            .then(if (state.selectedComponentId == item.id) Modifier.border(2.dp, palette.accent, RoundedCornerShape(10.dp)) else Modifier)) {
+                            .then(if (layoutState.selectedComponentId == item.id) Modifier.border(2.dp, palette.accent, RoundedCornerShape(10.dp)) else Modifier)) {
                             CompositionLocalProvider(LocalPanelScrollTarget provides scrollTarget) { content(item) }
                             Box(cardEditDragTarget(item)
                                 .onGloballyPositioned { dragTargetCoordinates = it }
                                 .pointerInput(page.id, item.id) {
-                                    detectStationaryDragGestures(ownership, onTap = { repository.selectComponent(item.id) }, onDragStart = start@{ point ->
+                                    detectStationaryDragGestures(ownership, onTap = { repository.selectComponent(latestItem.id) }, onDragStart = start@{ point ->
                                         motionController.snapToCurrent()
                                         reorderSession = repository.beginLinearReorder(page.id)
                                         if (reorderSession == null) {
-                                            if (state.advancedConfig.layoutLocked) {
+                                            if (latestLayoutLocked) {
                                                 android.widget.Toast.makeText(
                                                     context, "布局已锁定，请先解锁后再拖拽排序", android.widget.Toast.LENGTH_SHORT
                                                 ).show()
                                             }
                                             return@start
                                         }
-                                        origin = latestStarts.getValue(item.id)
+                                        val curItem = latestItem
+                                        val itemStart = latestStarts[curItem.id] ?: return@start
+                                        origin = itemStart
                                         pointerOrigin = dragTargetCoordinates?.takeIf { it.isAttached }?.localToRoot(point)?.y
                                             ?: (viewport.bounds.top + origin - scroll.value + point.y)
                                         scrollOrigin = viewport.consumedScroll; previewOrder = latestOrder
-                                        repository.selectComponent(item.id); moving = item.id; viewport.begin(Offset(0f, pointerOrigin))
-                                        dragTrash?.beginCardDrag(item.title.ifBlank { item.type.label }, dragTargetCoordinates, point)
+                                        repository.selectComponent(curItem.id); moving = curItem.id; viewport.begin(Offset(0f, pointerOrigin))
+                                        dragTrash?.beginCardDrag(curItem.title.ifBlank { curItem.type.label }, dragTargetCoordinates, point)
                                     }, onDrag = { change, amount ->
-                                        if (moving == item.id) {
+                                        if (moving == latestItem.id) {
                                             change.consume(); viewport.moveBy(amount)
                                             dragTrash?.trackCardMove(dragTargetCoordinates, change.position, amount)
                                         }
@@ -235,7 +279,7 @@ internal fun EditableLinearPage(page: PageConfig, pageIndex: Int, state: GlobalM
                                             viewport.consumedScroll - scrollOrigin).coerceAtLeast(0f)
                                         motionController.seedDragOffset(Offset(padding, releaseY))
                                         if (dragTrash?.consumeDropOnTrash() == true) {
-                                            removeDraggedCardWithToast(context, repository, page.id, item)
+                                            dragTrash.requestDeleteConfirmation(page.id, latestItem)
                                         } else {
                                             reorderSession?.let { session ->
                                                 reportLinearReorderOutcome(
@@ -255,12 +299,23 @@ internal fun EditableLinearPage(page: PageConfig, pageIndex: Int, state: GlobalM
                                         }
                                         moving = null; previewOrder = null; reorderSession = null; viewport.end(); dragTrash?.cancelDrag()
                                     }, positionInStableSpace = { point ->
-                                        dragTargetCoordinates?.takeIf { it.isAttached }?.localToRoot(point) ?: point
+                                        dragTargetCoordinates?.takeIf { it.isAttached }?.localToRoot(point)
                                     })
                                 }) { ContainerDragHint(item) }
-                            if (selected?.id == item.id && !dragging) LinearCardResizeGrip(item.copy(h = kotlin.math.ceil(h / sy).toInt().coerceIn(1, 120)), sx, sy, columns,
-                                Modifier.align(Alignment.BottomEnd), onPreview = { sizePreview = it },
-                                onCommit = { size, heightChanged -> saveSize(size.first, size.second, heightChanged) })
+                            if (selected?.id == item.id && !dragging) {
+                                val safeSy = sanitizePositiveFinite(sy, 1f)
+                                val displayRows = kotlin.math.ceil(h / safeSy).toInt().coerceIn(1, 120)
+                                LinearCardResizeGrip(
+                                    item = item,
+                                    renderedRows = displayRows,
+                                    sx = sx,
+                                    sy = safeSy,
+                                    columns = columns,
+                                    modifier = Modifier.align(Alignment.BottomEnd),
+                                    onPreview = { sizePreview = it },
+                                    onCommit = { size, heightChanged -> saveSize(size.first, size.second, heightChanged) }
+                                )
+                            }
                         }
                     } }
                 }
@@ -269,28 +324,80 @@ internal fun EditableLinearPage(page: PageConfig, pageIndex: Int, state: GlobalM
     }
 }
 
+internal fun resolveLinearResizeCommit(
+    persistedH: Int,
+    initialW: Int,
+    initialRenderedRows: Int,
+    deltaX: Float,
+    deltaY: Float,
+    sx: Float,
+    sy: Float,
+    columns: Int
+): Triple<Int, Int, Boolean> {
+    val resized = resizedCardSize(initialW, initialRenderedRows, deltaX, deltaY, sx, sy, columns)
+    val heightChanged = kotlin.math.abs(deltaY) >= sy * 0.5f && resized.second != initialRenderedRows
+    val finalH = if (heightChanged) resized.second else persistedH
+    return Triple(resized.first, finalH, heightChanged)
+}
+
 @Composable
-private fun LinearCardResizeGrip(item: ComponentItem, sx: Float, sy: Float, columns: Int, modifier: Modifier,
-    onPreview: (Pair<Int, Int>?) -> Unit, onCommit: (Pair<Int, Int>, Boolean) -> Unit) {
+private fun LinearCardResizeGrip(
+    item: ComponentItem,
+    renderedRows: Int,
+    sx: Float,
+    sy: Float,
+    columns: Int,
+    modifier: Modifier,
+    onPreview: (Pair<Int, Int>?) -> Unit,
+    onCommit: (Pair<Int, Int>, Boolean) -> Unit
+) {
     val current by rememberUpdatedState(item)
+    val currentRenderedRows by rememberUpdatedState(renderedRows)
     val preview by rememberUpdatedState(onPreview)
     val commit by rememberUpdatedState(onCommit)
     val palette = LocalPanelPalette.current
     val density = LocalDensity.current
     val cardWidthDp = with(density) { (item.w.coerceIn(1, columns) * sx).toDp().value }
-    val cardHeightDp = with(density) { (item.h.coerceAtLeast(1) * sy).toDp().value }
+    val cardHeightDp = with(density) { (renderedRows.coerceAtLeast(1) * sy).toDp().value }
     val handleSpec = resolveCardResizeHandleSpec(cardWidthDp, cardHeightDp)
     Box(modifier
         .offset(x = handleSpec.cornerOutwardOffsetDp.dp, y = handleSpec.cornerOutwardOffsetDp.dp)
         .size(handleSpec.cornerSizeDp.dp)
         .semantics { contentDescription = "拖动调整卡片宽高" }
         .ownPanelScrollGestures(true, lockFromDown = true).pointerInput(item.id, sx, sy, columns) {
-            var initial = 1 to 1; var delta = Offset.Zero; var final = initial
-            detectDragGestures(onDragStart = { initial = current.w to current.h; final = initial; delta = Offset.Zero },
-                onDragEnd = { commit(final, final.second != initial.second); preview(null) }, onDragCancel = { preview(null) }) { change, amount ->
-                change.consume(); delta += amount
-                final = resizedCardSize(initial.first, initial.second, delta.x, delta.y, sx, sy, columns)
-                preview(final)
+            var initialW = 1
+            var initialRenderedH = 1
+            var persistedH = 1
+            var delta = Offset.Zero
+            var finalSize = 1 to 1
+            var heightChanged = false
+            detectDragGestures(
+                onDragStart = {
+                    initialW = current.w
+                    initialRenderedH = currentRenderedRows
+                    persistedH = current.h
+                    finalSize = initialW to persistedH
+                    heightChanged = false
+                    delta = Offset.Zero
+                },
+                onDragEnd = { commit(finalSize, heightChanged); preview(null) },
+                onDragCancel = { preview(null) }
+            ) { change, amount ->
+                change.consume()
+                delta += amount
+                val (w, h, hChanged) = resolveLinearResizeCommit(
+                    persistedH = persistedH,
+                    initialW = initialW,
+                    initialRenderedRows = initialRenderedH,
+                    deltaX = delta.x,
+                    deltaY = delta.y,
+                    sx = sx,
+                    sy = sy,
+                    columns = columns
+                )
+                finalSize = w to h
+                heightChanged = hChanged
+                preview(if (hChanged) w to h else w to initialRenderedH)
             }
         }, contentAlignment = Alignment.BottomEnd) {
         CardResizeGripMark(palette.accent, Modifier.padding(8.dp))

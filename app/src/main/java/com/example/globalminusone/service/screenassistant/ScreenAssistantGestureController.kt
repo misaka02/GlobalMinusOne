@@ -190,8 +190,10 @@ internal class ScreenAssistantGestureController(
         var pathLen = 0f
         for (i in snapViewPoints.indices) {
             val (px, py) = snapViewPoints[i]
-            if (px < minX) minX = px; if (px > maxX) maxX = px
-            if (py < minY) minY = py; if (py > maxY) maxY = py
+            if (px < minX) minX = px
+            if (px > maxX) maxX = px
+            if (py < minY) minY = py
+            if (py > maxY) maxY = py
             if (i > 0) pathLen += hypot(px - snapViewPoints[i - 1].first, py - snapViewPoints[i - 1].second)
         }
         val spanX = maxX - minX; val spanY = maxY - minY

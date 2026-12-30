@@ -1,7 +1,9 @@
 package com.example.globalminusone.ui.panel.cards
 
 import androidx.compose.foundation.clickable
+import com.example.globalminusone.ui.panel.PanelConfirmDialog
 import com.example.globalminusone.ui.panel.editor.reserveHoldWhileFocused
+import com.example.globalminusone.ui.shared.GmoConfirmSpec
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -63,9 +65,6 @@ import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.policy.TEXT_LABEL_FONT_SIZE_SP
 import com.example.globalminusone.data.policy.TEXT_LABEL_LINE_HEIGHT_SP
 import com.example.globalminusone.data.policy.DefaultPresets
-import com.example.globalminusone.data.GlobalMinusOneState
-import com.example.globalminusone.data.MinusOneRepository
-import com.example.globalminusone.system.SystemController
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.map
@@ -78,16 +77,6 @@ import com.example.globalminusone.ui.panel.editor.ClipboardClearConfirmationCont
 import com.example.globalminusone.ui.panel.gesture.PanelGestureAxis
 import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
 import com.example.globalminusone.ui.panel.gesture.rememberPanelFlingBehavior
-
-@Composable
-fun HitokotoCardComponent(
-    state: GlobalMinusOneState,
-    repository: MinusOneRepository
-) {
-    HitokotoCardContent(state.appearanceConfig.customMotto, { repository.isPanelExpanded }) { next ->
-        repository.updateAppearanceConfig { it.copy(customMotto = next) }
-    }
-}
 
 internal fun formatClockForTimeZone(epochMillis: Long, timeZone: TimeZone): Pair<String, String> {
     val instant = Date(epochMillis)
@@ -144,15 +133,6 @@ internal fun HitokotoCardContent(customMotto: String, expandedState: () -> State
 }
 
 @Composable
-fun NoteCardComponent(
-    item: ComponentItem,
-    pageIndex: Int,
-    repository: MinusOneRepository
-) {
-    NoteCardContent(item) { repository.updateComponentText(pageIndex, item.id, it) }
-}
-
-@Composable
 private fun DebouncedCardTextEffect(
     itemId: String,
     currentText: String,
@@ -172,6 +152,16 @@ private fun DebouncedCardTextEffect(
     }
 }
 
+/**
+ * Returns true only when external state changed AND the local editor has no uncommitted draft
+ * in flight (prevents external refreshes during the 300ms debounce window from overwriting edits).
+ */
+internal fun shouldSyncExternalCardText(
+    incoming: String,
+    localText: String,
+    lastCommitted: String
+): Boolean = localText == lastCommitted && incoming != lastCommitted
+
 @Composable
 internal fun NoteCardContent(item: ComponentItem, onTextChanged: (String) -> Unit) {
     val cardColors = LocalCardColors.current
@@ -181,11 +171,9 @@ internal fun NoteCardContent(item: ComponentItem, onTextChanged: (String) -> Uni
     var noteField by remember(item.id) { mutableStateOf(TextFieldValue(item.textContent, TextRange(item.textContent.length))) }
     var lastCommitted by remember(item.id) { mutableStateOf(item.textContent) }
     LaunchedEffect(item.textContent) {
-        if (item.textContent != lastCommitted) {
+        if (shouldSyncExternalCardText(item.textContent, noteField.text, lastCommitted)) {
             lastCommitted = item.textContent
-            if (item.textContent != noteField.text) {
-                noteField = TextFieldValue(item.textContent, TextRange(item.textContent.length))
-            }
+            noteField = TextFieldValue(item.textContent, TextRange(item.textContent.length))
         }
     }
     fun flushNote(text: String) {
@@ -199,17 +187,23 @@ internal fun NoteCardContent(item: ComponentItem, onTextChanged: (String) -> Uni
         com.example.globalminusone.data.policy.resolveBoundMarkdownLabel(boundMdUri, item.subtitle) }
     Column(modifier = Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         NoteCardTextArea(
-            noteField = noteField, isEditMode = isEditMode, cardColors = cardColors,
-            onFocusAndFieldChange = { noteField = it }, onBlurFlush = { flushNote(noteField.text) },
+            noteField = noteField, isEditMode = isEditMode, inputLocked = isAppending, cardColors = cardColors,
+            onFocusAndFieldChange = { if (!isAppending) noteField = it }, onBlurFlush = { flushNote(noteField.text) },
             modifier = Modifier.weight(1f).fillMaxWidth()
         )
         if (boundMdLabel.isNotEmpty()) {
             NoteCardMarkdownAppendBar(boundMdLabel, isAppending, !isEditMode, cardColors.accent, cardColors.textSecondary) {
+                val appendedSnapshot = noteField.text
                 com.example.globalminusone.ui.panel.tools.triggerNoteMarkdownAppend(
                     context = context, scope = scope, uriString = boundMdUri, boundLabel = boundMdLabel,
                     fileTemplate = item.markdownFileTemplate, entryTemplate = item.markdownEntryTemplate,
-                    noteText = noteField.text, isAppending = isAppending, setAppending = { isAppending = it },
-                    onCleared = { noteField = TextFieldValue(""); flushNote("") }
+                    noteText = appendedSnapshot, isAppending = isAppending, setAppending = { isAppending = it },
+                    onCleared = {
+                        if (noteField.text == appendedSnapshot) {
+                            noteField = TextFieldValue("")
+                            flushNote("")
+                        }
+                    }
                 )
             }
         }
@@ -218,11 +212,12 @@ internal fun NoteCardContent(item: ComponentItem, onTextChanged: (String) -> Uni
 
 @Composable
 private fun NoteCardTextArea(
-    noteField: TextFieldValue, isEditMode: Boolean, cardColors: CardColorPalette,
+    noteField: TextFieldValue, isEditMode: Boolean, inputLocked: Boolean, cardColors: CardColorPalette,
     onFocusAndFieldChange: (TextFieldValue) -> Unit, onBlurFlush: () -> Unit, modifier: Modifier = Modifier
 ) {
     val noteScroll = rememberScrollState()
-    val canScrollNote = !isEditMode && (noteScroll.canScrollForward || noteScroll.canScrollBackward)
+    val scrollEnabled = !isEditMode
+    val editable = !isEditMode && !inputLocked
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
     val tapInteraction = remember { MutableInteractionSource() }
@@ -231,17 +226,17 @@ private fun NoteCardTextArea(
         val minAreaHeight = maxHeight
         Box(
             modifier = Modifier.fillMaxSize()
-                .ownPanelScrollGestures(enabled = canScrollNote, axis = PanelGestureAxis.Vertical,
+                .ownPanelScrollGestures(enabled = scrollEnabled, axis = PanelGestureAxis.Vertical,
                     canScrollVertically = { dy -> if (dy < 0f) noteScroll.canScrollForward else noteScroll.canScrollBackward })
-                .reserveHoldWhileFocused(!isEditMode && isFocused)
-                .verticalScroll(noteScroll, enabled = canScrollNote, flingBehavior = rememberPanelFlingBehavior())
-                .clickable(enabled = !isEditMode, interactionSource = tapInteraction, indication = null) {
+                .reserveHoldWhileFocused(editable && isFocused)
+                .verticalScroll(noteScroll, enabled = scrollEnabled, flingBehavior = rememberPanelFlingBehavior())
+                .clickable(enabled = editable, interactionSource = tapInteraction, indication = null) {
                     onFocusAndFieldChange(noteField.copy(selection = TextRange(noteField.text.length)))
                     focusRequester.requestFocus(); keyboardController?.show()
                 }
         ) {
             BasicTextField(
-                value = noteField, onValueChange = onFocusAndFieldChange, enabled = !isEditMode,
+                value = noteField, onValueChange = onFocusAndFieldChange, enabled = editable,
                 modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = minAreaHeight)
                     .focusRequester(focusRequester).onFocusChanged { isFocused = it.isFocused; if (!it.isFocused) onBlurFlush() },
                 textStyle = TextStyle(color = cardColors.textPrimary, fontSize = 12.sp, lineHeight = 16.sp),
@@ -291,9 +286,9 @@ internal fun TextLabelCardContent(item: ComponentItem, onTextChanged: (String) -
     var textContent by remember(item.id) { mutableStateOf(item.textContent) }
     var lastCommitted by remember(item.id) { mutableStateOf(item.textContent) }
     LaunchedEffect(item.textContent) {
-        if (item.textContent != lastCommitted) {
+        if (shouldSyncExternalCardText(item.textContent, textContent, lastCommitted)) {
             lastCommitted = item.textContent
-            if (item.textContent != textContent) textContent = item.textContent
+            textContent = item.textContent
         }
     }
     fun flushLabel(text: String) {
@@ -320,22 +315,28 @@ internal fun TextLabelCardContent(item: ComponentItem, onTextChanged: (String) -
 }
 
 @Composable
-fun ClipboardCardComponent(
-    state: GlobalMinusOneState,
-    repository: MinusOneRepository,
-    systemController: SystemController
-) {
-    ClipboardCardContent(state.clipboardHistory, rememberClipboardHistoryActions(repository), rememberClipboardTextAccess(systemController))
-}
-
-@Composable
 internal fun ClipboardCardContent(records: List<ClipboardRecord>, history: ClipboardHistoryActions, clipboard: ClipboardTextAccess) {
     var clearRequest by remember { mutableStateOf<Set<String>?>(null) }
+    var pendingDeletePinned by remember { mutableStateOf<ClipboardRecord?>(null) }
     clearRequest?.let { expected -> ClipboardClearConfirmationContent(expected, history) { clearRequest = null } }
+    pendingDeletePinned?.let { target ->
+        PanelConfirmDialog(
+            spec = GmoConfirmSpec(
+                title = "删除置顶剪贴板记录？",
+                message = "「${target.text.take(60)}」已置顶，删除后无法恢复。",
+                confirmLabel = "确认删除",
+                destructive = true,
+                onConfirm = { history.deleteClipboardRecord(target.id) }
+            ),
+            onDismiss = { pendingDeletePinned = null }
+        )
+    }
     val cardColors = LocalCardColors.current
     val isEditMode = LocalIsEditMode.current
     val listState = rememberLazyListState()
-    val canScrollList = !isEditMode && (listState.canScrollForward || listState.canScrollBackward)
+    val scrollEnabled = !isEditMode
+    val visibleRecords = remember(records) { records.take(5) }
+    val hasUnpinnedRecords = remember(records) { records.any { !it.pinned } }
 
     Column(
         modifier = Modifier
@@ -367,7 +368,7 @@ internal fun ClipboardCardContent(records: List<ClipboardRecord>, history: Clipb
                 Spacer(modifier = Modifier.width(4.dp))
                 TextButton(
                     onClick = { clearRequest = history.currentRecords.filterNot { it.pinned }.map { it.id }.toSet() },
-                    enabled = records.any { !it.pinned },
+                    enabled = hasUnpinnedRecords,
                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
                     modifier = Modifier.height(24.dp)
                 ) {
@@ -389,17 +390,17 @@ internal fun ClipboardCardContent(records: List<ClipboardRecord>, history: Clipb
         } else {
             LazyColumn(
                 state = listState,
-                userScrollEnabled = canScrollList,
+                userScrollEnabled = scrollEnabled,
                 flingBehavior = rememberPanelFlingBehavior(),
                 modifier = Modifier.weight(1f).fillMaxWidth()
                     .ownPanelScrollGestures(
-                        enabled = canScrollList,
+                        enabled = scrollEnabled,
                         canScrollVertically = { dy -> if (dy < 0f) listState.canScrollForward else listState.canScrollBackward },
                         axis = PanelGestureAxis.Vertical
                     ),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                items(records.take(5), key = { it.id }) { record ->
+                items(visibleRecords, key = { it.id }) { record ->
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -449,7 +450,10 @@ internal fun ClipboardCardContent(records: List<ClipboardRecord>, history: Clipb
                                 )
                             }
                             IconButton(
-                                onClick = { history.deleteClipboardRecord(record.id) },
+                                onClick = {
+                                    if (record.pinned) pendingDeletePinned = record
+                                    else history.deleteClipboardRecord(record.id)
+                                },
                                 modifier = Modifier.size(22.dp)
                             ) {
                                 Icon(

@@ -543,8 +543,10 @@ fun resizedPageGridSpan(
 ): Pair<Int, Int> {
     val safeCols = maxColumns.coerceIn(1, 12)
     val safeRows = maxRows.coerceIn(1, 12)
-    val deltaCols = if (dxPx.isFinite()) (dxPx / pitchXPx.coerceAtLeast(8f)).roundToInt() else 0
-    val deltaRows = if (dyPx.isFinite()) (dyPx / pitchYPx.coerceAtLeast(8f)).roundToInt() else 0
+    val safePitchX = pitchXPx.sanitizeFiniteAtLeast(8f, 48f)
+    val safePitchY = pitchYPx.sanitizeFiniteAtLeast(8f, 48f)
+    val deltaCols = if (dxPx.isFinite()) (dxPx / safePitchX).roundToInt() else 0
+    val deltaRows = if (dyPx.isFinite()) (dyPx / safePitchY).roundToInt() else 0
     return (startSpanX + deltaCols).coerceIn(1, safeCols) to (startSpanY + deltaRows).coerceIn(1, safeRows)
 }
 

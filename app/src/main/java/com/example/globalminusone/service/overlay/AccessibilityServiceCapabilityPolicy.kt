@@ -3,11 +3,12 @@ package com.example.globalminusone.service.overlay
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.graphics.Rect
-import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import com.example.globalminusone.data.AdvancedConfig
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.screenassistant.AccessibilityScreenSnapshot
 import com.example.globalminusone.screenassistant.ExtractedSubImageCandidate
 import com.example.globalminusone.screenassistant.ScreenCaptureHub
@@ -80,7 +81,14 @@ internal object AccessibilityServiceCapabilityPolicy {
             info.eventTypes = desired.eventTypes
             info.flags = desired.flags
             service.serviceInfo = info
-        }.onFailure { Log.w(tag, "Could not update accessibility capabilities", it) }
+        }.onFailure { err ->
+            if (err is Error) throw err
+            AppRuntimeLogStore.warn(
+                RuntimeLogCategory.OVERLAY,
+                "A11Y_CAPABILITY_UPDATE_FAIL",
+                "$tag: ${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}"
+            )
+        }
     }
 }
 
@@ -137,10 +145,18 @@ private fun readAccessibilitySnapshotPass(
         )
         SnapshotReadPass(snapshot = base.copy(overlayObstructions = obstructions), windowCount = windowCount)
     } catch (failure: SecurityException) {
-        Log.w(tag, "Screen nodes inaccessible during capture", failure)
+        AppRuntimeLogStore.warn(
+            RuntimeLogCategory.OCR,
+            "A11Y_NODES_DENIED",
+            "$tag: ${failure.message.orEmpty().take(120)}"
+        )
         SnapshotReadPass(AccessibilityScreenSnapshot(emptyList(), emptyList()), windowCount = 0)
     } catch (failure: IllegalStateException) {
-        Log.w(tag, "Screen nodes changed during capture", failure)
+        AppRuntimeLogStore.warn(
+            RuntimeLogCategory.OCR,
+            "A11Y_NODES_CHANGED",
+            "$tag: ${failure.message.orEmpty().take(120)}"
+        )
         SnapshotReadPass(AccessibilityScreenSnapshot(emptyList(), emptyList()), windowCount = 0)
     } finally {
         recycleNodesQuietly(activeRoot, extraRoots)
@@ -323,13 +339,13 @@ internal fun executeSilentScreenshotPass(
                             if (token.isActive()) onResult(swBitmap, code) else runCatching { swBitmap?.recycle() }
                         }
                     } catch (e: IllegalArgumentException) {
-                        Log.e(tag, "Invalid screenshot hardware buffer", e)
+                        AppRuntimeLogStore.error(RuntimeLogCategory.OCR, "A11Y_SHOT_INVALID_BUF", "$tag: ${e.message.orEmpty().take(120)}")
                         mainHandler.post { if (token.isActive()) onResult(null, AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERNAL_ERROR) }
                     } catch (e: IllegalStateException) {
-                        Log.e(tag, "Screenshot buffer unavailable", e)
+                        AppRuntimeLogStore.error(RuntimeLogCategory.OCR, "A11Y_SHOT_BUF_UNAVAIL", "$tag: ${e.message.orEmpty().take(120)}")
                         mainHandler.post { if (token.isActive()) onResult(null, AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERNAL_ERROR) }
                     } catch (e: OutOfMemoryError) {
-                        Log.e(tag, "Out of memory converting screenshot bitmap", e)
+                        AppRuntimeLogStore.error(RuntimeLogCategory.OCR, "A11Y_SHOT_OOM", "$tag: ${e.message.orEmpty().take(120)}")
                         mainHandler.post { if (token.isActive()) onResult(null, AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERNAL_ERROR) }
                     } finally {
                         runCatching { hwBuffer.close() }
@@ -349,19 +365,19 @@ internal fun executeSilentScreenshotPass(
                         }
                         return
                     }
-                    Log.w(tag, "takeScreenshot failed with errorCode=$errorCode")
+                    AppRuntimeLogStore.warn(RuntimeLogCategory.OCR, "A11Y_SHOT_FAIL", "$tag: errorCode=$errorCode")
                     mainHandler.post { if (token.isActive()) onResult(null, errorCode) }
                 }
             }
         )
     } catch (e: SecurityException) {
-        Log.e(tag, "takeScreenshot denied by system", e)
+        AppRuntimeLogStore.error(RuntimeLogCategory.OCR, "A11Y_SHOT_DENIED", "$tag: ${e.message.orEmpty().take(120)}")
         if (token.isActive()) onResult(null, -2)
     } catch (e: IllegalStateException) {
-        Log.e(tag, "takeScreenshot rejected in current state", e)
+        AppRuntimeLogStore.error(RuntimeLogCategory.OCR, "A11Y_SHOT_STATE", "$tag: ${e.message.orEmpty().take(120)}")
         if (token.isActive()) onResult(null, -2)
     } catch (e: IllegalArgumentException) {
-        Log.e(tag, "takeScreenshot called with invalid display", e)
+        AppRuntimeLogStore.error(RuntimeLogCategory.OCR, "A11Y_SHOT_DISPLAY", "$tag: ${e.message.orEmpty().take(120)}")
         if (token.isActive()) onResult(null, -2)
     }
 }

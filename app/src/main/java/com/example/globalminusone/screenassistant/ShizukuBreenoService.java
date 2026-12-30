@@ -7,6 +7,8 @@ import android.os.Parcel;
 import android.os.Process;
 import android.os.RemoteException;
 import androidx.annotation.Keep;
+import com.example.globalminusone.data.policy.BreenoSystemProtocol;
+import com.example.globalminusone.data.policy.BreenoTilePolicy;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -49,7 +51,13 @@ public final class ShizukuBreenoService extends Binder {
         }
 
         data.enforceInterface(DESCRIPTOR);
+        if (data.dataAvail() < 4) {
+            throw new SecurityException("Truncated Breeno operation code");
+        }
         int op = data.readInt();
+        if (data.dataAvail() <= 0) {
+            throw new SecurityException("Missing Breeno target component");
+        }
         String component = data.readString();
         if (data.dataAvail() != 0 || component == null) {
             throw new SecurityException("Unexpected Breeno payload");
@@ -81,12 +89,15 @@ public final class ShizukuBreenoService extends Binder {
             final ByteArrayOutputStream errBuf = new ByteArrayOutputStream();
             final IOException[] errFailure = new IOException[1];
             Thread errReader = new Thread(() -> {
-                try {
-                    drainBounded(errStream, errBuf);
+                try (InputStream err = errStream) {
+                    drainBounded(err, errBuf);
                 } catch (IOException e) {
                     errFailure[0] = e;
+                } catch (IllegalStateException e) {
+                    errFailure[0] = new IOException(e.getMessage(), e);
                 }
             }, "shizuku-breeno-stderr");
+            errReader.setDaemon(true);
             errReader.start();
 
             ByteArrayOutputStream outBuf = new ByteArrayOutputStream();
@@ -112,6 +123,9 @@ public final class ShizukuBreenoService extends Binder {
         } finally {
             if (process != null) {
                 process.destroy();
+                if (process.isAlive()) {
+                    process.destroyForcibly();
+                }
             }
             Binder.restoreCallingIdentity(identity);
         }

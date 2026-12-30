@@ -98,6 +98,7 @@ internal class MainWorkspaceDestination(
     val triggerSegment: TriggerSegment = TriggerSegment.GESTURE,
     val toolsSegment: ToolsSegment = ToolsSegment.SCREEN,
     val showAbout: Boolean = false,
+    val showDiagnostics: Boolean = false,
     val expandPermissions: Boolean = false,
     val showTutorial: Boolean = false
 )
@@ -109,7 +110,8 @@ internal fun resolveWorkspaceDestination(screen: String): MainWorkspaceDestinati
     "ADVANCE" -> MainWorkspaceDestination(MainWorkspaceTab.TRIGGER, triggerSegment = TriggerSegment.BEHAVIOR)
     "THEME" -> MainWorkspaceDestination(MainWorkspaceTab.APPEARANCE)
     "SCREEN_ASSISTANT" -> MainWorkspaceDestination(MainWorkspaceTab.TOOLS, toolsSegment = ToolsSegment.SCREEN)
-    "AI_AGENT", "DIAGNOSTICS" -> MainWorkspaceDestination(MainWorkspaceTab.TOOLS, toolsSegment = ToolsSegment.AI_AGENT)
+    "AI_AGENT" -> MainWorkspaceDestination(MainWorkspaceTab.TOOLS, toolsSegment = ToolsSegment.AI_AGENT)
+    "DIAGNOSTICS" -> MainWorkspaceDestination(MainWorkspaceTab.OVERVIEW, showDiagnostics = true)
     "EXTEND", "CUSTOM_CARDS", "CUSTOM_CARDS_IMPORT" ->
         MainWorkspaceDestination(MainWorkspaceTab.TOOLS, toolsSegment = ToolsSegment.EXTEND)
     "CONFIG", "CONFIG_IMPORT_PAGE" -> MainWorkspaceDestination(MainWorkspaceTab.TOOLS, toolsSegment = ToolsSegment.BACKUP)

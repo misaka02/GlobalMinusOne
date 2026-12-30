@@ -3,8 +3,25 @@ package com.example.globalminusone.service.overlay
 import android.view.Choreographer
 import android.view.View
 import android.view.WindowManager
-import com.example.globalminusone.ui.motion.SpringPhysics1D
+import com.example.globalminusone.core.motion.SpringPhysics1D
+import com.example.globalminusone.core.motion.SpringSample
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import kotlin.math.roundToInt
+
+internal data class BallSnapStep(val x: Int, val settled: Boolean)
+
+/** Prevents off-screen edge-snap overshoot and settles immediately on crossing [targetX] or non-finite samples. */
+internal fun resolveBallSnapStep(startX: Int, targetX: Int, sample: SpringSample): BallSnapStep {
+    if (!sample.position.isFinite()) return BallSnapStep(targetX, settled = true)
+    val crossedTarget = (startX < targetX && sample.position >= targetX.toFloat()) ||
+        (startX > targetX && sample.position <= targetX.toFloat())
+    return if (sample.settled || crossedTarget) {
+        BallSnapStep(targetX, settled = true)
+    } else {
+        BallSnapStep(sample.position.roundToInt(), settled = false)
+    }
+}
 
 /** Coordinates deferred persistence during spring edge-snap so WindowManager syncs do not cut off animation. */
 internal class BallSnapSaveCoordinator {
@@ -66,7 +83,7 @@ internal class SuspensionBallSnapController(
         }
         saveCoordinator.schedule(onSettled)
         val spring = SpringPhysics1D(angularFrequency = 30f, positionTolerance = 0.5f, velocityTolerance = 10f)
-        val clampedVelocity = initialVelocityPxPerSec.coerceIn(-3200f, 3200f)
+        val clampedVelocity = initialVelocityPxPerSec.takeIf { it.isFinite() }?.coerceIn(-3200f, 3200f) ?: 0f
         var startFrameNanos = -1L
         val callback = object : Choreographer.FrameCallback {
             override fun doFrame(frameTimeNanos: Long) {
@@ -79,13 +96,30 @@ internal class SuspensionBallSnapController(
                 if (startFrameNanos < 0L) startFrameNanos = frameTimeNanos
                 val elapsedSec = ((frameTimeNanos - startFrameNanos) / 1_000_000_000f).coerceAtLeast(0f)
                 val sample = spring.sample(startX.toFloat(), targetX.toFloat(), clampedVelocity, elapsedSec)
-                val nextX = if (sample.settled) targetX else sample.position.roundToInt()
+                val step = resolveBallSnapStep(startX, targetX, sample)
+                val nextX = step.x
                 val activeLp = (view.layoutParams as? WindowManager.LayoutParams) ?: fallbackLp
                 if (activeLp.x != nextX) {
                     activeLp.x = nextX
-                    runCatching { host.updateBallLayout(view, activeLp) }
+                    val failure = runCatching { host.updateBallLayout(view, activeLp) }.exceptionOrNull()
+                    if (failure is Error) {
+                        frameCallback = null
+                        throw failure
+                    }
+                    if (failure != null) {
+                        frameCallback = null
+                        if (failure !is IllegalArgumentException) {
+                            AppRuntimeLogStore.warn(
+                                RuntimeLogCategory.OVERLAY,
+                                "BALL_SNAP_LAYOUT_FAIL",
+                                "${failure.javaClass.simpleName}: ${failure.message.orEmpty().take(120)}"
+                            )
+                        }
+                        saveCoordinator.flush()
+                        return
+                    }
                 }
-                if (sample.settled) {
+                if (step.settled) {
                     frameCallback = null
                     saveCoordinator.flush()
                 } else {

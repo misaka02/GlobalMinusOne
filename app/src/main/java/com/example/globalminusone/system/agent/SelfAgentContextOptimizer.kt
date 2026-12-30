@@ -1,5 +1,6 @@
 package com.example.globalminusone.system.agent
 
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.agent.AgentChatUiMessage
 import com.example.globalminusone.data.agent.AgentMessageRole
 import com.example.globalminusone.data.agent.AgentPrivacySettings
@@ -31,13 +32,12 @@ internal object SelfAgentContextOptimizer {
     fun hasStagedLayoutUnlock(actions: List<PendingAgentAction>): Boolean =
         actions.any { action ->
             if (action.toolName != AgentToolRegistry.TOOL_UPDATE_SETTINGS) return@any false
-            val obj = runCatching { argsJson.parseToJsonElement(action.argumentsJson).jsonObject }.getOrNull() ?: return@any false
+            val obj = runCatchingCancellable { argsJson.parseToJsonElement(action.argumentsJson).jsonObject }.getOrNull() ?: return@any false
             val sec = (obj["section"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
             val locked = (obj["patch"] as? JsonObject)?.get("layoutLocked") as? JsonPrimitive
             sec.equals("advanced", ignoreCase = true) && locked?.booleanOrNull == false
         }
 
-    @Suppress("LongParameterList")
     fun buildHistoryMessages(
         allMessages: List<AgentChatUiMessage>,
         systemPrompt: String,
@@ -132,7 +132,6 @@ internal object SelfAgentContextOptimizer {
         }
     }
 
-    @Suppress("LongParameterList")
     fun formatHistoryTurnMessage(
         m: AgentChatUiMessage,
         isLastUser: Boolean,

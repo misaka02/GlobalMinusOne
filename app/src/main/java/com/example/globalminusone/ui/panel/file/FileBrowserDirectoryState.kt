@@ -1,6 +1,9 @@
 package com.example.globalminusone.ui.panel.file
 
 import androidx.compose.runtime.mutableStateOf
+import com.example.globalminusone.core.async.runCatchingCancellable
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.system.file.BrowserEntry
 import com.example.globalminusone.system.file.BrowserLocation
 import kotlinx.coroutines.CancellationException
@@ -86,8 +89,13 @@ internal class FileBrowserDirectoryState(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            runCatching { runOnIo { invalidateCache(current) } }
-                .onFailure { if (it is CancellationException) throw it }
+            runCatchingCancellable { runOnIo { invalidateCache(current) } }.onFailure { err ->
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.FILE,
+                    "DIR_CACHE_INVALIDATE_FAIL",
+                    "${current.title}: ${err.javaClass.simpleName}: ${err.message.orEmpty().take(80)}"
+                )
+            }
             publish(request) {
                 entries.value = emptyList()
                 visibleEntries.value = emptyList()

@@ -1,5 +1,6 @@
 package com.example.globalminusone.screenassistant
 
+import com.example.globalminusone.BuildConfig
 import com.example.globalminusone.data.ScreenAssistantConfig
 import com.example.globalminusone.data.ScreenOcrEngine
 import com.example.globalminusone.service.capture.CaptureSurfaceState
@@ -192,7 +193,7 @@ class CleanSlateScreenAssistantTest {
     @Test
     fun captureHub_preservesFullScreenPhotoViewAndRejectsSubWindowRoots() {
         assertTrue(ScreenCaptureHub.isSafeInspectablePackage("tv.danmaku.bili"))
-        assertFalse(ScreenCaptureHub.isSafeInspectablePackage("com.example.globalminusone"))
+        assertFalse(ScreenCaptureHub.isSafeInspectablePackage(BuildConfig.APPLICATION_ID))
         assertFalse(ScreenCaptureHub.isSafeInspectablePackage("com.android.systemui"))
         assertFalse(ScreenCaptureHub.isSafeInspectablePackage("bad pkg; rm -rf /"))
 

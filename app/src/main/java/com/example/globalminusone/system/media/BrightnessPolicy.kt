@@ -1,5 +1,8 @@
 package com.example.globalminusone.system.media
 
+import com.example.globalminusone.core.async.runCatchingCancellable
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
+import com.example.globalminusone.system.SystemDiagnostics
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -8,7 +11,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.roundToInt
 
 internal fun publicBrightnessPercent(raw: Int?): Int? = raw?.takeIf { it in 1..255 }
@@ -123,51 +125,84 @@ internal class AsyncBrightnessWriter(
     private val writePercent: (Int) -> Boolean
 ) {
     private val mutex = Mutex()
-    private val pendingPercent = AtomicInteger(NO_PENDING)
+    private val stateLock = Any()
+    private var latestSeq: Long = 0L
+    private var pendingPercent: Int = NO_PENDING
     private var drainJob: Job? = null
 
     fun enqueue(percent: Int) {
-        pendingPercent.set(percent.coerceIn(0, 100))
+        synchronized(stateLock) {
+            latestSeq++
+            pendingPercent = percent.coerceIn(0, 100)
+        }
         ensureDrainRunning()
     }
 
     fun commit(percent: Int, onResult: (Boolean) -> Unit) {
         val target = percent.coerceIn(0, 100)
-        pendingPercent.set(NO_PENDING)
+        val commitSeq = synchronized(stateLock) {
+            val seq = ++latestSeq
+            pendingPercent = NO_PENDING
+            seq
+        }
         scope.launch(mainDispatcher) {
             val ok = withContext(ioDispatcher) {
                 mutex.withLock {
-                    pendingPercent.set(NO_PENDING)
-                    writePercent(target)
+                    val superseded = synchronized(stateLock) { latestSeq > commitSeq }
+                    if (superseded) {
+                        // A newer drag or commit arrived while waiting for the lock; never overwrite it.
+                        true
+                    } else {
+                        runCatchingCancellable { writePercent(target) }.getOrElse { failure ->
+                            SystemDiagnostics.warn(RuntimeLogCategory.OVERLAY, "BRIGHTNESS_COMMIT_FAIL", "提交屏幕亮度失败", failure)
+                            false
+                        }
+                    }
                 }
             }
             onResult(ok)
         }
     }
 
-    @Synchronized
     private fun ensureDrainRunning() {
-        if (drainJob?.isActive == true) return
-        drainJob = scope.launch(ioDispatcher) {
-            try {
-                while (true) {
-                    val remaining = mutex.withLock {
-                        val next = pendingPercent.getAndSet(NO_PENDING)
-                        if (next != NO_PENDING) writePercent(next)
-                        pendingPercent.get()
+        synchronized(stateLock) {
+            if (drainJob?.isActive == true) return
+            drainJob = scope.launch(ioDispatcher) {
+                try {
+                    while (true) {
+                        val remaining = mutex.withLock {
+                            val next = synchronized(stateLock) {
+                                val value = pendingPercent
+                                pendingPercent = NO_PENDING
+                                value
+                            }
+                            if (next != NO_PENDING) {
+                                runCatchingCancellable { writePercent(next) }.onFailure { failure ->
+                                    SystemDiagnostics.warnThrottled(
+                                        RuntimeLogCategory.OVERLAY,
+                                        "BRIGHTNESS_DRAG_FAIL",
+                                        "拖动写入屏幕亮度失败",
+                                        failure
+                                    )
+                                }
+                            }
+                            synchronized(stateLock) { pendingPercent }
+                        }
+                        if (remaining == NO_PENDING) break
                     }
-                    if (remaining == NO_PENDING) break
+                } finally {
+                    onDrainFinished()
                 }
-            } finally {
-                onDrainFinished()
             }
         }
     }
 
-    @Synchronized
     private fun onDrainFinished() {
-        drainJob = null
-        if (pendingPercent.get() != NO_PENDING) ensureDrainRunning()
+        val shouldRestart = synchronized(stateLock) {
+            drainJob = null
+            pendingPercent != NO_PENDING
+        }
+        if (shouldRestart) ensureDrainRunning()
     }
 
     private companion object {

@@ -1,5 +1,7 @@
 package com.example.globalminusone.service.embedded
 
+import com.example.globalminusone.core.async.runCatchingCancellable
+
 /** WindowManager registration starts at addView, before View.isAttachedToWindow.
  * Never use the latter to decide whether an owned window still needs removal. */
 internal class ApplicationWindowRegistration {
@@ -49,6 +51,74 @@ internal fun applyPlacementMode(placement: ApplicationWindowPlacement, mode: App
     }
 }
 
+/**
+ * Guards `WindowManager` root updates against direct reentrancy while the WM call is in flight,
+ * while releasing the lock BEFORE `onFailure` executes so recovery/rollback transitions are
+ * never silently swallowed by the outer update guard.
+ */
+internal class RootUpdateReentrancyGate {
+    var updating: Boolean = false
+        private set
+
+    @Suppress("TooGenericExceptionCaught")
+    fun run(
+        shouldPropagateFailure: () -> Boolean,
+        body: () -> Unit,
+        onFailure: (Exception) -> Unit
+    ): Boolean {
+        if (updating) return false
+        updating = true
+        var caught: Exception? = null
+        try {
+            body()
+        } catch (err: Exception) {
+            if (shouldPropagateFailure()) throw err
+            caught = err
+        } finally {
+            updating = false
+        }
+        if (caught != null) {
+            onFailure(caught)
+            return false
+        }
+        return true
+    }
+}
+
+/**
+ * Rolls a failed floating-icon presentation back to window mode:
+ * 1. Restores window placement and attempts to re-attach/show the root view FIRST;
+ * 2. Activates focus ONLY AFTER the root view is confirmed visibly hosted;
+ * 3. Reverts back to [previousMode] without stealing or clearing focus if root re-attach fails.
+ */
+internal fun rollbackFailedIconToWindow(
+    previousMode: ApplicationWindowMode,
+    isVisiblyHosted: () -> Boolean,
+    restoreToWindow: () -> Unit,
+    activateWindow: () -> Unit,
+    revertToMinimized: (ApplicationWindowMode) -> Unit
+): Boolean {
+    restoreToWindow()
+    if (isVisiblyHosted()) {
+        activateWindow()
+        return true
+    }
+    revertToMinimized(previousMode)
+    return false
+}
+
+/** Activates an existing window only when restore succeeded and the window is visibly hosted. */
+internal fun <W : Any> activateExistingWindowIfRestored(
+    existing: W,
+    restore: (W) -> Boolean,
+    isVisible: (W) -> Boolean,
+    setActive: (W) -> Unit
+): Boolean {
+    if (!restore(existing) || !isVisible(existing)) return false
+    setActive(existing)
+    return true
+}
+
 internal class PendingWindowRemovalQueue {
     private class Entry(
         val registration: ApplicationWindowRegistration,
@@ -56,55 +126,65 @@ internal class PendingWindowRemovalQueue {
         val remove: () -> Unit
     )
 
+    private val lock = Any()
     private val entries = mutableListOf<Entry>()
 
-    @Synchronized
+    @Suppress("TooGenericExceptionCaught")
     fun enqueueOrRemove(
         registration: ApplicationWindowRegistration,
         remove: () -> Unit,
         hideFallback: () -> Unit = {}
     ): Boolean {
         if (!registration.registered) {
-            entries.removeAll { it.registration === registration }
+            synchronized(lock) { entries.removeAll { it.registration === registration } }
             return true
         }
         val gen = registration.generation
         return try {
             registration.hide(remove)
-            entries.removeAll { it.registration === registration }
+            synchronized(lock) { entries.removeAll { it.registration === registration } }
             true
         } catch (_: Exception) {
-            runCatching { hideFallback() }
-            entries.removeAll { it.registration === registration }
-            entries.add(Entry(registration, gen, remove))
+            runCatchingCancellable { hideFallback() }
+            synchronized(lock) {
+                entries.removeAll { it.registration === registration }
+                if (registration.registered && registration.generation == gen) {
+                    entries.add(Entry(registration, gen, remove))
+                }
+            }
             false
         }
     }
 
-    @Synchronized
     fun cancelPending(registration: ApplicationWindowRegistration) {
-        entries.removeAll { it.registration === registration }
+        synchronized(lock) { entries.removeAll { it.registration === registration } }
     }
 
-    @Synchronized
+    @Suppress("TooGenericExceptionCaught")
     fun drain(): Int {
-        if (entries.isEmpty()) return 0
-        val iter = entries.iterator()
-        while (iter.hasNext()) {
-            val entry = iter.next()
-            if (!entry.registration.registered || entry.registration.generation != entry.expectedGeneration) {
-                iter.remove()
+        val snapshot = synchronized(lock) {
+            if (entries.isEmpty()) return 0
+            ArrayList(entries)
+        }
+        for (entry in snapshot) {
+            val stale = !entry.registration.registered || entry.registration.generation != entry.expectedGeneration
+            if (stale) {
+                synchronized(lock) { entries.remove(entry) }
                 continue
             }
             val removed = try {
                 entry.registration.hide(entry.remove)
                 true
-            } catch (_: Exception) { false }
-            if (removed) iter.remove()
+            } catch (_: Exception) {
+                false
+            }
+            if (removed) {
+                synchronized(lock) { entries.remove(entry) }
+            }
         }
-        return entries.size
+        return synchronized(lock) { entries.size }
     }
 
-    @Synchronized
-    fun pendingCount(): Int = entries.size
+    fun pendingCount(): Int = synchronized(lock) { entries.size }
 }
+

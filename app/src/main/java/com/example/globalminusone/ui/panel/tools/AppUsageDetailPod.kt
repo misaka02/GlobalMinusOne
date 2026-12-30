@@ -4,10 +4,8 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,12 +23,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -51,19 +48,30 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.ActivityStatisticsStore
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.ScreenAssistantConfig
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
+import com.example.globalminusone.data.style.GmoMetricsDp
 import com.example.globalminusone.system.AppAndIntentLauncher
 import com.example.globalminusone.system.copyTextWithToast
 import com.example.globalminusone.system.startActivitySafely
+import com.example.globalminusone.theme.GmoTheme
 import com.example.globalminusone.ui.collectStateSlice
+import com.example.globalminusone.ui.shared.GmoTextButton
 import com.example.globalminusone.ui.panel.cards.LocalCardColors
+import com.example.globalminusone.ui.panel.cards.LocalIsEditMode
 import com.example.globalminusone.ui.panel.cards.ResolvedAppUsage
 import com.example.globalminusone.ui.panel.cards.UsageData
 import com.example.globalminusone.ui.panel.cards.loadUsageDataSnapshot
 import com.example.globalminusone.ui.panel.gesture.PanelGestureAxis
+import androidx.compose.foundation.gestures.Orientation
 import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
+import com.example.globalminusone.ui.panel.gesture.rememberPanelFlingBehavior
+import com.example.globalminusone.ui.panel.gesture.shouldEnableChildHorizontalScroll
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -93,9 +101,20 @@ internal fun AppUsageDetailPod(
 
     LaunchedEffect(context, refreshNonce) {
         refreshing = true
-        statsStore.refresh()
-        data = loadUsageDataSnapshot(context.applicationContext, forceRefresh = refreshNonce > 0)
-        refreshing = false
+        try {
+            runCatchingCancellable {
+                statsStore.refresh()
+                data = loadUsageDataSnapshot(context.applicationContext, forceRefresh = refreshNonce > 0)
+            }.onFailure { err ->
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.OVERLAY,
+                    "USAGE_SNAPSHOT_REFRESH_FAIL",
+                    "${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}"
+                )
+            }
+        } finally {
+            refreshing = false
+        }
     }
 
     val isToday = rangeTab == 0
@@ -173,21 +192,33 @@ private fun UsageTopBarControls(
     onRefresh: () -> Unit,
     onToggleAiEntry: () -> Unit
 ) {
+    val chipScroll = rememberScrollState()
+    val isEditMode = LocalIsEditMode.current
+    val canScrollChips = shouldEnableChildHorizontalScroll(!isEditMode, chipScroll.maxValue)
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Row(
-            modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+            modifier = Modifier.weight(1f)
+                .ownPanelScrollGestures(enabled = canScrollChips, axis = PanelGestureAxis.Horizontal)
+                .horizontalScroll(
+                    chipScroll,
+                    enabled = canScrollChips,
+                    flingBehavior = rememberPanelFlingBehavior(Orientation.Horizontal)
+                ),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            FilterChip(selected = rangeTab == 0, onClick = { onSelectRange(0) }, label = { Text("今日排行", fontSize = 11.sp) })
-            FilterChip(selected = rangeTab == 1, onClick = { onSelectRange(1) }, label = { Text("近7日", fontSize = 11.sp) })
+            UsageFilterPill(label = "今日排行", selected = rangeTab == 0, onClick = { onSelectRange(0) })
+            UsageFilterPill(label = "近7日", selected = rangeTab == 1, onClick = { onSelectRange(1) })
             if (rangeTab == 0) {
-                FilterChip(selected = false, onClick = onToggleSort, label = { Text(sortMode.label, fontSize = 11.sp) })
+                UsageFilterPill(label = sortMode.label, selected = false, onClick = onToggleSort)
             }
-            FilterChip(selected = false, enabled = !refreshing, onClick = onRefresh, label = {
-                Text(if (refreshing) "刷新中" else "刷新", fontSize = 11.sp)
-            })
-            FilterChip(selected = showAiEntry, onClick = onToggleAiEntry, label = { Text("AI入口", fontSize = 11.sp) })
+            UsageFilterPill(
+                label = if (refreshing) "刷新中" else "刷新",
+                selected = false,
+                enabled = !refreshing,
+                onClick = onRefresh
+            )
+            UsageFilterPill(label = "AI入口", selected = showAiEntry, onClick = onToggleAiEntry)
         }
         Text(
             text = formatDurationLabel(totalMs),
@@ -196,6 +227,34 @@ private fun UsageTopBarControls(
             fontWeight = FontWeight.Bold,
             style = TABULAR_USAGE_STYLE,
             modifier = Modifier.padding(start = 6.dp)
+        )
+    }
+}
+
+@Composable
+private fun UsageFilterPill(
+    label: String,
+    selected: Boolean,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    val gmo = GmoTheme.colors
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = CircleShape,
+        color = if (selected) gmo.accentSoft else gmo.surfaceWell
+    ) {
+        Text(
+            text = label,
+            fontSize = 11.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = when {
+                !enabled -> gmo.textMuted
+                selected -> gmo.accentText
+                else -> gmo.textSecondary
+            },
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
         )
     }
 }
@@ -233,11 +292,10 @@ private fun UsageOverviewCard(
     }
 }
 
-@Suppress("LongParameterList")
 @Composable
 private fun AiUsageEntryCard(
     apps: List<ResolvedAppUsage>, insights: LocalUsageInsights, counts: ActivityStatisticsStore.DailyCounts,
-    isToday: Boolean, assistantConfig: ScreenAssistantConfig, accent: Color, textPrimary: Color, textSecondary: Color
+    isToday: Boolean, assistantConfig: ScreenAssistantConfig, textPrimary: Color, textSecondary: Color
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -256,16 +314,19 @@ private fun AiUsageEntryCard(
     val prompt = remember(apps, insights, counts, isToday, includeAppNames) {
         buildExternalAiUsagePrompt(apps, insights, counts.unlocks, counts.notifications, isToday, includeAppNames)
     }
+    val gmo = GmoTheme.colors
     Surface(
-        shape = RoundedCornerShape(10.dp), color = accent.copy(alpha = 0.07f),
-        border = BorderStroke(0.6.dp, accent.copy(alpha = 0.35f)), modifier = Modifier.fillMaxWidth()
+        shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp),
+        color = gmo.surfaceCard,
+        modifier = Modifier.fillMaxWidth()
     ) {
         Column(Modifier.padding(9.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("可选 AI 评估入口（默认不自动联网）", color = accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                FilterChip(
-                    selected = includeAppNames, onClick = { includeAppNames = !includeAppNames },
-                    label = { Text(if (includeAppNames) "已含应用名" else "已匿名", fontSize = 10.sp) }
+                Text("可选 AI 评估入口（默认不自动联网）", color = gmo.accentText, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                UsageFilterPill(
+                    label = if (includeAppNames) "已含应用名" else "已匿名",
+                    selected = includeAppNames,
+                    onClick = { includeAppNames = !includeAppNames }
                 )
             }
             Text(formatUsagePrivacyHint(includeAppNames), color = textSecondary, fontSize = 10.sp)
@@ -279,17 +340,53 @@ private fun AiUsageEntryCard(
                 onTogglePreview = { showPromptPreview = !showPromptPreview },
                 onCopy = { copyTextWithToast(context, "UsagePrompt", prompt, "已复制使用统计摘要，可直接粘贴给外部 AI", sensitive = includeAppNames) },
                 onSend = {
-                    loading = true; aiError = null
-                    scope.launch {
-                        requestConfiguredLlmUsageEvaluation(context.applicationContext, assistantConfig, prompt)
-                            .onSuccess { aiResult = it }.onFailure { aiError = it.message ?: "请求大模型失败" }
-                        loading = false
+                    if (!loading) {
+                        loading = true
+                        aiError = null
+                        launchUsageAiEvaluation(
+                            scope = scope,
+                            appContext = context.applicationContext,
+                            assistantConfig = assistantConfig,
+                            prompt = prompt,
+                            onSuccess = { aiResult = it },
+                            onError = { aiError = it },
+                            onFinished = { loading = false }
+                        )
                     }
                 }
             )
             if (showPromptPreview) Text(prompt, color = textSecondary, fontSize = 10.sp, lineHeight = 13.5.sp)
-            aiError?.let { Text(it, color = Color(0xFFD93025), fontSize = 10.5.sp) }
+            aiError?.let { Text(it, color = gmo.destructive, fontSize = 10.5.sp) }
             aiResult?.let { Text(it, color = textPrimary, fontSize = 11.sp, lineHeight = 15.sp) }
+        }
+    }
+}
+
+private fun launchUsageAiEvaluation(
+    scope: CoroutineScope,
+    appContext: Context,
+    assistantConfig: ScreenAssistantConfig,
+    prompt: String,
+    onSuccess: (String) -> Unit,
+    onError: (String) -> Unit,
+    onFinished: () -> Unit
+) {
+    scope.launch {
+        try {
+            val outer = runCatchingCancellable {
+                requestConfiguredLlmUsageEvaluation(appContext, assistantConfig, prompt)
+            }
+            val result = outer.getOrElse { ex ->
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.AI_AGENT,
+                    "USAGE_AI_EVAL_FAIL",
+                    "${ex.javaClass.simpleName}: ${ex.message.orEmpty().take(120)}"
+                )
+                Result.failure(ex)
+            }
+            result.onSuccess(onSuccess).onFailure { onError(it.message ?: "请求大模型失败") }
+        } finally {
+            onFinished()
         }
     }
 }
@@ -299,10 +396,11 @@ private fun AiUsageEntryActions(
     loading: Boolean, canSend: Boolean, showPreview: Boolean,
     onTogglePreview: () -> Unit, onCopy: () -> Unit, onSend: () -> Unit
 ) {
+    val gmo = GmoTheme.colors
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        TextButton(onClick = onTogglePreview) { Text(if (showPreview) "收起摘要" else "预览摘要", fontSize = 10.5.sp) }
-        TextButton(onClick = onCopy) { Text("复制摘要", fontSize = 10.5.sp) }
-        TextButton(enabled = !loading && canSend, onClick = onSend) {
+        GmoTextButton(onClick = onTogglePreview, contentColor = gmo.accentText) { Text(if (showPreview) "收起摘要" else "预览摘要", fontSize = 10.5.sp) }
+        GmoTextButton(onClick = onCopy, contentColor = gmo.accentText) { Text("复制摘要", fontSize = 10.5.sp) }
+        GmoTextButton(enabled = !loading && canSend, contentColor = gmo.accentText, onClick = onSend) {
             Text(if (loading) "分析中…" else "发送评估", fontSize = 10.5.sp)
         }
     }
@@ -320,7 +418,7 @@ private fun formatUsageDestinationHint(dest: UsageAiDestinationPreview): String 
 private fun UsagePermissionMissingView(context: Context, textSecondary: Color, onRequestClose: () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("需要“使用情况访问权限”才能统计各应用前台时长与排行。", color = textSecondary, fontSize = 12.sp)
-        TextButton(onClick = {
+        GmoTextButton(onClick = {
             if (startActivitySafely(context, Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))) {
                 onRequestClose()
             }
@@ -347,10 +445,15 @@ private fun UsageRankListBody(
 ) {
     val context = LocalContext.current
     val listState = rememberLazyListState()
-    val canScroll = listState.canScrollForward || listState.canScrollBackward
     LazyColumn(
         state = listState,
-        modifier = modifier.ownPanelScrollGestures(canScroll, axis = PanelGestureAxis.Vertical),
+        userScrollEnabled = true,
+        flingBehavior = rememberPanelFlingBehavior(),
+        modifier = modifier.ownPanelScrollGestures(
+            enabled = true,
+            axis = PanelGestureAxis.Vertical,
+            canScrollVertically = { dy -> if (dy < 0f) listState.canScrollForward else listState.canScrollBackward }
+        ),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         item(key = "usage-overview") {
@@ -358,7 +461,7 @@ private fun UsageRankListBody(
         }
         if (showAiEntry) {
             item(key = "usage-ai-entry") {
-                AiUsageEntryCard(list, insights, counts, isToday, assistantConfig, accent, textPrimary, textSecondary)
+                AiUsageEntryCard(list, insights, counts, isToday, assistantConfig, textPrimary, textSecondary)
             }
         }
         if (list.isEmpty()) {
@@ -404,9 +507,10 @@ private fun UsageAppRankRow(
     }
     val pct = ((entry.foregroundMillis.toDouble() / totalMs.toDouble()) * 100.0).toInt().coerceIn(0, 100)
     Surface(
+        onClick = onToggle,
         shape = RoundedCornerShape(10.dp),
         color = textPrimary.copy(alpha = if (expanded) 0.08f else 0.04f),
-        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable(onClick = onToggle)
+        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
     ) {
         Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -454,8 +558,8 @@ private fun ExpandedUsageDetail(
         Text(meta, color = textSecondary, fontSize = 10.5.sp)
         if (isToday) HourlyUsageBars(entry.hourlyMillis, accent, textSecondary)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = onLaunch) { Text("打开应用", fontSize = 11.5.sp) }
-            TextButton(onClick = onOpenInfo) { Text("系统应用详情", fontSize = 11.5.sp) }
+            GmoTextButton(onClick = onLaunch, contentColor = accent) { Text("打开应用", fontSize = 11.5.sp) }
+            GmoTextButton(onClick = onOpenInfo, contentColor = accent) { Text("系统应用详情", fontSize = 11.5.sp) }
         }
     }
 }

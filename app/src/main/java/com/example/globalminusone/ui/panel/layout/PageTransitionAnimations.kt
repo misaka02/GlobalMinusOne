@@ -24,29 +24,34 @@ internal fun computePageTransitionSpec(
     pageOffset: Float,
     width: Float,
     height: Float,
-    density: Float
+    density: Float,
+    isRtl: Boolean = false
 ): PageTransitionSpec {
-    val defaultCamera = 8f * density.coerceAtLeast(1f)
-    val perspectiveCamera = 16f * density.coerceAtLeast(1f)
-    val absOffset = abs(pageOffset)
-    val clampedOffset = pageOffset.coerceIn(-1f, 1f)
-    return when (transition) {
+    val safeDensity = density.takeIf { it.isFinite() && it > 0f } ?: 1f
+    val safeOffset = if (pageOffset.isFinite()) pageOffset else 0f
+    val safeWidth = width.takeIf { it.isFinite() && it >= 0f } ?: 0f
+    val safeHeight = height.takeIf { it.isFinite() && it >= 0f } ?: 0f
+    val defaultCamera = 8f * safeDensity.coerceAtLeast(1f)
+    val perspectiveCamera = 16f * safeDensity.coerceAtLeast(1f)
+    val absOffset = abs(safeOffset)
+    val clampedOffset = safeOffset.coerceIn(-1f, 1f)
+    val base = when (transition) {
         PageTransition.TRANSLATION -> PageTransitionSpec(
             alpha = 1f,
             cameraDistance = defaultCamera
         )
         PageTransition.STACK -> PageTransitionSpec(
-            translationX = if (pageOffset > 0f) pageOffset * width else 0f,
-            alpha = if (pageOffset > 0f) (1f - pageOffset).coerceIn(0f, 1f) else 1f,
+            translationX = if (safeOffset > 0f) safeOffset * safeWidth else 0f,
+            alpha = if (safeOffset > 0f) (1f - safeOffset).coerceIn(0f, 1f) else 1f,
             cameraDistance = defaultCamera
         )
         PageTransition.STACK_SCALE -> {
-            val scale = if (pageOffset > 0f) (1f - 0.16f * pageOffset).coerceIn(0.84f, 1f) else 1f
+            val scale = if (safeOffset > 0f) (1f - 0.16f * safeOffset).coerceIn(0.84f, 1f) else 1f
             PageTransitionSpec(
-                translationX = if (pageOffset > 0f) pageOffset * width else 0f,
+                translationX = if (safeOffset > 0f) safeOffset * safeWidth else 0f,
                 scaleX = scale,
                 scaleY = scale,
-                alpha = if (pageOffset > 0f) (1f - pageOffset).coerceIn(0f, 1f) else 1f,
+                alpha = if (safeOffset > 0f) (1f - safeOffset).coerceIn(0f, 1f) else 1f,
                 cameraDistance = defaultCamera
             )
         }
@@ -59,13 +64,13 @@ internal fun computePageTransitionSpec(
                 cameraDistance = defaultCamera
             )
         }
-        PageTransition.PAGE -> if (pageOffset > 0f) {
+        PageTransition.PAGE -> if (safeOffset > 0f) {
             PageTransitionSpec(
-                translationX = pageOffset * width,
+                translationX = safeOffset * safeWidth,
                 pivotFractionX = 0f,
                 pivotFractionY = 0.5f,
-                rotationY = (-65f * pageOffset).coerceIn(-65f, 0f),
-                alpha = (1f - pageOffset).coerceIn(0f, 1f),
+                rotationY = (-65f * safeOffset).coerceIn(-65f, 0f),
+                alpha = (1f - safeOffset).coerceIn(0f, 1f),
                 cameraDistance = perspectiveCamera
             )
         } else {
@@ -89,43 +94,59 @@ internal fun computePageTransitionSpec(
             cameraDistance = defaultCamera
         )
         PageTransition.UP -> PageTransitionSpec(
-            translationY = -pageOffset * height * 0.45f,
+            translationY = -safeOffset * safeHeight * 0.45f,
             alpha = (1f - absOffset).coerceIn(0f, 1f),
             cameraDistance = defaultCamera
         )
         PageTransition.DOWN -> PageTransitionSpec(
-            translationY = pageOffset * height * 0.45f,
+            translationY = safeOffset * safeHeight * 0.45f,
             alpha = (1f - absOffset).coerceIn(0f, 1f),
             cameraDistance = defaultCamera
         )
         PageTransition.OUT_CUBE -> PageTransitionSpec(
-            pivotFractionX = if (pageOffset > 0f) 1f else 0f,
+            pivotFractionX = if (safeOffset > 0f) 1f else 0f,
             pivotFractionY = 0.5f,
             rotationY = -90f * clampedOffset,
             alpha = if (absOffset >= 1f) 0f else (1f - 0.35f * absOffset).coerceIn(0f, 1f),
             cameraDistance = perspectiveCamera
         )
         PageTransition.IN_CUBE -> PageTransitionSpec(
-            pivotFractionX = if (pageOffset > 0f) 1f else 0f,
+            pivotFractionX = if (safeOffset > 0f) 1f else 0f,
             pivotFractionY = 0.5f,
             rotationY = 90f * clampedOffset,
             alpha = if (absOffset >= 1f) 0f else (1f - 0.35f * absOffset).coerceIn(0f, 1f),
             cameraDistance = perspectiveCamera
         )
     }
+    if (!isRtl) return base
+    return PageTransitionSpec(
+        translationX = -base.translationX,
+        translationY = base.translationY,
+        scaleX = base.scaleX,
+        scaleY = base.scaleY,
+        alpha = base.alpha,
+        rotationX = base.rotationX,
+        rotationY = -base.rotationY,
+        rotationZ = -base.rotationZ,
+        pivotFractionX = 1f - base.pivotFractionX,
+        pivotFractionY = base.pivotFractionY,
+        cameraDistance = base.cameraDistance
+    )
 }
 
 internal fun resolveTransitionCompositingStrategy(alpha: Float): CompositingStrategy =
-    if (alpha < 0.999f) CompositingStrategy.ModulateAlpha else CompositingStrategy.Auto
+    if (alpha.isFinite() && alpha < 0.999f) CompositingStrategy.ModulateAlpha else CompositingStrategy.Auto
 
 fun androidx.compose.ui.graphics.GraphicsLayerScope.applyPageTransitionAnimation(
     transition: PageTransition,
     pageOffset: Float,
     width: Float,
     height: Float,
-    density: Float
+    density: Float,
+    isRtl: Boolean = false
 ) {
-    if (transition == PageTransition.TRANSLATION || abs(pageOffset) < 0.0005f) {
+    val safeOffset = if (pageOffset.isFinite()) pageOffset else 0f
+    if (transition == PageTransition.TRANSLATION || abs(safeOffset) < 0.0005f) {
         translationX = 0f
         translationY = 0f
         scaleX = 1f
@@ -139,7 +160,7 @@ fun androidx.compose.ui.graphics.GraphicsLayerScope.applyPageTransitionAnimation
         compositingStrategy = CompositingStrategy.Auto
         return
     }
-    val spec = computePageTransitionSpec(transition, pageOffset, width, height, density)
+    val spec = computePageTransitionSpec(transition, pageOffset, width, height, density, isRtl = isRtl)
     translationX = spec.translationX
     translationY = spec.translationY
     scaleX = spec.scaleX

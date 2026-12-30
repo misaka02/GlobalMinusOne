@@ -10,13 +10,12 @@ import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
-import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
+import com.example.globalminusone.core.ports.OverlayMountHandle
 import com.example.globalminusone.data.GlobalMinusOneState
 import com.example.globalminusone.data.OverlayLayerStatus
 import com.example.globalminusone.data.OverlayWindowLayer
-import com.example.globalminusone.data.TriggerPosition
 import com.example.globalminusone.data.TriggerWay
 import com.example.globalminusone.data.policy.ScreenFormFactorPolicy
 import com.example.globalminusone.data.policy.TriggerModeProfilePolicy
@@ -109,7 +108,7 @@ internal fun createPanelWindowInstance(
     windowContext: Context,
     freshParams: WindowManager.LayoutParams,
     inputHost: PanelInputHost,
-    content: @Composable () -> Unit
+    mountContent: (ComposeView) -> OverlayMountHandle
 ): PanelWindowInstance {
     val composeView = ComposeView(windowContext).apply {
         setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
@@ -123,8 +122,29 @@ internal fun createPanelWindowInstance(
     val owner = OverlayComposeLifecycleOwner().apply {
         onCreate(); attachToView(root); attachToView(composeView); onStart(); onResume()
     }
-    composeView.setContent(content)
-    return PanelWindowInstance(root = root, composeView = composeView, lifecycleOwner = owner, params = freshParams)
+    var mounted = false
+    try {
+        val mountHandle = mountContent(composeView)
+        mounted = true
+        return PanelWindowInstance(
+            root = root,
+            composeView = composeView,
+            lifecycleOwner = owner,
+            params = freshParams,
+            mountHandle = mountHandle
+        )
+    } finally {
+        if (!mounted) {
+            runPanelWindowDisposalSteps(
+                steps = listOf(
+                    "composeView.disposeComposition" to { composeView.disposeComposition() },
+                    "lifecycle.onPause" to { owner.onPause() },
+                    "lifecycle.onStop" to { owner.onStop() },
+                    "lifecycle.onDestroy" to { owner.onDestroy() }
+                )
+            )
+        }
+    }
 }
 
 /**
@@ -190,20 +210,6 @@ internal fun isSystemAdvancedProtectionEnabled(context: Context): Boolean {
             ?.isAdvancedProtectionEnabled == true
     }.getOrDefault(false)
 }
-
-internal fun collectOverlayLayerStatus(
-    state: GlobalMinusOneState,
-    panelHost: PanelWindowHost<*, *>,
-    triggerSlots: Map<TriggerPosition, AndroidManagedOverlaySlot<EdgeTriggerView>>,
-    ballSlot: AndroidManagedOverlaySlot<SuspensionBallView>,
-    advancedProtectionActive: Boolean = false
-): OverlayLayerStatus = collectMultiSpotOverlayLayerStatus(
-    state = state,
-    panelHost = panelHost,
-    edgeSlots = triggerSlots.values,
-    ballSlots = listOf(ballSlot),
-    advancedProtectionActive = advancedProtectionActive
-)
 
 internal fun collectMultiSpotOverlayLayerStatus(
     state: GlobalMinusOneState,

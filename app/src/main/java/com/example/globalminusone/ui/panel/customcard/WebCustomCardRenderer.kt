@@ -5,7 +5,6 @@ import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
 import android.webkit.WebView
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -59,6 +58,12 @@ import com.example.globalminusone.data.customcard.DeclarativeTemplateEvaluator
 import com.example.globalminusone.data.customcard.LoadedCustomCard
 import com.example.globalminusone.system.customcard.CustomCardWebSecurity
 import com.example.globalminusone.system.customcard.WebCardThemeTokens
+import com.example.globalminusone.ui.panel.gesture.LocalPanelGestureOwnership
+import com.example.globalminusone.ui.panel.gesture.PanelGestureAxis
+import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
+import com.example.globalminusone.ui.panel.gesture.rememberPanelFlingBehavior
+import com.example.globalminusone.data.resolvedModalMenuMs
+import com.example.globalminusone.ui.motion.MotionTokens
 import com.example.globalminusone.ui.panel.LocalPanelActions
 import com.example.globalminusone.ui.panel.LocalPanelPalette
 import com.example.globalminusone.ui.panel.cards.LocalCardColors
@@ -90,14 +95,14 @@ internal fun WebCustomCardSurface(
     modifier: Modifier = Modifier
 ) {
     val slotKey = "${item.id}:inline"
-    if (!isPodView) {
-        remember(slotKey, slotMounted, isEditMode) {
+    LaunchedEffect(slotKey, slotMounted, isEditMode, isPodView) {
+        if (!isPodView) {
             if (slotMounted && !isEditMode) WebCustomCardSlotRegistry.tryAcquire(slotKey)
             else WebCustomCardSlotRegistry.release(slotKey)
         }
-        DisposableEffect(slotKey) {
-            onDispose { WebCustomCardSlotRegistry.release(slotKey) }
-        }
+    }
+    DisposableEffect(slotKey, isPodView) {
+        onDispose { if (!isPodView) WebCustomCardSlotRegistry.release(slotKey) }
     }
     val activeSlots by WebCustomCardSlotRegistry.activeSlots.collectAsState()
 
@@ -177,9 +182,10 @@ private fun SandboxedWebViewHost(
     val holder = remember { WebCardViewHolder() }
     val manifest = loaded.record.effectiveManifest()
     var firstFrameReady by remember { mutableStateOf(false) }
+    val animMs = panelPalette.themeConfig.resolvedModalMenuMs()
     val contentAlpha by animateFloatAsState(
         targetValue = if (firstFrameReady) 1f else 0f,
-        animationSpec = tween(durationMillis = 120),
+        animationSpec = MotionTokens.quickFadeSpec(animMs),
         label = "webCardFade"
     )
     LaunchedEffect(Unit) {
@@ -296,11 +302,9 @@ private fun WebCardPlaceholderBox(title: String, subtitle: String) {
 @Composable
 private fun WebCardStandbyCover(title: String, description: String, onWake: () -> Unit) {
     val colors = LocalCardColors.current
-    val palette = LocalPanelPalette.current
     Surface(
         shape = RoundedCornerShape(10.dp),
         color = colors.iconBackground.copy(alpha = 0.72f),
-        border = BorderStroke(0.8.dp, palette.cardBorder),
         modifier = Modifier.fillMaxSize().padding(4.dp)
     ) {
         Column(
@@ -312,7 +316,10 @@ private fun WebCardStandbyCover(title: String, description: String, onWake: () -
             Spacer(modifier = Modifier.height(3.dp))
             Text(description, color = colors.textSecondary, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Spacer(modifier = Modifier.height(6.dp))
-            FilledTonalButton(onClick = onWake) {
+            com.example.globalminusone.ui.shared.GmoTonalButton(
+                tone = com.example.globalminusone.ui.shared.GmoButtonTone.ACCENT_SOFT,
+                onClick = onWake
+            ) {
                 Text("点击唤醒运行", fontSize = 11.sp)
             }
         }
@@ -327,7 +334,9 @@ private fun WebCardCrashFallbackBox(title: String, onReload: () -> Unit) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(title, color = colors.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
             Text("网页渲染进程已回收", color = colors.textSecondary, fontSize = 10.sp)
-            TextButton(onClick = onReload) { Text("重新加载", color = colors.accent, fontSize = 11.sp) }
+            com.example.globalminusone.ui.shared.GmoTextButton(onClick = onReload, contentColor = colors.accent) {
+                Text("重新加载", fontSize = 11.sp)
+            }
         }
     }
 }
@@ -401,12 +410,24 @@ private fun WebCardDiagnosticHistoryPanel(
     onClear: () -> Unit
 ) {
     val context = LocalContext.current
+    val historyScroll = rememberScrollState()
+    val gestureOwnership = LocalPanelGestureOwnership.current
+    val canScrollHistory = historyScroll.canScrollForward || historyScroll.canScrollBackward
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = 132.dp)
-                .verticalScroll(rememberScrollState()),
+                .ownPanelScrollGestures(
+                    enabled = canScrollHistory,
+                    axis = PanelGestureAxis.Vertical,
+                    canScrollVertically = { dy -> if (dy < 0f) historyScroll.canScrollForward else historyScroll.canScrollBackward }
+                )
+                .verticalScroll(
+                    historyScroll,
+                    enabled = canScrollHistory && !gestureOwnership.exclusiveVerticalActive,
+                    flingBehavior = rememberPanelFlingBehavior()
+                ),
             verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
             history.forEachIndexed { idx, entry ->

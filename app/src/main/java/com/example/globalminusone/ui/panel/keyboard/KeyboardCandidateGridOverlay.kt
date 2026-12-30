@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -28,6 +29,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -52,6 +54,7 @@ import com.example.globalminusone.data.TriggerSide
 import com.example.globalminusone.data.policy.CandidateGridDirection
 import com.example.globalminusone.data.policy.FloatingPodHorizontalAnchor
 import com.example.globalminusone.data.policy.KeyboardCandidateOrderMode
+import com.example.globalminusone.data.policy.KeyboardCardLayout
 import com.example.globalminusone.data.policy.buildCandidateItemKey
 import com.example.globalminusone.data.policy.computeCandidateGridColumns
 import com.example.globalminusone.data.policy.computeDetachedCandidatePlacement
@@ -60,9 +63,38 @@ import com.example.globalminusone.data.policy.findDirectQueryHighlightRange
 import com.example.globalminusone.data.policy.resolveCandidateGridDirection
 import com.example.globalminusone.data.policy.resolveSideFlushPodCorners
 import com.example.globalminusone.ui.AppIcons as Icons
+import com.example.globalminusone.ui.panel.gesture.ListScrollResetTracker
 import com.example.globalminusone.ui.panel.gesture.PanelGestureAxis
+import com.example.globalminusone.ui.panel.gesture.buildUniqueLazyKeys
 import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
 import com.example.globalminusone.ui.panel.gesture.rememberPanelFlingBehavior
+
+internal data class CandidateGridResetKey(
+    val normalizedQuery: String,
+    val layout: KeyboardCardLayout,
+    val showAllCandidates: Boolean,
+    val orderMode: KeyboardCandidateOrderMode,
+    val reverseVertical: Boolean,
+    val rtlHorizontal: Boolean
+)
+
+internal fun candidateGridResetKey(
+    query: String,
+    layout: KeyboardCardLayout,
+    showAllCandidates: Boolean,
+    orderMode: KeyboardCandidateOrderMode,
+    direction: CandidateGridDirection
+): CandidateGridResetKey = CandidateGridResetKey(
+    normalizedQuery = query.trim(),
+    layout = layout,
+    showAllCandidates = showAllCandidates,
+    orderMode = orderMode,
+    reverseVertical = direction.reverseVertical,
+    rtlHorizontal = direction.rtlHorizontal
+)
+
+internal fun sanitizeCandidatePanelDimensionDp(value: Float): Float =
+    value.takeIf { it.isFinite() }?.coerceAtLeast(0f) ?: 0f
 
 /**
  * Spacious floating multi-row candidate grid rendered outside the keyboard pod
@@ -78,7 +110,9 @@ internal fun KeyboardCandidateGridPanel(
     modifier: Modifier = Modifier,
     placedAbove: Boolean = true
 ) {
-    val columns = computeCandidateGridColumns(panelWidthDp, overlay.showAppLabels)
+    val safePanelWidthDp = sanitizeCandidatePanelDimensionDp(panelWidthDp)
+    val safeMaxHeightDp = sanitizeCandidatePanelDimensionDp(maxHeightDp)
+    val columns = computeCandidateGridColumns(safePanelWidthDp, overlay.showAppLabels)
     val direction = resolveCandidateGridDirection(overlay.candidateOrderMode, placedAbove, overlay.activeSide)
     val flushCorners = resolveSideFlushPodCorners(overlay.activeSide, overlay.cornerRadiusDp)
     val flushShape = RoundedCornerShape(
@@ -91,8 +125,8 @@ internal fun KeyboardCandidateGridPanel(
         border = BorderStroke(1.dp, overlay.accentColor.copy(alpha = 0.42f)),
         shadowElevation = 12.dp,
         modifier = modifier
-            .width(panelWidthDp.dp)
-            .heightIn(max = maxHeightDp.coerceAtLeast(0f).dp)
+            .width(safePanelWidthDp.dp)
+            .heightIn(max = safeMaxHeightDp.dp)
             // Hit-test barrier blocks scrim taps behind blank card space without stealing pointer UP.
             .pointerInput(Unit) {
                 awaitPointerEventScope { while (true) { awaitPointerEvent(PointerEventPass.Final) } }
@@ -103,6 +137,28 @@ internal fun KeyboardCandidateGridPanel(
 }
 
 @Composable
+private fun rememberTrackedCandidateGridState(
+    overlay: KeyboardCandidateOverlayState,
+    direction: CandidateGridDirection
+): Pair<LazyGridState, String> {
+    val gridState = rememberLazyGridState()
+    val resetKey = candidateGridResetKey(
+        query = overlay.query,
+        layout = overlay.activeLayout,
+        showAllCandidates = overlay.showAllCandidates,
+        orderMode = overlay.candidateOrderMode,
+        direction = direction
+    )
+    val resetTracker = remember { ListScrollResetTracker(resetKey) }
+    LaunchedEffect(resetKey) {
+        if (resetTracker.shouldReset(resetKey)) {
+            gridState.scrollToItem(0)
+        }
+    }
+    return gridState to resetKey.normalizedQuery
+}
+
+@Composable
 private fun CandidateGridBodyColumn(
     context: Context,
     overlay: KeyboardCandidateOverlayState,
@@ -110,6 +166,8 @@ private fun CandidateGridBodyColumn(
     direction: CandidateGridDirection,
     showCloseButton: Boolean
 ) {
+    // Hoist gridState & reset tracker above the empty branch so transient empty states preserve scroll.
+    val (gridState, normalizedQuery) = rememberTrackedCandidateGridState(overlay, direction)
     val startPad = if (overlay.activeSide == TriggerSide.LEFT) 6.dp else 8.dp
     val endPad = if (overlay.activeSide == TriggerSide.RIGHT) 6.dp else 8.dp
     Column(
@@ -122,7 +180,12 @@ private fun CandidateGridBodyColumn(
             CandidateGridEmptyBanner(overlay = overlay)
         } else if (overlay.candidates.isNotEmpty()) {
             CandidateGridLazyContent(
-                context = context, overlay = overlay, columns = columns, direction = direction,
+                context = context,
+                overlay = overlay,
+                normalizedQuery = normalizedQuery,
+                gridState = gridState,
+                columns = columns,
+                direction = direction,
                 modifier = Modifier.fillMaxWidth().weight(1f, fill = false)
             )
         }
@@ -135,14 +198,28 @@ private fun CandidateGridBodyColumn(
 private fun CandidateGridLazyContent(
     context: Context,
     overlay: KeyboardCandidateOverlayState,
+    normalizedQuery: String,
+    gridState: LazyGridState,
     columns: Int,
     direction: CandidateGridDirection,
     modifier: Modifier = Modifier
 ) {
-    val gridState = rememberLazyGridState()
-    val topPackage = overlay.candidates.firstOrNull()?.packageName
-    LaunchedEffect(overlay.query, overlay.activeLayout, overlay.showAllCandidates, overlay.candidateOrderMode, topPackage) {
-        gridState.scrollToItem(0)
+    val itemKeys = remember(
+        overlay.candidates,
+        normalizedQuery,
+        overlay.activeLayout,
+        overlay.showAllCandidates,
+        overlay.candidateOrderMode
+    ) {
+        buildUniqueLazyKeys(overlay.candidates) { entry ->
+            buildCandidateItemKey(
+                query = normalizedQuery,
+                layout = overlay.activeLayout,
+                showAllCandidates = overlay.showAllCandidates,
+                packageName = entry.packageName,
+                orderMode = overlay.candidateOrderMode
+            )
+        }
     }
     val gridLayoutDir = if (direction.rtlHorizontal) LayoutDirection.Rtl else LayoutDirection.Ltr
     CompositionLocalProvider(LocalLayoutDirection provides gridLayoutDir) {
@@ -159,21 +236,14 @@ private fun CandidateGridLazyContent(
         ) {
             itemsIndexed(
                 items = overlay.candidates,
-                key = { _, entry ->
-                    buildCandidateItemKey(
-                        query = overlay.query,
-                        layout = overlay.activeLayout,
-                        showAllCandidates = overlay.showAllCandidates,
-                        packageName = entry.packageName,
-                        orderMode = overlay.candidateOrderMode
-                    )
-                }
+                key = { index, _ -> itemKeys[index] }
             ) { index, candidate ->
                 KeyboardCandidateGridTile(
                     context = context,
                     candidate = candidate,
                     overlay = overlay,
-                    highlighted = overlay.query.isNotEmpty() && index == 0,
+                    normalizedQuery = normalizedQuery,
+                    highlighted = normalizedQuery.isNotEmpty() && index == 0,
                     onClick = { overlay.onLaunchApp(candidate) }
                 )
             }
@@ -184,7 +254,7 @@ private fun CandidateGridLazyContent(
 @Composable
 private fun CandidateMatchCountText(overlay: KeyboardCandidateOverlayState) {
     val matchedTotal = overlay.candidates.size + overlay.extraResults.size
-    val label = if (overlay.query.isNotEmpty()) {
+    val label = if (overlay.query.trim().isNotEmpty()) {
         "$matchedTotal 个匹配"
     } else if (overlay.showAllCandidates || overlay.candidates.size >= overlay.totalMatchCount) {
         "共 ${overlay.candidates.size} 个"
@@ -205,8 +275,9 @@ private fun CandidateGridHeaderRow(
     overlay: KeyboardCandidateOverlayState,
     showCloseButton: Boolean
 ) {
-    val hasQuery = overlay.query.isNotEmpty()
-    val headerLabel = if (hasQuery) overlay.query.uppercase() else if (overlay.showAllCandidates) "全部应用" else "高频 / 最近"
+    val normalizedQuery = overlay.query.trim()
+    val hasQuery = normalizedQuery.isNotEmpty()
+    val headerLabel = if (hasQuery) normalizedQuery.uppercase() else if (overlay.showAllCandidates) "全部应用" else "高频 / 最近"
     val headerColor = if (hasQuery) Color(overlay.kbdColors.keyText) else Color(overlay.kbdColors.subText)
     val controlsOnLeft = overlay.ergonomics.headerControlsOnLeft
     Row(
@@ -340,6 +411,7 @@ private fun KeyboardCandidateGridTile(
     context: Context,
     candidate: KeyboardCandidateEntry,
     overlay: KeyboardCandidateOverlayState,
+    normalizedQuery: String,
     highlighted: Boolean,
     onClick: () -> Unit
 ) {
@@ -369,7 +441,7 @@ private fun KeyboardCandidateGridTile(
             if (overlay.showAppLabels) {
                 CandidateLabelText(
                     label = candidate.label,
-                    query = overlay.query,
+                    query = normalizedQuery,
                     highlighted = highlighted,
                     textColor = Color(overlay.kbdColors.keyText),
                     accentColor = overlay.accentColor

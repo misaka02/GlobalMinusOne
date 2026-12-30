@@ -1,5 +1,6 @@
 package com.example.globalminusone.browser
 
+import com.example.globalminusone.core.async.runCatchingCancellable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -53,9 +54,9 @@ internal fun resolveBrowserDestination(
     if (!isAddress) return engine.queryUrlPrefix + URLEncoder.encode(value, "UTF-8")
     val local = value.startsWith("localhost", true) || Regex("^(?:[0-9]{1,3}\\.){3}[0-9]{1,3}(?:[:/?#].*)?$").matches(value) || value.startsWith("[")
     val candidate = if (explicitWeb) value else (if (local || hostPort) "http://" else "https://") + value
-    return runCatching {
+    return runCatchingCancellable {
         val parsed = URL(candidate)
-        if (parsed.host.isNullOrBlank() || parsed.userInfo != null || parsed.port !in -1..65535) return@runCatching null
+        if (parsed.host.isNullOrBlank() || parsed.userInfo != null || parsed.port !in -1..65535) return@runCatchingCancellable null
         val host = if (parsed.host.startsWith("[")) parsed.host else IDN.toASCII(parsed.host, IDN.USE_STD3_ASCII_RULES)
         val suffix = candidate.substring(candidate.indexOf("://") + 3 + parsed.authority.length)
         val normalized = parsed.protocol.lowercase() + "://" + host + (if (parsed.port >= 0) ":${parsed.port}" else "") + suffix
@@ -88,7 +89,7 @@ private val mobileToWwwDomains = setOf(
  */
 internal fun desktopPreferredUrl(url: String, desktop: Boolean): String {
     if (!desktop || url == "about:blank" || url.isBlank()) return url
-    return runCatching {
+    return runCatchingCancellable {
         val uri = URI(url)
         val host = uri.host?.lowercase(Locale.ROOT) ?: return url
         val upgradedHost = when {
@@ -134,7 +135,7 @@ internal object BrowserAdBlocker {
 
     fun shouldBlockRequest(requestUrl: String?, enabled: Boolean): Boolean {
         if (!enabled || requestUrl.isNullOrBlank()) return false
-        val host = runCatching { URI(requestUrl).host }.getOrNull() ?: return false
+        val host = runCatchingCancellable { URI(requestUrl).host }.getOrNull() ?: return false
         return isBlockedHost(host)
     }
 }
@@ -421,7 +422,7 @@ internal object BrowserDomStyles {
 
 internal fun parseReaderArticleJson(rawEvaluateResult: String?, fallbackTitle: String): ReaderArticle? {
     if (rawEvaluateResult.isNullOrBlank() || rawEvaluateResult == "null") return null
-    return runCatching {
+    return runCatchingCancellable {
         val outer = Json.parseToJsonElement(rawEvaluateResult)
         val jsonObj: JsonObject = when (outer) {
             is JsonPrimitive -> {

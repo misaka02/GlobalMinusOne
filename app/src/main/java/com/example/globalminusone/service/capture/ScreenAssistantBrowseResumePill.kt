@@ -138,7 +138,12 @@ internal class ScreenAssistantBrowseResumePill(
             windowManager.addView(container, lp)
             pillView = container
         }.onFailure { err ->
-            Log.w(TAG, "Failed to attach browse resume pill", err)
+            if (err is Error) throw err
+            com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.warn(
+                com.example.globalminusone.data.diagnostics.RuntimeLogCategory.OCR,
+                "BROWSE_RESUME_PILL_ATTACH_FAIL",
+                "${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}"
+            )
         }
     }
 

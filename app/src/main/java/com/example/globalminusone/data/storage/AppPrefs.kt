@@ -84,6 +84,11 @@ object AppPrefs {
         policy = AppPrefsPolicy.BACKUP_NON_SECRET,
         allowedKeys = setOf("items_json", "burn_after_read", "auto_expire_days")
     )
+    val UI_APPEARANCE = AppPrefsSpec(
+        name = "gmo_ui_appearance_v1",
+        policy = AppPrefsPolicy.BACKUP_NON_SECRET,
+        allowedKeys = setOf("accent_preset")
+    )
 
     val SCREEN_ASSISTANT_SECRETS = AppPrefsSpec(
         name = "screen_assistant_secrets",
@@ -170,7 +175,7 @@ object AppPrefs {
     val allSpecs: List<AppPrefsSpec> = listOf(
         MAIN_STATE, BROWSER_LIBRARY, BROWSER_SETTINGS, AI_SESSIONS,
         AI_MODEL_POOL, AI_AGENT_PRIVACY, AI_WINDOW, EMBEDDED_APP_WINDOW,
-        A11Y_KEEPALIVE, OCR_EXTENSION, TRANSFER_STASH,
+        A11Y_KEEPALIVE, OCR_EXTENSION, TRANSFER_STASH, UI_APPEARANCE,
         SCREEN_ASSISTANT_SECRETS, WEBDAV_SYNC, GOOGLE_DRIVE_SYNC, GITHUB_SYNC,
         NATIVE_BACKUP_IDENTITY, PRIVATE_WEB_PROFILES, ACTIVITY_STATISTICS,
         AI_USAGE_STATS, KBD_LAUNCHER_RECENCY, TRANSLATE_DISCLOSURE,

@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
 import android.util.LruCache
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.customcard.CustomCardFileOps
 import com.example.globalminusone.data.customcard.CustomCardManifest
 import com.example.globalminusone.data.customcard.DeclarativeHttpSource
@@ -85,6 +86,21 @@ internal object CustomCardImageLoader {
         cachedKeys.filter { it.startsWith(prefix) }.forEach { key ->
             cachedKeys.remove(key)
             remoteCache.remove(key)
+        }
+    }
+
+    internal fun computeSoftTrimTargetKb(currentKb: Int, entryCount: Int = 2): Int =
+        if (entryCount <= 1 || currentKb <= 1) currentKb.coerceAtLeast(0) else (currentKb / 2).coerceAtLeast(1)
+
+    fun trimMemory(clearAll: Boolean) {
+        if (clearAll) {
+            clearCache(null)
+        } else {
+            val snapshotCount = remoteCache.snapshot().size
+            val currentKb = remoteCache.size()
+            if (snapshotCount > 1 && currentKb > 1) {
+                remoteCache.trimToSize(computeSoftTrimTargetKb(currentKb, snapshotCount))
+            }
         }
     }
 
@@ -255,14 +271,21 @@ internal object CustomCardImageLoader {
         }
     }
 
-    private fun readCappedBytes(stream: InputStream, maxBytes: Int): ByteArray {
+    internal fun readCappedBytes(stream: InputStream, maxBytes: Int): ByteArray {
         val out = ByteArrayOutputStream()
         val buf = ByteArray(8192)
         var total = 0
+        var zeroReads = 0
         stream.use { input ->
             while (true) {
                 val n = input.read(buf)
-                if (n <= 0) break
+                if (n < 0) break
+                if (n == 0) {
+                    zeroReads++
+                    require(zeroReads <= 64) { "图片响应流连续空读异常" }
+                    continue
+                }
+                zeroReads = 0
                 total += n
                 require(total <= maxBytes) { "图片响应体超过字节上限" }
                 out.write(buf, 0, n)

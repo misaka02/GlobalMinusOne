@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -29,6 +30,7 @@ import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -40,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
@@ -75,17 +78,55 @@ import com.example.globalminusone.ui.panel.file.floatingWindowResize
 import com.example.globalminusone.ui.panel.file.opaqueFilePalette
 import com.example.globalminusone.ui.panel.file.visibleFileWindowHeight
 import com.example.globalminusone.ui.panel.file.workspaceWindowBounds
+import com.example.globalminusone.data.style.OverlayChromeRadiiDp
 import kotlin.math.roundToInt
 
-internal const val FLOATING_WINDOW_CORNER_DP = 14
-internal const val FLOATING_WINDOW_BORDER_DP = 1
+internal const val FLOATING_WINDOW_CORNER_DP = OverlayChromeRadiiDp.FLOATING_WINDOW_CORNER
+internal const val FLOATING_WINDOW_BORDER_DP = OverlayChromeRadiiDp.FLOATING_WINDOW_BORDER
 
 internal val LocalFloatingWindowContentVisible = compositionLocalOf { true }
+
+/**
+ * Synchronously tracks reopen transitions (via either visibility edge or explicit open generation)
+ * so [FloatingPanelWindow] resets `savedCollapsed` on the exact first reopened frame without
+ * waiting for an asynchronous `LaunchedEffect` or mutating Compose state during composition.
+ */
+internal class FloatingWindowCollapseGenerationTracker(
+    initialVisible: Boolean,
+    initialOpenGeneration: Int
+) {
+    var lastVisible: Boolean = initialVisible
+        private set
+    var lastOpenGeneration: Int = initialOpenGeneration
+        private set
+    var effectiveResetEpoch: Int = 0
+        private set
+
+    /**
+     * Pure, side-effect-free calculation of the reset epoch for the current composition frame so
+     * abandoned/cancelled recompositions never mutate tracker state prematurely.
+     */
+    fun peekResetEpoch(visible: Boolean, openGeneration: Int): Int {
+        val reopenedByVisibility = visible && !lastVisible
+        val reopenedByToken = openGeneration != lastOpenGeneration
+        return if (reopenedByVisibility || reopenedByToken) {
+            effectiveResetEpoch + 1
+        } else {
+            effectiveResetEpoch
+        }
+    }
+
+    fun advance(visible: Boolean, openGeneration: Int): Int {
+        effectiveResetEpoch = peekResetEpoch(visible, openGeneration)
+        lastVisible = visible
+        lastOpenGeneration = openGeneration
+        return effectiveResetEpoch
+    }
+}
 
 private data class FloatingDragHandleMod(val value: Modifier)
 
 /** Shared screen workspace window; the caller provides full-overlay constraints and persistence. */
-@Suppress("LongParameterList")
 @NonRestartableComposable
 @Composable
 internal fun FloatingPanelWindow(
@@ -99,6 +140,8 @@ internal fun FloatingPanelWindow(
     onGeometryCommitted: (Float, Float, Float, Float) -> Unit = { _, _, _, _ -> },
     onClose: (() -> Unit)? = null,
     allowCollapse: Boolean = false,
+    visible: Boolean = true,
+    openGeneration: Int = 0,
     onContentVisibilityChanged: (Boolean) -> Unit = {},
     headerHeightDp: Int = 48,
     customHeader: (@Composable RowScope.(Modifier, Boolean, () -> Unit) -> Unit)? = null,
@@ -121,11 +164,17 @@ internal fun FloatingPanelWindow(
         )
     }
     var userAdjusted by remember(windowId) { mutableStateOf(false) }
-    var savedCollapsed by rememberSaveable(windowId) { mutableStateOf(false) }
-    state.collapsed = savedCollapsed
+    val collapseTracker = remember(windowId) {
+        FloatingWindowCollapseGenerationTracker(visible, openGeneration)
+    }
+    val collapseResetEpoch = collapseTracker.peekResetEpoch(visible, openGeneration)
+    SideEffect {
+        collapseTracker.advance(visible, openGeneration)
+    }
+    var savedCollapsed by rememberSaveable(windowId, collapseResetEpoch) { mutableStateOf(false) }
     val contentVisible = !allowCollapse || !savedCollapsed
     FloatingWindowEffects(
-        windowId, state, contentVisible, initialWidthFraction, initialHeightFraction,
+        windowId, state, visible, contentVisible, initialWidthFraction, initialHeightFraction,
         initialXFraction, initialYFraction,
         configuration.screenWidthDp.toFloat(), configuration.screenHeightDp.toFloat(),
         userAdjusted, onContentVisibilityChanged
@@ -137,7 +186,6 @@ internal fun FloatingPanelWindow(
     )
 }
 
-@Suppress("LongParameterList")
 @Composable
 private fun FloatingWindowMeasurer(
     state: FloatingWindowGeometryState,
@@ -202,11 +250,11 @@ private fun FloatingWindowMeasurer(
     }
 }
 
-@Suppress("LongParameterList")
 @Composable
 private fun FloatingWindowEffects(
     windowId: String,
     state: FloatingWindowGeometryState,
+    visible: Boolean,
     contentVisible: Boolean,
     initW: Float,
     initH: Float,
@@ -218,10 +266,19 @@ private fun FloatingWindowEffects(
     onVisibilityChange: (Boolean) -> Unit
 ) {
     val visibilityChanged by rememberUpdatedState(onVisibilityChange)
+    val latestVisible by rememberUpdatedState(visible)
     val latestUserAdjusted by rememberUpdatedState(userAdjusted)
-    DisposableEffect(contentVisible) {
-        visibilityChanged(contentVisible)
-        onDispose { visibilityChanged(false) }
+    LaunchedEffect(visible, contentVisible) {
+        if (visible) {
+            visibilityChanged(contentVisible)
+        }
+    }
+    DisposableEffect(windowId) {
+        onDispose {
+            if (latestVisible) {
+                visibilityChanged(false)
+            }
+        }
     }
     LaunchedEffect(initW, initH, initX, initY, screenWidthDp, screenHeightDp) {
         if (!state.activelyManipulating && !latestUserAdjusted) {
@@ -237,10 +294,15 @@ private fun FloatingWindowEffects(
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     DisposableEffect(windowId, focusManager, keyboard) {
-        onDispose { focusManager.clearFocus(force = true); keyboard?.hide() }
+        onDispose {
+            if (latestVisible) {
+                focusManager.clearFocus(force = true)
+                keyboard?.hide()
+            }
+        }
     }
-    LaunchedEffect(contentVisible) {
-        if (!contentVisible) { focusManager.clearFocus(force = true); keyboard?.hide() }
+    LaunchedEffect(visible, contentVisible) {
+        if (!visible || !contentVisible) { focusManager.clearFocus(force = true); keyboard?.hide() }
     }
 }
 
@@ -253,7 +315,6 @@ private fun rememberScreenHeightPx(view: android.view.View, orientation: Int, sc
         metrics.heightPixels.takeIf { it > 0 }?.toFloat() ?: view.resources.displayMetrics.heightPixels.toFloat()
     }
 
-@Suppress("LongParameterList")
 @Composable
 private fun FloatingWindowShell(
     state: FloatingWindowGeometryState,
@@ -278,6 +339,7 @@ private fun FloatingWindowShell(
     val density = LocalDensity.current
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
+    val tokens = currentPanelOverlayTokens(isDark = palette.isDark)
     val shape = RoundedCornerShape(FLOATING_WINDOW_CORNER_DP.dp)
     val offsetX = (shown.x + state.dragTranslation.x).roundToInt()
     val offsetY = (shown.y + state.dragTranslation.y).roundToInt()
@@ -291,17 +353,23 @@ private fun FloatingWindowShell(
             } else false
         }
     } else Modifier
+    val outerRimMod = if (tokens.isDark) {
+        Modifier.border(0.5.dp, tokens.hairline, shape)
+    } else {
+        Modifier.border(0.5.dp, tokens.cardBorder, shape)
+    }
     Column(
         Modifier.offset { IntOffset(offsetX, offsetY) }
             .width(with(density) { shown.width.toDp() }).height(with(density) { shown.height.toDp() })
             .then(escapeMod)
             .overlayDialogMotion(minScale = 0.94f)
-            .clip(shape).background(palette.cardBackground)
+            .shadow(elevation = if (tokens.isDark) 10.dp else 6.dp, shape = shape, clip = false)
+            .clip(shape).background(tokens.sheetBg)
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { }
-            .border(FLOATING_WINDOW_BORDER_DP.dp, palette.accent.copy(alpha = 0.6f), shape)
+            .then(outerRimMod)
     ) {
         FloatingWindowHeaderRow(
-            headerDp, palette, title, shown.width, allowCollapse,
+            headerDp, palette, tokens, title, shown.width, allowCollapse,
             contentVisible, onClose, onToggleCollapse, customHeader, dragHandle
         )
         FloatingWindowBodyFrame(
@@ -312,17 +380,19 @@ private fun FloatingWindowShell(
             content = content
         )
         if (contentVisible) {
-            FloatingWindowResizeBar(state, title, palette, availableW, availableH, minW, minH, imeBottom, onSaveGeometry)
+            FloatingWindowResizeBar(
+                state, title, palette, tokens, availableW, availableH, minW, minH, imeBottom, onSaveGeometry
+            )
         }
     }
 }
 
-@Suppress("LongParameterList")
 @NonRestartableComposable
 @Composable
 private fun FloatingWindowHeaderRow(
     headerDp: Int,
     palette: PanelPalette,
+    tokens: PanelOverlayTokens,
     title: String,
     windowWidthPx: Float,
     allowCollapse: Boolean,
@@ -332,16 +402,23 @@ private fun FloatingWindowHeaderRow(
     customHeader: (@Composable RowScope.(Modifier, Boolean, () -> Unit) -> Unit)?,
     dragHandle: FloatingDragHandleMod
 ) {
-    Row(
-        Modifier.fillMaxWidth().height(headerDp.dp).background(palette.accent.copy(alpha = 0.08f)),
-        verticalAlignment = Alignment.CenterVertically
+    Column(
+        Modifier.fillMaxWidth().height(headerDp.dp).background(tokens.surfaceCard)
     ) {
-        if (customHeader != null) {
-            customHeader(dragHandle.value, !contentVisible, onToggleCollapse)
-        } else {
-            FloatingWindowDefaultHeader(
-                title, windowWidthPx, palette, allowCollapse, contentVisible, onClose, onToggleCollapse, dragHandle
-            )
+        Row(
+            Modifier.fillMaxWidth().weight(1f),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (customHeader != null) {
+                customHeader(dragHandle.value, !contentVisible, onToggleCollapse)
+            } else {
+                FloatingWindowDefaultHeader(
+                    title, windowWidthPx, palette, allowCollapse, contentVisible, onClose, onToggleCollapse, dragHandle
+                )
+            }
+        }
+        if (contentVisible) {
+            HorizontalDivider(thickness = 1.dp, color = tokens.hairline)
         }
     }
 }
@@ -373,7 +450,6 @@ private fun FloatingWindowBodyFrame(
     }
 }
 
-@Suppress("LongParameterList")
 @Composable
 private fun RowScope.FloatingWindowDefaultHeader(
     title: String,
@@ -425,13 +501,13 @@ private fun FloatingWindowCollapseButton(
     }
 }
 
-@Suppress("LongParameterList")
 @NonRestartableComposable
 @Composable
 private fun FloatingWindowResizeBar(
     state: FloatingWindowGeometryState,
     title: String,
     palette: PanelPalette,
+    tokens: PanelOverlayTokens,
     availableW: Float,
     availableH: Float,
     minW: Float,
@@ -439,16 +515,21 @@ private fun FloatingWindowResizeBar(
     imeBottom: Int,
     onSaveGeometry: () -> Unit
 ) {
-    Box(
-        Modifier.fillMaxWidth().height(24.dp).background(palette.accent.copy(alpha = 0.05f))
-            .floatingWindowResize(state, title, availableW, availableH, minW, minH, imeBottom, onSaveGeometry),
-        contentAlignment = Alignment.CenterEnd
+    Column(
+        Modifier.fillMaxWidth().height(24.dp).background(tokens.surfaceWell)
+            .floatingWindowResize(state, title, availableW, availableH, minW, minH, imeBottom, onSaveGeometry)
     ) {
-        Icon(
-            Icons.DragHandle,
-            if (imeBottom > 0) "收起键盘后调整大小" else "拖动调整窗口大小",
-            Modifier.padding(horizontal = 10.dp).size(18.dp).graphicsLayer { rotationZ = -45f },
-            tint = palette.textSecondary
-        )
+        HorizontalDivider(thickness = 1.dp, color = tokens.hairline)
+        Box(
+            Modifier.fillMaxWidth().weight(1f),
+            contentAlignment = Alignment.CenterEnd
+        ) {
+            Icon(
+                Icons.DragHandle,
+                if (imeBottom > 0) "收起键盘后调整大小" else "拖动调整窗口大小",
+                Modifier.padding(horizontal = 10.dp).size(18.dp).graphicsLayer { rotationZ = -45f },
+                tint = palette.textSecondary
+            )
+        }
     }
 }

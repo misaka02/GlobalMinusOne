@@ -15,7 +15,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.RandomAccessFile
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -39,7 +46,13 @@ enum class RuntimeLogCategory(val label: String) {
     SCENARIO("情景模式"),
     OCR("识屏OCR"),
     AI_AGENT("AI管家"),
-    CRASH("崩溃快照")
+    CRASH("崩溃快照"),
+    FILE("文件工作区"),
+    BROWSER("内置浏览器"),
+    EMBEDDED("应用小窗"),
+    BACKUP("备份同步"),
+    PRIVILEGE("特权通道"),
+    UPDATE("在线更新")
 }
 
 @Serializable
@@ -124,34 +137,48 @@ internal fun formatProcessExitMessage(exit: ProcessExitSnapshot): String {
 
 internal fun shouldPersistRecentEvent(entry: RuntimeLogEntry): Boolean {
     if (entry.code == "OVERLAY_DESTROY") return true
-    val relevantCategory = entry.category == RuntimeLogCategory.OVERLAY ||
+    if (entry.level == RuntimeLogLevel.ERROR) return true
+    if (entry.level != RuntimeLogLevel.WARN) return false
+    return entry.category == RuntimeLogCategory.OVERLAY ||
+        entry.category == RuntimeLogCategory.STORAGE ||
+        entry.category == RuntimeLogCategory.PRIVILEGE ||
+        entry.category == RuntimeLogCategory.BACKUP ||
         entry.category == RuntimeLogCategory.AI_AGENT ||
         entry.category == RuntimeLogCategory.CRASH
-    if (!relevantCategory) return false
-    return entry.level == RuntimeLogLevel.WARN || entry.level == RuntimeLogLevel.ERROR
 }
 
 /**
  * In-process runtime event ring buffer + sanitized persistent crash/error diagnostics.
- * Works completely offline with zero AI API configuration required.
+ *
+ * Guarantees:
+ * - Zero caller-thread disk I/O on [initDiskPersistence];
+ * - Dual clear epochs (`clearEpoch` + `crashClearEpoch`) prevent cleared entries or crash snapshots
+ *   from resurrecting when asynchronous startup replay races with user clear actions;
+ * - Strict bounded reads for all diagnostic files and atomic temp-then-move writes;
+ * - Second-pass redaction on report export to protect legacy disk records.
  */
 internal object AppRuntimeLogStore {
     const val MAX_RING_ENTRIES = 300
     internal const val MAX_PERSISTED_RECENT_EVENTS = 30
     private const val MAX_RECENT_EVENTS_BYTES = 24 * 1024L
+    internal const val MAX_RECENT_EVENTS_READ_BYTES = 64 * 1024L
+    internal const val MAX_CRASH_FILE_BYTES = 64 * 1024L
     private const val MAX_ERROR_LOG_BYTES = 128 * 1024L
+    private const val MAX_EXIT_TS_FILE_BYTES = 128L
     private const val DIAGNOSTICS_DIR = "diagnostics"
-    private const val FILE_LAST_CRASH = "last_crash.json"
+    internal const val FILE_LAST_CRASH = "last_crash.json"
     private const val FILE_ERROR_LOG = "errors.log"
     internal const val FILE_RECENT_EVENTS = "recent_events.jsonl"
     internal const val FILE_LAST_EXIT_TS = "last_exit_ts.txt"
 
-    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; coerceInputValues = true }
     private val ringLock = Any()
+    private val crashLock = Any()
     private val diskLock = Any()
     private val ring = ArrayDeque<RuntimeLogEntry>(MAX_RING_ENTRIES)
     private val nextId = AtomicLong(1L)
     private val clearEpoch = AtomicLong(0L)
+    private val crashClearEpoch = AtomicLong(0L)
     private val diskInitDone = AtomicBoolean(false)
     private val ioDispatcher = Executors.newSingleThreadExecutor { r ->
         Thread(r, "gmo-diag-log").apply { isDaemon = true }
@@ -167,18 +194,25 @@ internal object AppRuntimeLogStore {
     private val _lastCrash = MutableStateFlow<CrashSnapshot?>(null)
     val lastCrash: StateFlow<CrashSnapshot?> = _lastCrash.asStateFlow()
 
+    /**
+     * Configures the diagnostics directory and crash handler on the caller thread without performing
+     * any blocking disk I/O; directory creation and historical replay run asynchronously on [ioScope].
+     */
     fun initDiskPersistence(context: Context) {
         val app = context.applicationContext
-        val dir = File(app.filesDir, DIAGNOSTICS_DIR).apply { mkdirs() }
+        val dir = File(app.filesDir, DIAGNOSTICS_DIR)
         diagnosticsDir = dir
         if (!diskInitDone.compareAndSet(false, true)) return
-        loadRecentEventsFromDir(dir)
-        loadLastCrashFromDir(dir)
+        val initLogEpoch = clearEpoch.get()
+        val initCrashEpoch = crashClearEpoch.get()
         installUncaughtCrashHook(dir)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            ioScope.launch {
+        ioScope.launch {
+            runCatching { dir.mkdirs() }
+            loadRecentEventsFromDir(dir, initLogEpoch)
+            loadLastCrashFromDir(dir, initCrashEpoch, initLogEpoch)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 val exits = collectHistoricalProcessExitsApi30(app)
-                recordHistoricalProcessExitIfNew(dir, exits)
+                recordHistoricalProcessExitIfNew(dir, exits, initLogEpoch)
             }
         }
     }
@@ -191,9 +225,22 @@ internal object AppRuntimeLogStore {
         refId: String = "",
         timestampMs: Long = System.currentTimeMillis()
     ) {
+        val entry = buildEntry(level, category, code, message, refId, timestampMs) ?: return
+        val epoch = appendEntryToRing(entry)
+        scheduleDiskPersist(entry, epoch)
+    }
+
+    private fun buildEntry(
+        level: RuntimeLogLevel,
+        category: RuntimeLogCategory,
+        code: String,
+        message: String,
+        refId: String = "",
+        timestampMs: Long = System.currentTimeMillis()
+    ): RuntimeLogEntry? {
         val cleanMsg = AgentLogRedactor.redact(message)
-        if (cleanMsg.isBlank()) return
-        val entry = RuntimeLogEntry(
+        if (cleanMsg.isBlank()) return null
+        return RuntimeLogEntry(
             id = nextId.getAndIncrement(),
             timestampMs = timestampMs,
             level = level,
@@ -202,9 +249,32 @@ internal object AppRuntimeLogStore {
             message = cleanMsg,
             refId = AgentLogRedactor.redact(refId, maxChars = 64)
         )
-        val epoch = appendEntryToRing(entry)
+    }
+
+    private fun recordIfEpochMatches(
+        expectedEpoch: Long,
+        level: RuntimeLogLevel,
+        category: RuntimeLogCategory,
+        code: String,
+        message: String,
+        timestampMs: Long,
+        skipIfPresent: (ArrayDeque<RuntimeLogEntry>) -> Boolean = { false }
+    ): Boolean {
+        val entry = buildEntry(level, category, code, message, timestampMs = timestampMs) ?: return false
+        val recordedEpoch = synchronized(ringLock) {
+            if (clearEpoch.get() != expectedEpoch || skipIfPresent(ring)) return@synchronized null
+            if (ring.size >= MAX_RING_ENTRIES) ring.removeFirst()
+            ring.addLast(entry)
+            _entries.value = ring.toList()
+            expectedEpoch
+        } ?: return false
+        scheduleDiskPersist(entry, recordedEpoch)
+        return true
+    }
+
+    private fun scheduleDiskPersist(entry: RuntimeLogEntry, epoch: Long) {
         val dir = diagnosticsDir ?: return
-        val persistError = level == RuntimeLogLevel.ERROR
+        val persistError = entry.level == RuntimeLogLevel.ERROR
         val persistRecent = shouldPersistRecentEvent(entry)
         if (persistError || persistRecent) {
             ioScope.launch {
@@ -272,27 +342,31 @@ internal object AppRuntimeLogStore {
     }
 
     fun clearLastCrash() {
+        synchronized(crashLock) { crashClearEpoch.incrementAndGet() }
         val dir = diagnosticsDir
         if (dir == null) {
-            _lastCrash.value = null
+            synchronized(crashLock) { _lastCrash.value = null }
             return
         }
         ioScope.launch {
-            if (deleteDiagnosticFileLocked(diskLock, File(dir, FILE_LAST_CRASH)) == null) {
-                _lastCrash.value = null
+            if (deleteCrashFilesLocked(dir) == null) {
+                synchronized(crashLock) { _lastCrash.value = null }
             }
         }
     }
 
     suspend fun clearLastCrashAndVerifyDisk(): DiagnosticClearReceipt {
+        synchronized(crashLock) { crashClearEpoch.incrementAndGet() }
         val dir = diagnosticsDir
         if (dir == null) {
-            _lastCrash.value = null
+            synchronized(crashLock) { _lastCrash.value = null }
             return DiagnosticClearReceipt(memoryCleared = true, diskConfirmed = true)
         }
         return withContext(ioDispatcher) {
-            val err = deleteDiagnosticFileLocked(diskLock, File(dir, FILE_LAST_CRASH))
-            if (err == null) _lastCrash.value = null
+            val err = deleteCrashFilesLocked(dir)
+            if (err == null) {
+                synchronized(crashLock) { _lastCrash.value = null }
+            }
             DiagnosticClearReceipt(
                 memoryCleared = err == null,
                 diskConfirmed = err == null,
@@ -305,18 +379,22 @@ internal object AppRuntimeLogStore {
         diagnosticsDir = dir
     }
 
+    internal fun currentLogClearEpochForTest(): Long = clearEpoch.get()
+
+    internal fun currentCrashClearEpochForTest(): Long = crashClearEpoch.get()
+
     internal suspend fun flushDiskIoForTest() {
         withContext(ioDispatcher) { Unit }
     }
 
-    internal fun loadRecentEventsFromDir(dir: File) {
-        val rawLines = synchronized(diskLock) {
-            val file = File(dir, FILE_RECENT_EVENTS)
-            if (!file.isFile) return@synchronized emptyList()
-            runCatching { file.readLines() }.getOrDefault(emptyList())
+    internal fun loadRecentEventsFromDir(dir: File, expectedEpoch: Long = clearEpoch.get()) {
+        if (clearEpoch.get() != expectedEpoch) return
+        val rawText = synchronized(diskLock) {
+            if (clearEpoch.get() != expectedEpoch) return@synchronized ""
+            readTailUtf8(File(dir, FILE_RECENT_EVENTS), MAX_RECENT_EVENTS_READ_BYTES)
         }
-        if (rawLines.isEmpty()) return
-        val restored = rawLines.asSequence()
+        if (rawText.isBlank()) return
+        val restored = rawText.lineSequence()
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .mapNotNull { line -> runCatching { json.decodeFromString(RuntimeLogEntry.serializer(), line) }.getOrNull() }
@@ -324,6 +402,7 @@ internal object AppRuntimeLogStore {
             .takeLast(MAX_PERSISTED_RECENT_EVENTS)
         if (restored.isEmpty()) return
         synchronized(ringLock) {
+            if (clearEpoch.get() != expectedEpoch) return
             restored.forEach { old ->
                 val cleanMsg = AgentLogRedactor.redact(old.message)
                 if (cleanMsg.isBlank()) return@forEach
@@ -340,13 +419,64 @@ internal object AppRuntimeLogStore {
         }
     }
 
-    internal fun recordHistoricalProcessExitIfNew(dir: File, exits: List<ProcessExitSnapshot>): Boolean {
+    internal fun loadLastCrashFromDir(
+        dir: File,
+        expectedCrashEpoch: Long = crashClearEpoch.get(),
+        expectedLogEpoch: Long = clearEpoch.get()
+    ) {
+        if (crashClearEpoch.get() != expectedCrashEpoch) return
+        val raw = synchronized(diskLock) {
+            if (crashClearEpoch.get() != expectedCrashEpoch) return@synchronized null
+            readBoundedUtf8Strict(File(dir, FILE_LAST_CRASH), MAX_CRASH_FILE_BYTES)
+        } ?: return
+        val parsed = runCatching { json.decodeFromString(CrashSnapshot.serializer(), raw) }.getOrNull() ?: return
+        val sanitized = parsed.copy(
+            threadName = AgentLogRedactor.redact(parsed.threadName, maxChars = 64).ifBlank { "unknown" },
+            summary = AgentLogRedactor.redact(parsed.summary, maxChars = 240),
+            redactedTrace = AgentLogRedactor.redact(parsed.redactedTrace, maxChars = 1200)
+        )
+        val published = synchronized(crashLock) {
+            if (crashClearEpoch.get() != expectedCrashEpoch) return@synchronized false
+            _lastCrash.value = sanitized
+            true
+        }
+        if (!published) return
+        recordIfEpochMatches(
+            expectedEpoch = expectedLogEpoch,
+            level = RuntimeLogLevel.ERROR,
+            category = RuntimeLogCategory.CRASH,
+            code = "PREVIOUS_CRASH",
+            message = "检测到上次崩溃：${sanitized.summary}",
+            timestampMs = sanitized.timestampMs,
+            skipIfPresent = { existing ->
+                existing.any { it.code == "PREVIOUS_CRASH" && it.timestampMs == sanitized.timestampMs }
+            }
+        )
+    }
+
+    internal fun persistCrashSnapshotAtomically(dir: File, snapshot: CrashSnapshot) {
+        val sanitized = snapshot.copy(
+            threadName = AgentLogRedactor.redact(snapshot.threadName, maxChars = 64).ifBlank { "unknown" },
+            summary = AgentLogRedactor.redact(snapshot.summary, maxChars = 240),
+            redactedTrace = AgentLogRedactor.redact(snapshot.redactedTrace, maxChars = 1200)
+        )
+        val payload = json.encodeToString(CrashSnapshot.serializer(), sanitized)
+        writeTextAtomically(File(dir, FILE_LAST_CRASH), payload)
+    }
+
+    internal fun recordHistoricalProcessExitIfNew(
+        dir: File,
+        exits: List<ProcessExitSnapshot>,
+        expectedEpoch: Long = clearEpoch.get()
+    ): Boolean {
+        if (clearEpoch.get() != expectedEpoch) return false
         val latest = pickLatestAbnormalExit(exits) ?: return false
         val isNew = synchronized(diskLock) {
+            if (clearEpoch.get() != expectedEpoch) return@synchronized false
             val marker = File(dir, FILE_LAST_EXIT_TS)
-            val previousTs = if (marker.isFile) runCatching { marker.readText().trim().toLongOrNull() }.getOrNull() else null
+            val previousTs = readBoundedUtf8Strict(marker, MAX_EXIT_TS_FILE_BYTES)?.trim()?.toLongOrNull()
             if (previousTs == latest.timestampMs) return@synchronized false
-            runCatching { marker.writeText(latest.timestampMs.toString()) }
+            runCatching { writeTextAtomically(marker, latest.timestampMs.toString()) }
             true
         }
         if (!isNew) return false
@@ -358,14 +488,14 @@ internal object AppRuntimeLogStore {
             EXIT_REASON_EXCESSIVE_RESOURCE -> RuntimeLogLevel.ERROR
             else -> RuntimeLogLevel.WARN
         }
-        record(
+        return recordIfEpochMatches(
+            expectedEpoch = expectedEpoch,
             level = level,
             category = RuntimeLogCategory.CRASH,
             code = "LAST_PROCESS_EXIT",
             message = formatProcessExitMessage(latest),
             timestampMs = latest.timestampMs
         )
-        return true
     }
 
     fun formatSanitizedReport(healthSummary: String, limit: Int = 60): String {
@@ -375,38 +505,20 @@ internal object AppRuntimeLogStore {
         sb.appendLine(AgentLogRedactor.redact(healthSummary, maxChars = 1600))
         _lastCrash.value?.let { crash ->
             sb.appendLine("\n--- 上次未捕获异常 (${fmt.format(Date(crash.timestampMs))}) ---")
-            sb.appendLine("线程: ${crash.threadName}")
-            sb.appendLine("摘要: ${crash.summary}")
-            sb.appendLine(crash.redactedTrace)
+            sb.appendLine("线程: ${AgentLogRedactor.redact(crash.threadName, maxChars = 64)}")
+            sb.appendLine("摘要: ${AgentLogRedactor.redact(crash.summary, maxChars = 240)}")
+            sb.appendLine(AgentLogRedactor.redact(crash.redactedTrace, maxChars = 1200))
         }
         val logs = query(limit = limit)
         sb.appendLine("\n--- 最近事件 (${logs.size} 条) ---")
         logs.forEach { e ->
-            val ref = if (e.refId.isNotBlank()) " [${e.refId}]" else ""
-            sb.appendLine("${fmt.format(Date(e.timestampMs))} [${e.level.badge}/${e.category.label}] ${e.code}$ref: ${e.message}")
+            val safeCode = AgentLogRedactor.redact(e.code, maxChars = 48).ifBlank { "EVENT" }
+            val safeRef = AgentLogRedactor.redact(e.refId, maxChars = 64)
+            val safeMsg = AgentLogRedactor.redact(e.message, maxChars = 400)
+            val ref = if (safeRef.isNotBlank()) " [$safeRef]" else ""
+            sb.appendLine("${fmt.format(Date(e.timestampMs))} [${e.level.badge}/${e.category.label}] $safeCode$ref: $safeMsg")
         }
         return sb.toString().trimEnd()
-    }
-
-    private fun loadLastCrashFromDir(dir: File) {
-        val file = File(dir, FILE_LAST_CRASH)
-        if (!file.isFile) return
-        val parsed = runCatching { json.decodeFromString(CrashSnapshot.serializer(), file.readText()) }.getOrNull()
-        if (parsed != null) {
-            _lastCrash.value = parsed
-            val alreadyInRing = synchronized(ringLock) {
-                ring.any { it.code == "PREVIOUS_CRASH" && it.timestampMs == parsed.timestampMs }
-            }
-            if (!alreadyInRing) {
-                record(
-                    level = RuntimeLogLevel.ERROR,
-                    category = RuntimeLogCategory.CRASH,
-                    code = "PREVIOUS_CRASH",
-                    message = "检测到上次崩溃：${parsed.summary}",
-                    timestampMs = parsed.timestampMs
-                )
-            }
-        }
     }
 
     @RequiresApi(Build.VERSION_CODES.R)
@@ -425,7 +537,17 @@ internal object AppRuntimeLogStore {
     }.getOrDefault(emptyList())
 
     private fun deleteLogFilesLocked(dir: File): String? {
-        val errs = listOf(FILE_ERROR_LOG, FILE_RECENT_EVENTS, "$FILE_RECENT_EVENTS.tmp")
+        val errs = listOf(
+            FILE_ERROR_LOG,
+            "$FILE_ERROR_LOG.tmp",
+            FILE_RECENT_EVENTS,
+            "$FILE_RECENT_EVENTS.tmp"
+        ).mapNotNull { name -> deleteDiagnosticFileLocked(diskLock, File(dir, name)) }
+        return errs.joinToString("; ").ifBlank { null }
+    }
+
+    private fun deleteCrashFilesLocked(dir: File): String? {
+        val errs = listOf(FILE_LAST_CRASH, "$FILE_LAST_CRASH.tmp")
             .mapNotNull { name -> deleteDiagnosticFileLocked(diskLock, File(dir, name)) }
         return errs.joinToString("; ").ifBlank { null }
     }
@@ -435,10 +557,11 @@ internal object AppRuntimeLogStore {
             if (clearEpoch.get() != epoch) return
             runCatching {
                 val file = File(dir, FILE_RECENT_EVENTS)
-                val existing = if (file.isFile) {
-                    runCatching { file.readLines() }.getOrDefault(emptyList())
-                        .map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
-                } else mutableListOf()
+                val existing = readTailUtf8(file, MAX_RECENT_EVENTS_READ_BYTES)
+                    .lineSequence()
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .toMutableList()
                 existing += json.encodeToString(RuntimeLogEntry.serializer(), entry)
                 val trimmed = existing.takeLast(MAX_PERSISTED_RECENT_EVENTS).toMutableList()
                 var payload = trimmed.joinToString("\n", postfix = "\n")
@@ -447,9 +570,7 @@ internal object AppRuntimeLogStore {
                     payload = trimmed.joinToString("\n", postfix = "\n")
                 }
                 if (payload.toByteArray(Charsets.UTF_8).size > MAX_RECENT_EVENTS_BYTES) return
-                val tmp = File(dir, "$FILE_RECENT_EVENTS.tmp")
-                tmp.writeText(payload)
-                if (!tmp.renameTo(file)) { file.writeText(payload); runCatching { tmp.delete() } }
+                writeTextAtomically(file, payload)
             }
         }
     }
@@ -464,7 +585,7 @@ internal object AppRuntimeLogStore {
                     summary = AgentLogRedactor.redact("${throwable.javaClass.simpleName}: ${throwable.message.orEmpty()}", 240),
                     redactedTrace = AgentLogRedactor.redactStackTrace(throwable)
                 )
-                File(dir, FILE_LAST_CRASH).writeText(json.encodeToString(CrashSnapshot.serializer(), snapshot))
+                persistCrashSnapshotAtomically(dir, snapshot)
             }
             previous?.uncaughtException(thread, throwable)
         }
@@ -474,15 +595,82 @@ internal object AppRuntimeLogStore {
         synchronized(diskLock) {
             if (clearEpoch.get() != epoch) return
             runCatching {
+                dir.mkdirs()
                 val file = File(dir, FILE_ERROR_LOG)
-                if (file.exists() && file.length() > MAX_ERROR_LOG_BYTES) {
-                    val tail = file.readLines().takeLast(120).joinToString("\n", postfix = "\n")
-                    file.writeText(tail)
+                if (file.isFile && file.length() > MAX_ERROR_LOG_BYTES) {
+                    val tailLines = readTailUtf8(file, MAX_ERROR_LOG_BYTES)
+                        .lineSequence()
+                        .filter { it.isNotEmpty() }
+                        .toList()
+                        .takeLast(120)
+                    writeTextAtomically(file, tailLines.joinToString("\n", postfix = "\n"))
                 }
                 val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT).format(Date(entry.timestampMs))
                 val ref = if (entry.refId.isNotBlank()) " [${entry.refId}]" else ""
                 file.appendText("$fmt [${entry.category.name}] ${entry.code}$ref ${entry.message}\n")
             }
+        }
+    }
+}
+
+private fun readBoundedUtf8Strict(file: File, maxBytes: Long): String? {
+    if (!file.isFile || maxBytes <= 0L) return null
+    return runCatching {
+        if (file.length() > maxBytes) return@runCatching null
+        val cap = maxBytes.toInt()
+        val out = ByteArrayOutputStream(minOf(cap, 4096))
+        val buf = ByteArray(4096)
+        FileInputStream(file).use { input ->
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                if (out.size().toLong() + n > maxBytes) return@runCatching null
+                out.write(buf, 0, n)
+            }
+        }
+        out.toString(Charsets.UTF_8.name())
+    }.getOrNull()
+}
+
+private fun readTailUtf8(file: File, maxBytes: Long): String {
+    if (!file.isFile || maxBytes <= 0L) return ""
+    return runCatching {
+        RandomAccessFile(file, "r").use { raf ->
+            val len = raf.length()
+            if (len <= 0L) return@runCatching ""
+            val start = (len - maxBytes).coerceAtLeast(0L)
+            val toRead = (len - start).toInt()
+            raf.seek(start)
+            val bytes = ByteArray(toRead)
+            raf.readFully(bytes)
+            val text = String(bytes, Charsets.UTF_8)
+            if (start == 0L) text else text.substringAfter('\n', missingDelimiterValue = "")
+        }
+    }.getOrDefault("")
+}
+
+private fun writeTextAtomically(target: File, content: String) {
+    target.parentFile?.let { parent ->
+        if (!parent.exists()) parent.mkdirs()
+    }
+    val tmp = File(target.parentFile, "${target.name}.tmp")
+    val bytes = content.toByteArray(Charsets.UTF_8)
+    try {
+        FileOutputStream(tmp).use { fos ->
+            fos.write(bytes)
+            fos.flush()
+            runCatching { fos.fd.sync() }
+        }
+        try {
+            Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } catch (_: AtomicMoveNotSupportedException) {
+            Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        } catch (_: java.io.IOException) {
+            Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
+    } finally {
+        if (tmp.exists()) {
+            runCatching { tmp.delete() }
         }
     }
 }

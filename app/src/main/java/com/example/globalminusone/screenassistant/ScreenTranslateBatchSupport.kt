@@ -1,7 +1,7 @@
 package com.example.globalminusone.screenassistant
 
 import com.example.globalminusone.data.TraditionalTranslateProvider
-import com.example.globalminusone.system.customcard.runCatchingCancellable
+import com.example.globalminusone.core.async.runCatchingCancellable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -13,9 +13,10 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.io.ByteArrayOutputStream
@@ -103,7 +104,6 @@ private val translateHttpExecutor = Executors.newCachedThreadPool { task ->
     Thread(task, "GmoTranslateHttp-${translateHttpThreadSeq.getAndIncrement()}").apply { isDaemon = true }
 }
 
-@Suppress("LongParameterList")
 internal suspend fun executeCancellableHttpRequest(
     url: String,
     method: String,
@@ -120,7 +120,7 @@ internal suspend fun executeCancellableHttpRequest(
         val cancelled = AtomicBoolean(false)
         cont.invokeOnCancellation {
             cancelled.set(true)
-            activeConn.getAndSet(null)?.let { conn -> runCatching { conn.disconnect() } }
+            activeConn.getAndSet(null)?.let { conn -> runCatchingCancellable { conn.disconnect() } }
         }
         CancellableTranslateHttpClient.dispatch(cont, activeConn, cancelled) {
             CancellableTranslateHttpClient.executeBlocking(
@@ -138,22 +138,27 @@ private object CancellableTranslateHttpClient {
         block: () -> HttpTextResponse
     ) {
         try {
-            translateHttpExecutor.execute {
-                if (cancelled.get() || !cont.isActive) return@execute
-                val res = runCatching(block)
-                if (!cont.isActive || cancelled.get()) return@execute
-                res.fold(
-                    onSuccess = { cont.resume(it) },
-                    onFailure = { cont.resumeWithException(it) }
-                )
-            }
+            translateHttpExecutor.execute { runForContinuation(cont, cancelled, block) }
         } catch (rejected: RejectedExecutionException) {
             activeConn.set(null)
             if (cont.isActive && !cancelled.get()) cont.resumeWithException(rejected)
         }
     }
 
-    @Suppress("LongParameterList", "ThrowsCount")
+    private fun runForContinuation(
+        cont: kotlinx.coroutines.CancellableContinuation<HttpTextResponse>,
+        cancelled: AtomicBoolean,
+        block: () -> HttpTextResponse
+    ) {
+        if (cancelled.get() || !cont.isActive) return
+        val res = runCatchingCancellable(block)
+        if (!cont.isActive || cancelled.get()) return
+        res.fold(
+            onSuccess = { cont.resume(it) },
+            onFailure = { cont.resumeWithException(it) }
+        )
+    }
+
     fun executeBlocking(
         url: String,
         method: String,
@@ -177,7 +182,7 @@ private object CancellableTranslateHttpClient {
         }
         activeConn.set(conn)
         if (cancelled.get()) {
-            activeConn.getAndSet(null)?.let { runCatching { it.disconnect() } }
+            activeConn.getAndSet(null)?.let { runCatchingCancellable { it.disconnect() } }
             throw CancellationException("HTTP request cancelled")
         }
         return try {
@@ -192,7 +197,7 @@ private object CancellableTranslateHttpClient {
             HttpTextResponse(code, readText(stream, cancelled), retryAfterMs)
         } finally {
             activeConn.set(null)
-            runCatching { conn.disconnect() }
+            runCatchingCancellable { conn.disconnect() }
         }
     }
 
@@ -259,24 +264,49 @@ internal suspend fun callMyMemoryWebTranslate(text: String, targetLang: String):
     val src = ScreenAssistantPolicy.inferMyMemorySourceLang(text, targetLang)
     val tgt = if (targetLang.equals("zh", true) || targetLang.equals("zh-CN", true)) "zh-CN" else targetLang
     if (src.equals(tgt, true)) return text
-    val url = "https://api.mymemory.translated.net/get?q=${urlEncodeUtf8(text)}&langpair=$src|$tgt"
+    val bounded = text.take(480)
+    val url = "https://api.mymemory.translated.net/get?q=${urlEncodeUtf8(bounded)}&langpair=$src|$tgt"
     val resp = executeCancellableHttpRequest(url, "GET", emptyMap(), connectMs = 8000, readMs = 10000)
-    return translateWireJson.parseToJsonElement(resp.body).jsonObject["responseData"]?.jsonObject?.get("translatedText")
-        ?.jsonPrimitive?.contentOrNull?.ifBlank { text } ?: text
+    return parseMyMemoryResponse(resp.body, text)
+}
+
+internal fun parseMyMemoryResponse(rawBody: String, fallbackOriginal: String): String {
+    val root = runCatchingCancellable { translateWireJson.parseToJsonElement(rawBody) }.getOrNull() as? JsonObject
+        ?: throw IllegalStateException("MyMemory 翻译返回非 JSON 对象")
+    val statusVal = root["responseStatus"]?.jsonPrimitive?.intOrNull
+        ?: root["responseStatus"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+    val details = root["responseDetails"]?.jsonPrimitive?.contentOrNull.orEmpty()
+    val translated = (root["responseData"] as? JsonObject)
+        ?.get("translatedText")?.jsonPrimitive?.contentOrNull.orEmpty()
+    val rateLimited = statusVal == 429 ||
+        details.contains("MYMEMORY WARNING", ignoreCase = true) ||
+        translated.contains("MYMEMORY WARNING", ignoreCase = true)
+    if (rateLimited) {
+        throw TranslateHttpStatusException(429, null, "MyMemory 免费额度受限")
+    }
+    return translated.ifBlank { fallbackOriginal }
 }
 
 internal suspend fun callLibreWebTranslate(endpoint: String, text: String, targetLang: String): String {
     val tgt = if (targetLang.startsWith("zh")) "zh" else targetLang
     val payload = buildJsonObject {
-        put("q", text); put("source", "auto"); put("target", tgt); put("format", "text")
+        put("q", text)
+        put("source", "auto")
+        put("target", tgt)
+        put("format", "text")
     }
     val body = ScreenOcrCoordinator.postJsonWithAuthCancellable(
         endpoint, "", payload.toString(), timeoutMs = 10_000
     ).getOrThrow()
-    val obj = translateWireJson.parseToJsonElement(body).jsonObject
+    return parseLibreTranslateResponse(body, text)
+}
+
+internal fun parseLibreTranslateResponse(rawBody: String, fallbackOriginal: String): String {
+    val obj = runCatchingCancellable { translateWireJson.parseToJsonElement(rawBody) }.getOrNull() as? JsonObject
+        ?: throw IllegalStateException("LibreTranslate 返回非 JSON 对象")
     return obj["translatedText"]?.jsonPrimitive?.contentOrNull
         ?: obj["translation"]?.jsonPrimitive?.contentOrNull
-        ?: text
+        ?: fallbackOriginal
 }
 
 internal data class BoundedFallbackOutcome(

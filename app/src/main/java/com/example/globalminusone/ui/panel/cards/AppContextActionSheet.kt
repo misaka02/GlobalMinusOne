@@ -2,9 +2,7 @@ package com.example.globalminusone.ui.panel.cards
 
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -27,7 +25,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -43,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -50,6 +48,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -72,12 +74,14 @@ import com.example.globalminusone.ui.motion.overlayAnchoredMenuMotion
 import com.example.globalminusone.ui.motion.overlayScrim
 import com.example.globalminusone.ui.panel.LocalPanelOverlayPortal
 import com.example.globalminusone.ui.panel.LocalPanelPalette
-import com.example.globalminusone.ui.panel.PanelModalBackHandler
+import com.example.globalminusone.core.back.OverlayBackRegistry
+import com.example.globalminusone.ui.panel.PanelBackEffect
 import com.example.globalminusone.ui.panel.PanelOverlayRadii
 import com.example.globalminusone.ui.panel.PanelOverlayTokens
 import com.example.globalminusone.ui.panel.editor.CardDestructiveAction
 import com.example.globalminusone.ui.panel.keyboard.LocalPanelActiveSide
-import com.example.globalminusone.ui.panel.panelOverlayTokens
+import com.example.globalminusone.ui.panel.currentPanelOverlayTokens
+import com.example.globalminusone.ui.shared.GmoHairlineDivider
 
 internal class AppContextSheetAction(
     val label: String,
@@ -87,7 +91,12 @@ internal class AppContextSheetAction(
     val onClick: () -> Unit
 )
 
-internal class AppContextSheetSegment(val label: String, val selected: Boolean, val onClick: () -> Unit)
+internal class AppContextSheetSegment(
+    val label: String,
+    val selected: Boolean,
+    val enabled: Boolean = true,
+    val onClick: () -> Unit
+)
 internal class AppContextSheetSegmentGroup(val title: String, val options: List<AppContextSheetSegment>)
 
 internal class AppContextSheetModel(
@@ -125,18 +134,17 @@ internal fun AppContextActionSheetHost(
     val latestPalette by rememberUpdatedState(palette)
     val activeSide = LocalPanelActiveSide.current
     val latestSide by rememberUpdatedState(activeSide)
-    DisposableEffect(visible, portalKey) {
-        if (visible) {
-            PanelModalBackHandler.register(portalKey, PanelModalBackHandler.PRIORITY_PROPERTY_MODAL) { latestDismiss(); true }
-        } else PanelModalBackHandler.unregister(portalKey)
-        onDispose { PanelModalBackHandler.unregister(portalKey) }
-    }
+    PanelBackEffect(
+        priority = OverlayBackRegistry.PRIORITY_PROPERTY_MODAL,
+        ownerKeyPrefix = "panel.app_context_sheet",
+        enabled = visible
+    ) { latestDismiss(); true }
     if (portal != null) {
         DisposableEffect(portal, portalKey, visible) {
             if (visible) {
                 portal.upsert(portalKey, animated = true) {
-                    val p = latestPalette
-                    AppContextActionSheetOverlay(latestModel, p.accent, panelOverlayTokens(p), latestSide, latestAnchor, latestDismiss)
+                    val tokens = currentPanelOverlayTokens(latestPalette)
+                    AppContextActionSheetOverlay(latestModel, tokens.accent, tokens, latestSide, latestAnchor, latestDismiss)
                 }
             } else if (portal.contains(portalKey)) {
                 portal.dismiss(portalKey)
@@ -148,16 +156,20 @@ internal fun AppContextActionSheetHost(
         }
     } else {
         AnimatedOverlayPresence(visible = visible, animMs = palette.themeConfig.resolvedModalMenuMs()) {
-            AppContextActionSheetOverlay(latestModel, palette.accent, panelOverlayTokens(palette), activeSide, latestAnchor, latestDismiss)
+            val tokens = currentPanelOverlayTokens(palette)
+            AppContextActionSheetOverlay(latestModel, tokens.accent, tokens, activeSide, latestAnchor, latestDismiss)
         }
     }
 }
 
-private fun resolveAnchorFraction(anchorBounds: Rect?, hostBounds: Rect, fallbackHeight: Float): Float? {
-    val top = if (hostBounds.height > 1f) hostBounds.top else 0f
-    val height = if (hostBounds.height > 1f) hostBounds.height else fallbackHeight
-    if (anchorBounds == null || anchorBounds.isEmpty || height <= 1f) return null
-    return ((anchorBounds.center.y - top) / height).coerceIn(0f, 1f)
+internal fun resolveAnchorFraction(anchorBounds: Rect?, hostBounds: Rect, fallbackHeight: Float): Float? {
+    val hasHost = hostBounds.top.isFinite() && hostBounds.height.isFinite() && hostBounds.height > 1f
+    val top = if (hasHost) hostBounds.top else 0f
+    val height = if (hasHost) hostBounds.height else fallbackHeight
+    if (anchorBounds == null || anchorBounds.isEmpty || !height.isFinite() || height <= 1f) return null
+    val centerY = anchorBounds.center.y
+    if (!centerY.isFinite()) return null
+    return ((centerY - top) / height).takeIf { it.isFinite() }?.coerceIn(0f, 1f)
 }
 
 @Composable
@@ -199,9 +211,9 @@ private fun AppContextActionSheetOverlay(
                 .clip(RoundedCornerShape(PanelOverlayRadii.Sheet))
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
             shape = RoundedCornerShape(PanelOverlayRadii.Sheet),
-            color = tokens.elevatedSurface, border = BorderStroke(0.9.dp, tokens.border), shadowElevation = 12.dp
+            color = tokens.sheetBg, border = null, shadowElevation = 12.dp
         ) {
-            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                 ActionSheetHeader(model.title, model.subtitle, tokens, model.onBack, onDismiss)
                 Box(Modifier.weight(1f, fill = false).graphicsLayer { alpha = bodyAlpha.value }) {
                     val customBody = model.customBody
@@ -225,7 +237,7 @@ private fun ActionSheetDefaultBody(
 ) {
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         model.statusNote?.takeIf { it.isNotBlank() }?.let { note ->
-            Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(tokens.chipBg)) {
+            Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(PanelOverlayRadii.Pill)).background(tokens.surfaceWell)) {
                 Text(
                     note, color = tokens.textSecondary, fontSize = 10.5.sp, maxLines = 2,
                     overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 5.dp)
@@ -239,13 +251,26 @@ private fun ActionSheetDefaultBody(
         }
         Column(
             Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(7.dp)
         ) {
             model.segmentedGroups.forEach { group ->
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(group.title, color = tokens.textSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        group.options.forEach { ActionSheetSegmentChip(it, accent, tokens, Modifier.weight(1f)) }
+                    Text(
+                        group.title,
+                        color = tokens.textSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(start = 4.dp)
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(PanelOverlayRadii.Well))
+                            .background(tokens.surfaceWell)
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        group.options.forEach { ActionSheetSegmentChip(it, tokens, Modifier.weight(1f)) }
                     }
                 }
             }
@@ -256,7 +281,7 @@ private fun ActionSheetDefaultBody(
                 }
             }
             if (model.destructiveActions.isNotEmpty()) {
-                HorizontalDivider(color = tokens.divider, thickness = 0.7.dp)
+                GmoHairlineDivider()
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     model.destructiveActions.forEach { act -> ActionSheetPillRow(act, tokens, Modifier.weight(1f)) }
                 }
@@ -274,24 +299,46 @@ private fun ActionSheetHeader(
     onBack: (() -> Unit)?,
     onDismiss: () -> Unit
 ) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         if (onBack != null) {
             Box(
-                Modifier.size(26.dp).clip(CircleShape).background(tokens.chipBg).clickable(onClick = onBack),
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button, onClick = onBack)
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = "返回"
+                        role = Role.Button
+                    },
                 contentAlignment = Alignment.Center
-            ) { Icon(Icons.Rounded.ArrowBack, "返回", tint = tokens.textPrimary, modifier = Modifier.size(14.dp)) }
+            ) {
+                Box(Modifier.size(30.dp).clip(CircleShape).background(tokens.surfaceCard), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.ArrowBack, null, tint = tokens.textPrimary, modifier = Modifier.size(15.dp))
+                }
+            }
         }
         Column(Modifier.weight(1f)) {
-            Text(title, color = tokens.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+            Text(title, color = tokens.textPrimary, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (subtitle.isNotBlank()) {
                 Text(subtitle, color = tokens.textSecondary, fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         Box(
-            Modifier.size(26.dp).clip(CircleShape).background(tokens.chipBg).clickable(onClick = onDismiss),
+            modifier = Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .clickable(role = Role.Button, onClick = onDismiss)
+                .semantics(mergeDescendants = true) {
+                    contentDescription = "关闭菜单"
+                    role = Role.Button
+                },
             contentAlignment = Alignment.Center
-        ) { Icon(Icons.Rounded.Close, "关闭菜单", tint = tokens.textSecondary, modifier = Modifier.size(14.dp)) }
+        ) {
+            Box(Modifier.size(30.dp).clip(CircleShape).background(tokens.surfaceCard), contentAlignment = Alignment.Center) {
+                Icon(Icons.Rounded.Close, null, tint = tokens.textSecondary, modifier = Modifier.size(15.dp))
+            }
+        }
     }
 }
 
@@ -303,12 +350,16 @@ private fun ActionSheetPrimaryTile(
     tokens: PanelOverlayTokens,
     modifier: Modifier = Modifier
 ) {
-    val tint = if (action.enabled) accent else tokens.textDisabled
-    val fg = if (action.enabled) tokens.textPrimary else tokens.textDisabled
-    val shape = RoundedCornerShape(11.dp)
+    val tint = if (action.enabled) accent else tokens.textMuted
+    val fg = if (action.enabled) tokens.textPrimary else tokens.textMuted
+    val shape = RoundedCornerShape(PanelOverlayRadii.Control)
     Column(
-        modifier = modifier.heightIn(min = 48.dp).clip(shape).background(tokens.chipBg).border(0.6.dp, tokens.border, shape)
-            .clickable(enabled = action.enabled, onClick = action.onClick).padding(horizontal = 4.dp, vertical = 6.dp),
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .clip(shape)
+            .background(tokens.surfaceCard)
+            .clickable(enabled = action.enabled, onClick = action.onClick)
+            .padding(horizontal = 4.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {
@@ -321,23 +372,38 @@ private fun ActionSheetPrimaryTile(
 @Composable
 private fun ActionSheetSegmentChip(
     option: AppContextSheetSegment,
-    accent: Color,
     tokens: PanelOverlayTokens,
     modifier: Modifier = Modifier
 ) {
     val selected = option.selected
-    val bg = if (selected) accent else tokens.chipBg
-    val fg = if (selected) Color.White else tokens.textPrimary
-    val shape = RoundedCornerShape(9.dp)
-    val base = modifier.heightIn(min = 30.dp).clip(shape).background(bg)
-    val bordered = if (selected) base else base.border(0.6.dp, tokens.border, shape)
+    val bg = if (selected) tokens.segActive else Color.Transparent
+    val fg = when {
+        !option.enabled -> tokens.textMuted
+        selected -> tokens.textPrimary
+        else -> tokens.textSecondary
+    }
+    val shape = RoundedCornerShape(PanelOverlayRadii.Pill)
+    val shadowMod = if (selected && !tokens.isDark) {
+        Modifier.shadow(elevation = 1.dp, shape = shape, clip = false)
+    } else {
+        Modifier
+    }
     Box(
         contentAlignment = Alignment.Center,
-        modifier = bordered.clickable(onClick = option.onClick).padding(horizontal = 3.dp, vertical = 5.dp)
+        modifier = modifier
+            .heightIn(min = 36.dp)
+            .then(shadowMod)
+            .clip(shape)
+            .background(bg)
+            .clickable(enabled = option.enabled, onClick = option.onClick)
+            .padding(horizontal = 3.dp, vertical = 6.dp)
     ) {
         Text(
-            option.label, color = fg, fontSize = 10.5.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium, maxLines = 1
+            option.label,
+            color = fg,
+            fontSize = 10.5.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1
         )
     }
 }
@@ -346,25 +412,37 @@ private fun ActionSheetSegmentChip(
 @Composable
 private fun ActionSheetPillRow(action: AppContextSheetAction, tokens: PanelOverlayTokens, modifier: Modifier = Modifier) {
     val tint = when {
-        !action.enabled -> tokens.textDisabled
-        action.destructive -> tokens.danger
+        !action.enabled -> tokens.textMuted
+        action.destructive -> tokens.destructive
         else -> tokens.textPrimary
     }
-    val bg = if (action.destructive && action.enabled) tokens.danger.copy(alpha = 0.12f) else tokens.cardBg
-    val borderColor = if (action.destructive && action.enabled) tokens.danger.copy(alpha = 0.28f) else tokens.border
-    val shape = RoundedCornerShape(10.dp)
+    val bg = when {
+        action.destructive && action.enabled -> tokens.destructiveSoft
+        else -> tokens.surfaceCard
+    }
+    val shape = RoundedCornerShape(PanelOverlayRadii.Well)
     Row(
-        modifier = modifier.heightIn(min = 36.dp).clip(shape).background(bg).border(0.7.dp, borderColor, shape)
-            .clickable(enabled = action.enabled, onClick = action.onClick).padding(horizontal = 8.dp, vertical = 6.dp),
+        modifier = modifier
+            .heightIn(min = 36.dp)
+            .clip(shape)
+            .background(bg)
+            .clickable(enabled = action.enabled, onClick = action.onClick)
+            .padding(horizontal = 9.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Icon(action.icon, null, tint = tint, modifier = Modifier.size(14.dp))
-        Text(action.label, color = tint, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(
+            action.label,
+            color = tint,
+            fontSize = 11.5.sp,
+            fontWeight = if (action.destructive) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
-@Suppress("LongParameterList")
 internal fun buildCardOptionsSheetModel(
     item: ComponentItem, pageIndex: Int, pageLayoutType: PageLayoutType?,
     inFolderEdit: Boolean, layoutLocked: Boolean, layoutActions: CardLayoutActions?,
@@ -375,30 +453,31 @@ internal fun buildCardOptionsSheetModel(
     onTransfer: ((move: Boolean) -> Unit)? = null,
     onMoveLinearOrder: ((up: Boolean) -> Unit)? = null,
     onRename: (() -> Unit)? = null,
-    dismissOnInlineSubView: Boolean = false
+    dismissOnInlineSubView: Boolean = false,
+    sourcePageId: String? = null
 ): AppContextSheetModel {
     val primaryTiles = buildCardPrimaryTiles(
-        item, pageIndex, isEditMode, layoutLocked, layoutActions, canAddChild,
+        item, pageIndex, sourcePageId, isEditMode, layoutLocked, layoutActions, canAddChild,
         onDismiss, onEnterEdit, onAddChild, onOpenProperties
     )
     val segmentedGroups = listOfNotNull(
-        buildContainerColSegmentGroup(item, pageIndex, layoutActions, onDismiss)
+        buildContainerColSegmentGroup(item, pageIndex, sourcePageId, layoutLocked, layoutActions, onDismiss)
     )
     val secondary = buildCardSecondaryActions(
-        item, pageIndex, pageLayoutType, inFolderEdit, isEditMode, layoutLocked, layoutActions,
+        item, pageIndex, sourcePageId, pageLayoutType, inFolderEdit, isEditMode, layoutLocked, layoutActions,
         canAddAbove, onDismiss, onAddAbove, onTransfer, onMoveLinearOrder, onRename, dismissOnInlineSubView
     )
     return AppContextSheetModel(
         title = item.title.ifBlank { item.type.label }, subtitle = item.type.label,
         primaryTiles = primaryTiles, secondaryActions = secondary,
-        destructiveActions = buildCardDestructiveActions(item, onDismiss, onRequestDestructive, dismissOnInlineSubView),
-        segmentedGroups = segmentedGroups
+        destructiveActions = buildCardDestructiveActions(item, layoutLocked, onDismiss, onRequestDestructive, dismissOnInlineSubView),
+        segmentedGroups = segmentedGroups,
+        statusNote = if (layoutLocked) "布局已锁定，编辑与排版修改已禁用" else null
     )
 }
 
-@Suppress("LongParameterList")
 private fun buildCardPrimaryTiles(
-    item: ComponentItem, pageIndex: Int, isEditMode: Boolean, layoutLocked: Boolean,
+    item: ComponentItem, pageIndex: Int, sourcePageId: String?, isEditMode: Boolean, layoutLocked: Boolean,
     layoutActions: CardLayoutActions?, canAddChild: Boolean, onDismiss: () -> Unit,
     onEnterEdit: (() -> Unit)?, onAddChild: () -> Unit, onOpenProperties: () -> Unit
 ): List<AppContextSheetAction> = buildList {
@@ -415,20 +494,22 @@ private fun buildCardPrimaryTiles(
         val shortLabel = if (nextMode == LauncherCardPresentationMode.POPUP_ICON) "切图标" else "切平铺"
         add(AppContextSheetAction(shortLabel, Icons.Rounded.OpenInNew, layoutActions != null && !layoutLocked) {
             onDismiss()
-            layoutActions?.updateComponent(pageIndex, item.id) { withCardPresentationMode(it, nextMode) }
+            layoutActions?.updateComponentByPageId(sourcePageId, pageIndex, item.id) { withCardPresentationMode(it, nextMode) }
         })
     }
 }
 
 private fun buildContainerColSegmentGroup(
-    item: ComponentItem, pageIndex: Int, layoutActions: CardLayoutActions?, onDismiss: () -> Unit
+    item: ComponentItem, pageIndex: Int, sourcePageId: String?, layoutLocked: Boolean,
+    layoutActions: CardLayoutActions?, onDismiss: () -> Unit
 ): AppContextSheetSegmentGroup? {
     if (!item.type.isContainerType()) return null
+    val canMutate = layoutActions != null && !layoutLocked
     val options = listOf(2, 3, 4, 5, 6).map { cols ->
         val selected = item.containerLayout == ContainerLayoutType.GRID && item.containerColumns.coerceIn(1, 8) == cols
-        AppContextSheetSegment("${cols}列", selected) {
+        AppContextSheetSegment("${cols}列", selected, enabled = canMutate) {
             onDismiss()
-            layoutActions?.updateComponent(pageIndex, item.id) {
+            layoutActions?.updateComponentByPageId(sourcePageId, pageIndex, item.id) {
                 it.copy(containerLayout = ContainerLayoutType.GRID, containerColumns = cols)
             }
         }
@@ -436,35 +517,42 @@ private fun buildContainerColSegmentGroup(
     return AppContextSheetSegmentGroup("内部列数", options)
 }
 
-@Suppress("LongParameterList")
+private fun buildContainerSecondaryActions(
+    item: ComponentItem, pageIndex: Int, sourcePageId: String?,
+    canMutate: Boolean, layoutActions: CardLayoutActions?, onDismiss: () -> Unit
+): List<AppContextSheetAction> = buildList {
+    if (item.type == ComponentType.CONTAINER_BOX) {
+        val nextCompact = !item.containerCompact
+        val label = if (item.containerCompact) "切换为平铺展开" else "切换为紧凑气泡"
+        add(AppContextSheetAction(label, Icons.Rounded.Dashboard, enabled = canMutate) {
+            onDismiss(); layoutActions?.updateComponentByPageId(sourcePageId, pageIndex, item.id) { it.copy(containerCompact = nextCompact) }
+        })
+    }
+    if (item.type.isContainerType()) {
+        val isGrid = item.containerLayout == ContainerLayoutType.GRID
+        val nextLayout = if (isGrid) ContainerLayoutType.FREE else ContainerLayoutType.GRID
+        val label = if (isGrid) "内部：自由布局" else "内部：网格布局"
+        add(AppContextSheetAction(label, Icons.Rounded.SwapHoriz, enabled = canMutate) {
+            onDismiss(); layoutActions?.updateComponentByPageId(sourcePageId, pageIndex, item.id) { it.copy(containerLayout = nextLayout) }
+        })
+    }
+}
+
 private fun buildCardSecondaryActions(
-    item: ComponentItem, pageIndex: Int, pageLayoutType: PageLayoutType?, inFolderEdit: Boolean,
+    item: ComponentItem, pageIndex: Int, sourcePageId: String?, pageLayoutType: PageLayoutType?, inFolderEdit: Boolean,
     isEditMode: Boolean, layoutLocked: Boolean, layoutActions: CardLayoutActions?, canAddAbove: Boolean,
     onDismiss: () -> Unit, onAddAbove: () -> Unit,
     onTransfer: ((move: Boolean) -> Unit)?, onMoveLinearOrder: ((up: Boolean) -> Unit)?,
     onRename: (() -> Unit)?, dismissOnInlineSubView: Boolean
 ): List<AppContextSheetAction> {
     val actions = mutableListOf<AppContextSheetAction>()
+    val canMutate = layoutActions != null && !layoutLocked
     fun wrapSubView(run: () -> Unit): () -> Unit = {
-        if (dismissOnInlineSubView) {
-            onDismiss()
-        }
+        if (dismissOnInlineSubView) onDismiss()
         run()
     }
     onRename?.let { actions += AppContextSheetAction("重命名", Icons.Rounded.EditNote, !layoutLocked, onClick = wrapSubView(it)) }
-    if (item.type == ComponentType.CONTAINER_BOX) {
-        val nextCompact = !item.containerCompact
-        actions += AppContextSheetAction(if (item.containerCompact) "切换为平铺展开" else "切换为紧凑气泡", Icons.Rounded.Dashboard) {
-            onDismiss(); layoutActions?.updateComponent(pageIndex, item.id) { it.copy(containerCompact = nextCompact) }
-        }
-    }
-    if (item.type.isContainerType()) {
-        val isGrid = item.containerLayout == ContainerLayoutType.GRID
-        val nextLayout = if (isGrid) ContainerLayoutType.FREE else ContainerLayoutType.GRID
-        actions += AppContextSheetAction(if (isGrid) "内部：自由布局" else "内部：网格布局", Icons.Rounded.SwapHoriz) {
-            onDismiss(); layoutActions?.updateComponent(pageIndex, item.id) { it.copy(containerLayout = nextLayout) }
-        }
-    }
+    actions += buildContainerSecondaryActions(item, pageIndex, sourcePageId, canMutate, layoutActions, onDismiss)
     if (inFolderEdit) return actions
     onMoveLinearOrder?.takeIf { !isEditMode && pageLayoutType == PageLayoutType.LINEAR }?.let { moveLinear ->
         actions += AppContextSheetAction("上移", Icons.Rounded.KeyboardArrowUp, !layoutLocked) { onDismiss(); moveLinear(true) }
@@ -481,16 +569,16 @@ private fun buildCardSecondaryActions(
 }
 
 private fun buildCardDestructiveActions(
-    item: ComponentItem, onDismiss: () -> Unit, onRequestDestructive: (CardDestructiveAction) -> Unit,
+    item: ComponentItem, layoutLocked: Boolean, onDismiss: () -> Unit, onRequestDestructive: (CardDestructiveAction) -> Unit,
     dismissOnInlineSubView: Boolean
 ): List<AppContextSheetAction> = buildList {
     if (item.type.isContainerType()) {
-        add(AppContextSheetAction("清空子项", Icons.Rounded.DeleteOutline, destructive = true) {
+        add(AppContextSheetAction("清空子项", Icons.Rounded.DeleteOutline, enabled = !layoutLocked, destructive = true) {
             if (dismissOnInlineSubView) onDismiss()
             onRequestDestructive(CardDestructiveAction.CLEAR_CHILDREN)
         })
     }
-    add(AppContextSheetAction("删除卡片", Icons.Rounded.Delete, destructive = true) {
+    add(AppContextSheetAction("删除卡片", Icons.Rounded.Delete, enabled = !layoutLocked, destructive = true) {
         if (dismissOnInlineSubView) onDismiss()
         onRequestDestructive(CardDestructiveAction.DELETE)
     })

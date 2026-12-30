@@ -39,8 +39,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import com.example.globalminusone.ui.panel.gesture.ListScrollResetTracker
 import com.example.globalminusone.ui.panel.gesture.LocalPanelGestureOwnership
 import com.example.globalminusone.ui.panel.gesture.PanelGestureAxis
+import com.example.globalminusone.ui.panel.gesture.buildUniqueGroupedLazyKeys
+import com.example.globalminusone.ui.panel.gesture.classifySwipeAxis
 import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
 import com.example.globalminusone.ui.panel.gesture.rememberPanelFlingBehavior
 
@@ -49,6 +52,15 @@ private object IndexedDrawerMemoryCache {
     var generation: Int = -1
     @Volatile
     var baseGroups: List<AppLetterGroup<InstalledAppInfo>> = emptyList()
+
+    fun clear() {
+        generation = -1
+        baseGroups = emptyList()
+    }
+}
+
+internal fun clearIndexedDrawerMemoryCache() {
+    IndexedDrawerMemoryCache.clear()
 }
 
 @Composable
@@ -77,6 +89,7 @@ internal fun IndexedAppDrawer(isEditMode: Boolean, onRequestClose: () -> Unit) {
         )
     }
     var filter by remember { mutableStateOf("") }
+    val normalizedFilter = remember(filter) { filter.trim() }
     val indexedSearchApps = remember(displayIndex) {
         AppQuickSearchMatcher.indexApps(
             apps = displayIndex.flatMap { it.apps },
@@ -85,27 +98,26 @@ internal fun IndexedAppDrawer(isEditMode: Boolean, onRequestClose: () -> Unit) {
             provider = PlatformPinyinProvider.instance
         )
     }
-    val matchedPackages = remember(indexedSearchApps, filter) {
-        val q = filter.trim()
-        if (q.isEmpty()) null
+    val matchedPackages = remember(indexedSearchApps, normalizedFilter) {
+        if (normalizedFilter.isEmpty()) null
         else {
-            val clean = AppQuickSearchMatcher.cleanQuery(q)
+            val clean = AppQuickSearchMatcher.cleanQuery(normalizedFilter)
             val allNumeric = clean.isNotEmpty() && clean.all { ch -> ch in '0'..'9' }
             val hits = AppQuickSearchMatcher.matchApps(
                 indexed = indexedSearchApps,
-                rawQuery = q,
+                rawQuery = normalizedFilter,
                 t9Mode = allNumeric,
                 maxResults = indexedSearchApps.size.coerceAtLeast(1)
             )
             hits.mapTo(HashSet(hits.size * 2)) { it.packageName }
         }
     }
-    val groups = remember(displayIndex, matchedPackages, filter) {
+    val groups = remember(displayIndex, matchedPackages, normalizedFilter) {
         if (matchedPackages == null) displayIndex
         else filterAppGroups(displayIndex) {
             it.packageName in matchedPackages ||
-                it.label.contains(filter, true) ||
-                it.packageName.contains(filter, true)
+                it.label.contains(normalizedFilter, true) ||
+                it.packageName.contains(normalizedFilter, true)
         }
     }
     var loading by remember {
@@ -140,12 +152,16 @@ internal fun IndexedAppDrawer(isEditMode: Boolean, onRequestClose: () -> Unit) {
         }
         loading = false
     }
-    LaunchedEffect(filter) {
-        if (filter.isNotEmpty() || grid.firstVisibleItemIndex > 0) {
+    val filterResetTracker = remember { ListScrollResetTracker(normalizedFilter) }
+    LaunchedEffect(normalizedFilter) {
+        if (filterResetTracker.shouldReset(normalizedFilter)) {
             grid.scrollToItem(0)
         }
     }
     val offsets = remember(groups) { appGroupOffsets(groups.map { it.apps.size }) }
+    val groupItemKeys = remember(groups) {
+        buildUniqueGroupedLazyKeys(groups.map { it.apps }, prefix = "app:") { it.packageName }
+    }
     val visibleLetter by remember(groups, offsets, grid) { derivedStateOf {
         val layout = grid.layoutInfo
         val group = visibleAppGroupIndex(offsets, layout.visibleItemsInfo,
@@ -155,7 +171,7 @@ internal fun IndexedAppDrawer(isEditMode: Boolean, onRequestClose: () -> Unit) {
     } }
     val currentLetter = draggedLetter ?: visibleLetter
     val railTickHeight = with(LocalDensity.current) { 18.sp.toPx() + 2.dp.toPx() }
-    val canScrollDrawer = !isEditMode && (grid.canScrollForward || grid.canScrollBackward)
+    val canScrollDrawer = !isEditMode
     Column(Modifier.heightIn(max = LocalConfiguration.current.screenHeightDp.dp).fillMaxSize().ownPanelScrollGestures(canScrollDrawer, canScrollVertically = { dy -> if (dy < 0f) grid.canScrollForward else grid.canScrollBackward }, axis = PanelGestureAxis.Vertical).padding(6.dp)) {
         Row(
             modifier = Modifier
@@ -171,7 +187,12 @@ internal fun IndexedAppDrawer(isEditMode: Boolean, onRequestClose: () -> Unit) {
                 textStyle = TextStyle(color = colors.textPrimary, fontSize = 12.sp),
                 cursorBrush = SolidColor(colors.accent),
                 modifier = Modifier.weight(1f),
-                decorationBox = { inner -> Box { if (filter.isEmpty()) Text("搜索应用…", color = colors.textPlaceholder, fontSize = 12.sp); inner() } }
+                decorationBox = { inner ->
+                    Box {
+                        if (filter.isEmpty()) Text("搜索应用…", color = colors.textPlaceholder, fontSize = 12.sp)
+                        inner()
+                    }
+                }
             )
             if (filter.isNotEmpty() && !isEditMode) {
                 IconButton(onClick = { filter = "" }, modifier = Modifier.size(22.dp)) {
@@ -195,12 +216,12 @@ internal fun IndexedAppDrawer(isEditMode: Boolean, onRequestClose: () -> Unit) {
                 modifier = Modifier.weight(1f).fillMaxHeight(),
                 horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                groups.forEach { group ->
+                groups.forEachIndexed { groupIdx, group ->
                     item(key = "heading:${group.letter}", span = { GridItemSpan(maxLineSpan) }) {
                         Text(group.letter, color = colors.titleColor, fontSize = 13.sp, fontWeight = FontWeight.Bold,
                             modifier = Modifier.fillMaxWidth().background(colors.iconBackground).padding(4.dp))
                     }
-                    items(group.apps, key = { it.packageName }) { app ->
+                    itemsIndexed(group.apps, key = { idx, _ -> groupItemKeys[groupIdx][idx] }) { _, app ->
                         AppIconComponent(packageName = app.packageName, title = app.label, enabled = !isEditMode,
                             drawerAppearanceOverrides = appearances,
                             onClick = { if (!isEditMode) { AppAndIntentLauncher.launchApp(context, app.packageName); onRequestClose() } })
@@ -214,46 +235,83 @@ internal fun IndexedAppDrawer(isEditMode: Boolean, onRequestClose: () -> Unit) {
                         if (!isEditMode) awaitEachGesture {
                             val railOwner = Any()
                             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                            railOwnership.claimHold(down.uptimeMillis, railOwner)
-                            down.consume()
+                            val touchSlop = viewConfiguration.touchSlop
+                            var holdClaimed = false
+                            var lockedAxis: PanelGestureAxis? = null
                             // Prepare once per gesture; MOVE only interpolates these landmarks.
-                            val ticks = appIndexRailTicks(groups.size, (size.height / railTickHeight).toInt())
+                            val ticks = appIndexRailTicks(
+                                groups.size,
+                                resolveAppIndexRailCapacity(size.height.toFloat(), railTickHeight)
+                            )
                             fun select(y: Float) {
                                 appIndexAtRailPosition(y, size.height.toFloat(), groups.size, ticks)?.let { index ->
-                                    val letter = groups[index].letter
+                                    val letter = groups.getOrNull(index)?.letter ?: return@let
+                                    val targetOffset = offsets.getOrNull(index) ?: return@let
                                     if (draggedLetter != letter) {
                                         draggedLetter = letter
-                                        scope.launch { grid.scrollToItem(offsets[index]) }
+                                        scope.launch { grid.scrollToItem(targetOffset) }
                                     }
                                 }
                             }
-                            select(down.position.y)
                             try {
                                 do {
                                     val event = awaitPointerEvent(PointerEventPass.Initial)
-                                    event.changes.forEach { it.consume() }
-                                    event.changes.firstOrNull { it.id == down.id }?.let { select(it.position.y) }
+                                    val cur = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (lockedAxis == null) {
+                                        if (event.changes.count { it.pressed } > 1) break
+                                        val dx = cur.position.x - down.position.x
+                                        val dy = cur.position.y - down.position.y
+                                        val axis = classifySwipeAxis(dx, dy, touchSlop)
+                                        when (axis) {
+                                            PanelGestureAxis.Horizontal -> {
+                                                // Yield horizontal swipes to outer page pager.
+                                                lockedAxis = PanelGestureAxis.Horizontal
+                                                break
+                                            }
+                                            PanelGestureAxis.Vertical,
+                                            PanelGestureAxis.Both -> {
+                                                lockedAxis = PanelGestureAxis.Vertical
+                                                railOwnership.claimHold(down.uptimeMillis, railOwner)
+                                                holdClaimed = true
+                                                event.changes.forEach { it.consume() }
+                                                select(cur.position.y)
+                                            }
+                                            null -> {
+                                                if (!cur.pressed && !cur.isConsumed) {
+                                                    // Clean tap on a letter jumps directly without blocking horizontal swipes.
+                                                    select(cur.position.y)
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        event.changes.forEach { it.consume() }
+                                        if (cur.pressed) select(cur.position.y)
+                                    }
                                 } while (event.changes.any { it.pressed })
                             } finally {
-                                railOwnership.releaseHold(railOwner)
+                                if (holdClaimed) railOwnership.releaseHold(railOwner)
                                 draggedLetter = null
                             }
                         }
                     }
             ) {
                 // Respect font scaling, rather than shrinking 26 letters into the card.
-                val capacity = (constraints.maxHeight / railTickHeight).toInt()
+                val capacity = resolveAppIndexRailCapacity(constraints.maxHeight.toFloat(), railTickHeight)
                 if (capacity < 2 && groups.size > 1) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text("${groups.first().letter}–${groups.last().letter}", color = colors.textSecondary,
                             fontSize = 10.sp, maxLines = 1)
                     }
                 } else Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-                    appIndexRailTicks(groups.size, capacity.coerceAtLeast(1)).forEach { index ->
-                        val letter = groups[index].letter
+                    val railTicks = remember(groups.size, capacity) {
+                        appIndexRailTicks(groups.size, capacity)
+                    }
+                    railTicks.forEach { index ->
+                        val letter = groups.getOrNull(index)?.letter ?: return@forEach
+                        val targetOffset = offsets.getOrNull(index)
                         Box(Modifier.weight(1f).fillMaxWidth().semantics {
-                            if (isEditMode) disabled() else onClick(label = "定位${letter}组") {
-                                scope.launch { grid.scrollToItem(offsets[index]) }
+                            if (isEditMode || targetOffset == null) disabled() else onClick(label = "定位${letter}组") {
+                                scope.launch { grid.scrollToItem(targetOffset) }
                                 true
                             }
                         }, contentAlignment = Alignment.Center) {

@@ -15,24 +15,14 @@ import java.security.MessageDigest
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import com.example.globalminusone.data.BoundWidgetInfo
-import com.example.globalminusone.data.CURRENT_STATE_SCHEMA_VERSION
 import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.ComponentType
 import com.example.globalminusone.data.GlobalMinusOneState
 import com.example.globalminusone.data.storage.ConfigurationCodec
-import com.example.globalminusone.data.MAX_CARD_SPACING_DP
-import com.example.globalminusone.data.MAX_GRID_GAP_DP
-import com.example.globalminusone.data.MAX_ICON_LABEL_GAP_DP
-import com.example.globalminusone.data.MIN_CARD_SPACING_DP
-import com.example.globalminusone.data.MIN_GRID_GAP_DP
-import com.example.globalminusone.data.MIN_ICON_LABEL_GAP_DP
-import com.example.globalminusone.data.ROW_GAP_INHERIT
+import com.example.globalminusone.data.storage.ConfigurationStateValidator
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.data.operations.checkConfigurationJsonEnvelope
-import com.example.globalminusone.data.policy.containerIconSizeDp
-import com.example.globalminusone.data.policy.containerRowGapDp
-import com.example.globalminusone.data.operations.flattenComponents
-import com.example.globalminusone.data.migrateLegacyRowGapSentinels
-import com.example.globalminusone.data.operations.validateComponentTrees
 
 @Serializable
 data class BackupPreference(val type: String, val value: String = "", val values: List<String> = emptyList())
@@ -110,7 +100,7 @@ object NativeBackupCodec {
     const val MAX_ARCHIVE_BYTES = 48 * 1024 * 1024
     const val MAX_ASSET_BYTES = 4 * 1024 * 1024
     const val MAX_ENTRIES = 325
-    val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; coerceInputValues = true }
     private const val PAYLOAD = "configuration.json"
     private const val MANIFEST = "manifest.json"
     private val assetPath = Regex("assets/[0-9a-f]{64}\\.bin")
@@ -160,12 +150,60 @@ object NativeBackupCodec {
 
     fun read(input: InputStream): DecodedNativeBackup = readArchive(readBounded(input, MAX_ARCHIVE_BYTES))
 
-    private fun decodeStrictUtf8(bytes: ByteArray, offset: Int = 0, length: Int = bytes.size - offset): String =
+    internal fun decodeStrictUtf8(bytes: ByteArray, offset: Int = 0, length: Int = bytes.size - offset): String =
         Charsets.UTF_8.newDecoder()
             .onMalformedInput(CodingErrorAction.REPORT)
             .onUnmappableCharacter(CodingErrorAction.REPORT)
             .decode(ByteBuffer.wrap(bytes, offset, length))
             .toString()
+
+    internal fun decodeProfileSnapshotOrNull(stateJson: String, contextTag: String): GlobalMinusOneState? {
+        if (stateJson.isBlank()) return null
+        return runCatching { decodeProfileSnapshotStrict(stateJson) }
+            .onFailure { err ->
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.BACKUP,
+                    "PROFILE_SNAPSHOT_DECODE_SKIP",
+                    "$contextTag 跳过无法解析的方案快照：${err.message ?: err.javaClass.simpleName}"
+                )
+            }
+            .getOrNull()
+    }
+
+    private fun decodeProfileSnapshotStrict(stateJson: String): GlobalMinusOneState {
+        checkConfigurationJsonEnvelope(stateJson)
+        val snapObj = json.parseToJsonElement(stateJson) as? JsonObject
+        val snapVer = ConfigurationCodec.validateStateSchemaVersion(snapObj)
+        val decoded = if (snapObj != null) {
+            ConfigurationCodec.decodeStateFromJsonObject(snapObj)
+        } else {
+            json.decodeFromString<GlobalMinusOneState>(stateJson)
+        }
+        return ConfigurationCodec.prepareDecodedState(decoded, snapObj, snapVer, isProfileSnapshot = true)
+    }
+
+    internal fun transformProfileSnapshots(
+        profiles: List<ConfigProfile>,
+        contextTag: String,
+        strictDecode: Boolean = false,
+        transform: (GlobalMinusOneState) -> GlobalMinusOneState
+    ): List<ConfigProfile> {
+        if (profiles.isEmpty()) return profiles
+        return profiles.map { profile ->
+            if (profile.stateJson.isBlank()) return@map profile
+            val decoded = if (strictDecode) {
+                decodeProfileSnapshotStrict(profile.stateJson)
+            } else {
+                decodeProfileSnapshotOrNull(profile.stateJson, contextTag) ?: return@map profile
+            }
+            val updated = transform(decoded)
+            if (updated == decoded) {
+                profile
+            } else {
+                profile.copy(stateJson = json.encodeToString(GlobalMinusOneState.serializer(), updated))
+            }
+        }
+    }
 
     private fun readArchive(archive: ByteArray): DecodedNativeBackup {
         // Streaming ZIP traversal accepts complete local entries even if the central directory
@@ -199,13 +237,20 @@ object NativeBackupCodec {
         entries.forEach { (name, bytes) -> require(sha256(bytes) == manifest.hashes[name]) { "备份校验失败：$name" } }
         val raw = decodeStrictUtf8(requireNotNull(entries.remove(PAYLOAD)))
         checkConfigurationJsonEnvelope(raw)
-        val stateObj = runCatching {
-            json.parseToJsonElement(raw).jsonObject["state"] as? JsonObject
+        val payloadObj = runCatching {
+            json.parseToJsonElement(raw).jsonObject
         }.getOrNull()
+        val stateObj = payloadObj?.get("state") as? JsonObject
         val schemaVersion = ConfigurationCodec.validateStateSchemaVersion(stateObj)
-        val decodedPayload = json.decodeFromString<NativeBackupPayload>(raw)
+        val decodedPayload = if (payloadObj != null) {
+            json.decodeFromJsonElement<NativeBackupPayload>(
+                ConfigurationCodec.sanitizeLegacyBackupPayloadJsonObject(payloadObj)
+            )
+        } else {
+            json.decodeFromString<NativeBackupPayload>(raw)
+        }
         val payload = decodedPayload.copy(
-            state = ConfigurationCodec.migrateLegacyStateTree(decodedPayload.state, schemaVersion)
+            state = ConfigurationCodec.prepareDecodedState(decodedPayload.state, stateObj, schemaVersion)
         )
         validatePayload(payload)
         val assets = entries.filterKeys { assetPath.matches(it) }
@@ -232,8 +277,9 @@ object NativeBackupCodec {
             "配置码缺少有效配置字段，未识别为负一屏配置"
         }
         val schemaVersion = ConfigurationCodec.validateStateSchemaVersion(rootObj)
-        val state = ConfigurationCodec.migrateLegacyStateTree(
-            json.decodeFromString<GlobalMinusOneState>(raw),
+        val state = ConfigurationCodec.prepareDecodedState(
+            ConfigurationCodec.decodeStateFromJsonObject(rootObj),
+            rootObj,
             schemaVersion
         )
         val payload = NativeBackupPayload(state, currentBrowserLibrary, currentBrowserSettings,
@@ -256,44 +302,7 @@ object NativeBackupCodec {
     }
 
     fun validateState(state: GlobalMinusOneState, snapshot: Boolean = false) {
-        ConfigurationCodec.ensureSupportedSchemaVersion(state.schemaVersion)
-        require(state.pages.isNotEmpty() && state.pages.size <= 1000 && state.currentPageIndex in state.pages.indices) { "页面配置无效" }
-        require(state.pages.any { it.subPanelId.isEmpty() }) { "主面板至少需保留一页" }
-        require(state.subPanels.size <= 64 && state.subPanels.all { it.id.isNotBlank() } &&
-            state.subPanels.map { it.id }.distinct().size == state.subPanels.size) { "子面板配置无效" }
-        val validSubPanelIds = state.subPanels.map { it.id }.toSet()
-        require(state.pages.all { it.subPanelId.isEmpty() || it.subPanelId in validSubPanelIds }) { "子面板页面引用无效" }
-        require(state.subPanelLibrary.size <= 64 && state.subPanelLibrary.all { it.id.isNotBlank() } &&
-            state.subPanelLibrary.map { it.id }.distinct().size == state.subPanelLibrary.size) { "子面板仓库无效" }
-        state.subPanelLibrary.forEach { validateComponentTrees(it.pages) }
-        require(state.pages.all { it.id.isNotBlank() } && state.pages.map { it.id }.distinct().size == state.pages.size) { "页面 ID 无效" }
-        require(state.advancedConfig.gridColumns in 8..64 && state.triggerConfig.minimumSwipeDistanceDp in 16..160) { "网格或触发设置无效" }
-        require(state.fileBrowserConfig.roots.all { it.uri.isNotBlank() } && state.fileBrowserConfig.roots.map { it.uri }.distinct().size == state.fileBrowserConfig.roots.size) { "文件目录配置无效" }
-        require(state.pages.all {
-            it.gridColumnCount in 0..12 && it.gridRowCount in 0..24 && it.gridIconSizeDp in 0..192 &&
-                it.gridItemGapDp in MIN_GRID_GAP_DP..MAX_GRID_GAP_DP &&
-                (it.gridRowGapDp == ROW_GAP_INHERIT || it.gridRowGapDp in MIN_GRID_GAP_DP..MAX_GRID_GAP_DP)
-        }) { "页面网格参数无效" }
-        require(state.themeConfig.cardSpacingDp in MIN_CARD_SPACING_DP..MAX_CARD_SPACING_DP) { "主题卡片间距参数无效" }
-        require(state.pages.flatMap { it.components.flattenComponents() }.all { it.containerIconSizeDp in 0..192 }) { "容器图标参数无效" }
-        require(state.pages.flatMap { it.components.flattenComponents() }.all {
-            it.containerItemGapDp in MIN_GRID_GAP_DP..MAX_GRID_GAP_DP &&
-                (it.containerRowGapDp == ROW_GAP_INHERIT || it.containerRowGapDp in MIN_GRID_GAP_DP..MAX_GRID_GAP_DP) &&
-                it.containerItemPaddingVerticalDp in 0..48 &&
-                it.containerIconLabelGapDp in MIN_ICON_LABEL_GAP_DP..MAX_ICON_LABEL_GAP_DP
-        }) { "容器纵向间距参数无效" }
-        validateComponentTrees(state.pages)
-        state.pages.forEach { page -> page.components.flattenComponents().forEach {
-            require(it.w in 1..100_000 && it.h in 1..100_000 && it.x in 0..1_000_000 && it.y in 0..1_000_000) { "卡片尺寸或位置无效" }
-        } }
-        require(state.profiles.size <= 200 && state.profiles.map { it.id }.distinct().size == state.profiles.size) { "方案库无效" }
-        if (snapshot) require(state.profiles.isEmpty()) { "方案快照不能嵌套方案库" }
-        state.profiles.forEach { profile -> if (profile.stateJson.isNotBlank()) {
-            checkConfigurationJsonEnvelope(profile.stateJson)
-            val snapObj = runCatching { json.parseToJsonElement(profile.stateJson) as? JsonObject }.getOrNull()
-            ConfigurationCodec.validateStateSchemaVersion(snapObj)
-            validateState(json.decodeFromString(profile.stateJson), snapshot = true)
-        } }
+        ConfigurationStateValidator.validateFullState(state, snapshot)
     }
 
     fun validatePayload(payload: NativeBackupPayload) {
@@ -322,15 +331,7 @@ object NativeBackupCodec {
         require(values.size <= 256) { "浏览器设置过多" }
         values.forEach { (key, pref) ->
             require(key.length in 1..256 && pref.value.length <= 512_000 && pref.values.size <= 1000) { "浏览器设置过大" }
-            when (pref.type) {
-                "string" -> Unit
-                "boolean" -> require(pref.value == "true" || pref.value == "false")
-                "int" -> require(pref.value.toIntOrNull() != null)
-                "long" -> require(pref.value.toLongOrNull() != null)
-                "float" -> require(pref.value.toFloatOrNull()?.isFinite() == true)
-                "set" -> require(pref.values.all { it.length <= 8192 })
-                else -> error("不支持的浏览器设置类型")
-            }
+            validateBackupPreferenceValue(pref, unsupportedMessage = "不支持的浏览器设置类型")
             if (library && key in setOf("bookmarks", "history")) {
                 require(pref.type == "string") { "浏览器记录类型无效" }
                 checkConfigurationJsonEnvelope(pref.value)
@@ -373,8 +374,9 @@ object NativeBackupCodec {
                 it.copy(bgImageUri = transform(it.bgImageUri), components = components(it.components)) }) },
             appAppearanceOverrides = state.appAppearanceOverrides.mapValues { (_, value) -> value.copy(iconUri = transform(value.iconUri)) },
             cards = state.cards.map { it.copy(customImageUri = it.customImageUri?.let(transform)) },
-            profiles = state.profiles.map { profile -> if (profile.stateJson.isBlank()) profile else profile.copy(
-                stateJson = json.encodeToString(mapImages(json.decodeFromString(profile.stateJson), transform))) })
+            profiles = transformProfileSnapshots(state.profiles, "mapImages", strictDecode = true) { snap ->
+                mapImages(snap, transform)
+            })
     }
 
     /** Widget host IDs and URI grants belong to an installation; preserve cards for rebinding. */
@@ -385,7 +387,8 @@ object NativeBackupCodec {
             containerComponents = components(it.containerComponents)) }
         return state.copy(editMode = false, selectedComponentId = null, boundWidgets = bindings,
             pages = state.pages.map { it.copy(components = components(it.components)) }, cards = state.cards.map { it.copy(widgetId = it.widgetId?.takeIf { id -> id in validIds }) },
-            profiles = state.profiles.map { if (it.stateJson.isBlank()) it else it.copy(
-                stateJson = json.encodeToString(verifiedWidgetBindings(json.decodeFromString(it.stateJson), isValid))) })
+            profiles = transformProfileSnapshots(state.profiles, "verifiedWidgetBindings", strictDecode = true) { snap ->
+                verifiedWidgetBindings(snap, isValid)
+            })
     }
 }

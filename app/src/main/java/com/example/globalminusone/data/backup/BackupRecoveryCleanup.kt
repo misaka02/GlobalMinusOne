@@ -1,6 +1,9 @@
 package com.example.globalminusone.data.backup
 
 import com.example.globalminusone.data.GlobalMinusOneState
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
+import com.example.globalminusone.data.operations.checkConfigurationJsonEnvelope
 import java.io.File
 import java.util.zip.ZipFile
 
@@ -53,9 +56,9 @@ internal object BackupRecoveryCleanup {
         cfgBytes: ByteArray
     ): BackupManifest? {
         if (manifestEntry.isDirectory || manifestEntry.size > 128_000L) return null
-        val manifestRaw = zf.getInputStream(manifestEntry)
-            .use { NativeBackupCodec.readBounded(it, 128_000) }
-            .toString(Charsets.UTF_8)
+        val manifestBytes = zf.getInputStream(manifestEntry).use { NativeBackupCodec.readBounded(it, 128_000) }
+        val manifestRaw = NativeBackupCodec.decodeStrictUtf8(manifestBytes)
+        checkConfigurationJsonEnvelope(manifestRaw)
         val manifest = NativeBackupCodec.json.decodeFromString<BackupManifest>(manifestRaw)
         val expectedCfgHash = manifest.hashes["configuration.json"]
         val valid = manifest.format == "GlobalMinusOne" && manifest.version == 1 &&
@@ -103,7 +106,7 @@ internal object BackupRecoveryCleanup {
         entries.filter {
             it.isFile && it.name.startsWith("before-") && it.name.endsWith(".zip.tmp") &&
                 (nowMs - it.lastModified() >= staleTmpAgeMs)
-        }.forEach { tmp -> runCatching { tmp.delete() } }
+        }.forEach { tmp -> deleteBestEffort(tmp, "清理过期恢复临时文件") }
         val archives = entries
             .filter { it.isFile && it.name.startsWith("before-") && it.extension == "zip" }
             .sortedWith(compareByDescending<File> { it.lastModified() }.thenByDescending { it.name })
@@ -120,11 +123,11 @@ internal object BackupRecoveryCleanup {
         val keepLimit = keepCount.coerceAtLeast(1)
         val kept = readable.take(keepLimit)
         readable.drop(keepLimit).forEach { oldZip ->
-            if (oldZip.name !in protectedZipNames) runCatching { oldZip.delete() }
+            if (oldZip.name !in protectedZipNames) deleteBestEffort(oldZip, "清理过期恢复包")
         }
         // Keep up to keepLimit unreadable zips untouched when present so recovery artifact checks remain fail-safe.
         corrupt.drop(keepLimit).forEach { oldBad ->
-            if (oldBad.name !in protectedZipNames) runCatching { oldBad.delete() }
+            if (oldBad.name !in protectedZipNames) deleteBestEffort(oldBad, "清理损坏历史恢复包")
         }
         return kept to corrupt.isNotEmpty()
     }
@@ -149,9 +152,25 @@ internal object BackupRecoveryCleanup {
             ?.filter { it.isDirectory }
             ?.forEach { dir ->
                 if (dir.name !in referenced) {
-                    runCatching { dir.deleteRecursively() }
+                    runCatching { dir.deleteRecursively() }.onFailure { err ->
+                        AppRuntimeLogStore.warn(
+                            RuntimeLogCategory.BACKUP,
+                            "RECOVERY_ASSET_PRUNE_WARN",
+                            "清理过期备份图片目录 ${dir.name} 失败：${err.message ?: err.javaClass.simpleName}"
+                        )
+                    }
                 }
             }
+    }
+
+    private fun deleteBestEffort(file: File, action: String) {
+        runCatching { file.delete() }.onFailure { err ->
+            AppRuntimeLogStore.warn(
+                RuntimeLogCategory.BACKUP,
+                "RECOVERY_CLEANUP_WARN",
+                "$action ${file.name} 失败：${err.message ?: err.javaClass.simpleName}"
+            )
+        }
     }
 
     private fun collectReferencedAssetDirNames(state: GlobalMinusOneState): Set<String> =
@@ -173,11 +192,17 @@ internal object BackupRecoveryCleanup {
                     val bytes = zf.getInputStream(entry).use {
                         NativeBackupCodec.readBounded(it, 8_000_000)
                     }
-                    val payload = NativeBackupCodec.json.decodeFromString<NativeBackupPayload>(
-                        bytes.toString(Charsets.UTF_8)
-                    )
+                    val rawJson = NativeBackupCodec.decodeStrictUtf8(bytes)
+                    checkConfigurationJsonEnvelope(rawJson)
+                    val payload = NativeBackupCodec.json.decodeFromString<NativeBackupPayload>(rawJson)
                     collectReferencedAssetDirNames(payload.state)
                 }
+            }.onFailure { err ->
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.BACKUP,
+                    "RECOVERY_ARCHIVE_SCAN_WARN",
+                    "解析保留恢复包 ${zipFile.name} 失败，已跳过旧资源清理以保护资产：${err.message ?: err.javaClass.simpleName}"
+                )
             }.getOrNull() ?: return null
             dirs.addAll(extracted)
         }

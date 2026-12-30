@@ -17,21 +17,26 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.MinusOneRepository
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.data.operations.SubPanelKind
+import com.example.globalminusone.data.style.GmoMetricsDp
 import com.example.globalminusone.system.ai.AiCaptureReturnTarget
+import com.example.globalminusone.theme.GlobalMinusOneTheme
 import com.example.globalminusone.ui.panel.agent.AgentChatCallbacks
 import com.example.globalminusone.ui.panel.agent.SelfAgentChatPanel
 import com.example.globalminusone.ui.panel.agent.rememberAgentPanelPodLauncher
 import com.example.globalminusone.ui.panel.cards.CardColorPalette
 import com.example.globalminusone.ui.panel.cards.LocalCardColors
 import com.example.globalminusone.ui.panel.file.FileBrowserPanel
+import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
 import com.example.globalminusone.ui.panel.tools.AppUsageDetailPod
 import com.example.globalminusone.ui.panel.tools.LiveSystemMonitorPod
+import com.example.globalminusone.ui.shared.GmoHairlineDivider
 
 /** Renders standalone full-width File Manager, Browser, Live Monitor, or App Usage inside a sub-panel. */
 @Composable
@@ -47,52 +52,86 @@ internal fun StandaloneToolSubPanel(
 ) {
     val basePalette = LocalPanelPalette.current
     val darkChrome = if (kind == SubPanelKind.BROWSER) browserSession.nightMode else basePalette.isDark
-    val containerSurface = Color(if (darkChrome) 0xFF141619 else 0xFFF3F5F8)
-    val effectivePalette = remember(kind, darkChrome, basePalette) {
-        resolveToolSubPanelPalette(kind, darkChrome, basePalette)
+    val tokens = currentPanelOverlayTokens(isDark = darkChrome)
+    val effectivePalette = remember(kind, darkChrome, basePalette, tokens) {
+        resolveToolSubPanelPalette(darkChrome, basePalette, tokens)
     }
-    val toolCardColors = remember(effectivePalette) {
+    val toolCardColors = remember(effectivePalette, tokens) {
         CardColorPalette(
-            textPrimary = effectivePalette.textPrimary,
-            textSecondary = effectivePalette.textSecondary,
-            titleColor = effectivePalette.textPrimary,
-            textPlaceholder = effectivePalette.textSecondary.copy(alpha = 0.65f),
-            iconBackground = if (effectivePalette.isDark) Color.White.copy(alpha = 0.14f) else Color(0xFFF2F3F5),
-            trackColor = if (effectivePalette.isDark) Color.White.copy(alpha = 0.20f) else Color(0xFFE5E6EB),
-            accent = effectivePalette.accent
+            textPrimary = tokens.textPrimary,
+            textSecondary = tokens.textSecondary,
+            titleColor = tokens.textPrimary,
+            textPlaceholder = tokens.textMuted,
+            iconBackground = tokens.surfaceCard,
+            trackColor = tokens.surfaceTrack,
+            accent = tokens.accent
         )
     }
-    CompositionLocalProvider(
-        LocalPanelPalette provides effectivePalette,
-        LocalCardColors provides toolCardColors
-    ) {
-        Surface(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 4.dp),
-            shape = RoundedCornerShape(14.dp),
-            color = containerSurface,
-            border = BorderStroke(0.75.dp, effectivePalette.cardBorder)
+    GlobalMinusOneTheme(darkTheme = darkChrome) {
+        CompositionLocalProvider(
+            LocalPanelPalette provides effectivePalette,
+            LocalCardColors provides toolCardColors
         ) {
-            Column(Modifier.fillMaxSize()) {
-                StandaloneToolSubPanelHeader(kind, effectivePalette, onPopOutFloating, onExitSubPanel)
-                Box(Modifier.fillMaxWidth().weight(1f)) {
-                    when (kind) {
-                        SubPanelKind.BROWSER -> BrowserPanel(
-                            browserSession,
-                            visible = isPanelOpen,
-                            onHostInputAllowed = onHostInputAllow,
-                            onClose = onExitSubPanel
-                        )
-                        SubPanelKind.LIVE_MONITOR -> LiveSystemMonitorPod(repository, onRequestClose)
-                        SubPanelKind.APP_USAGE -> AppUsageDetailPod(repository, onRequestClose)
-                        SubPanelKind.AI_AGENT -> SelfAgentChatPanel(
-                            repository = repository,
-                            returnTarget = AiCaptureReturnTarget.PANEL_SUB_AI,
-                            callbacks = AgentChatCallbacks(
-                                onOpenPanelPod = rememberAgentPanelPodLauncher(repository, onRequestClose),
-                                onBeforeCaptureLaunch = onRequestClose
+            Surface(
+                modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 4.dp),
+                shape = RoundedCornerShape(GmoMetricsDp.CARD_RADIUS.dp),
+                color = tokens.sheetBg,
+                contentColor = tokens.textPrimary,
+                border = if (tokens.isDark) null else BorderStroke(0.5.dp, tokens.cardBorder)
+            ) {
+                Column(Modifier.fillMaxSize()) {
+                    StandaloneToolSubPanelHeader(kind, effectivePalette, onPopOutFloating, onExitSubPanel)
+                    GmoHairlineDivider()
+                    Box(Modifier.fillMaxWidth().weight(1f)) {
+                        when (kind) {
+                            SubPanelKind.BROWSER -> BrowserPanel(
+                                browserSession,
+                                visible = isPanelOpen,
+                                onHostInputAllowed = onHostInputAllow,
+                                onClose = onExitSubPanel
                             )
-                        )
-                        else -> FileBrowserPanel(repository, compact = false, showCloseControl = false, onDismiss = onExitSubPanel)
+                            SubPanelKind.LIVE_MONITOR -> LiveSystemMonitorPod(repository, onRequestClose)
+                            SubPanelKind.APP_USAGE -> AppUsageDetailPod(repository, onRequestClose)
+                            SubPanelKind.AI_AGENT -> Box(Modifier.fillMaxSize().ownPanelScrollGestures(enabled = true)) {
+                                SelfAgentChatPanel(
+                                    repository = repository,
+                                    returnTarget = AiCaptureReturnTarget.PANEL_SUB_AI,
+                                    callbacks = AgentChatCallbacks(
+                                        onOpenPanelPod = rememberAgentPanelPodLauncher(repository, onRequestClose),
+                                        onBeforeCaptureLaunch = onRequestClose
+                                    )
+                                )
+                            }
+                            SubPanelKind.FILE_MANAGER -> FileBrowserPanel(
+                                repository,
+                                compact = false,
+                                showCloseControl = false,
+                                onDismiss = onExitSubPanel
+                            )
+                            SubPanelKind.CARDS -> {
+                                androidx.compose.runtime.LaunchedEffect(kind) {
+                                    AppRuntimeLogStore.warn(
+                                        RuntimeLogCategory.OVERLAY,
+                                        "STANDALONE_TOOL_SUBPANEL_UNEXPECTED_CARDS",
+                                        "StandaloneToolSubPanel received SubPanelKind.CARDS"
+                                    )
+                                }
+                                Column(
+                                    modifier = Modifier.fillMaxSize().padding(20.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Text(
+                                        text = "当前子面板为普通卡片模式，无法以独立工具视图展示",
+                                        color = tokens.textSecondary,
+                                        fontSize = 12.5.sp
+                                    )
+                                    TextButton(onClick = onExitSubPanel) {
+                                        Text("返回上级", color = tokens.accent, fontSize = 13.sp)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -101,31 +140,17 @@ internal fun StandaloneToolSubPanel(
 }
 
 private fun resolveToolSubPanelPalette(
-    kind: SubPanelKind,
     darkChrome: Boolean,
-    basePalette: PanelPalette
-): PanelPalette {
-    if (kind != SubPanelKind.BROWSER) {
-        val isDark = basePalette.isDark
-        return basePalette.copy(
-            cardBackground = if (isDark) Color(0xFF1E222B) else Color(0xFFFFFFFF),
-            cardBorder = if (isDark) Color(0xFF323946) else Color(0xFFDDE2EA)
-        )
-    }
-    val cardBg = if (darkChrome) Color(0xFF1F2124) else Color(0xFFFFFFFF)
-    val border = if (darkChrome) Color(0xFF3E4756) else Color(0xFFDDE2EA)
-    val textMain = if (darkChrome) Color(0xFFF1F3F4) else Color(0xFF202124)
-    val textSub = if (darkChrome) Color(0xFFBDC1C6) else Color(0xFF5F6368)
-    val accentCol = if (darkChrome) Color(0xFF8AB4F8) else Color(0xFF246BCC)
-    return basePalette.copy(
-        isDark = darkChrome,
-        cardBackground = cardBg,
-        cardBorder = border,
-        textPrimary = textMain,
-        textSecondary = textSub,
-        accent = accentCol
-    )
-}
+    basePalette: PanelPalette,
+    tokens: PanelOverlayTokens
+): PanelPalette = basePalette.copy(
+    isDark = darkChrome,
+    cardBackground = tokens.surfaceCard,
+    cardBorder = tokens.hairline,
+    textPrimary = tokens.textPrimary,
+    textSecondary = tokens.textSecondary,
+    accent = tokens.accent
+)
 
 @Composable
 private fun StandaloneToolSubPanelHeader(

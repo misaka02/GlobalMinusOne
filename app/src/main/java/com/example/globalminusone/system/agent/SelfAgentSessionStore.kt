@@ -1,12 +1,15 @@
 package com.example.globalminusone.system.agent
 
 import android.content.Context
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.agent.AgentChatUiMessage
 import com.example.globalminusone.data.agent.AgentMessageRole
 import com.example.globalminusone.data.agent.AgentSessionSummary
 import com.example.globalminusone.data.agent.AgentToolExecutionTrace
 import com.example.globalminusone.data.agent.PersistedAgentMessage
 import com.example.globalminusone.data.agent.PersistedAgentSession
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.data.storage.AppPrefs
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -33,7 +36,14 @@ internal object SelfAgentSessionStore {
 
     fun decodeSessions(raw: String?): List<PersistedAgentSession> {
         if (raw.isNullOrBlank()) return emptyList()
-        return runCatching { json.decodeFromString<List<PersistedAgentSession>>(raw) }
+        return runCatchingCancellable { json.decodeFromString<List<PersistedAgentSession>>(raw) }
+            .onFailure { err ->
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.AI_AGENT,
+                    "AGENT_SESSION_DECODE_FAIL",
+                    "历史会话列表解析失败(${err.javaClass.simpleName})，已安全回退为空列表"
+                )
+            }
             .getOrDefault(emptyList())
             .sortedByDescending { it.updatedAtMs }
             .take(MAX_SESSIONS)
@@ -128,7 +138,6 @@ internal object SelfAgentSessionStore {
         return activeId to sessions
     }
 
-    @Suppress("LongParameterList")
     fun saveSession(
         context: Context,
         sessionId: String,

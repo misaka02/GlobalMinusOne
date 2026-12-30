@@ -7,8 +7,11 @@ import android.net.Uri
 import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.MinusOneRepository
+import com.example.globalminusone.data.policy.BoundedImageInputStream
+import com.example.globalminusone.data.policy.computeBoundedImageSampleSize
 import com.example.globalminusone.system.AppAndIntentLauncher
 import com.example.globalminusone.system.BoundedMemoryLruCache
 import kotlinx.coroutines.Dispatchers
@@ -78,7 +81,15 @@ internal object UserIconCache {
         if (clearAll) {
             bitmaps.evictAll()
             missingUris.evictAll()
+        } else if (bitmaps.size() > 1) {
+            bitmaps.trimToSize((bitmaps.size() / 2).coerceAtLeast(1))
         }
+    }
+
+    internal fun bitmapCacheCountForTest(): Int = bitmaps.size()
+
+    internal fun seedBitmapForTest(uri: String, revision: Long, bitmap: Bitmap) {
+        bitmaps.put(cacheKey(uri.trim(), revision), bitmap)
     }
 
     private fun decodeBitmap(context: Context, trimmed: String): Bitmap? {
@@ -92,12 +103,15 @@ internal object UserIconCache {
             else -> error("Unsupported icon location")
         }
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        context.contentResolver.openInputStream(parsed)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-        require(bounds.outWidth > 0 && bounds.outHeight > 0)
-        var sample = 1
-        while (bounds.outWidth / sample > 192 || bounds.outHeight / sample > 192) sample *= 2
+        context.contentResolver.openInputStream(parsed)?.use {
+            BitmapFactory.decodeStream(BoundedImageInputStream(it), null, bounds)
+        }
+        val sample = computeBoundedImageSampleSize(bounds.outWidth, bounds.outHeight, maxEdgePx = 192)
+            ?: throw IllegalArgumentException("Icon dimensions exceed safe bounds")
         val options = BitmapFactory.Options().apply { inSampleSize = sample }
-        return context.contentResolver.openInputStream(parsed)?.use { BitmapFactory.decodeStream(it, null, options) }
+        return context.contentResolver.openInputStream(parsed)?.use {
+            BitmapFactory.decodeStream(BoundedImageInputStream(it), null, options)
+        }
     }
 
     suspend fun load(context: Context, uri: String, revision: Long, notify: Boolean = true): Bitmap? {
@@ -139,7 +153,7 @@ internal object UserIconCache {
                     } else {
                         missingUris.remove(cacheKey)
                         bitmaps.put(cacheKey, decoded)
-                        runCatching { imageBitmaps.put(cacheKey, decoded.asImageBitmap()) }
+                        runCatchingCancellable { imageBitmaps.put(cacheKey, decoded.asImageBitmap()) }
                         if (notify) AppAndIntentLauncher.notifyCacheUpdated()
                     }
                     decoded
@@ -190,7 +204,7 @@ internal fun rememberUserIconBitmap(context: Context, uri: String): ImageBitmap?
         if (cachedBitmap == null && loadedBitmap == null && !UserIconCache.isKnownMissing(trimmedUri, revision)) {
             val loaded = UserIconCache.load(context.applicationContext ?: context, trimmedUri, revision, notify = false)
             loadedBitmap = UserIconCache.peekImageBitmap(trimmedUri, revision)
-                ?: loaded?.let { runCatching { it.asImageBitmap() }.getOrNull() }
+                ?: loaded?.let { runCatchingCancellable { it.asImageBitmap() }.getOrNull() }
         }
     }
     return cachedBitmap ?: loadedBitmap

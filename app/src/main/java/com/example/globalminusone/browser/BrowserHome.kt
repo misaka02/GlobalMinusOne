@@ -204,7 +204,7 @@ internal fun BrowserHome(query: String, onQueryChange: (String) -> Unit, request
             Spacer(Modifier.height(12.dp))
             Row(Modifier.fillMaxWidth().heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("收藏夹", Modifier.weight(1f), fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                TextButton(onClick = onBookmarks, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("管理全部", fontSize = 12.sp) }
+                BrowserTextAction(onClick = onBookmarks, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)) { Text("管理全部", fontSize = 12.sp) }
             }
             val links = browserHomeBookmarks(bookmarks)
             if (links.isEmpty()) Text("收藏的网页会以极简磁贴显示在这里", Modifier.padding(vertical = 6.dp), fontSize = 12.sp,
@@ -253,7 +253,11 @@ private fun HomeLinkGrid(links: List<BrowserLink>, columns: Int, onOpen: (String
         Row(Modifier.fillMaxWidth()) {
             row.forEachIndexed { column, link ->
                 val color = colors[(rowIndex * columns + column) % colors.size]
-                TextButton(onClick = { onOpen(link.url) }, modifier = Modifier.weight(1f).heightIn(min = 72.dp), contentPadding = PaddingValues(4.dp)) {
+                BrowserTextAction(
+                    onClick = { onOpen(link.url) },
+                    modifier = Modifier.weight(1f).heightIn(min = 72.dp),
+                    contentPadding = PaddingValues(4.dp)
+                ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Box(Modifier.size(34.dp).background(color.copy(alpha = .13f), RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
                             Text(browserHomeInitial(link.title), color = color, fontSize = 16.sp, fontWeight = FontWeight.Medium)

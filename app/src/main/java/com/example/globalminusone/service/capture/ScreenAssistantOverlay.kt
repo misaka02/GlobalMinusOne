@@ -5,16 +5,23 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.util.Log
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
 import android.widget.Toast
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
@@ -37,6 +44,7 @@ import com.example.globalminusone.screenassistant.ScreenOcrCoordinator
 import com.example.globalminusone.screenassistant.ScreenTextInpainter
 import com.example.globalminusone.screenassistant.ScreenTextSelectionPolicy
 import com.example.globalminusone.screenassistant.ScreenTranslateEngineImpl
+import com.example.globalminusone.screenassistant.ScreenTranslateNetworkDisclosure
 import com.example.globalminusone.screenassistant.SubImageResult
 import com.example.globalminusone.service.screenassistant.LeaseAwareImageExportPort
 import com.example.globalminusone.service.screenassistant.ScreenAssistantBitmapTracker
@@ -107,7 +115,11 @@ internal class ScreenAssistantOverlay(
             attachCapture(bitmap, snapshot, initialMode, isCroppedRegion, snapshotDeferred, snapshotCrop)
             isShowing
         } catch (failure: Exception) {
-            Log.e(TAG, "Failed to open ScreenAssistantOverlay", failure)
+            com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.error(
+                com.example.globalminusone.data.diagnostics.RuntimeLogCategory.OCR,
+                "SA_OVERLAY_OPEN_FAIL",
+                "${failure.javaClass.simpleName}: ${failure.message.orEmpty().take(120)}"
+            )
             dismiss()
             false
         }
@@ -157,7 +169,15 @@ internal class ScreenAssistantOverlay(
         var cachedSnapMidH = 0
         var uiReady = false
         var blurStarted = false
+        var consentOverlayView: View? = null
         fun cfg() = configOverride ?: repository.state.value.advancedConfig.screenAssistantConfig
+
+        fun dismissConsentOverlay(): Boolean {
+            val view = consentOverlayView ?: return false
+            consentOverlayView = null
+            rootContainer?.removeView(view)
+            return true
+        }
 
         lateinit var hud: ScreenAssistantHudController
         lateinit var canvasView: ScreenAssistantCanvasView
@@ -198,22 +218,13 @@ internal class ScreenAssistantOverlay(
         }
 
         fun applySafeWindowInsets(insets: WindowInsets?) {
-            if (Build.VERSION.SDK_INT >= 30 && insets != null) {
-                val ins = insets.getInsetsIgnoringVisibility(
-                    WindowInsets.Type.systemBars() or
-                        WindowInsets.Type.displayCutout() or
-                        WindowInsets.Type.mandatorySystemGestures()
-                )
-                safeInsets.set(ins.left, max(dp(24f), ins.top), ins.right, max(dp(24f), ins.bottom))
-            } else if (insets != null) {
-                @Suppress("DEPRECATION")
-                safeInsets.set(
-                    insets.systemWindowInsetLeft,
-                    max(dp(24f), insets.systemWindowInsetTop),
-                    insets.systemWindowInsetRight,
-                    max(dp(24f), insets.systemWindowInsetBottom)
-                )
-            }
+            val resolved = resolveOverlaySafeInsetsRect(insets) ?: return
+            safeInsets.set(
+                resolved.left,
+                max(dp(24f), resolved.top),
+                resolved.right,
+                max(dp(24f), resolved.bottom)
+            )
         }
 
         fun ensureBlur() {
@@ -272,8 +283,51 @@ internal class ScreenAssistantOverlay(
                 refreshAll()
                 return
             }
-            val op = presentation.begin(Work.TRANSLATION)
             val curCfg = cfg()
+            val acked = ScreenTranslateNetworkDisclosure.hasAcknowledgedOnlineNotice(context)
+            if (ScreenTranslateNetworkDisclosure.requiresFirstTimeConsent(curCfg, acked)) {
+                if (force) {
+                    presentation.begin(Work.TRANSLATION)
+                    inpaintJob?.cancel()
+                    translationJob?.cancel()
+                    translationJob = null
+                    presentation.translating = false
+                }
+                val notice = ScreenTranslateNetworkDisclosure.buildFirstTimeOnlineNotice(curCfg).orEmpty()
+                presentation.translateStatusText = "请先确认首次在线翻译隐私提示"
+                refreshAll()
+                val host = rootContainer ?: return
+                dismissConsentOverlay()
+                val dialogView = buildOnlineTranslateConsentView(
+                    context = context,
+                    dp = ::dp,
+                    noticeText = notice,
+                    initialInsets = Rect(safeInsets),
+                    onConfirm = {
+                        if (!isCurrent()) return@buildOnlineTranslateConsentView
+                        ScreenTranslateNetworkDisclosure.markOnlineNoticeAcknowledged(context)
+                        dismissConsentOverlay()
+                        runTranslation(force)
+                    },
+                    onCancel = {
+                        if (!isCurrent()) return@buildOnlineTranslateConsentView
+                        dismissConsentOverlay()
+                        presentation.translateStatusText = "已取消联网翻译（可在设置切换离线词库）"
+                        refreshAll()
+                    }
+                )
+                consentOverlayView = dialogView
+                host.addView(
+                    dialogView,
+                    FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT
+                    )
+                )
+                dialogView.requestApplyInsets()
+                return
+            }
+            val op = presentation.begin(Work.TRANSLATION)
             inpaintJob?.cancel()
             val prevInpainted = inpaintedBitmap; inpaintedBitmap = null
             tracker.swapInpaintedBitmap(if (uiReady) canvasView else null, prevInpainted)
@@ -304,6 +358,11 @@ internal class ScreenAssistantOverlay(
         fun handleBack(): Boolean {
             if (!isCurrent()) return false
             when {
+                dismissConsentOverlay() -> {
+                    presentation.translateStatusText = "已取消联网翻译（可在设置切换离线词库）"
+                    refreshAll()
+                    return true
+                }
                 hud.dismissMoreMenu() -> {
                     refreshAll()
                     return true
@@ -384,7 +443,12 @@ internal class ScreenAssistantOverlay(
                 } catch (f: Throwable) {
                     frameSnap.enriched?.cancel()
                     copy.recycle()
-                    Log.w(TAG, "Could not open crop tool", f)
+                    if (f is Error && f !is OutOfMemoryError) throw f
+                    com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.warn(
+                        com.example.globalminusone.data.diagnostics.RuntimeLogCategory.OCR,
+                        "SA_CROP_OPEN_FAIL",
+                        "${f.javaClass.simpleName}: ${f.message.orEmpty().take(120)}"
+                    )
                     Toast.makeText(context, "无法打开框选，请重试", Toast.LENGTH_SHORT).show()
                 }
             },
@@ -606,7 +670,11 @@ internal class ScreenAssistantOverlay(
 
         reportFailure = { label, failure ->
             if (isCurrent()) {
-                Log.w(TAG, "$label failed", failure)
+                com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.warn(
+                    com.example.globalminusone.data.diagnostics.RuntimeLogCategory.OCR,
+                    "SA_TASK_FAIL",
+                    "$label: ${failure.javaClass.simpleName}: ${failure.message.orEmpty().take(120)}"
+                )
                 val detail = failure.message?.trim()?.take(48)?.ifBlank { null }
                 when (label) {
                     "识别" -> {
@@ -805,7 +873,12 @@ internal class ScreenAssistantOverlay(
             if (it == null) Toast.makeText(context, "内存不足，无法处理图片", Toast.LENGTH_SHORT).show()
         }
     } catch (f: Throwable) {
-        Log.w(TAG, "Could not copy screenshot", f)
+        if (f is Error && f !is OutOfMemoryError) throw f
+        com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.warn(
+            com.example.globalminusone.data.diagnostics.RuntimeLogCategory.OCR,
+            "SA_BMP_COPY_FAIL",
+            "${f.javaClass.simpleName}: ${f.message.orEmpty().take(120)}"
+        )
         Toast.makeText(context, "无法处理图片，请重新截取", Toast.LENGTH_SHORT).show()
         null
     }
@@ -833,6 +906,186 @@ internal class ScreenAssistantOverlay(
 
     companion object {
         private const val TAG = "ScreenAssistantOverlay"
+
+        internal fun resolveOverlaySafeInsetsRect(insets: WindowInsets?): Rect? {
+            if (insets == null) return null
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val ins = insets.getInsetsIgnoringVisibility(
+                    WindowInsets.Type.systemBars() or
+                        WindowInsets.Type.displayCutout() or
+                        WindowInsets.Type.mandatorySystemGestures()
+                )
+                return Rect(ins.left, ins.top, ins.right, ins.bottom)
+            }
+            @Suppress("DEPRECATION")
+            var left = insets.systemWindowInsetLeft
+            @Suppress("DEPRECATION")
+            var top = insets.systemWindowInsetTop
+            @Suppress("DEPRECATION")
+            var right = insets.systemWindowInsetRight
+            @Suppress("DEPRECATION")
+            var bottom = insets.systemWindowInsetBottom
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                insets.displayCutout?.let { cutout ->
+                    left = max(left, cutout.safeInsetLeft)
+                    top = max(top, cutout.safeInsetTop)
+                    right = max(right, cutout.safeInsetRight)
+                    bottom = max(bottom, cutout.safeInsetBottom)
+                }
+            }
+            return Rect(left, top, right, bottom)
+        }
+
+        internal fun shouldStackConsentButtonsVertically(fontScale: Float, screenWidthDp: Float): Boolean {
+            val safeScale = if (fontScale.isFinite()) fontScale else 1f
+            val safeWidth = if (screenWidthDp.isFinite() && screenWidthDp > 0f) screenWidthDp else 411f
+            return safeScale >= 1.35f || safeWidth < 360f
+        }
+
+        internal fun buildOnlineTranslateConsentView(
+            context: Context,
+            dp: (Float) -> Int,
+            noticeText: String,
+            initialInsets: Rect = Rect(),
+            onConfirm: () -> Unit,
+            onCancel: () -> Unit
+        ): View {
+            val scrim = FrameLayout(context).apply {
+                setBackgroundColor(Color.argb(176, 8, 12, 20))
+                isClickable = true
+                isFocusable = true
+                setPadding(initialInsets.left, initialInsets.top, initialInsets.right, initialInsets.bottom)
+                setOnApplyWindowInsetsListener { view, insets ->
+                    resolveOverlaySafeInsetsRect(insets)?.let { bars ->
+                        view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+                    }
+                    insets
+                }
+            }
+            val card = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(20f), dp(18f), dp(20f), dp(16f))
+                background = GradientDrawable().apply {
+                    setColor(Color.rgb(28, 32, 40))
+                    cornerRadius = dp(18f).toFloat()
+                    setStroke(dp(1f), Color.argb(46, 255, 255, 255))
+                }
+            }
+            val title = TextView(context).apply {
+                text = "在线屏幕翻译隐私提示"
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                paint.isFakeBoldText = true
+            }
+            val body = TextView(context).apply {
+                text = noticeText
+                setTextColor(Color.argb(230, 232, 238, 246))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                setLineSpacing(dp(3f).toFloat(), 1.0f)
+                setPadding(0, dp(10f), 0, dp(16f))
+            }
+            val buttonRow = buildConsentActionRow(context, dp, onConfirm, onCancel)
+            card.addView(title)
+            card.addView(body)
+            card.addView(buttonRow)
+            val scrollContainer = ScrollView(context).apply {
+                isFillViewport = false
+                isVerticalScrollBarEnabled = true
+                overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            }
+            scrollContainer.addView(
+                card,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT
+                )
+            )
+            scrim.addView(
+                scrollContainer,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.CENTER
+                ).apply {
+                    val horizontal = dp(24f)
+                    setMargins(horizontal, dp(20f), horizontal, dp(20f))
+                }
+            )
+            return scrim
+        }
+
+        private fun buildConsentActionRow(
+            context: Context,
+            dp: (Float) -> Int,
+            onConfirm: () -> Unit,
+            onCancel: () -> Unit
+        ): LinearLayout {
+            val dm = context.resources.displayMetrics
+            val screenWidthDp = if (dm.density > 0f) dm.widthPixels / dm.density else 411f
+            val stackButtons = shouldStackConsentButtonsVertically(
+                fontScale = context.resources.configuration.fontScale,
+                screenWidthDp = screenWidthDp
+            )
+            val buttonRow = LinearLayout(context).apply {
+                orientation = if (stackButtons) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+                gravity = if (stackButtons) Gravity.FILL_HORIZONTAL else (Gravity.END or Gravity.CENTER_VERTICAL)
+            }
+            val cancelBtn = TextView(context).apply {
+                text = "暂不联网"
+                setTextColor(Color.argb(220, 200, 210, 224))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                gravity = Gravity.CENTER
+                maxLines = 2
+                setPadding(dp(14f), dp(9f), dp(14f), dp(9f))
+                setOnClickListener { onCancel() }
+            }
+            val confirmBtn = TextView(context).apply {
+                text = "同意并继续翻译"
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                paint.isFakeBoldText = true
+                gravity = Gravity.CENTER
+                maxLines = 2
+                setPadding(dp(16f), dp(9f), dp(16f), dp(9f))
+                background = GradientDrawable().apply {
+                    setColor(Color.rgb(42, 122, 255))
+                    cornerRadius = dp(12f).toFloat()
+                }
+                setOnClickListener { onConfirm() }
+            }
+            if (stackButtons) {
+                buttonRow.addView(
+                    confirmBtn,
+                    LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    )
+                )
+                buttonRow.addView(
+                    cancelBtn,
+                    LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dp(8f) }
+                )
+            } else {
+                buttonRow.addView(
+                    cancelBtn,
+                    LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    )
+                )
+                buttonRow.addView(
+                    confirmBtn,
+                    LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { marginStart = dp(10f) }
+                )
+            }
+            return buttonRow
+        }
 
         private fun toastClipboardResult(context: Context, text: String, onFeedback: (String) -> Unit) {
             runCatching {

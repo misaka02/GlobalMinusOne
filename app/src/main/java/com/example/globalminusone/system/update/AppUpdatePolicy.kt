@@ -1,5 +1,6 @@
 package com.example.globalminusone.system.update
 
+import com.example.globalminusone.BuildConfig
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -35,7 +36,7 @@ object AppUpdatePolicy {
     const val MAX_APK_BYTES: Long = 25L * 1024 * 1024
     const val MAX_RELEASES_JSON_BYTES: Int = 2 * 1024 * 1024
     const val MAX_SHA256SUMS_BYTES: Int = 64 * 1024
-    const val EXPECTED_PACKAGE_NAME: String = "com.example.globalminusone"
+    val EXPECTED_PACKAGE_NAME: String = BuildConfig.APPLICATION_ID
     const val EXPECTED_SIGNING_CERT_SHA256: String =
         "09810847f1f35a8ca6ff2f9ab901699fb25e04c870fc54bf03dd3a098441e007"
     const val SHA256SUMS_ASSET_NAME: String = "SHA256SUMS.txt"
@@ -277,7 +278,6 @@ object AppUpdatePolicy {
         return null
     }
 
-    @Suppress("LongParameterList")
     fun validateDownloadedApkMetadata(
         actualSha256: String,
         expectedSha256: String,
@@ -285,14 +285,15 @@ object AppUpdatePolicy {
         archiveVersionCode: Long,
         currentVersionCode: Long,
         archiveSignerSha256s: Set<String>,
-        expectedCertSha256: String = EXPECTED_SIGNING_CERT_SHA256
+        expectedCertSha256: String = EXPECTED_SIGNING_CERT_SHA256,
+        expectedPackageName: String = EXPECTED_PACKAGE_NAME
     ) {
         val normExpected = expectedSha256.trim().lowercase()
         val normActual = actualSha256.trim().lowercase()
         require(hex64Regex.matches(normExpected)) { "官方发布缺少有效的 APK SHA-256 校验值，已拒绝安装" }
         check(normActual == normExpected) { "安装包 SHA-256 校验失败，文件可能已损坏或被篡改" }
-        check(archivePackageName == EXPECTED_PACKAGE_NAME) {
-            "安装包应用 ID 不匹配（${archivePackageName ?: "未知"}），已拒绝安装"
+        check(archivePackageName == expectedPackageName) {
+            "安装包应用 ID 不匹配（${archivePackageName ?: "未知"}，期望 $expectedPackageName），已拒绝安装"
         }
         check(archiveVersionCode > currentVersionCode) {
             "安装包版本号（$archiveVersionCode）不高于当前版本（$currentVersionCode），已阻止降级或重复安装"

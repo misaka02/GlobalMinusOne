@@ -7,12 +7,12 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.provider.Settings
-import android.util.Log
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
-import com.example.globalminusone.MainActivity
 import com.example.globalminusone.R
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -70,10 +70,17 @@ internal fun resolveTileCollapseStrategy(
 internal const val EXTRA_FORCE_SETTINGS = "force_settings"
 
 internal fun buildForceSettingsIntent(context: Context): Intent =
-    Intent(context, MainActivity::class.java).apply {
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        putExtra(EXTRA_FORCE_SETTINGS, true)
-    }
+    context.overlayHostBridgeOrNull()?.createForceSettingsIntent(context)
+        ?: context.packageManager?.getLaunchIntentForPackage(context.packageName)?.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            putExtra(EXTRA_FORCE_SETTINGS, true)
+        }
+        ?: Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_LAUNCHER)
+            setPackage(context.packageName)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            putExtra(EXTRA_FORCE_SETTINGS, true)
+        }
 
 internal fun shouldFinishSettingsOnReturn(
     canOpen: Boolean,
@@ -99,11 +106,10 @@ internal fun reportOverlayStartRejected(
     silentOnReject: Boolean = false,
     onClearRunning: () -> Unit
 ) {
-    Log.e(tag, "System rejected overlay foreground start", failure)
-    com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.warn(
-        com.example.globalminusone.data.diagnostics.RuntimeLogCategory.OVERLAY,
+    AppRuntimeLogStore.warn(
+        RuntimeLogCategory.OVERLAY,
         "FGS_START_REJECTED",
-        "${failure.javaClass.simpleName}: ${failure.message.orEmpty().take(120)}"
+        "$tag ${failure.javaClass.simpleName}: ${failure.message.orEmpty().take(120)}"
     )
     onClearRunning()
     if (!silentOnReject) {
@@ -121,7 +127,11 @@ internal fun stopOverlayAfterRequestRejected(
     failure: RuntimeException,
     onClearRunning: () -> Unit
 ) {
-    Log.w(tag, "System rejected ordered stop; stopping own service directly", failure)
+    AppRuntimeLogStore.warn(
+        RuntimeLogCategory.OVERLAY,
+        "FGS_STOP_DIRECT_FALLBACK",
+        "$tag ${failure.javaClass.simpleName}: ${failure.message.orEmpty().take(120)}"
+    )
     // A rejected foreground request has no startId to acknowledge. Preserve
     // the ability to stop our own service without starting/restarting it.
     context.stopService(Intent(context, serviceClass))
@@ -181,9 +191,13 @@ internal fun handleOverlayStart(
     return false
 }
 
+private fun resolveOverlayAppLabel(context: Context): String =
+    runCatching { context.getString(R.string.app_name) }.getOrNull()?.takeIf { it.isNotBlank() } ?: "全局负一屏"
+
 internal fun createOverlayForegroundChannel(context: Context, channelId: String) {
-    val channel = NotificationChannel(channelId, "全局负一屏常驻服务", NotificationManager.IMPORTANCE_LOW).apply {
-        description = "维持全局负一屏边缘手势与桌面小部件运行"
+    val appLabel = resolveOverlayAppLabel(context)
+    val channel = NotificationChannel(channelId, "${appLabel}常驻服务", NotificationManager.IMPORTANCE_LOW).apply {
+        description = "维持${appLabel}边缘手势与桌面小部件运行"
         setShowBadge(false)
     }
     context.getSystemService(NotificationManager::class.java)?.createNotificationChannel(channel)
@@ -195,12 +209,13 @@ internal fun buildOverlayForegroundNotification(
     channelId: String,
     toggleAction: String
 ): Notification {
+    val appLabel = resolveOverlayAppLabel(context)
     val mainIntent = buildForceSettingsIntent(context)
     val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
     val mainPi = PendingIntent.getActivity(context, 0, mainIntent, flags)
     val togglePi = PendingIntent.getService(context, 1, Intent(context, serviceClass).setAction(toggleAction), flags)
     return NotificationCompat.Builder(context, channelId)
-        .setContentTitle("全局负一屏运行中")
+        .setContentTitle("${appLabel}运行中")
         .setContentText("从屏幕边缘向内轻扫即可呼出负一屏")
         .setSmallIcon(R.mipmap.ic_launcher)
         .setContentIntent(mainPi)
@@ -210,7 +225,6 @@ internal fun buildOverlayForegroundNotification(
         .build()
 }
 
-@Suppress("LongParameterList")
 internal fun dispatchOverlayForegroundCommand(
     context: Context,
     serviceClass: Class<*>,
@@ -221,6 +235,7 @@ internal fun dispatchOverlayForegroundCommand(
     silentOnReject: Boolean,
     isCaptureAction: Boolean,
     openPanelAction: String,
+    extraConfigurer: ((Intent) -> Unit)? = null,
     onRejected: (RuntimeException, Boolean) -> Unit
 ): OverlayStartReceipt {
     if (!Settings.canDrawOverlays(context)) {
@@ -232,7 +247,7 @@ internal fun dispatchOverlayForegroundCommand(
         return OverlayStartReceipt.SERVICE_DISABLED
     }
     if (action == openPanelAction && isServiceRunning && isPanelExpanded) return OverlayStartReceipt.ALREADY_SHOWN
-    val intent = Intent(context, serviceClass).setAction(action)
+    val intent = Intent(context, serviceClass).setAction(action).apply { extraConfigurer?.invoke(this) }
     return try {
         ContextCompat.startForegroundService(context, intent)
         OverlayStartReceipt.REQUEST_ACCEPTED

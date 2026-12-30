@@ -2,10 +2,11 @@ package com.example.globalminusone.service.overlay
 
 import com.example.globalminusone.data.TriggerPosition
 import com.example.globalminusone.data.TriggerSide
+import com.example.globalminusone.data.policy.resolveEdgeTriggerBarLeftX
+import com.example.globalminusone.data.policy.resolveSidePullEdgeInsetPx
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.hypot
-import kotlin.math.roundToInt
 
 internal enum class SidePullRecognition { WAITING, FOLLOW, CANCEL }
 
@@ -37,11 +38,7 @@ internal object SidePullTriggerPolicy {
         density: Float
     ): Int {
         require(position == TriggerPosition.LEFT || position == TriggerPosition.RIGHT) { "双侧应分别计算左右触发条" }
-        val scale = density.takeIf { it.isFinite() && it > 0f } ?: 1f
-        if (customOffsetDp >= 0) {
-            return (customOffsetDp.coerceIn(0, 160) * scale).roundToInt()
-        }
-        return sideInsetOffsetPx(position, leftInsetPx, rightInsetPx, scale)
+        return resolveSidePullEdgeInsetPx(position, leftInsetPx, rightInsetPx, customOffsetDp, density)
     }
 
     /**
@@ -60,17 +57,16 @@ internal object SidePullTriggerPolicy {
         density: Float
     ): Int {
         require(position == TriggerPosition.LEFT || position == TriggerPosition.RIGHT) { "仅支持左右侧触发条水平坐标计算" }
-        val maxX = (screenWidth.coerceAtLeast(1) - barWidthPx.coerceAtLeast(1)).coerceAtLeast(0)
-        val edgeInset = if (sidePull) {
-            resolveEdgeInsetPx(position, leftInsetPx, rightInsetPx, customOffsetDp, density)
-        } else {
-            0
-        }
-        return when (position) {
-            TriggerPosition.LEFT -> edgeInset.coerceIn(0, maxX)
-            TriggerPosition.RIGHT -> (maxX - edgeInset).coerceIn(0, maxX)
-            else -> 0
-        }
+        return resolveEdgeTriggerBarLeftX(
+            position = position,
+            screenWidth = screenWidth,
+            barWidthPx = barWidthPx,
+            sidePull = sidePull,
+            leftInsetPx = leftInsetPx,
+            rightInsetPx = rightInsetPx,
+            customOffsetDp = customOffsetDp,
+            density = density
+        )
     }
 
     fun sidePullRecognition(dx: Float, dy: Float, touchSlopPx: Float, minimumDistanceDp: Int, density: Float): SidePullRecognition {
@@ -79,6 +75,24 @@ internal object SidePullTriggerPolicy {
         if (dy <= 0f || dy < abs(dx) * 1.2f) return SidePullRecognition.CANCEL
         return if (TriggerGesturePolicy.reachesSwipeDistance(dy, minimumDistanceDp, density))
             SidePullRecognition.FOLLOW else SidePullRecognition.WAITING
+    }
+
+    /**
+     * Anchors the start offset of a side-pulldown follow drag at the recognition threshold
+     * (never exceeding `dy`) so normal drags begin smoothly near 0 without a snap jump while
+     * fast downward strokes preserve travel past the threshold.
+     */
+    fun resolveInitialSidePullStartDy(
+        dy: Float,
+        minimumDistanceDp: Int,
+        density: Float,
+        touchSlopPx: Float
+    ): Float {
+        val safeDy = dy.takeIf { it.isFinite() }?.coerceAtLeast(0f) ?: 0f
+        val safeDensity = density.takeIf { it.isFinite() && it > 0f } ?: 1f
+        val safeSlop = touchSlopPx.takeIf { it.isFinite() && it >= 0f } ?: 0f
+        val minPx = minimumDistanceDp.coerceIn(16, 160) * safeDensity
+        return minOf(safeDy, maxOf(minPx, safeSlop))
     }
 
     fun followProgress(dy: Float, screenHeightPx: Int): Float =
@@ -132,7 +146,12 @@ internal object SidePullTriggerPolicy {
         minimumDistanceDp: Int,
         density: Float
     ): Boolean {
-        if (effectiveVelocityPerSec <= -TriggerGesturePolicy.FLING_VELOCITY_PROGRESS_PER_SEC) return false
+        val closeThreshold = if (progress >= TriggerGesturePolicy.HIGH_PROGRESS_GUARD) {
+            TriggerGesturePolicy.HIGH_PROGRESS_CLOSE_FLING_THRESHOLD
+        } else {
+            TriggerGesturePolicy.FLING_VELOCITY_PROGRESS_PER_SEC
+        }
+        if (effectiveVelocityPerSec <= -closeThreshold) return false
         if (effectiveVelocityPerSec >= TriggerGesturePolicy.FLING_VELOCITY_PROGRESS_PER_SEC && progress > 0.02f) {
             return true
         }

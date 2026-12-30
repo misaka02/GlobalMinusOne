@@ -17,10 +17,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -33,31 +33,43 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.ScreenAssistantConfig
 import com.example.globalminusone.data.ScreenOcrEngine
 import com.example.globalminusone.data.ScreenTranslateEngine
 import com.example.globalminusone.data.TraditionalTranslateProvider
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
+import com.example.globalminusone.data.style.GmoMetricsDp
 import com.example.globalminusone.screenassistant.BreenoProbeSnapshot
 import com.example.globalminusone.screenassistant.BreenoTouchBridge
+import com.example.globalminusone.screenassistant.ScreenTranslateNetworkDisclosure
 import com.example.globalminusone.screenassistant.DownloadedLexiconAttachment
 import com.example.globalminusone.screenassistant.ScreenAssistantAttachmentManager
-import com.example.globalminusone.screenassistant.ScreenAssistantSecretStore
+import com.example.globalminusone.data.security.ScreenAssistantSecretStore
 import com.example.globalminusone.screenassistant.SystemViewCaptureBridge
 import com.example.globalminusone.service.OverlayService
+import com.example.globalminusone.theme.GmoTheme
 import com.example.globalminusone.ui.collectStateSlice
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.example.globalminusone.ui.shared.GmoConfirmSpec
+import com.example.globalminusone.ui.shared.WorkspaceConfirmDialog
+import com.example.globalminusone.ui.shared.WorkspaceDialogFrame
+import com.example.globalminusone.ui.shared.AiModelQuickSwitcherBar
+import com.example.globalminusone.ui.shared.AiModelPoolDialog
 
 private data class SaSecretSnapshot(
     val llmKey: String = "",
@@ -66,16 +78,26 @@ private data class SaSecretSnapshot(
     val loaded: Boolean = false
 )
 
+internal fun resolveScreenAssistantScrollIndex(group: String): Int? = when (group) {
+    "OCR" -> 1
+    "TRANSLATE" -> 2
+    "ATTACHMENTS" -> 3
+    "BREENO" -> 4
+    else -> null
+}
+
 @Composable
 internal fun ScreenAssistantSettingsScreen(
     repository: MinusOneRepository,
     forceExpandOcrToken: Long = 0L,
     initialExpandedGroup: String = "",
     jumpNonce: Long = 0L,
+    onConsumePendingGroup: (Long) -> Unit = {},
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val latestConsume by rememberUpdatedState(onConsumePendingGroup)
     val (config, rootModeEnabled) = repository.collectStateSlice {
         it.advancedConfig.screenAssistantConfig to it.advancedConfig.rootModeEnabled
     }.value
@@ -119,14 +141,8 @@ internal fun ScreenAssistantSettingsScreen(
     LaunchedEffect(initialExpandedGroup, jumpNonce) {
         if (initialExpandedGroup.isNotBlank()) {
             expandedGroups = setOf(initialExpandedGroup)
-            val idx = when (initialExpandedGroup) {
-                "OCR" -> 2
-                "TRANSLATE" -> 3
-                "ATTACHMENTS" -> 4
-                "BREENO" -> 5
-                else -> null
-            }
-            if (idx != null) listState.animateScrollToItem(idx)
+            resolveScreenAssistantScrollIndex(initialExpandedGroup)?.let { listState.animateScrollToItem(it) }
+            latestConsume(jumpNonce)
         }
     }
 
@@ -140,6 +156,8 @@ internal fun ScreenAssistantSettingsScreen(
     var showCustomOcrDialog by remember { mutableStateOf(false) }
     var showCustomLibreDialog by remember { mutableStateOf(false) }
     var showDownloadLexiconDialog by remember { mutableStateOf(false) }
+    var pendingDeleteLexicon by remember { mutableStateOf<DownloadedLexiconAttachment?>(null) }
+    var deletingLexicon by remember { mutableStateOf(false) }
     var showLsposedWarningDialog by remember { mutableStateOf(false) }
     var sharedPoolDialogSlot by remember { mutableStateOf<com.example.globalminusone.data.ai.AiUsageSlot?>(null) }
 
@@ -148,10 +166,14 @@ internal fun ScreenAssistantSettingsScreen(
     var breenoProbe by remember { mutableStateOf<BreenoProbeSnapshot?>(null) }
     var lsposedPingStatus by remember { mutableStateOf<SystemViewCaptureBridge.PingStatus?>(null) }
 
-    fun updateSaConfig(transform: (ScreenAssistantConfig) -> ScreenAssistantConfig) {
-        repository.updateAdvancedConfig { adv ->
+    fun updateSaConfig(transform: (ScreenAssistantConfig) -> ScreenAssistantConfig): Boolean {
+        val ok = repository.updateAdvancedConfig { adv ->
             adv.copy(screenAssistantConfig = transform(adv.screenAssistantConfig))
         }
+        if (!ok) {
+            Toast.makeText(context, "保存识屏配置失败，请重试", Toast.LENGTH_SHORT).show()
+        }
+        return ok
     }
 
     fun refreshAttachments() {
@@ -194,10 +216,11 @@ internal fun ScreenAssistantSettingsScreen(
         }
     }
 
+    val colors = GmoTheme.colors
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .background(colors.sheetBg)
     ) {
         SubPageTopBar(title = "全局识屏与翻译", onBack = onBack)
 
@@ -205,12 +228,12 @@ internal fun ScreenAssistantSettingsScreen(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background),
+                .background(colors.sheetBg),
             contentPadding = PaddingValues(bottom = 36.dp)
         ) {
             item {
                 SettingsHint(
-                    "全部能力可选：内置仿小布识屏（选字/原位翻译/提取缩略图）与系统小布桥接并存；OCR 扩展与离线词库均由你手动下载或导入；主安装包不包含模型和识别引擎。"
+                    "内置识屏与系统小布桥接独立并存；OCR 引擎与离线词库均由你按需下载或导入，主包不含模型。"
                 )
             }
 
@@ -251,18 +274,20 @@ internal fun ScreenAssistantSettingsScreen(
                     val activeModel = activeVision?.model?.takeIf { it.isNotBlank() } ?: config.visionLlmModel
                     val activeSource = activeVision?.profile?.let { "${it.name} (${it.baseUrl})" }
                         ?: config.visionLlmBaseUrl
-                    PreferenceItem(
-                        title = "视觉大模型 OCR 接口 (Vision LLM)",
-                        summary = "当前启用：$activeModel\n接口：$activeSource · 独立密钥：$keyMask",
-                        onClick = { showVisionOcrDialog = true }
-                    )
-                    AiModelQuickSwitcherBar(
-                        slot = com.example.globalminusone.data.ai.AiUsageSlot.VISION_OCR,
-                        fallbackSaConfig = config,
-                        onOpenManagePool = { sharedPoolDialogSlot = com.example.globalminusone.data.ai.AiUsageSlot.VISION_OCR },
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
-                        compact = true
-                    )
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        PreferenceItem(
+                            title = "视觉大模型 OCR 接口 (Vision LLM)",
+                            summary = "当前启用：$activeModel\n接口：$activeSource · 独立密钥：$keyMask",
+                            onClick = { showVisionOcrDialog = true }
+                        )
+                        AiModelQuickSwitcherBar(
+                            slot = com.example.globalminusone.data.ai.AiUsageSlot.VISION_OCR,
+                            fallbackSaConfig = config,
+                            onOpenManagePool = { sharedPoolDialogSlot = com.example.globalminusone.data.ai.AiUsageSlot.VISION_OCR },
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                            compact = true
+                        )
+                    }
                 }
 
                 item {
@@ -358,6 +383,14 @@ internal fun ScreenAssistantSettingsScreen(
 
                 item {
                     PreferenceItem(
+                        title = "译文网络去向说明",
+                        summary = ScreenTranslateNetworkDisclosure.describeActiveDestination(config),
+                        onClick = { showTranslateEngineDialog = true }
+                    )
+                }
+
+                item {
+                    PreferenceItem(
                         title = "目标语言",
                         summary = targetLanguageLabel(config.targetLanguage),
                         onClick = { showTargetLangDialog = true }
@@ -397,18 +430,20 @@ internal fun ScreenAssistantSettingsScreen(
                     val activeModel = activeTranslate?.model?.takeIf { it.isNotBlank() } ?: config.llmModel
                     val activeSource = activeTranslate?.profile?.let { "${it.name} (${it.baseUrl})" }
                         ?: config.llmBaseUrl
-                    PreferenceItem(
-                        title = "大语言模型 API 翻译设置（DeepSeek / OpenAI 等）",
-                        summary = "当前启用：$activeModel\n接口：$activeSource · 独立密钥：$keyMask",
-                        onClick = { showLlmConfigDialog = true }
-                    )
-                    AiModelQuickSwitcherBar(
-                        slot = com.example.globalminusone.data.ai.AiUsageSlot.TRANSLATE,
-                        fallbackSaConfig = config,
-                        onOpenManagePool = { sharedPoolDialogSlot = com.example.globalminusone.data.ai.AiUsageSlot.TRANSLATE },
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
-                        compact = true
-                    )
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        PreferenceItem(
+                            title = "大语言模型 API 翻译设置（DeepSeek / OpenAI 等）",
+                            summary = "当前启用：$activeModel\n接口：$activeSource · 独立密钥：$keyMask",
+                            onClick = { showLlmConfigDialog = true }
+                        )
+                        AiModelQuickSwitcherBar(
+                            slot = com.example.globalminusone.data.ai.AiUsageSlot.TRANSLATE,
+                            fallbackSaConfig = config,
+                            onOpenManagePool = { sharedPoolDialogSlot = com.example.globalminusone.data.ai.AiUsageSlot.TRANSLATE },
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                            compact = true
+                        )
+                    }
                 }
             }
 
@@ -422,18 +457,28 @@ internal fun ScreenAssistantSettingsScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Button(
                             onClick = { showDownloadLexiconDialog = true },
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(GmoMetricsDp.CTA_RADIUS.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.ctaPrimaryBg,
+                                contentColor = colors.ctaPrimaryFg
+                            )
                         ) {
                             Text("URL 下载词库")
                         }
-                        OutlinedButton(
+                        Button(
                             onClick = { importLexiconLauncher.launch(arrayOf("*/*")) },
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(GmoMetricsDp.CTA_RADIUS.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.surfaceControl,
+                                contentColor = colors.textPrimary
+                            )
                         ) {
                             Text("导入本地词库")
                         }
@@ -443,10 +488,10 @@ internal fun ScreenAssistantSettingsScreen(
                 if (lexicons.isEmpty()) {
                     item {
                         Text(
-                            text = "尚未下载或导入离线词库（支持 .tsv / .txt / .json / .gz）。在线翻译过的词句也会自动增量缓存到本地供离线检索。",
+                            text = "尚未导入离线词库（支持 .tsv / .txt / .json / .gz）；在线译文会自动缓存供离线检索。",
                             fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+                            color = colors.textSecondary,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                         )
                     }
                 } else {
@@ -455,38 +500,32 @@ internal fun ScreenAssistantSettingsScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 20.dp, vertical = 6.dp),
+                                .padding(horizontal = 16.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = if (active) "✓ ${lex.name}（当前启用）" else lex.name,
-                                    fontSize = 14.sp,
+                                    fontSize = 13.5.sp,
                                     fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    color = colors.textPrimary
                                 )
                                 Text(
                                     text = "${lex.entryCount} 条词句 · ${Formatter.formatShortFileSize(context, lex.sizeBytes)}",
                                     fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = colors.textSecondary
                                 )
                             }
                             if (!active) {
                                 TextButton(onClick = {
                                     updateSaConfig { it.copy(activeLexiconId = lex.id, activeLexiconName = lex.name) }
                                 }) {
-                                    Text("启用")
+                                    Text("启用", color = colors.accentText)
                                 }
                             }
-                            TextButton(onClick = {
-                                ScreenAssistantAttachmentManager.deleteLexicon(context, lex.id)
-                                if (config.activeLexiconId == lex.id) {
-                                    updateSaConfig { it.copy(activeLexiconId = "", activeLexiconName = "") }
-                                }
-                                refreshAttachments()
-                            }) {
-                                Text("删除")
+                            TextButton(onClick = { pendingDeleteLexicon = lex }) {
+                                Text("删除", color = colors.destructive)
                             }
                         }
                     }
@@ -547,8 +586,8 @@ internal fun ScreenAssistantSettingsScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Button(
                             onClick = {
@@ -560,15 +599,25 @@ internal fun ScreenAssistantSettingsScreen(
                                     Toast.makeText(context, outcome.message, Toast.LENGTH_LONG).show()
                                 }
                             },
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(GmoMetricsDp.CTA_RADIUS.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.ctaPrimaryBg,
+                                contentColor = colors.ctaPrimaryFg
+                            )
                         ) {
                             Text("唤起系统小布")
                         }
-                        OutlinedButton(
+                        Button(
                             onClick = {
                                 OverlayService.start(context, OverlayService.ACTION_SCREEN_ASSISTANT)
                             },
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(GmoMetricsDp.CTA_RADIUS.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.surfaceControl,
+                                contentColor = colors.textPrimary
+                            )
                         ) {
                             Text("启动内置识屏")
                         }
@@ -657,6 +706,7 @@ internal fun ScreenAssistantSettingsScreen(
             title = "大模型 API 翻译配置", initialUrl = config.llmBaseUrl, urlLabel = "OpenAI 兼容接口地址 (Base URL)",
             initialModel = config.llmModel, modelLabel = "模型名称 (如 deepseek-chat / gpt-4o-mini)",
             initialKey = secrets.llmKey, keyReady = secrets.loaded,
+            allowEmptyUrl = false,
             presets = listOf(
                 Triple("DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat"),
                 Triple("B站免Key", "https://index-translate.bilibili.com/v1", "Index-Translate-35B-A3B"),
@@ -664,11 +714,10 @@ internal fun ScreenAssistantSettingsScreen(
             ),
             helperNote = "提示：B站 Index-Translate 为免费公共接口（无需密钥，可留空或填 index）；DeepSeek 官网/App 免费，但开放平台 API 为按量付费，需自备 Key。",
             onConfirm = { url, model, key ->
-                val cleanUrl = url.ifBlank { "https://api.openai.com/v1" }
-                val cleanModel = model.ifBlank { "gpt-4o-mini" }
-                updateSaConfig { it.copy(llmBaseUrl = cleanUrl, llmModel = cleanModel) }
-                showLlmConfigDialog = false
-                saveEndpointSecret(key, "大模型翻译", ScreenAssistantSecretStore::setLlmApiKey)
+                if (updateSaConfig { it.copy(llmBaseUrl = url, llmModel = model) }) {
+                    showLlmConfigDialog = false
+                    saveEndpointSecret(key, "大模型翻译", ScreenAssistantSecretStore::setLlmApiKey)
+                }
             },
             onDismiss = { showLlmConfigDialog = false }
         )
@@ -679,12 +728,12 @@ internal fun ScreenAssistantSettingsScreen(
             title = "视觉大模型 OCR 配置", initialUrl = config.visionLlmBaseUrl, urlLabel = "OpenAI 兼容多模态地址 (Base URL)",
             initialModel = config.visionLlmModel, modelLabel = "视觉模型名称 (如 gpt-4o-mini / qwen-vl-plus)",
             initialKey = secrets.visionKey, keyReady = secrets.loaded,
+            allowEmptyUrl = false,
             onConfirm = { url, model, key ->
-                val cleanUrl = url.ifBlank { "https://api.openai.com/v1" }
-                val cleanModel = model.ifBlank { "gpt-4o-mini" }
-                updateSaConfig { it.copy(visionLlmBaseUrl = cleanUrl, visionLlmModel = cleanModel) }
-                showVisionOcrDialog = false
-                saveEndpointSecret(key, "视觉 OCR", ScreenAssistantSecretStore::setVisionLlmApiKey)
+                if (updateSaConfig { it.copy(visionLlmBaseUrl = url, visionLlmModel = model) }) {
+                    showVisionOcrDialog = false
+                    saveEndpointSecret(key, "视觉 OCR", ScreenAssistantSecretStore::setVisionLlmApiKey)
+                }
             },
             onDismiss = { showVisionOcrDialog = false }
         )
@@ -692,12 +741,14 @@ internal fun ScreenAssistantSettingsScreen(
 
     if (showCustomOcrDialog) {
         EndpointAndSecretDialog(
-            title = "自定义 HTTP OCR 配置", initialUrl = config.customOcrUrl, urlLabel = "HTTP OCR 接口 URL（POST JSON）",
+            title = "自定义 HTTP OCR 配置", initialUrl = config.customOcrUrl, urlLabel = "HTTP OCR 接口 URL（POST JSON，留空停用）",
             initialModel = null, modelLabel = "", initialKey = secrets.customOcrKey, keyReady = secrets.loaded,
+            allowEmptyUrl = true,
             onConfirm = { url, _, key ->
-                updateSaConfig { it.copy(customOcrUrl = url) }
-                showCustomOcrDialog = false
-                saveEndpointSecret(key, "自定义 HTTP OCR", ScreenAssistantSecretStore::setCustomOcrApiKey)
+                if (updateSaConfig { it.copy(customOcrUrl = url) }) {
+                    showCustomOcrDialog = false
+                    saveEndpointSecret(key, "自定义 HTTP OCR", ScreenAssistantSecretStore::setCustomOcrApiKey)
+                }
             },
             onDismiss = { showCustomOcrDialog = false }
         )
@@ -705,10 +756,59 @@ internal fun ScreenAssistantSettingsScreen(
 
     if (showCustomLibreDialog) {
         EndpointAndSecretDialog(
-            title = "自定义 LibreTranslate 地址", initialUrl = config.traditionalCustomUrl, urlLabel = "接口地址 (例如 https://xxx/translate)",
+            title = "自定义 LibreTranslate 地址", initialUrl = config.traditionalCustomUrl, urlLabel = "接口地址 (例如 https://xxx/translate，留空用默认)",
             initialModel = null, modelLabel = "", initialKey = null,
-            onConfirm = { url, _, _ -> updateSaConfig { it.copy(traditionalCustomUrl = url) }; showCustomLibreDialog = false },
+            allowEmptyUrl = true,
+            onConfirm = { url, _, _ ->
+                if (updateSaConfig { it.copy(traditionalCustomUrl = url) }) {
+                    showCustomLibreDialog = false
+                    Toast.makeText(context, if (url.isBlank()) "已恢复默认 LibreTranslate 地址" else "已保存自定义 LibreTranslate 地址", Toast.LENGTH_SHORT).show()
+                }
+            },
             onDismiss = { showCustomLibreDialog = false }
+        )
+    }
+
+    pendingDeleteLexicon?.let { target ->
+        WorkspaceConfirmDialog(
+            spec = GmoConfirmSpec(
+                title = "删除离线词库？",
+                message = "确定要删除离线词库「${target.name}」（${target.entryCount} 条词句）吗？删除后需重新导入或下载。",
+                confirmLabel = "确认删除",
+                destructive = true,
+                onConfirm = {
+                    if (deletingLexicon) return@GmoConfirmSpec
+                    deletingLexicon = true
+                    scope.launch {
+                        try {
+                            runCatchingCancellable {
+                                withContext(Dispatchers.IO) {
+                                    ScreenAssistantAttachmentManager.deleteLexicon(context, target.id)
+                                }
+                            }.onSuccess {
+                                updateSaConfig { sa ->
+                                    if (sa.activeLexiconId == target.id) {
+                                        sa.copy(activeLexiconId = "", activeLexiconName = "")
+                                    } else sa
+                                }
+                                refreshAttachments()
+                                Toast.makeText(context, "已删除词库「${target.name}」", Toast.LENGTH_SHORT).show()
+                            }.onFailure { err ->
+                                AppRuntimeLogStore.warn(
+                                    RuntimeLogCategory.FILE,
+                                    "LEXICON_DELETE_FAIL",
+                                    err.message.orEmpty().take(80)
+                                )
+                                Toast.makeText(context, "删除词库失败：${err.message ?: "请稍后重试"}", Toast.LENGTH_LONG).show()
+                            }
+                        } finally {
+                            deletingLexicon = false
+                        }
+                    }
+                }
+            ),
+            busy = deletingLexicon,
+            onDismiss = { if (!deletingLexicon) pendingDeleteLexicon = null }
         )
     }
 
@@ -716,21 +816,37 @@ internal fun ScreenAssistantSettingsScreen(
         DownloadLexiconDialog(
             onDownload = { url, name, sha256, onDone ->
                 scope.launch {
-                    val res = ScreenAssistantAttachmentManager.downloadLexiconFromUrl(
-                        context = context,
-                        rawUrl = url,
-                        displayName = name,
-                        expectedSha256 = sha256
-                    )
-                    res.onSuccess { added ->
-                        refreshAttachments()
-                        updateSaConfig { it.copy(activeLexiconId = added.id, activeLexiconName = added.name) }
-                        Toast.makeText(context, "词库下载成功：${added.entryCount} 条", Toast.LENGTH_SHORT).show()
-                        showDownloadLexiconDialog = false
-                    }.onFailure { err ->
-                        Toast.makeText(context, "下载失败: ${err.message}", Toast.LENGTH_LONG).show()
+                    try {
+                        runCatchingCancellable {
+                            ScreenAssistantAttachmentManager.downloadLexiconFromUrl(
+                                context = context,
+                                rawUrl = url,
+                                displayName = name,
+                                expectedSha256 = sha256
+                            )
+                        }.fold(
+                            onSuccess = { res ->
+                                res.onSuccess { added ->
+                                    refreshAttachments()
+                                    updateSaConfig { it.copy(activeLexiconId = added.id, activeLexiconName = added.name) }
+                                    Toast.makeText(context, "词库下载成功：${added.entryCount} 条", Toast.LENGTH_SHORT).show()
+                                    showDownloadLexiconDialog = false
+                                }.onFailure { err ->
+                                    Toast.makeText(context, "下载失败: ${err.message}", Toast.LENGTH_LONG).show()
+                                }
+                            },
+                            onFailure = { err ->
+                                AppRuntimeLogStore.warn(
+                                    RuntimeLogCategory.FILE,
+                                    "LEXICON_DOWNLOAD_FAIL",
+                                    err.message.orEmpty().take(80)
+                                )
+                                Toast.makeText(context, "下载失败: ${err.message ?: "请稍后重试"}", Toast.LENGTH_LONG).show()
+                            }
+                        )
+                    } finally {
+                        onDone()
                     }
-                    onDone()
                 }
             },
             onDismiss = { showDownloadLexiconDialog = false }
@@ -741,6 +857,7 @@ internal fun ScreenAssistantSettingsScreen(
         WorkspaceDialogFrame(
             title = "实验性功能与系统框架风险提示",
             onDismiss = { showLsposedWarningDialog = false },
+            scrollableContent = true,
             confirmButton = {
                 Button(onClick = {
                     updateSaConfig { it.copy(lsposedViewCaptureEnabled = true) }
@@ -771,6 +888,16 @@ private fun targetLanguageLabel(code: String): String = when (code) {
     else -> code
 }
 
+private fun resolveEndpointNextKey(
+    initialKey: String?,
+    keyReady: Boolean,
+    keyEdited: Boolean,
+    apiKey: String
+): String? = if (initialKey != null && !keyReady && !keyEdited) null else apiKey.trim()
+
+private fun shouldPrefillBilibiliKey(initialKey: String?, presetUrl: String, currentKey: String): Boolean =
+    initialKey != null && presetUrl.contains("index-translate.bilibili.com", ignoreCase = true) && currentKey.isBlank()
+
 @Composable
 private fun EndpointAndSecretDialog(
     title: String,
@@ -780,6 +907,7 @@ private fun EndpointAndSecretDialog(
     modelLabel: String,
     initialKey: String?,
     keyReady: Boolean = true,
+    allowEmptyUrl: Boolean = false,
     presets: List<Triple<String, String, String>> = emptyList(),
     helperNote: String? = null,
     onConfirm: (url: String, model: String, key: String?) -> Unit,
@@ -789,54 +917,117 @@ private fun EndpointAndSecretDialog(
     var model by remember { mutableStateOf(initialModel.orEmpty()) }
     var apiKey by remember { mutableStateOf(initialKey.orEmpty()) }
     var keyEdited by remember { mutableStateOf(false) }
+    var attemptedSubmit by remember { mutableStateOf(false) }
     LaunchedEffect(initialKey, keyReady) {
         if (keyReady && !keyEdited && initialKey != null) apiKey = initialKey
     }
+    val urlError = validateHttpEndpointUrl(url, allowEmpty = allowEmptyUrl)
+    val modelError = "模型名称不能为空".takeIf { initialModel != null && model.trim().isEmpty() }
+    val canConfirm = urlError == null && modelError == null
 
     WorkspaceDialogFrame(
         title = title,
         onDismiss = onDismiss,
+        scrollableContent = true,
         confirmButton = {
-            Button(onClick = {
-                val nextKey = if (initialKey != null && !keyReady && !keyEdited) null else apiKey.trim()
-                onConfirm(url.trim(), model.trim(), nextKey)
-            }) { Text("保存") }
+            Button(
+                enabled = canConfirm,
+                onClick = {
+                    attemptedSubmit = true
+                    if (canConfirm) {
+                        onConfirm(url.trim(), model.trim(), resolveEndpointNextKey(initialKey, keyReady, keyEdited, apiKey))
+                    }
+                }
+            ) { Text("保存") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
     ) {
         EndpointPresetStrip(presets) { presetUrl, presetModel ->
             url = presetUrl
             if (initialModel != null) model = presetModel
-            val isBili = presetUrl.contains("index-translate.bilibili.com", ignoreCase = true)
-            if (initialKey != null && isBili && apiKey.isBlank()) {
+            if (shouldPrefillBilibiliKey(initialKey, presetUrl, apiKey)) {
                 apiKey = "index"; keyEdited = true
             }
         }
-        OutlinedTextField(
-            value = url, onValueChange = { url = it }, label = { Text(urlLabel) },
-            singleLine = true, modifier = Modifier.fillMaxWidth()
+        EndpointDialogFields(
+            url = url,
+            urlLabel = urlLabel,
+            urlError = urlError.takeIf { attemptedSubmit || url.isNotEmpty() },
+            onUrlChange = { url = it },
+            showModel = initialModel != null,
+            model = model,
+            modelLabel = modelLabel,
+            modelError = modelError.takeIf { attemptedSubmit || model.isEmpty() },
+            onModelChange = { model = it },
+            showKey = initialKey != null,
+            apiKey = apiKey,
+            keyReady = keyReady,
+            keyEdited = keyEdited,
+            onKeyChange = { apiKey = it; keyEdited = true },
+            helperNote = helperNote
         )
-        if (initialModel != null) {
-            OutlinedTextField(
-                value = model, onValueChange = { model = it }, label = { Text(modelLabel) },
-                singleLine = true, modifier = Modifier.fillMaxWidth()
-            )
-        }
-        if (initialKey != null) {
-            EndpointSecretField(apiKey, keyReady, keyEdited) { apiKey = it; keyEdited = true }
-        }
-        if (!helperNote.isNullOrBlank()) {
-            Text(text = helperNote, fontSize = 11.sp, lineHeight = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
+    }
+}
+
+@Composable
+private fun EndpointDialogFields(
+    url: String,
+    urlLabel: String,
+    urlError: String?,
+    onUrlChange: (String) -> Unit,
+    showModel: Boolean,
+    model: String,
+    modelLabel: String,
+    modelError: String?,
+    onModelChange: (String) -> Unit,
+    showKey: Boolean,
+    apiKey: String,
+    keyReady: Boolean,
+    keyEdited: Boolean,
+    onKeyChange: (String) -> Unit,
+    helperNote: String?
+) {
+    val colors = GmoTheme.colors
+    com.example.globalminusone.ui.shared.GmoTextField(
+        value = url,
+        onValueChange = onUrlChange,
+        label = { Text(urlLabel) },
+        isError = urlError != null,
+        supportingText = urlError?.let { err -> { Text(err, color = colors.destructive) } },
+        singleLine = true,
+        colors = colors,
+        modifier = Modifier.fillMaxWidth()
+    )
+    if (showModel) {
+        com.example.globalminusone.ui.shared.GmoTextField(
+            value = model,
+            onValueChange = onModelChange,
+            label = { Text(modelLabel) },
+            isError = modelError != null,
+            supportingText = modelError?.let { err -> { Text(err, color = colors.destructive) } },
+            singleLine = true,
+            colors = colors,
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+    if (showKey) {
+        EndpointSecretField(apiKey, keyReady, keyEdited, onKeyChange)
+    }
+    if (!helperNote.isNullOrBlank()) {
+        Text(text = helperNote, fontSize = 11.sp, lineHeight = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
 @Composable
 private fun EndpointSecretField(apiKey: String, keyReady: Boolean, keyEdited: Boolean, onChange: (String) -> Unit) {
     val keyHint = if (!keyReady && !keyEdited) "正在读取已保存密钥（留空不会覆盖）" else "API Key（仅存本机，不随配置分享）"
-    OutlinedTextField(
-        value = apiKey, onValueChange = onChange, label = { Text(keyHint) },
-        visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth()
+    com.example.globalminusone.ui.shared.GmoTextField(
+        value = apiKey,
+        onValueChange = onChange,
+        label = { Text(keyHint) },
+        visualTransformation = PasswordVisualTransformation(),
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth()
     )
 }
 
@@ -846,13 +1037,19 @@ private fun EndpointPresetStrip(
     onApply: (url: String, model: String) -> Unit
 ) {
     if (presets.isEmpty()) return
+    val colors = GmoTheme.colors
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         presets.forEach { (label, presetUrl, presetModel) ->
-            OutlinedButton(
+            Button(
                 onClick = { onApply(presetUrl, presetModel) },
+                shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.surfaceControl,
+                    contentColor = colors.textPrimary
+                ),
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                 modifier = Modifier.weight(1f)
-            ) { Text(label, fontSize = 11.sp, maxLines = 1) }
+            ) { Text(label, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         }
     }
 }
@@ -862,35 +1059,62 @@ private fun DownloadLexiconDialog(
     onDownload: (url: String, name: String, sha256: String, onDone: () -> Unit) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val colors = GmoTheme.colors
     var url by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("自定义离线词库") }
     var sha256 by remember { mutableStateOf("") }
     var downloading by remember { mutableStateOf(false) }
+    val nameError = if (name.trim().isEmpty()) "词库名称不能为空" else null
+    val urlError = validateHttpEndpointUrl(url, allowEmpty = false, httpsOnly = true)
+    val shaError = validateOptionalSha256(sha256)
+    val canStart = !downloading && nameError == null && urlError == null && shaError == null
 
     WorkspaceDialogFrame(
         title = "下载离线词库附件",
         subtitle = "支持 TSV / 纯文本 (source<TAB>target 或 |||) / JSON / .gz",
         onDismiss = { if (!downloading) onDismiss() },
         dismissOnClickOutside = !downloading,
+        scrollableContent = true,
         confirmButton = {
-            Button(enabled = !downloading && url.trim().isNotEmpty(), onClick = {
+            Button(enabled = canStart, onClick = {
                 downloading = true
-                onDownload(url.trim(), name.trim().ifBlank { "离线词库" }, sha256.trim()) { downloading = false }
+                onDownload(url.trim(), name.trim(), sha256.trim()) { downloading = false }
             }) { Text(if (downloading) "下载中…" else "开始下载") }
         },
         dismissButton = { TextButton(enabled = !downloading, onClick = onDismiss) { Text("取消") } }
     ) {
-        OutlinedTextField(
-            value = name, onValueChange = { name = it }, label = { Text("词库名称") },
-            singleLine = true, modifier = Modifier.fillMaxWidth()
+        com.example.globalminusone.ui.shared.GmoTextField(
+            value = name,
+            onValueChange = { name = it },
+            label = { Text("词库名称") },
+            isError = nameError != null,
+            supportingText = nameError?.let { err -> { Text(err, color = colors.destructive) } },
+            enabled = !downloading,
+            singleLine = true,
+            colors = colors,
+            modifier = Modifier.fillMaxWidth()
         )
-        OutlinedTextField(
-            value = url, onValueChange = { url = it }, label = { Text("下载地址 (https://...)") },
-            singleLine = true, modifier = Modifier.fillMaxWidth()
+        com.example.globalminusone.ui.shared.GmoTextField(
+            value = url,
+            onValueChange = { url = it },
+            label = { Text("下载地址 (https://...)") },
+            isError = url.isNotEmpty() && urlError != null,
+            supportingText = if (url.isNotEmpty()) urlError?.let { err -> { Text(err, color = colors.destructive) } } else null,
+            enabled = !downloading,
+            singleLine = true,
+            colors = colors,
+            modifier = Modifier.fillMaxWidth()
         )
-        OutlinedTextField(
-            value = sha256, onValueChange = { sha256 = it }, label = { Text("可选 SHA-256 校验值") },
-            singleLine = true, modifier = Modifier.fillMaxWidth()
+        com.example.globalminusone.ui.shared.GmoTextField(
+            value = sha256,
+            onValueChange = { sha256 = it },
+            label = { Text("可选 SHA-256 校验值") },
+            isError = shaError != null,
+            supportingText = shaError?.let { err -> { Text(err, color = colors.destructive) } },
+            enabled = !downloading,
+            singleLine = true,
+            colors = colors,
+            modifier = Modifier.fillMaxWidth()
         )
     }
 }

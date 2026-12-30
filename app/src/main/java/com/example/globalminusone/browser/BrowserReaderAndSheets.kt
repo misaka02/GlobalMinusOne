@@ -1,27 +1,47 @@
 package com.example.globalminusone.browser
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.*
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.globalminusone.data.style.GmoMetricsDp
 import com.example.globalminusone.ui.AppIcons
 
 @Composable
@@ -149,32 +169,80 @@ internal fun BrowserZoomSheet(
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("网页文字大小 ${textZoom}%", Modifier.weight(1f), fontWeight = FontWeight.Medium)
-                FilledTonalButton(
+                BrowserTonalAction(
                     onClick = { onTextZoomChange((textZoom - 10).coerceAtLeast(50)) },
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                 ) { Text("A−") }
                 Spacer(Modifier.width(6.dp))
-                TextButton(
+                BrowserTextAction(
                     onClick = { onTextZoomChange(100) },
-                    contentPadding = PaddingValues(horizontal = 8.dp)
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                 ) { Text("100%") }
                 Spacer(Modifier.width(6.dp))
-                FilledTonalButton(
+                BrowserTonalAction(
                     onClick = { onTextZoomChange((textZoom + 10).coerceAtMost(200)) },
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                 ) { Text("A＋") }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
             Text("整体画面比例（也可双指捏合缩放）", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { onPageZoomRequest((pagePercent - 25).coerceAtLeast(25)) }, modifier = Modifier.weight(1f).heightIn(min = 44.dp)) { Text("−25%") }
-                TextButton(onClick = { onPageZoomRequest(100) }, modifier = Modifier.weight(1f).heightIn(min = 44.dp)) { Text("重置 100%") }
-                TextButton(onClick = { onPageZoomRequest((pagePercent + 25).coerceAtMost(500)) }, modifier = Modifier.weight(1f).heightIn(min = 44.dp)) { Text("＋25%") }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                BrowserTonalAction(onClick = { onPageZoomRequest((pagePercent - 25).coerceAtLeast(25)) }, modifier = Modifier.weight(1f)) { Text("−25%") }
+                BrowserTonalAction(onClick = { onPageZoomRequest(100) }, modifier = Modifier.weight(1f)) { Text("重置 100%") }
+                BrowserTonalAction(onClick = { onPageZoomRequest((pagePercent + 25).coerceAtMost(500)) }, modifier = Modifier.weight(1f)) { Text("＋25%") }
             }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("强制突破网页禁止缩放限制", Modifier.weight(1f), fontSize = 13.sp)
-                Switch(checked = forcePageZoom, onCheckedChange = onForcePageZoomChange)
+                BrowserCompactSwitch(checked = forcePageZoom, onCheckedChange = onForcePageZoomChange)
             }
+        }
+    }
+}
+
+@Composable
+private fun BrowserCompactSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val trackColor by animateColorAsState(
+        targetValue = if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+        animationSpec = tween(durationMillis = 150),
+        label = "browser-switch-track"
+    )
+    val thumbOffset by animateDpAsState(
+        targetValue = if (checked) 16.dp else 0.dp,
+        animationSpec = tween(durationMillis = 150),
+        label = "browser-switch-thumb"
+    )
+    Box(
+        modifier = Modifier
+            .size(width = 44.dp, height = 34.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .toggleable(
+                value = checked,
+                role = Role.Switch,
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onValueChange = onCheckedChange
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .size(width = GmoMetricsDp.SWITCH_WIDTH.dp, height = GmoMetricsDp.SWITCH_HEIGHT.dp)
+                .clip(CircleShape)
+                .background(trackColor)
+                .padding(3.dp),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            Box(
+                modifier = Modifier
+                    .offset(x = thumbOffset)
+                    .size(16.dp)
+                    .shadow(elevation = 1.dp, shape = CircleShape, clip = false)
+                    .clip(CircleShape)
+                    .background(Color.White)
+            )
         }
     }
 }
@@ -184,13 +252,32 @@ internal fun BrowserTabsSheet(
     session: IndependentBrowserSession,
     onDismiss: () -> Unit
 ) {
+    var confirmCloseAll by remember { mutableStateOf(false) }
+    val scheme = MaterialTheme.colorScheme
+    if (confirmCloseAll) {
+        CompactBrowserPanel("关闭全部标签页？", { confirmCloseAll = false }, footer = {
+            BrowserTextAction(onClick = { confirmCloseAll = false }, contentColor = scheme.onSurfaceVariant) { Text("取消") }
+            BrowserTonalAction(onClick = {
+                confirmCloseAll = false
+                session.closeAllTabs()
+                onDismiss()
+            }, destructive = true) {
+                Text("确认关闭全部")
+            }
+        }) {
+            Text("将关闭当前打开的全部 ${session.tabs.size} 个标签页，确定继续吗？", modifier = Modifier.padding(16.dp))
+        }
+        return
+    }
     CompactBrowserPanel("标签页 ${session.tabs.size}/8", onDismiss, footer = {
         if (session.tabs.size > 1) {
-            TextButton(onClick = { session.closeAllTabs(); onDismiss() }) {
-                Text("关闭全部", color = MaterialTheme.colorScheme.error)
+            BrowserTextAction(onClick = { confirmCloseAll = true }, contentColor = scheme.error) {
+                Text("关闭全部")
             }
         }
-        TextButton(onClick = { if (session.openTab()) onDismiss() }, enabled = session.tabs.size < 8) { Text("＋ 新标签页") }
+        BrowserTonalAction(onClick = { if (session.openTab()) onDismiss() }, enabled = session.tabs.size < 8, emphasized = true) {
+            Text("＋ 新标签页")
+        }
     }) {
         LazyColumn(Modifier.heightIn(max = 340.dp).padding(horizontal = 8.dp)) {
             items(session.tabs, key = { it.id }) { entry ->
@@ -200,28 +287,39 @@ internal fun BrowserTabsSheet(
                     if (entry.readerMode) add("阅读")
                     if (entry.blockedCount > 0) add("拦${entry.blockedCount}")
                 }.joinToString(" · ")
-                OutlinedCard(
-                    Modifier.fillMaxWidth().padding(vertical = 3.dp),
-                    colors = CardDefaults.outlinedCardColors(
-                        containerColor = if (entry.id == session.activeId) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface
-                    )
+                val active = entry.id == session.activeId
+                Surface(
+                    shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp),
+                    color = if (active) scheme.primaryContainer else scheme.surfaceContainer,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(
-                            onClick = { session.selectTab(entry.id); onDismiss() },
-                            modifier = Modifier.weight(1f).heightIn(min = 46.dp)
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 46.dp)
+                                .clickable { session.selectTab(entry.id); onDismiss() }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.Center
                         ) {
-                            Column(Modifier.fillMaxWidth()) {
-                                Text(
-                                    (if (entry.id == session.activeId) "● " else "") + entry.title + (if (badges.isNotEmpty()) " [$badges]" else ""),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(entry.url, maxLines = 1, style = MaterialTheme.typography.bodySmall, overflow = TextOverflow.Ellipsis)
-                            }
+                            Text(
+                                (if (active) "● " else "") + entry.title + (if (badges.isNotEmpty()) " [$badges]" else ""),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                fontSize = 13.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (active) scheme.onPrimaryContainer else scheme.onSurface
+                            )
+                            Text(
+                                entry.url,
+                                maxLines = 1,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                         IconButton(onClick = { session.closeTab(entry.id) }, modifier = Modifier.size(44.dp)) {
-                            Icon(AppIcons.Close, contentDescription = "关闭标签")
+                            Icon(AppIcons.Close, contentDescription = "关闭标签", tint = scheme.onSurfaceVariant)
                         }
                     }
                 }
@@ -239,34 +337,57 @@ internal fun BrowserLibrarySheet(
     onOpenUrl: (String) -> Unit,
     onRemoveBookmark: (String) -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
+    var pendingRemoveBookmark by remember { mutableStateOf<BrowserLink?>(null) }
+    pendingRemoveBookmark?.let { target ->
+        CompactBrowserPanel("移除书签？", { pendingRemoveBookmark = null }, footer = {
+            BrowserTextAction(onClick = { pendingRemoveBookmark = null }, contentColor = scheme.onSurfaceVariant) { Text("取消") }
+            BrowserTonalAction(onClick = {
+                val url = target.url
+                pendingRemoveBookmark = null
+                onRemoveBookmark(url)
+            }, destructive = true) {
+                Text("确认移除")
+            }
+        }) {
+            Text("确定要从书签移除「${target.title.ifBlank { target.url }}」吗？", modifier = Modifier.padding(16.dp))
+        }
+        return
+    }
     CompactBrowserPanel(
         pane,
         onDismiss,
         footer = if (pane == "历史" && entries.isNotEmpty()) ({
-            TextButton(onClick = onRequestHistoryClear) { Text("清空历史", color = MaterialTheme.colorScheme.error) }
+            BrowserTextAction(onClick = onRequestHistoryClear, contentColor = scheme.error) { Text("清空历史") }
         }) else null
     ) {
         if (entries.isEmpty()) {
             Text(
                 if (pane == "书签") "还没有书签，可在菜单中收藏当前网页" else "还没有浏览记录",
                 modifier = Modifier.padding(16.dp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = scheme.onSurfaceVariant
             )
         } else LazyColumn(Modifier.heightIn(max = 340.dp)) {
             items(entries.distinctBy { it.url }, key = { it.url }) { entry ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(
-                        onClick = { onOpenUrl(entry.url) },
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp))
+                            .clickable { onOpenUrl(entry.url) }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.Center
                     ) {
-                        Column(Modifier.fillMaxWidth()) {
-                            Text(entry.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(entry.url, maxLines = 1, style = MaterialTheme.typography.bodySmall, overflow = TextOverflow.Ellipsis)
-                        }
+                        Text(entry.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp, color = scheme.onSurface)
+                        Text(entry.url, maxLines = 1, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, overflow = TextOverflow.Ellipsis)
                     }
                     if (pane == "书签") {
-                        TextButton(onClick = { onRemoveBookmark(entry.url) }) {
-                            Text("移除", color = MaterialTheme.colorScheme.error)
+                        BrowserTextAction(onClick = { pendingRemoveBookmark = entry }, contentColor = scheme.error) {
+                            Text("移除")
                         }
                     }
                 }
@@ -281,13 +402,11 @@ internal fun BrowserClearHistoryDialog(
     onDismiss: () -> Unit,
     onConfirmClear: () -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
     CompactBrowserPanel("清空浏览历史？", onDismiss, footer = {
-        TextButton(onClick = onDismiss) { Text("取消") }
-        TextButton(
-            onClick = onConfirmClear,
-            enabled = historySize > 0
-        ) {
-            Text("确认清空", color = MaterialTheme.colorScheme.error)
+        BrowserTextAction(onClick = onDismiss, contentColor = scheme.onSurfaceVariant) { Text("取消") }
+        BrowserTonalAction(onClick = onConfirmClear, enabled = historySize > 0, destructive = true) {
+            Text("确认清空")
         }
     }) {
         Text("将删除独立浏览器的 $historySize 条浏览历史，无法撤销。", modifier = Modifier.padding(16.dp))
@@ -299,10 +418,11 @@ internal fun BrowserClearDataDialog(
     onDismiss: () -> Unit,
     onConfirmClear: () -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
     CompactBrowserPanel("清理网页缓存与 Cookie？", onDismiss, footer = {
-        TextButton(onClick = onDismiss) { Text("取消") }
-        TextButton(onClick = onConfirmClear) {
-            Text("确认清理", color = MaterialTheme.colorScheme.error)
+        BrowserTextAction(onClick = onDismiss, contentColor = scheme.onSurfaceVariant) { Text("取消") }
+        BrowserTonalAction(onClick = onConfirmClear, destructive = true) {
+            Text("确认清理")
         }
     }) {
         Text("将清除独立浏览器的缓存、表单、本地存储及全部网站 Cookie，无法撤销。\n保留项：书签、历史、标签与设置不会被删除。", modifier = Modifier.padding(16.dp))
@@ -350,34 +470,33 @@ internal fun ReaderModeOverlay(
                     Surface(
                         onClick = { onSelectTheme(option) },
                         shape = RoundedCornerShape(10.dp),
-                        color = if (selected) paperTheme.text.copy(alpha = 0.16f) else Color.Transparent,
-                        border = BorderStroke(1.dp, paperTheme.muted.copy(alpha = 0.35f))
+                        color = if (selected) paperTheme.text.copy(alpha = 0.18f) else paperTheme.text.copy(alpha = 0.05f)
                     ) {
                         Text(
                             option.label,
                             fontSize = 11.sp,
                             color = paperTheme.text,
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
                     }
                 }
                 Spacer(Modifier.weight(1f))
-                TextButton(
+                BrowserTextAction(
                     onClick = onDecreaseFont,
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                    modifier = Modifier.height(30.dp).widthIn(min = 34.dp)
-                ) { Text("A−", fontSize = 12.sp, color = paperTheme.text) }
-                TextButton(
+                    contentColor = paperTheme.text,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                ) { Text("A−", fontSize = 12.sp) }
+                BrowserTextAction(
                     onClick = onIncreaseFont,
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                    modifier = Modifier.height(30.dp).widthIn(min = 34.dp)
-                ) { Text("A＋", fontSize = 12.sp, color = paperTheme.text) }
-                TextButton(
+                    contentColor = paperTheme.text,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                ) { Text("A＋", fontSize = 12.sp) }
+                BrowserTextAction(
                     onClick = onExit,
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                    modifier = Modifier.height(30.dp)
-                ) { Text("退出", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = paperTheme.text) }
+                    contentColor = paperTheme.text,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                ) { Text("退出", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
             }
         }
         HorizontalDivider(color = paperTheme.muted.copy(alpha = 0.2f))
@@ -396,8 +515,8 @@ internal fun ReaderModeOverlay(
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("当前标签已关闭 JS 脚本，无法读取网页正文", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = paperTheme.text)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(onClick = onEnableJsAndExtract) { Text("开启 JS 并提取") }
-                            OutlinedButton(onClick = onExit) { Text("返回原网页", color = paperTheme.text) }
+                            BrowserTonalAction(onClick = onEnableJsAndExtract, emphasized = true) { Text("开启 JS 并提取") }
+                            BrowserTonalAction(onClick = onExit) { Text("返回原网页") }
                         }
                     }
                 }
@@ -408,8 +527,8 @@ internal fun ReaderModeOverlay(
                         Text("当前页面未检测到可提纯的长文段落", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = paperTheme.text)
                         Text("适用于新闻、博客、百科、技术文档等正文页面。", fontSize = 12.sp, color = paperTheme.muted)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = onRefreshExtract) { Text("重新提取", color = paperTheme.text) }
-                            Button(onClick = onExit) { Text("返回原网页") }
+                            BrowserTonalAction(onClick = onRefreshExtract) { Text("重新提取") }
+                            BrowserTonalAction(onClick = onExit, emphasized = true) { Text("返回原网页") }
                         }
                     }
                 }
@@ -497,7 +616,11 @@ internal fun BrowserNavigationButton(
     destructive: Boolean = false,
     action: () -> Unit
 ) {
-    val containerColor = if (active) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
+    val containerColor = when {
+        destructive && enabled -> MaterialTheme.colorScheme.error.copy(alpha = 0.14f)
+        active -> MaterialTheme.colorScheme.primaryContainer
+        else -> MaterialTheme.colorScheme.surfaceContainer
+    }
     val contentColor = when {
         !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
         destructive -> MaterialTheme.colorScheme.error
@@ -507,7 +630,7 @@ internal fun BrowserNavigationButton(
     Surface(
         onClick = action,
         enabled = enabled,
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp),
         color = containerColor,
         modifier = modifier.heightIn(min = 58.dp)
     ) {

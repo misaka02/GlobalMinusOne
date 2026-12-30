@@ -30,7 +30,8 @@ internal class ConfigurationStore(
     debounceMs: Long = AtomicStateFileStore.DEFAULT_DEBOUNCE_MS,
     private val onAsyncWriteCommitted: () -> Unit = {},
     private val onDiskRevisionCommitted: (Long) -> Unit = {},
-    private val onAsyncWriteFailed: (Throwable) -> Unit = {}
+    private val onAsyncWriteFailed: (Throwable) -> Unit = {},
+    private val onRevisionWriteFailed: (Long, Throwable) -> Unit = { _, err -> onAsyncWriteFailed(err) }
 ) {
     private val revisionLock = Any()
     private var latestAcceptedRevision = 0L
@@ -73,7 +74,8 @@ internal class ConfigurationStore(
                 }
                 if (emit) onDiskRevisionCommitted(revision)
             },
-            onWriteFailed = onAsyncWriteFailed
+            onWriteFailed = onAsyncWriteFailed,
+            onRevisionWriteFailed = onRevisionWriteFailed
         )
     }
 

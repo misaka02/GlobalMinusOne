@@ -1,6 +1,7 @@
 package com.example.globalminusone.system.agent
 
 import android.content.Context
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.ClipboardClearResult
 import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.ComponentType
@@ -21,7 +22,6 @@ import com.example.globalminusone.data.storage.TransferStashOperations
 import com.example.globalminusone.data.storage.TransferStashStore
 import com.example.globalminusone.data.storage.clearUnpinnedStashSynchronously
 import com.example.globalminusone.system.PanelVisibilityRequestsOwner
-import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
@@ -42,6 +42,7 @@ internal data class AgentBatchCommitResult(
 
 private const val MAX_UNDO_STASH_BYTES = 16L * 1024L * 1024L
 private const val MAX_UNDO_SINGLE_FILE_BYTES = 8L * 1024L * 1024L
+internal const val UNVERIFIED_STASH_HASH = "__UNVERIFIED__"
 
 /** Executes user-confirmed Tier 1 / Tier 2 actions and manages 1-tap Undo state snapshots. */
 internal object SelfAgentActionRunner {
@@ -51,7 +52,14 @@ internal object SelfAgentActionRunner {
         if (!operationId.isNullOrBlank()) {
             SelfAgentUndoAndApprovalSupport.clearUndoStashForOperation(context, operationId)
         } else {
-            runCatching { SelfAgentUndoAndApprovalSupport.undoStashRootDir(context).deleteRecursively() }
+            runCatchingCancellable { SelfAgentUndoAndApprovalSupport.undoStashRootDir(context).deleteRecursively() }
+                .onFailure { err ->
+                    AppRuntimeLogStore.warn(
+                        RuntimeLogCategory.AI_AGENT,
+                        "AGENT_UNDO_CACHE_CLEAR_FAIL",
+                        "${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}"
+                    )
+                }
         }
     }
 
@@ -67,12 +75,19 @@ internal object SelfAgentActionRunner {
         val preKeepAlive = com.example.globalminusone.system.accessibility.AccessibilityKeepAliveStore.isEnabled(context)
         val preSnapshot = repository.exportConfigCode()
         val parsedArgs = actions.map { action ->
-            runCatching { json.parseToJsonElement(action.argumentsJson).jsonObject }.getOrNull() ?: JsonObject(emptyMap())
+            runCatchingCancellable { json.parseToJsonElement(action.argumentsJson).jsonObject }.getOrNull()
+                ?: JsonObject(emptyMap())
         }
         val stashCapture = captureStashSnapshotIfNeeded(context, operationId, actions, parsedArgs)
-        val existingIdsBefore = runCatching {
+        val existingIdsBefore: Set<String>? = runCatchingCancellable {
             CustomCardPackageStore.forAppFilesDir(context.filesDir).listInstalled().map { it.manifest.id }.toSet()
-        }.getOrDefault(emptySet())
+        }.onFailure { err ->
+            AppRuntimeLogStore.warn(
+                RuntimeLogCategory.AI_AGENT,
+                "AGENT_CARD_LIST_FAIL",
+                "${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}"
+            )
+        }.getOrNull()
         val preCardBackups = captureCardBackupsIfNeeded(context, actions, parsedArgs, existingIdsBefore)
         val exec = BatchExecutionState(existingIdsBefore)
         actions.forEachIndexed { idx, action ->
@@ -85,10 +100,16 @@ internal object SelfAgentActionRunner {
             exec.logs += "（注：有 ${stashCapture.skippedBinaryCount} 个大文件超出 16 MiB 撤销缓存上限，二进制附件不可撤销）"
         }
         val postStashHash = if (stashCapture.encodedItemsJson != null) {
-            runCatching {
+            runCatchingCancellable {
                 TransferStashStore.ensureLoaded(context)
                 sha256Hex(TransferStashOperations.encode(TransferStashStore.items.value))
-            }.getOrDefault("")
+            }.onFailure { err ->
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.AI_AGENT,
+                    "AGENT_UNDO_STASH_HASH_FAIL",
+                    "${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}"
+                )
+            }.getOrDefault(UNVERIFIED_STASH_HASH)
         } else ""
         val undo = if (exec.localMutatedCount > 0 && preSnapshot.isNotBlank()) {
             AgentUndoSnapshot(
@@ -153,7 +174,10 @@ internal object SelfAgentActionRunner {
         ) {
             return "检测到执行后有新的面板或设置修改，已取消撤销以避免覆盖最新配置"
         }
-        if (snapshot.preTransferStashJson != null && snapshot.postMutationStashHash.isNotBlank()) {
+        if (snapshot.preTransferStashJson != null) {
+            if (snapshot.postMutationStashHash.isBlank() || snapshot.postMutationStashHash == UNVERIFIED_STASH_HASH) {
+                return "无法校验中转站执行后状态，已取消撤销以避免覆盖最新内容"
+            }
             TransferStashStore.ensureLoaded(context)
             val curStashHash = sha256Hex(TransferStashOperations.encode(TransferStashStore.items.value))
             if (curStashHash != snapshot.postMutationStashHash) {
@@ -266,7 +290,24 @@ internal object SelfAgentActionRunner {
         val locked = repo.state.value.advancedConfig.layoutLocked
         val pageIdx = if (locked) -1 else resolveTargetCardPageIndex(repo, action.targetPageId)
         val store = CustomCardPackageStore.forAppFilesDir(filesDir)
-        val existedBefore = store.listInstalled().any { it.manifest.id == pkg.manifest.id }
+        val existingRecord = store.listInstalled().firstOrNull { it.manifest.id == pkg.manifest.id }
+        val preUpdateBackup = if (existingRecord != null && !locked) {
+            val zip = store.exportCardZipBytes(pkg.manifest.id).getOrElse { err ->
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.AI_AGENT,
+                    "AGENT_CARD_PREBACKUP_FAIL",
+                    "覆盖卡片(${pkg.manifest.id})前备份旧版失败：${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}"
+                )
+                error("覆盖更新卡片前备份旧版本失败，已取消覆盖：${err.message ?: err.javaClass.simpleName}")
+            }
+            AgentDeletedCardBackup(
+                cardId = pkg.manifest.id,
+                zipBytes = zip,
+                storage = store.readStorage(pkg.manifest.id),
+                enabled = existingRecord.meta.enabled,
+                revokedPermissions = existingRecord.meta.revokedPermissions
+            )
+        } else null
         val installed = store.commitImport(pkg).getOrThrow()
         if (locked) {
             return "已安装自定义卡片「${installed.manifest.name}」至本地卡片库（当前布局已锁定，未自动放入页面）"
@@ -282,10 +323,59 @@ internal object SelfAgentActionRunner {
         repo.addComponentToPage(pageIdx, item)
         val afterCount = repo.state.value.pages.getOrNull(pageIdx)?.components?.size ?: 0
         if (afterCount <= beforeCount) {
-            if (!existedBefore) runCatching { store.deleteCard(installed.manifest.id) }
+            rollbackFailedCardInstall(store, installed.manifest.id, existingRecord == null, preUpdateBackup)
             error("自定义卡片写入页面失败（可能已被锁定）")
         }
         return "已安装自定义卡片「${installed.manifest.name}」并添加到第 ${pageIdx + 1} 页"
+    }
+
+    private fun rollbackFailedCardInstall(
+        store: CustomCardPackageStore,
+        cardId: String,
+        wasNewInstall: Boolean,
+        preUpdateBackup: AgentDeletedCardBackup?
+    ) {
+        if (wasNewInstall) {
+            val deleted = runCatchingCancellable { store.deleteCard(cardId) }.onFailure { err ->
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.AI_AGENT,
+                    "AGENT_CARD_ROLLBACK_FAIL",
+                    "回滚新装卡片($cardId)失败：${err.javaClass.simpleName}"
+                )
+            }.getOrDefault(true)
+            if (!deleted) {
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.AI_AGENT,
+                    "AGENT_CARD_ROLLBACK_FAIL",
+                    "回滚新装卡片($cardId)删除返回 false"
+                )
+            }
+        } else if (preUpdateBackup != null) {
+            runCatchingCancellable {
+                val restored = store.inspectPackage(preUpdateBackup.zipBytes, "$cardId.zip").getOrThrow()
+                store.commitImport(restored, preservePreviousStorageOnPublisherChange = true).getOrThrow()
+                if (preUpdateBackup.storage.isNotEmpty()) {
+                    store.writeStorage(cardId, preUpdateBackup.storage).getOrThrow()
+                }
+                check(
+                    store.updateInstallMeta(cardId) { meta ->
+                        meta.copy(enabled = preUpdateBackup.enabled, revokedPermissions = preUpdateBackup.revokedPermissions)
+                    }
+                ) { "meta update failed" }
+            }.onFailure { err ->
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.AI_AGENT,
+                    "AGENT_CARD_ROLLBACK_FAIL",
+                    "回滚覆盖卡片($cardId)失败：${err.javaClass.simpleName}"
+                )
+            }
+        } else {
+            AppRuntimeLogStore.warn(
+                RuntimeLogCategory.AI_AGENT,
+                "AGENT_CARD_ROLLBACK_FAIL",
+                "回滚覆盖卡片($cardId)缺少前置备份，无法恢复旧版本"
+            )
+        }
     }
 
     private fun resolveTargetCardPageIndex(repo: MinusOneRepository, pageId: String?): Int {
@@ -357,29 +447,28 @@ internal object SelfAgentActionRunner {
     private fun str(obj: JsonObject, key: String): String = obj[key]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
 }
 
-private data class BatchExecutionState(
-    val existingIdsBefore: Set<String>,
+internal data class BatchExecutionState(
+    val existingIdsBefore: Set<String>?,
     val installedCardsToRemove: LinkedHashSet<String> = linkedSetOf(),
     val logs: MutableList<String> = mutableListOf(),
     var okCount: Int = 0,
     var localMutatedCount: Int = 0
 )
 
-private suspend fun runConfirmedBatchStep(
+internal suspend fun runConfirmedBatchStep(
     state: BatchExecutionState,
     action: PendingAgentAction,
     args: JsonObject,
     runner: suspend () -> String
 ) {
-    val res = runCatching { runner() }
-    res.exceptionOrNull()?.let { if (it is CancellationException) throw it }
+    val res = runCatchingCancellable { runner() }
     if (res.isSuccess) {
         state.okCount++
         if (isLocalMutableAgentAction(action, args)) state.localMutatedCount++
         state.logs += res.getOrThrow()
         if (action.toolName == AgentToolRegistry.TOOL_BUILD_CUSTOM_CARD) {
             val cardId = action.stagedCustomCard?.manifest?.id
-            if (!cardId.isNullOrBlank() && cardId !in state.existingIdsBefore) {
+            if (!cardId.isNullOrBlank() && state.existingIdsBefore != null && cardId !in state.existingIdsBefore) {
                 state.installedCardsToRemove += cardId
             }
         }
@@ -415,7 +504,7 @@ private fun captureStashSnapshotIfNeeded(
             parsedArgs[idx]["operation"]?.jsonPrimitive?.contentOrNull?.trim() == "clear_unpinned"
     }
     if (!touchesStash) return StashUndoCapture(null, emptyMap(), 0)
-    return runCatching {
+    return runCatchingCancellable {
         TransferStashStore.ensureLoaded(context)
         val cacheRoot = TransferStashStore.stashCacheDir(context).canonicalFile
         val undoDir = SelfAgentUndoAndApprovalSupport.undoStashDirForOperation(context, operationId).apply {
@@ -427,12 +516,18 @@ private fun captureStashSnapshotIfNeeded(
             item.kind == TransferStashKind.TEXT || tryBackupStashBinary(item.localCachePath, state)
         }
         StashUndoCapture(TransferStashOperations.encode(restorable), state.backupMap, state.skippedBinary)
+    }.onFailure { err ->
+        AppRuntimeLogStore.warn(
+            RuntimeLogCategory.AI_AGENT,
+            "AGENT_UNDO_STASH_BACKUP_FAIL",
+            "${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}"
+        )
     }.getOrDefault(StashUndoCapture(null, emptyMap(), 0))
 }
 
 private fun tryBackupStashBinary(localCachePath: String, state: StashBackupProgress): Boolean {
     if (localCachePath.isBlank()) return false
-    val file = runCatching { File(localCachePath).canonicalFile }.getOrNull() ?: return false
+    val file = runCatchingCancellable { File(localCachePath).canonicalFile }.getOrNull() ?: return false
     if (file.parentFile != state.cacheRoot || !file.isFile) return false
     val len = file.length().coerceAtLeast(0L)
     if (len > MAX_UNDO_SINGLE_FILE_BYTES || state.totalBytes + len > MAX_UNDO_STASH_BYTES) {
@@ -440,7 +535,7 @@ private fun tryBackupStashBinary(localCachePath: String, state: StashBackupProgr
         return false
     }
     val backupFile = File(state.undoDir, UUID.randomUUID().toString())
-    val copied = runCatching {
+    val copied = runCatchingCancellable {
         file.inputStream().use { input -> backupFile.outputStream().use { out -> input.copyTo(out) } }
         true
     }.getOrDefault(false)
@@ -457,7 +552,7 @@ private fun captureCardBackupsIfNeeded(
     context: Context,
     actions: List<PendingAgentAction>,
     parsedArgs: List<JsonObject>,
-    existingIds: Set<String>
+    existingIds: Set<String>?
 ): List<AgentDeletedCardBackup> {
     val ids = actions.indices.mapNotNull { idx ->
         val action = actions[idx]
@@ -466,15 +561,25 @@ private fun captureCardBackupsIfNeeded(
                 parsedArgs[idx]["target"]?.jsonPrimitive?.contentOrNull?.trim() == "custom_card" ->
                 parsedArgs[idx]["id"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
             action.toolName == AgentToolRegistry.TOOL_BUILD_CUSTOM_CARD ->
-                action.stagedCustomCard?.manifest?.id?.takeIf { it in existingIds }
+                action.stagedCustomCard?.manifest?.id?.takeIf { existingIds == null || it in existingIds }
             else -> null
         }
     }.distinct()
     if (ids.isEmpty()) return emptyList()
     val store = CustomCardPackageStore.forAppFilesDir(context.filesDir)
-    val records = store.listInstalled().associateBy { it.manifest.id }
+    val records = runCatchingCancellable { store.listInstalled().associateBy { it.manifest.id } }.getOrDefault(emptyMap())
     return ids.mapNotNull { id ->
-        val zip = store.exportCardZipBytes(id).getOrNull() ?: return@mapNotNull null
+        val zipRes = store.exportCardZipBytes(id)
+        val zip = zipRes.getOrElse { err ->
+            if (existingIds == null || id in existingIds) {
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.AI_AGENT,
+                    "AGENT_CARD_PREBACKUP_FAIL",
+                    "备份卡片($id)用于撤销失败：${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}"
+                )
+            }
+            return@mapNotNull null
+        }
         val meta = records[id]?.meta
         AgentDeletedCardBackup(
             cardId = id,

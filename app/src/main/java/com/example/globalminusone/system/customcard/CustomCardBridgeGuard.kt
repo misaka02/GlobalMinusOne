@@ -1,6 +1,7 @@
 package com.example.globalminusone.system.customcard
 
 import android.os.SystemClock
+import com.example.globalminusone.core.async.runCatchingCancellable
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Semaphore
 
@@ -23,7 +24,7 @@ internal class CustomCardBridgeGuard(
         lastInteractionAtMs.set(clockMs())
     }
 
-    fun checkAndConsume(method: String): Result<Unit> = runCatching {
+    fun checkAndConsume(method: String): Result<Unit> = runCatchingCancellable {
         val op = method.trim()
         val now = clockMs()
         if (op in GESTURE_GATED_METHODS) {

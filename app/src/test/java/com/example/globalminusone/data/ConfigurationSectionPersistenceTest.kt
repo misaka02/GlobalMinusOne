@@ -1,7 +1,7 @@
 package com.example.globalminusone.data
 
 import android.content.SharedPreferences
-import com.example.globalminusone.MemoryPreferences
+import com.example.globalminusone.testsupport.MemoryPreferences
 import org.junit.Assert.*
 import org.junit.Test
 import com.example.globalminusone.data.storage.ConfigurationCodec
@@ -93,7 +93,7 @@ class ConfigurationSectionPersistenceTest {
         repository.updateNoteText("warm")
         val original = repository.state.value
         prefs.rejectCommit = true
-        assertFalse(repository.importConfigCode(ConfigurationCodec.encode(fixture("imported"))))
+        assertTrue(repository.importConfigCodeResult(ConfigurationCodec.encode(fixture("imported"))).isFailure)
         assertEquals(original, repository.state.value)
         assertEquals(ConfigurationCodec.encode(original), prefs.getString(key, null))
         repository.recordClipboardText("after rollback")
@@ -106,7 +106,7 @@ class ConfigurationSectionPersistenceTest {
         val prefs = preferences()
         val repository = MinusOneRepository(prefs)
         repository.updateNoteText("warm")
-        assertTrue(repository.importConfigCode(ConfigurationCodec.encode(fixture("imported"))))
+        assertTrue(repository.importConfigCodeResult(ConfigurationCodec.encode(fixture("imported"))).isSuccess)
         repository.toggleTodo("todo")
         assertEquals("imported", repository.state.value.pages.single().name)
         assertEquals("imported", repository.state.value.noteText)

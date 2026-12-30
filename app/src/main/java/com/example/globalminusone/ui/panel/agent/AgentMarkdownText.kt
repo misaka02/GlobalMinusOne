@@ -1,14 +1,16 @@
 package com.example.globalminusone.ui.panel.agent
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -17,7 +19,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -28,6 +29,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
@@ -39,7 +41,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.globalminusone.data.style.GmoMetricsDp
 import com.example.globalminusone.system.copyTextWithToast
+import com.example.globalminusone.theme.GmoTheme
 import com.example.globalminusone.ui.AppIcons as Icons
 
 internal sealed interface AgentMarkdownBlock {
@@ -172,7 +176,6 @@ internal object AgentMarkdownParser {
 private const val CODE_COLLAPSE_THRESHOLD_LINES = 18
 private const val CODE_COLLAPSE_PREVIEW_LINES = 14
 
-@Suppress("LongParameterList")
 @Composable
 internal fun AgentMarkdownText(
     markdown: String,
@@ -206,7 +209,6 @@ internal fun AgentMarkdownText(
     }
 }
 
-@Suppress("LongParameterList")
 @NonRestartableComposable
 @Composable
 internal fun MarkdownBlockItem(
@@ -250,15 +252,22 @@ internal fun MarkdownBlockItem(
             )
         }
         is AgentMarkdownBlock.Quote -> Surface(
-            shape = RoundedCornerShape(6.dp),
-            color = accent.copy(alpha = 0.08f),
-            border = BorderStroke(0.6.dp, accent.copy(alpha = 0.3f))
+            shape = RoundedCornerShape(GmoMetricsDp.PILL_RADIUS.dp),
+            color = accent.copy(alpha = 0.08f)
         ) {
-            Text(
-                text = buildInlineMarkdown(block.text, inlineCodeBg, accent, highlightQuery, hlBg),
-                color = textColor.copy(alpha = 0.88f), fontSize = (fontSizeSp - 0.5f).sp, lineHeight = lineH,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 9.dp, vertical = 6.dp)
-            )
+            Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                Box(
+                    modifier = Modifier
+                        .width(3.dp)
+                        .fillMaxHeight()
+                        .background(accent.copy(alpha = 0.65f))
+                )
+                Text(
+                    text = buildInlineMarkdown(block.text, inlineCodeBg, accent, highlightQuery, hlBg),
+                    color = textColor.copy(alpha = 0.88f), fontSize = (fontSizeSp - 0.5f).sp, lineHeight = lineH,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 9.dp, vertical = 6.dp)
+                )
+            }
         }
         is AgentMarkdownBlock.CodeBlock -> MarkdownCodeCard(
             block, codeBg, textColor, accent, (fontSizeSp - 1.5f).coerceAtLeast(10.5f),
@@ -271,7 +280,6 @@ internal fun MarkdownBlockItem(
     }
 }
 
-@Suppress("LongParameterList")
 @Composable
 private fun MarkdownTableCard(
     block: AgentMarkdownBlock.Table,
@@ -282,7 +290,8 @@ private fun MarkdownTableCard(
     highlightQuery: String,
     hlBg: Color
 ) {
-    val borderColor = textColor.copy(alpha = 0.16f)
+    val gmo = GmoTheme.colors
+    val dividerColor = gmo.hairline
     val colWidths = remember(block) {
         block.headers.indices.map { c ->
             val maxChars = maxOf(block.headers[c].length, block.rows.maxOfOrNull { it.getOrElse(c) { "" }.length } ?: 0)
@@ -290,9 +299,8 @@ private fun MarkdownTableCard(
         }
     }
     Surface(
-        shape = RoundedCornerShape(9.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-        border = BorderStroke(0.6.dp, borderColor)
+        shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp),
+        color = gmo.surfaceWell
     ) {
         Column(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).width(IntrinsicSize.Max)) {
             Row(Modifier.fillMaxWidth().background(accent.copy(alpha = 0.10f))) {
@@ -305,7 +313,7 @@ private fun MarkdownTableCard(
                 }
             }
             block.rows.forEachIndexed { rIdx, row ->
-                HorizontalDivider(thickness = 0.5.dp, color = borderColor)
+                HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
                 Row(Modifier.fillMaxWidth().background(if (rIdx % 2 == 1) textColor.copy(alpha = 0.03f) else Color.Transparent)) {
                     row.forEachIndexed { idx, cell ->
                         Text(
@@ -320,7 +328,6 @@ private fun MarkdownTableCard(
     }
 }
 
-@Suppress("LongParameterList")
 @Composable
 private fun MarkdownCodeCard(
     block: AgentMarkdownBlock.CodeBlock,
@@ -343,7 +350,7 @@ private fun MarkdownCodeCard(
     val displayCode = remember(shownCode, highlightQuery, highlightBg) {
         buildPlainSearchHighlight(shownCode, highlightQuery, highlightBg)
     }
-    Surface(shape = RoundedCornerShape(10.dp), color = bg, border = BorderStroke(0.6.dp, textColor.copy(alpha = 0.15f))) {
+    Surface(shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp), color = bg) {
         Column(Modifier.fillMaxWidth()) {
             MarkdownCodeHeader(
                 block.language, lines.size, textColor, accent, onOpenCodeReader.takeIf { lines.size >= 10 }
@@ -374,7 +381,6 @@ private fun buildPlainSearchHighlight(raw: String, query: String, highlightBg: C
     }
 }
 
-@Suppress("LongParameterList")
 @NonRestartableComposable
 @Composable
 private fun MarkdownCodeHeader(
@@ -430,7 +436,8 @@ private fun CodeToolbarPill(
     accent: Color,
     onClick: () -> Unit
 ) {
-    Surface(onClick = onClick, shape = RoundedCornerShape(6.dp), color = MaterialTheme.colorScheme.surfaceContainerHighest) {
+    val gmo = GmoTheme.colors
+    Surface(onClick = onClick, shape = RoundedCornerShape(6.dp), color = gmo.surfaceControl) {
         Row(
             modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
             horizontalArrangement = Arrangement.spacedBy(3.dp),

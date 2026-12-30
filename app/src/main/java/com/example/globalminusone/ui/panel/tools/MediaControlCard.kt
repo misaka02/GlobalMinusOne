@@ -34,9 +34,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -60,7 +60,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.policy.MediaOutputRoute
+import com.example.globalminusone.data.policy.computeBoundedImageSampleSize
 import com.example.globalminusone.data.policy.formatMediaPlaybackStatus
 import com.example.globalminusone.data.policy.resolvePrimaryMediaOutputRoute
 import com.example.globalminusone.system.media.ActiveMediaTrack
@@ -109,11 +111,11 @@ private fun registerAudioStateListeners(
 }
 
 private const val VOLUME_STEP_PERCENT = 8
+private val ALWAYS_EXPANDED_FLOW: StateFlow<Boolean> = MutableStateFlow(true)
 
-@NonRestartableComposable
 @Composable
 internal fun MediaControlCardContent(
-    expandedState: () -> StateFlow<Boolean> = { MutableStateFlow(true) }
+    expandedState: () -> StateFlow<Boolean> = { ALWAYS_EXPANDED_FLOW }
 ) {
     val context = LocalContext.current
     val palette = LocalCardColors.current
@@ -190,6 +192,38 @@ internal fun MediaControlCardContent(
     }
 }
 
+private const val TRACK_ART_MAX_EDGE_PX = 192
+internal const val TRACK_ART_MAX_ENCODED_BYTES = 4 * 1024 * 1024
+
+internal fun decodeBoundedTrackArtBytes(
+    bytes: ByteArray,
+    maxEdgePx: Int = TRACK_ART_MAX_EDGE_PX
+): android.graphics.Bitmap? = decodeBoundedTrackArtBytes(
+    bytes = bytes,
+    maxEdgePx = maxEdgePx,
+    probeBounds = { data ->
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
+        bounds.outWidth to bounds.outHeight
+    },
+    decodeSampled = { data, sample ->
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        BitmapFactory.decodeByteArray(data, 0, data.size, opts)
+    }
+)
+
+internal fun <T> decodeBoundedTrackArtBytes(
+    bytes: ByteArray,
+    maxEdgePx: Int = TRACK_ART_MAX_EDGE_PX,
+    probeBounds: (ByteArray) -> Pair<Int, Int>,
+    decodeSampled: (ByteArray, Int) -> T?
+): T? {
+    if (bytes.isEmpty() || bytes.size > TRACK_ART_MAX_ENCODED_BYTES) return null
+    val (outWidth, outHeight) = probeBounds(bytes)
+    val sample = computeBoundedImageSampleSize(outWidth, outHeight, maxEdgePx) ?: return null
+    return decodeSampled(bytes, sample)
+}
+
 @Composable
 private fun rememberTrackArtBitmap(artBytes: ByteArray?): ImageBitmap? {
     val artKey = remember(artBytes) { artBytes?.let { it.size to it.contentHashCode() } }
@@ -199,11 +233,38 @@ private fun rememberTrackArtBitmap(artBytes: ByteArray?): ImageBitmap? {
             null
         } else {
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
+                runCatchingCancellable { decodeBoundedTrackArtBytes(bytes)?.asImageBitmap() }.getOrNull()
             }
         }
     }
     return thumb
+}
+
+@Composable
+private fun rememberTrackElapsedMsState(track: ActiveMediaTrack, panelExpanded: Boolean): State<Long> {
+    val state = remember(track) { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    LaunchedEffect(panelExpanded, track) {
+        state.longValue = SystemClock.elapsedRealtime()
+        while (panelExpanded && track.isPlaying && track.durationMs > 0L && track.positionUpdatedAtElapsedMs > 0L) {
+            delay(500L)
+            state.longValue = SystemClock.elapsedRealtime()
+        }
+    }
+    return state
+}
+
+@Composable
+private fun MediaTrackTimeText(
+    track: ActiveMediaTrack,
+    nowElapsedMsProvider: () -> Long,
+    color: Color
+) {
+    val displayPosMs = MediaSessionMetadataBridge.estimateTrackPositionMs(track, nowElapsedMsProvider())
+    Text(
+        text = "${MediaSessionMetadataBridge.formatMediaTimeMs(displayPosMs)} / " +
+            MediaSessionMetadataBridge.formatMediaTimeMs(track.durationMs),
+        style = TextStyle(fontSize = 10.sp, fontFeatureSettings = "tnum", color = color)
+    )
 }
 
 @Composable
@@ -215,15 +276,7 @@ private fun MediaTrackInfoBanner(
     panelExpanded: Boolean = true
 ) {
     val thumb = rememberTrackArtBitmap(track.artBytes)
-    var nowElapsedMs by remember(track) { mutableLongStateOf(SystemClock.elapsedRealtime()) }
-    LaunchedEffect(panelExpanded, track) {
-        nowElapsedMs = SystemClock.elapsedRealtime()
-        while (panelExpanded && track.isPlaying && track.durationMs > 0L && track.positionUpdatedAtElapsedMs > 0L) {
-            delay(500L)
-            nowElapsedMs = SystemClock.elapsedRealtime()
-        }
-    }
-    val displayPosMs = MediaSessionMetadataBridge.estimateTrackPositionMs(track, nowElapsedMs)
+    val nowElapsedMsState = rememberTrackElapsedMsState(track, panelExpanded)
     Column(
         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
             .background(textPrimary.copy(alpha = 0.06f)).padding(8.dp),
@@ -255,17 +308,19 @@ private fun MediaTrackInfoBanner(
                 }
             }
             if (track.durationMs > 0L) {
-                Text(
-                    text = "${MediaSessionMetadataBridge.formatMediaTimeMs(displayPosMs)} / " +
-                        MediaSessionMetadataBridge.formatMediaTimeMs(track.durationMs),
-                    style = TextStyle(fontSize = 10.sp, fontFeatureSettings = "tnum", color = textSecondary)
+                MediaTrackTimeText(
+                    track = track,
+                    nowElapsedMsProvider = { nowElapsedMsState.value },
+                    color = textSecondary
                 )
             }
         }
         if (track.durationMs > 0L) {
-            val progress = (displayPosMs.toFloat() / track.durationMs.toFloat()).coerceIn(0f, 1f)
             LinearProgressIndicator(
-                progress = { progress },
+                progress = {
+                    val posMs = MediaSessionMetadataBridge.estimateTrackPositionMs(track, nowElapsedMsState.value)
+                    (posMs.toFloat() / track.durationMs.toFloat()).coerceIn(0f, 1f)
+                },
                 color = accent,
                 trackColor = textPrimary.copy(alpha = 0.12f),
                 modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp))
@@ -274,7 +329,6 @@ private fun MediaTrackInfoBanner(
     }
 }
 
-@NonRestartableComposable
 @Composable
 private fun MediaStatusBanner(
     statusText: String,
@@ -318,7 +372,6 @@ private fun MediaStatusBanner(
     }
 }
 
-@NonRestartableComposable
 @Composable
 private fun MediaTransportRow(
     isPlaying: Boolean,
@@ -341,7 +394,6 @@ private fun MediaTransportRow(
     }
 }
 
-@NonRestartableComposable
 @Composable
 private fun MediaVolumeStepRow(
     volumePercent: Int,
@@ -378,7 +430,6 @@ private fun MediaVolumeStepRow(
     }
 }
 
-@NonRestartableComposable
 @Composable
 private fun MediaTransportTile(
     label: String,
@@ -402,7 +453,6 @@ private fun MediaTransportTile(
     }
 }
 
-@NonRestartableComposable
 @Composable
 private fun MediaActionChip(label: String, bg: Color, fg: Color, onClick: () -> Unit) {
     Box(
@@ -437,12 +487,23 @@ private fun readMusicVolumePercent(audioManager: AudioManager?): Int {
     return ((curVol * 100f) / maxVol).roundToInt().coerceIn(0, 100)
 }
 
+internal fun computeSteppedStreamVolume(
+    currentVol: Int,
+    maxVol: Int,
+    deltaPercent: Int
+): Int {
+    if (maxVol <= 0 || deltaPercent == 0) return currentVol.coerceAtLeast(0)
+    val clampedCurrent = currentVol.coerceIn(0, maxVol)
+    val stepUnits = maxOf(1, ((maxVol * kotlin.math.abs(deltaPercent)) / 100f).roundToInt())
+    val signedStep = if (deltaPercent > 0) stepUnits else -stepUnits
+    return (clampedCurrent + signedStep).coerceIn(0, maxVol)
+}
+
 private fun adjustMusicVolume(audioManager: AudioManager?, deltaPercent: Int) {
     audioManager ?: return
     val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-    val curPercent = readMusicVolumePercent(audioManager)
-    val targetPercent = (curPercent + deltaPercent).coerceIn(0, 100)
-    val targetVol = ((targetPercent / 100f) * maxVol).roundToInt().coerceIn(0, maxVol)
+    val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, maxVol)
+    val targetVol = computeSteppedStreamVolume(curVol, maxVol, deltaPercent)
     runCatching { audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0) }
 }
 

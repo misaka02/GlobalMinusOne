@@ -1,6 +1,5 @@
 package com.example.globalminusone.ui.panel.file
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -26,8 +25,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.globalminusone.data.style.GmoMetricsDp
 import com.example.globalminusone.system.*
+import com.example.globalminusone.theme.GmoTheme
 import com.example.globalminusone.ui.AppIcons as Icons
+import com.example.globalminusone.ui.shared.GmoDestructivePill
+import com.example.globalminusone.ui.shared.GmoHairlineDivider
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
@@ -36,10 +39,7 @@ import com.example.globalminusone.system.file.BrowserLocation
 import com.example.globalminusone.system.file.FileCategory
 import com.example.globalminusone.system.file.FileChecksums
 import com.example.globalminusone.system.file.FileProperties
-import com.example.globalminusone.system.file.entry
-import com.example.globalminusone.system.file.location
 import com.example.globalminusone.system.file.relativeAnalyzerParentLabel
-import com.example.globalminusone.ui.panel.LocalPanelPalette
 
 @Composable
 internal fun AnalyzerInspectorSheet(
@@ -70,7 +70,7 @@ internal fun AnalyzerInspectorSheet(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    val palette = opaqueFilePalette(LocalPanelPalette.current)
+    val gmo = GmoTheme.colors
     fun copyText(label: String, text: String) {
         val copied = copyTextSafely(context, label, text)
         onCopyNotice(if (copied) "已复制 $label" else "复制失败，请检查剪贴板权限")
@@ -107,9 +107,9 @@ internal fun AnalyzerInspectorSheet(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null
                 ) {},
-            shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
-            color = palette.cardBackground,
-            contentColor = palette.textPrimary,
+            shape = RoundedCornerShape(topStart = GmoMetricsDp.SHEET_RADIUS.dp, topEnd = GmoMetricsDp.SHEET_RADIUS.dp),
+            color = gmo.sheetBg,
+            contentColor = gmo.textPrimary,
             shadowElevation = 10.dp
         ) {
             Column {
@@ -127,22 +127,23 @@ internal fun AnalyzerInspectorSheet(
                             text = entry.name,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 13.5.sp,
+                            color = gmo.textPrimary,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = "$categoryLabel · ${fileBytes(knownBytes)} · 位于 $relParent",
                             fontSize = 10.5.sp,
-                            color = palette.textSecondary,
+                            color = gmo.textSecondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
                     IconButton(onClick = onDismiss, enabled = !busy, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Close, "关闭文件详情", Modifier.size(20.dp), tint = palette.textSecondary)
+                        Icon(Icons.Close, "关闭文件详情", Modifier.size(20.dp), tint = gmo.textSecondary)
                     }
                 }
-                HorizontalDivider(color = palette.cardBorder.copy(alpha = 0.4f))
+                GmoHairlineDivider(colors = gmo)
 
                 Column(
                     Modifier
@@ -223,17 +224,18 @@ internal fun AnalyzerInspectorSheet(
                     // Inline Rename Box
                     if (renameMode) {
                         Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = palette.accent.copy(alpha = 0.08f),
-                            border = BorderStroke(0.8.dp, palette.accent.copy(alpha = 0.45f)),
+                            shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp),
+                            color = gmo.surfaceCard,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("重命名文件（原目录下直接改名，不重新扫描）", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-                                OutlinedTextField(
+                                Text("重命名文件（原目录下直接改名，不重新扫描）", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = gmo.textPrimary)
+                                com.example.globalminusone.ui.shared.GmoTextField(
                                     value = renameInput,
                                     onValueChange = onRenameInputChange,
                                     singleLine = true,
+                                    shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp),
+                                    colors = gmo,
                                     modifier = Modifier.fillMaxWidth(),
                                     label = { Text("新文件名", fontSize = 11.sp) },
                                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
@@ -254,9 +256,8 @@ internal fun AnalyzerInspectorSheet(
                     // Inline Delete Confirmation Box
                     if (deleteConfirmMode) {
                         Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.error.copy(alpha = 0.1f),
-                            border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                            shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp),
+                            color = gmo.destructiveSoft,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -264,18 +265,20 @@ internal fun AnalyzerInspectorSheet(
                                     "确认永久删除「${entry.name}」？",
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.error
+                                    color = gmo.destructive
                                 )
                                 Text(
                                     "位置：$relParent · 释放空间：${fileBytes(knownBytes)}。删除不可撤销，统计数据将立即同步。",
                                     fontSize = 11.sp,
-                                    color = palette.textSecondary
+                                    color = gmo.textSecondary
                                 )
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
                                     TextButton(onClick = onToggleDeleteConfirm, enabled = !busy, modifier = Modifier.heightIn(min = 48.dp)) { Text("取消", fontSize = 12.sp) }
-                                    TextButton(onClick = onConfirmDelete, enabled = !busy, modifier = Modifier.heightIn(min = 48.dp)) {
-                                        Text("确认删除", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.error)
-                                    }
+                                    GmoDestructivePill(label = "确认删除", enabled = !busy, onClick = onConfirmDelete, colors = gmo)
                                 }
                             }
                         }
@@ -283,14 +286,13 @@ internal fun AnalyzerInspectorSheet(
 
                     // Detailed Metadata Card
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(0.8.dp, palette.cardBorder.copy(alpha = 0.4f)),
+                        shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp),
+                        color = gmo.surfaceCard,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("文件详细信息", fontWeight = FontWeight.SemiBold, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                                Text("文件详细信息", fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = gmo.textPrimary, modifier = Modifier.weight(1f))
                                 TextButton(
                                     onClick = { copyText("文件路径", fullLocation) },
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
@@ -303,21 +305,21 @@ internal fun AnalyzerInspectorSheet(
                             }
                             SelectionContainer {
                                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                    Text("名称：${entry.name}", fontSize = 11.5.sp)
-                                    Text("类型：$categoryLabel（${properties?.type ?: entry.mimeType}）", fontSize = 11.5.sp, color = palette.textSecondary)
+                                    Text("名称：${entry.name}", fontSize = 11.5.sp, color = gmo.textPrimary)
+                                    Text("类型：$categoryLabel（${properties?.type ?: entry.mimeType}）", fontSize = 11.5.sp, color = gmo.textSecondary)
                                     val exactSizeSuffix = knownBytes?.let { "（${String.format(Locale.ROOT, "%,d", it)} 字节）" }.orEmpty()
-                                    Text("大小：${fileBytes(knownBytes)}$exactSizeSuffix", fontSize = 11.5.sp, color = palette.textSecondary)
+                                    Text("大小：${fileBytes(knownBytes)}$exactSizeSuffix", fontSize = 11.5.sp, color = gmo.textSecondary)
                                     Text(
                                         "修改：${modifiedMillis?.let { DateFormat.getDateTimeInstance().format(Date(it)) } ?: "未知"}",
                                         fontSize = 11.5.sp,
-                                        color = palette.textSecondary
+                                        color = gmo.textSecondary
                                     )
                                     Text(
                                         "权限：${if (writable) "可读写" else "只读"}",
                                         fontSize = 11.5.sp,
-                                        color = palette.textSecondary
+                                        color = gmo.textSecondary
                                     )
-                                    Text("路径：$fullLocation", fontSize = 11.sp, color = palette.textSecondary)
+                                    Text("路径：$fullLocation", fontSize = 11.sp, color = gmo.textSecondary)
                                 }
                             }
                         }
@@ -326,17 +328,16 @@ internal fun AnalyzerInspectorSheet(
                     // Streaming Hash Checksum Section
                     if (!entry.isDirectory) {
                         Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            border = BorderStroke(0.8.dp, palette.cardBorder.copy(alpha = 0.4f)),
+                            shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp),
+                            color = gmo.surfaceCard,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 if (checksums == null) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Icons.Fingerprint, null, Modifier.size(16.dp), tint = palette.accent)
+                                        Icon(Icons.Fingerprint, null, Modifier.size(16.dp), tint = gmo.accent)
                                         Spacer(Modifier.width(6.dp))
-                                        Text("哈希校验 (MD5 / SHA-1 / SHA-256 / CRC32)", fontSize = 11.5.sp, modifier = Modifier.weight(1f))
+                                        Text("哈希校验 (MD5 / SHA-1 / SHA-256 / CRC32)", fontSize = 11.5.sp, color = gmo.textPrimary, modifier = Modifier.weight(1f))
                                         FilledTonalButton(
                                             onClick = onComputeChecksums,
                                             enabled = !busy,
@@ -345,7 +346,7 @@ internal fun AnalyzerInspectorSheet(
                                         ) { Text(if (busy) "计算中…" else "立即计算", fontSize = 11.sp) }
                                     }
                                 } else {
-                                    Text("哈希校验结果（已读取 ${fileBytes(checksums.byteCount)}）", fontWeight = FontWeight.SemiBold, fontSize = 11.5.sp)
+                                    Text("哈希校验结果（已读取 ${fileBytes(checksums.byteCount)}）", fontWeight = FontWeight.SemiBold, fontSize = 11.5.sp, color = gmo.textPrimary)
                                     listOf(
                                         "MD5" to checksums.md5,
                                         "SHA-1" to checksums.sha1,
@@ -354,25 +355,30 @@ internal fun AnalyzerInspectorSheet(
                                     ).forEach { (algo, hex) ->
                                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                             Column(Modifier.weight(1f)) {
-                                                Text(algo, fontSize = 10.sp, color = palette.textSecondary, fontWeight = FontWeight.Medium)
-                                                Text(hex, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace)
+                                                Text(algo, fontSize = 10.sp, color = gmo.textSecondary, fontWeight = FontWeight.Medium)
+                                                Text(hex, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace, color = gmo.textPrimary)
                                             }
                                             FileToolButton(onClick = { copyText(algo, hex) }, height = 26.dp) {
                                                 Text("复制", fontSize = 10.5.sp)
                                             }
                                         }
                                     }
-                                    OutlinedTextField(
+                                    com.example.globalminusone.ui.shared.GmoTextField(
                                         value = hashCompareInput,
                                         onValueChange = onHashCompareChange,
                                         singleLine = true,
+                                        shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp),
+                                        colors = gmo,
                                         modifier = Modifier.fillMaxWidth(),
                                         label = { Text("粘贴外部哈希值比对", fontSize = 10.5.sp) },
                                         trailingIcon = {
-                                            TextButton(onClick = {
-                                                val clipText = readPrimaryClipTextSafely(context).trim()
-                                                if (clipText.isNotEmpty()) onHashCompareChange(clipText)
-                                            }) { Text("粘贴", fontSize = 10.5.sp) }
+                                            com.example.globalminusone.ui.shared.GmoTextButton(
+                                                contentColor = gmo.accentText,
+                                                onClick = {
+                                                    val clipText = readPrimaryClipTextSafely(context).trim()
+                                                    if (clipText.isNotEmpty()) onHashCompareChange(clipText)
+                                                }
+                                            ) { Text("粘贴", fontSize = 10.5.sp) }
                                         }
                                     )
                                     if (hashCompareInput.isNotBlank()) {
@@ -381,7 +387,7 @@ internal fun AnalyzerInspectorSheet(
                                             text = if (matched != null) "✓ 校验一致（匹配 $matched）" else "✗ 与当前文件哈希不匹配",
                                             fontSize = 11.5.sp,
                                             fontWeight = FontWeight.SemiBold,
-                                            color = if (matched != null) palette.accent else MaterialTheme.colorScheme.error
+                                            color = if (matched != null) gmo.accentText else gmo.destructive
                                         )
                                     }
                                 }
@@ -405,24 +411,24 @@ private fun InspectorQuickActionButton(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    val palette = opaqueFilePalette(LocalPanelPalette.current)
+    val gmo = GmoTheme.colors
     val fg = when {
-        !enabled -> palette.textSecondary.copy(alpha = 0.4f)
-        destructive -> MaterialTheme.colorScheme.error
-        accent || active -> palette.accent
-        else -> palette.textPrimary
+        !enabled -> gmo.textMuted
+        destructive -> gmo.destructive
+        accent || active -> gmo.accentText
+        else -> gmo.textPrimary
     }
     val bg = when {
-        active && destructive -> MaterialTheme.colorScheme.error.copy(alpha = 0.16f)
-        active || accent -> palette.accent.copy(alpha = 0.12f)
-        else -> MaterialTheme.colorScheme.surfaceContainerLow
+        active && destructive -> gmo.destructiveSoft
+        destructive -> gmo.destructiveSoft.copy(alpha = 0.65f)
+        active || accent -> gmo.accentSoft
+        else -> gmo.surfaceCard
     }
     Surface(
         onClick = onClick,
         enabled = enabled,
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp),
         color = bg,
-        border = BorderStroke(0.7.dp, if (active) fg else palette.cardBorder.copy(alpha = 0.4f)),
         modifier = modifier.heightIn(min = 52.dp)
     ) {
         Column(

@@ -16,7 +16,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -30,15 +29,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.globalminusone.data.AdvancedConfig
-import com.example.globalminusone.data.GlobalMinusOneState
 import com.example.globalminusone.data.MinusOneRepository
-import com.example.globalminusone.data.policy.PanelOpenPageChoice
 import com.example.globalminusone.data.policy.PanelOpenPageMode
 import com.example.globalminusone.data.policy.buildPanelOpenPageChoices
 import com.example.globalminusone.data.policy.describePanelOpenPageSetting
 import com.example.globalminusone.data.state.OpenPageSlice
 import com.example.globalminusone.ui.collectStateSlice
+import com.example.globalminusone.ui.shared.WorkspaceDialogFrame
+import com.example.globalminusone.ui.shared.WorkspaceDialogChoiceRow
 
 @Composable
 internal fun PanelOpenPagePreferenceRow(
@@ -52,25 +50,23 @@ internal fun PanelOpenPagePreferenceRow(
             lockedOpenPageId = it.advancedConfig.lockedOpenPageId
         )
     }
-    val openState = remember(openSlice) {
-        GlobalMinusOneState(
+    val summary = remember(openSlice) {
+        describePanelOpenPageSetting(
             pages = openSlice.pages,
             subPanels = openSlice.subPanels,
-            advancedConfig = AdvancedConfig(
-                panelOpenPageMode = openSlice.panelOpenPageMode,
-                lockedOpenPageId = openSlice.lockedOpenPageId
-            )
+            mode = openSlice.panelOpenPageMode,
+            lockedOpenPageId = openSlice.lockedOpenPageId
         )
     }
     var showDialog by remember { mutableStateOf(false) }
     PreferenceItem(
         title = "唤出时默认页面",
-        summary = "${describePanelOpenPageSetting(openState)}\n可选打开上次离开的面板，或固定打开某一页/子面板",
+        summary = "$summary\n可选打开上次离开的面板，或固定打开某一页/子面板",
         onClick = { showDialog = true }
     )
     if (showDialog) {
         PanelOpenPageDialog(
-            state = openState,
+            slice = openSlice,
             onChooseLastPage = {
                 val saved = repository.updateAdvancedConfig {
                     it.copy(panelOpenPageMode = PanelOpenPageMode.LAST_VISITED)
@@ -93,14 +89,14 @@ internal fun PanelOpenPagePreferenceRow(
 
 @Composable
 private fun PanelOpenPageDialog(
-    state: GlobalMinusOneState,
+    slice: OpenPageSlice,
     onChooseLastPage: () -> Unit,
     onSelectLockPage: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val choices = remember(state.pages, state.subPanels) { buildPanelOpenPageChoices(state) }
-    val mode = state.advancedConfig.panelOpenPageMode
-    val lockedId = state.advancedConfig.lockedOpenPageId
+    val choices = remember(slice.pages, slice.subPanels) { buildPanelOpenPageChoices(slice.pages, slice.subPanels) }
+    val mode = slice.panelOpenPageMode
+    val lockedId = slice.lockedOpenPageId
     val fallbackRootId = remember(choices) { choices.firstOrNull { !it.isSubPanel }?.pageId.orEmpty() }
     val activeLockedId = if (mode == PanelOpenPageMode.LOCKED_PAGE) {
         choices.firstOrNull { it.pageId == lockedId }?.pageId ?: fallbackRootId

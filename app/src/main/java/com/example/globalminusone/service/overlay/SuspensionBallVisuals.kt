@@ -31,18 +31,18 @@ internal class BallWindowGeometry(
 )
 
 internal class BallRenderState(
-    val visualRadiusPx: Float,
-    val baseAlpha: Int,
-    val breatheScale: Float,
-    val pressProgress: Float,
-    val dragProgress: Float,
-    val pulseProgress: Float,
-    val offsetX: Float,
-    val offsetY: Float,
-    val swipeDir: BallSwipeDirection?,
-    val swipeThresholdReached: Boolean,
-    val showIcon: Boolean,
-    val mouseActive: Boolean
+    var visualRadiusPx: Float,
+    var baseAlpha: Int,
+    var breatheScale: Float,
+    var pressProgress: Float,
+    var dragProgress: Float,
+    var pulseProgress: Float,
+    var offsetX: Float,
+    var offsetY: Float,
+    var swipeDir: BallSwipeDirection?,
+    var swipeThresholdReached: Boolean,
+    var showIcon: Boolean,
+    var mouseActive: Boolean
 )
 
 /**
@@ -245,7 +245,7 @@ internal fun resolveBallSwipeDirection(dx: Float, dy: Float): BallSwipeDirection
     return when {
         dy < 0 && absDy > absDx * 1.2f -> BallSwipeDirection.UP
         dy > 0 && absDy > absDx * 1.2f -> BallSwipeDirection.DOWN
-        dx < 0 && absDx >= absDy -> BallSwipeDirection.LEFT
+        dx < 0 -> BallSwipeDirection.LEFT
         else -> BallSwipeDirection.RIGHT
     }
 }
@@ -278,6 +278,7 @@ internal class BallFeedbackAnimator(private val hostView: View) {
     }
 
     fun updateBreathe(active: Boolean, freqSec: Int) {
+        val hadAnimator = breatheAnimator != null
         breatheAnimator?.cancel()
         breatheAnimator = null
         if (active) {
@@ -289,7 +290,7 @@ internal class BallFeedbackAnimator(private val hostView: View) {
                 addUpdateListener { breatheScale = it.animatedValue as Float; hostView.invalidate() }
                 start()
             }
-        } else {
+        } else if (hadAnimator || breatheScale != 1.0f) {
             breatheScale = 1.0f
             hostView.invalidate()
         }
@@ -355,6 +356,21 @@ internal class BallFeedbackAnimator(private val hostView: View) {
         swipeOffsetX = 0f; swipeOffsetY = 0f; activeSwipeDir = null; swipeThresholdReached = false
     }
 
+    private val renderState = BallRenderState(
+        visualRadiusPx = 0f,
+        baseAlpha = 255,
+        breatheScale = 1f,
+        pressProgress = 0f,
+        dragProgress = 0f,
+        pulseProgress = 0f,
+        offsetX = 0f,
+        offsetY = 0f,
+        swipeDir = null,
+        swipeThresholdReached = false,
+        showIcon = true,
+        mouseActive = false
+    )
+
     fun render(
         canvas: Canvas,
         width: Int,
@@ -367,16 +383,19 @@ internal class BallFeedbackAnimator(private val hostView: View) {
         busy: Boolean,
         renderer: SuspensionBallRenderer
     ) {
-        val state = BallRenderState(
-            visualRadiusPx = radiusDp * density,
-            baseAlpha = (alpha * 255).roundToInt().coerceIn(0, 255),
-            breatheScale = if (busy) 1.0f else breatheScale,
-            pressProgress = pressProgress, dragProgress = dragProgress, pulseProgress = pulseProgress,
-            offsetX = swipeOffsetX, offsetY = swipeOffsetY,
-            swipeDir = activeSwipeDir, swipeThresholdReached = swipeThresholdReached,
-            showIcon = showIcon, mouseActive = mouse
-        )
-        renderer.draw(canvas, width, height, density, state)
+        renderState.visualRadiusPx = radiusDp * density
+        renderState.baseAlpha = (alpha * 255).roundToInt().coerceIn(0, 255)
+        renderState.breatheScale = if (busy) 1.0f else breatheScale
+        renderState.pressProgress = pressProgress
+        renderState.dragProgress = dragProgress
+        renderState.pulseProgress = pulseProgress
+        renderState.offsetX = swipeOffsetX
+        renderState.offsetY = swipeOffsetY
+        renderState.swipeDir = activeSwipeDir
+        renderState.swipeThresholdReached = swipeThresholdReached
+        renderState.showIcon = showIcon
+        renderState.mouseActive = mouse
+        renderer.draw(canvas, width, height, density, renderState)
     }
 }
 

@@ -14,10 +14,7 @@ internal interface PanelInputHost {
     val authorizationPending: Boolean
     fun hideHostIme(windowToken: IBinder?)
     fun clearComposeInputFocus()
-    fun handleModalBack(): Boolean
-    fun handleBrowserBack(): Boolean
-    fun handleFileBack(): Boolean
-    fun handleEditorBack(): Boolean
+    fun handleContentBack(): Boolean
     fun animateClosePanel()
 }
 
@@ -42,32 +39,38 @@ internal class PanelImeBackState {
     }
 }
 
-internal class PanelInputFrameLayout(context: Context, private val host: PanelInputHost) : FrameLayout(context) {
-    private val imeBackState = PanelImeBackState()
-
-    private fun handleHostImeBack(event: KeyEvent): Boolean {
-        if (!TabletAdaptiveUiPolicy.isDismissKeyCode(event.keyCode)) return false
+internal class PanelKeyInputController(
+    private val host: PanelInputHost,
+    private val imeBackState: PanelImeBackState = PanelImeBackState()
+) {
+    private fun handleHostImeBack(
+        keyCode: Int,
+        action: Int,
+        repeatCount: Int,
+        downTime: Long,
+        isCanceled: Boolean,
+        isImeVisible: () -> Boolean,
+        windowToken: () -> IBinder?
+    ): Boolean {
+        if (!TabletAdaptiveUiPolicy.isDismissKeyCode(keyCode)) return false
         if (host.remoteOwnsInput || host.authorizationPending) {
             imeBackState.reset()
             return false
         }
-        when (event.action) {
+        when (action) {
             KeyEvent.ACTION_DOWN -> {
-                imeBackState.recordDown(event.repeatCount) {
+                imeBackState.recordDown(repeatCount) {
                     // Remember the IME before it can hide during pre-IME dispatch.
                     // Keep focus until UP, so that UP cannot reach the underlying app.
-                    if (ViewCompat.getRootWindowInsets(this)
-                            ?.isVisible(WindowInsetsCompat.Type.ime()) == true) {
-                        event.downTime
-                    } else null
+                    if (isImeVisible()) downTime else null
                 }
-                return imeBackState.matches(event.downTime)
+                return imeBackState.matches(downTime)
             }
             KeyEvent.ACTION_UP -> {
-                val fromIme = imeBackState.consumeUp(event.downTime)
+                val fromIme = imeBackState.consumeUp(downTime)
                 if (!fromIme) return false
-                if (!event.isCanceled) {
-                    host.hideHostIme(windowToken)
+                if (!isCanceled) {
+                    host.hideHostIme(windowToken())
                     host.clearComposeInputFocus()
                 }
                 return true
@@ -76,28 +79,80 @@ internal class PanelInputFrameLayout(context: Context, private val host: PanelIn
         return false
     }
 
-    override fun dispatchKeyEventPreIme(event: KeyEvent): Boolean {
-        if (handleHostImeBack(event)) return true
-        return super.dispatchKeyEventPreIme(event)
-    }
-
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (handleHostImeBack(event)) return true
-        val blocked = host.remoteOwnsInput || host.authorizationPending
-        val isActionDown = event.action == KeyEvent.ACTION_DOWN
-        if (TabletAdaptiveUiPolicy.shouldConsumeEscapeKeyDown(event.keyCode, isActionDown, blocked)) return true
-        if (TabletAdaptiveUiPolicy.isDismissKeyCode(event.keyCode) && event.action == KeyEvent.ACTION_UP) {
-            if (event.isCanceled) return true
-            if (event.keyCode == KeyEvent.KEYCODE_ESCAPE) host.clearComposeInputFocus()
-            val handled = host.handleModalBack() ||
-                host.handleBrowserBack() ||
-                host.handleFileBack() ||
-                host.handleEditorBack()
-            if (!handled) host.animateClosePanel()
+    fun dispatchKeyEventPreIme(
+        keyCode: Int,
+        action: Int,
+        repeatCount: Int,
+        downTime: Long,
+        isCanceled: Boolean,
+        isImeVisible: () -> Boolean,
+        windowToken: () -> IBinder?,
+        dispatchSuper: () -> Boolean
+    ): Boolean {
+        if (handleHostImeBack(keyCode, action, repeatCount, downTime, isCanceled, isImeVisible, windowToken)) {
             return true
         }
-        return dispatchWithCallFallbackGuard(Build.VERSION.SDK_INT, event.keyCode, event.action) {
-            super.dispatchKeyEvent(event)
-        }
+        return dispatchSuper()
     }
+
+    fun dispatchKeyEvent(
+        keyCode: Int,
+        action: Int,
+        repeatCount: Int,
+        downTime: Long,
+        isCanceled: Boolean,
+        sdkInt: Int,
+        isImeVisible: () -> Boolean,
+        windowToken: () -> IBinder?,
+        dispatchSuper: () -> Boolean
+    ): Boolean {
+        if (handleHostImeBack(keyCode, action, repeatCount, downTime, isCanceled, isImeVisible, windowToken)) {
+            return true
+        }
+        val blocked = host.remoteOwnsInput || host.authorizationPending
+        if (dispatchWithCallFallbackGuard(sdkInt, keyCode, action, dispatchSuper)) {
+            return true
+        }
+        val isActionDown = action == KeyEvent.ACTION_DOWN
+        if (TabletAdaptiveUiPolicy.shouldConsumeEscapeKeyDown(keyCode, isActionDown, blocked)) return true
+        if (!blocked && TabletAdaptiveUiPolicy.isDismissKeyCode(keyCode) && action == KeyEvent.ACTION_UP) {
+            if (isCanceled) return true
+            if (keyCode == KeyEvent.KEYCODE_ESCAPE) host.clearComposeInputFocus()
+            if (!host.handleContentBack()) host.animateClosePanel()
+            return true
+        }
+        return false
+    }
+}
+
+internal class PanelInputFrameLayout(context: Context, host: PanelInputHost) : FrameLayout(context) {
+    private val controller = PanelKeyInputController(host)
+
+    private fun isImeVisible(): Boolean =
+        ViewCompat.getRootWindowInsets(this)?.isVisible(WindowInsetsCompat.Type.ime()) == true
+
+    override fun dispatchKeyEventPreIme(event: KeyEvent): Boolean =
+        controller.dispatchKeyEventPreIme(
+            keyCode = event.keyCode,
+            action = event.action,
+            repeatCount = event.repeatCount,
+            downTime = event.downTime,
+            isCanceled = event.isCanceled,
+            isImeVisible = ::isImeVisible,
+            windowToken = ::getWindowToken,
+            dispatchSuper = { super.dispatchKeyEventPreIme(event) }
+        )
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+        controller.dispatchKeyEvent(
+            keyCode = event.keyCode,
+            action = event.action,
+            repeatCount = event.repeatCount,
+            downTime = event.downTime,
+            isCanceled = event.isCanceled,
+            sdkInt = Build.VERSION.SDK_INT,
+            isImeVisible = ::isImeVisible,
+            windowToken = ::getWindowToken,
+            dispatchSuper = { super.dispatchKeyEvent(event) }
+        )
 }

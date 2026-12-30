@@ -11,8 +11,9 @@ import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.os.Process
-import android.util.Log
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.QuickActionItem
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
@@ -60,13 +61,16 @@ internal object ShortcutDiscoveryPolicy {
         "appshortcut://${packageName.trim()}/${shortcutId.trim()}"
 
     fun parseAppShortcutUri(uri: String): Pair<String, String>? {
-        if (!uri.startsWith("appshortcut://")) return null
-        val rest = uri.removePrefix("appshortcut://")
+        val trimmed = uri.trim()
+        if (!trimmed.startsWith("appshortcut://", ignoreCase = true)) return null
+        if (trimmed.any { it.code < 32 || it.code == 127 }) return null
+        val rest = trimmed.substring("appshortcut://".length)
         val slash = rest.indexOf('/')
         if (slash <= 0 || slash >= rest.lastIndex) return null
         val pkg = rest.substring(0, slash).trim()
         val id = rest.substring(slash + 1).trim()
-        return if (pkg.isNotEmpty() && id.isNotEmpty()) pkg to id else null
+        if (pkg.isEmpty() || id.isEmpty() || pkg.any { it.isWhitespace() }) return null
+        return pkg to id
     }
 }
 
@@ -75,18 +79,16 @@ internal object ShortcutDiscoveryPolicy {
  * and dynamic/pinned `LauncherApps` shortcuts when host permission is granted by the OS).
  */
 internal object DeviceShortcutDiscovery {
-    private const val TAG = "DeviceShortcutDiscovery"
-
     fun scan(context: Context): DeviceShortcutsSnapshot {
         val pm = context.packageManager
-        val installedPkgs = runCatching {
+        val installedPkgs = runCatchingCancellable {
             @Suppress("DEPRECATION")
             pm.getInstalledPackages(0).mapNotNull { it.packageName }.toSet()
         }.getOrDefault(emptySet())
 
         val providers = queryCreateShortcutProviders(pm)
         val launcherApps = context.getSystemService(Context.LAUNCHER_APPS_SERVICE) as? LauncherApps
-        val hostGranted = runCatching { launcherApps?.hasShortcutHostPermission() == true }.getOrDefault(false)
+        val hostGranted = runCatchingCancellable { launcherApps?.hasShortcutHostPermission() == true }.getOrDefault(false)
 
         val hostShortcuts = if (hostGranted && launcherApps != null) {
             queryHostShortcuts(pm, launcherApps)
@@ -104,7 +106,7 @@ internal object DeviceShortcutDiscovery {
 
     fun queryCreateShortcutProviders(pm: PackageManager): List<DeviceShortcutProviderInfo> {
         val intent = Intent(Intent.ACTION_CREATE_SHORTCUT)
-        val resolved = runCatching {
+        val resolved = runCatchingCancellable {
             @Suppress("DEPRECATION")
             pm.queryIntentActivities(intent, 0)
         }.getOrDefault(emptyList())
@@ -112,8 +114,8 @@ internal object DeviceShortcutDiscovery {
         return resolved.mapNotNull { ri ->
             val ai = ri.activityInfo ?: return@mapNotNull null
             if (!ai.enabled || !ai.exported) return@mapNotNull null
-            val shortcutLabel = runCatching { ri.loadLabel(pm).toString().trim() }.getOrDefault("")
-            val appLabel = runCatching { ai.applicationInfo.loadLabel(pm).toString().trim() }.getOrDefault("")
+            val shortcutLabel = runCatchingCancellable { ri.loadLabel(pm).toString().trim() }.getOrDefault("")
+            val appLabel = runCatchingCancellable { ai.applicationInfo.loadLabel(pm).toString().trim() }.getOrDefault("")
             DeviceShortcutProviderInfo(
                 packageName = ai.packageName,
                 activityName = ai.name,
@@ -132,15 +134,15 @@ internal object DeviceShortcutDiscovery {
                     LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST
             )
         }
-        val list: List<ShortcutInfo> = runCatching {
+        val list: List<ShortcutInfo> = runCatchingCancellable {
             launcherApps.getShortcuts(query, Process.myUserHandle()).orEmpty()
         }.getOrElse { failure ->
-            Log.w(TAG, "LauncherApps.getShortcuts failed", failure)
+            SystemDiagnostics.warn(RuntimeLogCategory.OVERLAY, "SHORTCUT_QUERY_FAIL", "LauncherApps.getShortcuts 失败", failure)
             emptyList()
         }
 
         return list.filter { it.isEnabled }.map { info ->
-            val appName = runCatching {
+            val appName = runCatchingCancellable {
                 @Suppress("DEPRECATION")
                 pm.getApplicationLabel(pm.getApplicationInfo(info.`package`, 0)).toString()
             }.getOrDefault(info.`package`)
@@ -158,19 +160,18 @@ internal object DeviceShortcutDiscovery {
     }
 
     /** Persists a shortcut icon bitmap under `filesDir/shortcut_icons/` and returns a `file://` URI string. */
-    fun saveShortcutIconBitmap(context: Context, bitmap: Bitmap): String? {
-        return try {
+    fun saveShortcutIconBitmap(context: Context, bitmap: Bitmap): String? =
+        runCatchingCancellable {
             val dir = File(context.filesDir, "shortcut_icons").apply { mkdirs() }
             val file = File(dir, "sc_${UUID.randomUUID()}.png")
             FileOutputStream(file).use { out ->
-                if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) return null
+                if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) return@runCatchingCancellable null
             }
             file.toURI().toString()
-        } catch (t: Throwable) {
-            Log.w(TAG, "Failed to persist shortcut icon bitmap", t)
+        }.getOrElse { failure ->
+            SystemDiagnostics.warn(RuntimeLogCategory.OVERLAY, "SHORTCUT_ICON_SAVE_FAIL", "快捷方式图标落盘失败", failure)
             null
         }
-    }
 
     fun drawableToBitmap(drawable: Drawable?, sizePx: Int = 128): Bitmap? {
         if (drawable == null) return null
@@ -179,7 +180,7 @@ internal object DeviceShortcutDiscovery {
         }
         val width = drawable.intrinsicWidth.takeIf { it > 0 } ?: sizePx
         val height = drawable.intrinsicHeight.takeIf { it > 0 } ?: sizePx
-        return runCatching {
+        return runCatchingCancellable {
             val bmp = Bitmap.createBitmap(width.coerceIn(32, 256), height.coerceIn(32, 256), Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bmp)
             drawable.setBounds(0, 0, canvas.width, canvas.height)

@@ -2,56 +2,105 @@ package com.example.globalminusone.service
 
 import android.app.Notification
 import android.app.Service
-import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
-import android.graphics.Color
-import android.graphics.PixelFormat
-import android.graphics.Rect
 import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
 import android.util.Log
-import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.widget.Toast
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
-import androidx.core.view.ViewCompat
-import com.example.globalminusone.MainActivity
-import com.example.globalminusone.R
-import com.example.globalminusone.WidgetPickerActivity
+import com.example.globalminusone.core.async.runCatchingCancellable
+import com.example.globalminusone.core.back.OverlayBackRegistry
+import com.example.globalminusone.core.ports.WidgetPickerRequest
 import com.example.globalminusone.data.GestureAction
-import com.example.globalminusone.data.policy.ActivePanelSession
 import com.example.globalminusone.data.MinusOneRepository
-import com.example.globalminusone.data.PanelAnchor
 import com.example.globalminusone.data.OverlayLayerStatus
-import com.example.globalminusone.data.policy.resolvePanelOpenTarget
-import com.example.globalminusone.data.policy.TriggerPauseClock
-import com.example.globalminusone.data.policy.resolveScenarioTriggerProtection
-import com.example.globalminusone.service.overlay.ScenarioConditionMonitor
-import com.example.globalminusone.data.resolvedPanelOpenCloseMs
-import com.example.globalminusone.data.ShowSideMode
+import com.example.globalminusone.data.PanelAnchor
 import com.example.globalminusone.data.TriggerPosition
 import com.example.globalminusone.data.TriggerSide
-import com.example.globalminusone.system.SystemController
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
+import com.example.globalminusone.data.operations.collectPanelIconAssetTargets
+import com.example.globalminusone.data.policy.ActivePanelSession
+import com.example.globalminusone.data.policy.TriggerPauseClock
+import com.example.globalminusone.data.policy.resolvePanelOpenTarget
+import com.example.globalminusone.data.policy.resolveScenarioTriggerProtection
+import com.example.globalminusone.data.resolvedPanelOpenCloseMs
+import com.example.globalminusone.service.accessibility.AccessibilityMouseController
+import com.example.globalminusone.service.capture.OverlayCaptureHostCallbacks
+import com.example.globalminusone.service.capture.OverlayCaptureHostController
+import com.example.globalminusone.service.embedded.EmbeddedApplicationWindowHost
+import com.example.globalminusone.service.overlay.AccessibilityWindowTarget
+import com.example.globalminusone.service.overlay.AndroidPanelWindowBinding
+import com.example.globalminusone.service.overlay.OverlayBrightnessWindowHost
+import com.example.globalminusone.service.overlay.OverlayEyeProtectionWindowHost
+import com.example.globalminusone.service.overlay.OverlayLayerSyncCoordinator
+import com.example.globalminusone.service.overlay.OverlayPanelMountSpec
+import com.example.globalminusone.service.overlay.OverlayPowerGuard
+import com.example.globalminusone.service.overlay.OverlayReconcileSignal
+import com.example.globalminusone.service.overlay.OverlayServiceLifecycleState
+import com.example.globalminusone.service.overlay.OverlayStartOutcomeBus
+import com.example.globalminusone.service.overlay.OverlayStartReceipt
+import com.example.globalminusone.service.overlay.OverlaySystemReceiverRegistry
+import com.example.globalminusone.service.overlay.OverlayVisibilityPolicy
+import com.example.globalminusone.service.overlay.OverlayWindowCoordination
+import com.example.globalminusone.service.overlay.PanelFocusBlurSyncTarget
+import com.example.globalminusone.service.overlay.PanelHiddenResetTarget
+import com.example.globalminusone.service.overlay.PanelInputHost
+import com.example.globalminusone.service.overlay.PanelMotionController
+import com.example.globalminusone.service.overlay.PanelWindowBlurPolicy
+import com.example.globalminusone.service.overlay.PanelWindowFactory
+import com.example.globalminusone.service.overlay.PanelWindowHost
+import com.example.globalminusone.service.overlay.PanelWindowInstance
+import com.example.globalminusone.service.overlay.ScenarioConditionMonitor
+import com.example.globalminusone.service.overlay.TriggerOverlayCoordinator
+import com.example.globalminusone.service.overlay.TriggerOverlayCoordinatorHost
+import com.example.globalminusone.service.overlay.isOverlayWindowAttached
+import com.example.globalminusone.service.overlay.WidgetLifecycleReconciler
+import com.example.globalminusone.service.overlay.activityEntryRequestsOrNull
+import com.example.globalminusone.service.overlay.applyPanelHiddenWindowState
+import com.example.globalminusone.service.overlay.applyPanelRefreshRateHint
+import com.example.globalminusone.service.overlay.buildOverlayForegroundNotification
+import com.example.globalminusone.service.overlay.collectWhileActive
+import com.example.globalminusone.service.overlay.createAndroidBrightnessWindowHost
+import com.example.globalminusone.service.overlay.createAndroidEyeProtectionWindowHost
+import com.example.globalminusone.service.overlay.createCoroutineDelayScheduler
+import com.example.globalminusone.service.overlay.createOverlayForegroundChannel
+import com.example.globalminusone.service.overlay.createPanelWindowInitialParams
+import com.example.globalminusone.service.overlay.createPanelWindowInstance
+import com.example.globalminusone.service.overlay.dispatchOverlayForegroundCommand
+import com.example.globalminusone.service.overlay.handleOverlayStart
+import com.example.globalminusone.service.overlay.isBadTokenOverlayError
+import com.example.globalminusone.service.overlay.isLargeScreenConfiguration
+import com.example.globalminusone.service.overlay.isOverlayCoreWindowsReady
+import com.example.globalminusone.service.overlay.overlayHostBridgeOrNull
+import com.example.globalminusone.service.overlay.overlayUpdates
+import com.example.globalminusone.service.overlay.replaceWindowInputAdjustment
+import com.example.globalminusone.service.overlay.reportOverlayStartRejected
+import com.example.globalminusone.service.overlay.requireOverlayHostBridge
+import com.example.globalminusone.service.overlay.resolveAccessibilityWindowTarget
+import com.example.globalminusone.service.overlay.resolveDisplayMaxRefreshRate
+import com.example.globalminusone.service.overlay.syncPanelFocusAndBlurState
+import com.example.globalminusone.service.overlay.syncTriggerAfterPanelPrepare
+import com.example.globalminusone.service.overlay.settlePanelOpenAnimationEnd
+import com.example.globalminusone.service.overlay.shouldAutoClosePanelDuringVisibilitySync
+import com.example.globalminusone.service.overlay.shouldResetGhostPanelProgress
+import com.example.globalminusone.service.overlay.shouldSettlePanelOnScreenOff
+import com.example.globalminusone.service.overlay.stopOverlayAfterRequestRejected
 import com.example.globalminusone.system.AppAndIntentLauncher
+import com.example.globalminusone.system.SystemController
 import com.example.globalminusone.system.accessibility.AccessibilityKeepAliveManager
 import com.example.globalminusone.system.privilege.ExternalAuthorizationGate
-import com.example.globalminusone.ui.panel.MinusOneOverlayContainer
-import com.example.globalminusone.ui.panel.cards.UserIconCache
-import com.example.globalminusone.ui.panel.container.collectComponentTreeIcons
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -60,65 +109,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.withTimeoutOrNull
-import kotlin.math.roundToInt
-import com.example.globalminusone.service.accessibility.AccessibilityMouseController
-import com.example.globalminusone.service.capture.AndroidOverlayCaptureBackend
-import com.example.globalminusone.service.overlay.AccessibilityWindowTarget
-import com.example.globalminusone.service.overlay.AndroidPanelWindowBinding
-import com.example.globalminusone.service.capture.CaptureSurfaceState
-import com.example.globalminusone.service.embedded.EmbeddedApplicationWindowHost
-import com.example.globalminusone.service.overlay.OverlayBrightnessWindowHost
-import com.example.globalminusone.service.overlay.OverlayPowerGuard
-import com.example.globalminusone.service.overlay.OverlayStartReceipt
-import com.example.globalminusone.service.overlay.isOverlayCoreWindowsReady
-import com.example.globalminusone.service.overlay.reportOverlayStartRejected
-import com.example.globalminusone.service.overlay.stopOverlayAfterRequestRejected
-import com.example.globalminusone.service.overlay.WidgetLifecycleReconciler
-import com.example.globalminusone.service.overlay.buildOverlayForegroundNotification
-import com.example.globalminusone.service.overlay.createOverlayForegroundChannel
-import com.example.globalminusone.service.overlay.dispatchOverlayForegroundCommand
-import com.example.globalminusone.service.capture.OverlayCaptureConfig
-import com.example.globalminusone.service.capture.OverlayCaptureSession
-import com.example.globalminusone.service.capture.OverlayCaptureSettings
-import com.example.globalminusone.service.capture.OverlayCaptureUi
-import com.example.globalminusone.service.capture.OverlayScreenCapturePipeline
-import com.example.globalminusone.service.overlay.OverlayVisibilityPolicy
-import com.example.globalminusone.service.overlay.OverlayWindowCoordination
-import com.example.globalminusone.service.overlay.PanelInputHost
-import com.example.globalminusone.service.overlay.PanelMotionController
-import com.example.globalminusone.service.overlay.PanelWindowBlurPolicy
-import com.example.globalminusone.service.overlay.PanelWindowFactory
-import com.example.globalminusone.service.overlay.PanelWindowHost
-import com.example.globalminusone.service.overlay.PanelWindowInstance
-import com.example.globalminusone.service.overlay.applyPanelRefreshRateHint
-import com.example.globalminusone.service.overlay.isLargeScreenConfiguration
-import com.example.globalminusone.service.overlay.configureFullscreenCutout
-import com.example.globalminusone.service.overlay.createPanelWindowInitialParams
-import com.example.globalminusone.service.overlay.createPanelWindowInstance
-import com.example.globalminusone.service.overlay.resolveAccessibilityWindowTarget
-import com.example.globalminusone.service.overlay.resolveDisplayMaxRefreshRate
-import com.example.globalminusone.service.overlay.TriggerOverlayCoordinator
-import com.example.globalminusone.service.overlay.TriggerOverlayCoordinatorHost
-import com.example.globalminusone.service.capture.RegionScreenshotOverlay
-import com.example.globalminusone.service.capture.ScreenAssistantBrowseResumePill
-import com.example.globalminusone.service.capture.ScreenAssistantFrameSnapshot
-import com.example.globalminusone.service.capture.ScreenAssistantOverlay
-import com.example.globalminusone.service.embedded.embeddedHostFocusFlags
-import com.example.globalminusone.service.overlay.OverlayReconcileSignal
-import com.example.globalminusone.service.overlay.OverlayLayerSyncCoordinator
-import com.example.globalminusone.service.overlay.OverlayStartOutcomeBus
-import com.example.globalminusone.service.overlay.computePanelFlagsForPrepare
-import com.example.globalminusone.service.overlay.createCoroutineDelayScheduler
-import com.example.globalminusone.service.overlay.ensureOverlayWindowRegistered
-import com.example.globalminusone.service.overlay.handleOverlayStart
-import com.example.globalminusone.service.overlay.isBadTokenOverlayError
-import com.example.globalminusone.service.overlay.overlayUpdates
-import com.example.globalminusone.service.overlay.replaceWindowInputAdjustment
-import com.example.globalminusone.service.overlay.shouldResetGhostPanelProgress
-import com.example.globalminusone.service.overlay.shouldSettlePanelOnScreenOff
 
 /**
  * 全局负一屏核心前台悬浮窗与手势服务。
@@ -135,7 +125,7 @@ class OverlayService : Service() {
     private lateinit var windowManager: WindowManager
     private val panelWindowBinding = AndroidPanelWindowBinding()
     private val panelWindowHost = PanelWindowHost(panelWindowBinding) { message, failure ->
-        Log.e(TAG, message, failure)
+        logOverlayFailure("PANEL_WINDOW_HOST_FAIL", message, failure)
     }
     private lateinit var repository: MinusOneRepository
     private lateinit var systemController: SystemController
@@ -148,23 +138,14 @@ class OverlayService : Service() {
 
     private val triggerCoordinator: TriggerOverlayCoordinator by lazy { TriggerOverlayCoordinator(triggerCoordinatorHost) }
     private var accessibilityMouse: AccessibilityMouseController? = null
-    private var eyeProtectionView: View? = null
-    private var brightnessWindowHost: OverlayBrightnessWindowHost? = null
+    private var eyeProtectionWindowHost: OverlayEyeProtectionWindowHost<View>? = null
+    private var brightnessWindowHost: OverlayBrightnessWindowHost<View>? = null
     private var powerGuard: OverlayPowerGuard? = null
     private var scenarioConditionMonitor: ScenarioConditionMonitor? = null
     private var widgetReconciler: WidgetLifecycleReconciler? = null
     private val triggerPauseClock = TriggerPauseClock()
-    private var timeChangeReceiverRegistered = false
-    private val timeChangeReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            if (initialized && !windowCoordination.destroying) { checkTempDisabled(); updateTriggerViewsVisibility() }
-        }
-    }
-    private var regionScreenshotOverlay: RegionScreenshotOverlay? = null
-    private var screenAssistantOverlay: ScreenAssistantOverlay? = null
-    private var browseResumePill: ScreenAssistantBrowseResumePill? = null
-    private var underlyingScrollJob: Job? = null
-    private val captureSession = OverlayCaptureSession()
+    private var systemReceivers: OverlaySystemReceiverRegistry? = null
+    private var captureHost: OverlayCaptureHostController? = null
 
     private val serviceScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private val overlayLayerSyncCoordinator: OverlayLayerSyncCoordinator by lazy {
@@ -186,7 +167,9 @@ class OverlayService : Service() {
                 updateSuspensionBallView()
                 publishRunningState()
             },
-            performTriggerSync = { updateTriggerViews() },
+            performTriggerSync = { updateTriggerViews(); publishRunningState() },
+            performBallSync = { updateSuspensionBallView(); publishRunningState() },
+            performConfigRestoreSync = ::applyConfigurationRestoredRefresh,
             onStatusOnlySync = { resetFailures ->
                 if (resetFailures) resetAccessibilityLayerFailures()
                 publishOverlayLayerStatus()
@@ -195,32 +178,33 @@ class OverlayService : Service() {
     }
     private val openProgressState = mutableFloatStateOf(0f)
     private val openSessionTokenState = mutableIntStateOf(0)
+    private val triggerZoneRequestTokenState = mutableIntStateOf(0)
     private val activeSideState = mutableStateOf(TriggerSide.LEFT)
     private val activeAnchorState = mutableStateOf(PanelAnchor.LEFT)
     private val activeSessionState = mutableStateOf(ActivePanelSession())
 
     private val panelMotionController = PanelMotionController { openProgressState.floatValue = it }
     private val windowCoordination = OverlayWindowCoordination()
-    private var initialized = false
-    private var foregroundReady = false
+    private val lifecycleState = OverlayServiceLifecycleState()
+    private val backRegistry = OverlayBackRegistry { ownerKey, failure ->
+        AppRuntimeLogStore.warn(
+            RuntimeLogCategory.OVERLAY,
+            "BACK_HANDLER_ERROR",
+            "owner=$ownerKey ${failure.javaClass.simpleName}: ${failure.message.orEmpty().take(120)}"
+        )
+    }
+    private val initialized: Boolean get() = lifecycleState.isInitialized
+    private val foregroundReady: Boolean get() = lifecycleState.foregroundReady
     private val panelRegistered: Boolean get() = panelWindowHost.registered
     private var tempDisableJob: Job? = null
     private var userPresentKeepAliveJob: Job? = null
-    private var packageReceiverRegistered = false
-    private val packageChangeReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            val pkg = intent?.data?.schemeSpecificPart?.trim().orEmpty()
-            when (intent?.action) {
-                Intent.ACTION_PACKAGE_ADDED,
-                Intent.ACTION_PACKAGE_REMOVED,
-                Intent.ACTION_PACKAGE_REPLACED -> AppAndIntentLauncher.onPackageChanged(pkg)
-            }
-        }
-    }
+    private var bootstrapKeepAliveJob: Job? = null
+    private var iconPrewarmJob: Job? = null
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
+        lifecycleState.markCreated()
         Log.d(TAG, "OverlayService onCreate")
 
         createNotificationChannel()
@@ -228,7 +212,7 @@ class OverlayService : Service() {
         try {
             assertForeground()
         } catch (failure: Exception) {
-            Log.e(TAG, "Cannot promote overlay service during creation", failure)
+            logOverlayFailure("OVERLAY_CREATE_FGS_FAIL", "Cannot promote overlay service during creation", failure)
         }
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         repository = MinusOneRepository.getInstance(this)
@@ -236,7 +220,7 @@ class OverlayService : Service() {
     }
 
     private fun assertForeground() {
-        foregroundReady = false
+        lifecycleState.foregroundReady = false
         val notification = buildNotification()
         val fgsType = if (Build.VERSION.SDK_INT >= 34) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
@@ -244,11 +228,42 @@ class OverlayService : Service() {
             0
         }
         ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgsType)
-        foregroundReady = true
+        lifecycleState.foregroundReady = true
     }
 
     private fun initializeWindows() {
-        if (initialized) return
+        if (!lifecycleState.beginInitialization()) return
+        var completed = false
+        try {
+            ensureHostSubsystems()
+            if (!panelWindowBinding.hasParams) setupPanelOverlayWindow() else recoverPanelWindow()
+            launchBootstrapKeepAlive()
+            systemReceivers?.registerAll()
+            brightnessWindowHost?.registerScreenOff()
+            if (lifecycleState.claimCollectorsStart()) {
+                var collectorsReady = false
+                try {
+                    startHostCollectors()
+                    collectorsReady = true
+                } finally {
+                    if (!collectorsReady) lifecycleState.rollbackCollectorsStart()
+                }
+            }
+            lifecycleState.markInitialized()
+            completed = true
+        } finally {
+            if (!completed) {
+                lifecycleState.rollbackFailedInitialization()
+            }
+        }
+    }
+
+    private fun ensureHostSubsystems() {
+        ensureCoreControllers()
+        ensureAuxiliaryWindowHosts()
+    }
+
+    private fun ensureCoreControllers() {
         if (!::systemController.isInitialized) systemController = SystemController(this)
         if (accessibilityMouse == null) accessibilityMouse = AccessibilityMouseController(
             this, windowManager, ::getScreenSize,
@@ -277,7 +292,7 @@ class OverlayService : Service() {
         }
         if (scenarioConditionMonitor == null) {
             scenarioConditionMonitor = ScenarioConditionMonitor(this, serviceScope) {
-                if (initialized && !windowCoordination.destroying) {
+                if (lifecycleState.isActive && !windowCoordination.destroying) {
                     overlayLayerSyncCoordinator.requestTriggerSync()
                 }
             }
@@ -290,104 +305,121 @@ class OverlayService : Service() {
         systemController.activeEmbeddedWindowBackHandler = {
             applicationWindows.performBackOnActiveWindow()
         }
-        if (screenAssistantOverlay == null) {
-            screenAssistantOverlay = ScreenAssistantOverlay(
+    }
+
+    private fun ensureAuxiliaryWindowHosts() {
+        if (eyeProtectionWindowHost == null) {
+            eyeProtectionWindowHost = createAndroidEyeProtectionWindowHost(
+                context = this,
+                windowManager = windowManager,
+                isDestroying = { windowCoordination.destroying }
+            )
+        }
+        if (captureHost == null) {
+            captureHost = OverlayCaptureHostController(
                 context = this,
                 windowManager = windowManager,
                 repository = repository,
                 scope = serviceScope,
-                onSwitchToRegionCrop = { capturedBmp, snapshot ->
-                    regionScreenshotOverlay?.show(capturedBmp, snapshot) ?: run {
-                        snapshot.enriched?.cancel()
-                        capturedBmp.recycle()
-                    }
-                },
-                onScrollUnderlying = ::scrollUnderlyingAndReopenScreenAssistant,
-                onPauseToBrowseUnderlying = ::pauseScreenAssistantForManualBrowse
+                callbacks = captureHostCallbacks
             )
         }
-        if (regionScreenshotOverlay == null) {
-            regionScreenshotOverlay = RegionScreenshotOverlay(
+        captureHost?.initialize()
+        if (systemReceivers == null) {
+            systemReceivers = OverlaySystemReceiverRegistry.create(
                 context = this,
-                windowManager = windowManager,
-                scope = serviceScope,
-                onAnalyzeRegion = ::openCroppedScreenAssistant
+                onPackageChanged = AppAndIntentLauncher::onPackageChanged,
+                onTimeChanged = {
+                    if (lifecycleState.isActive && !windowCoordination.destroying) {
+                        checkTempDisabled()
+                        updateTriggerViewsVisibility()
+                    }
+                }
             )
-        }
-        if (!panelWindowBinding.hasParams) setupPanelOverlayWindow() else recoverPanelWindow()
-        serviceScope.launch(Dispatchers.IO) {
-            AccessibilityKeepAliveManager.ensureAccessibilityAliveIfOptedIn(this@OverlayService,
-                repository.state.value.triggerConfig.serviceEnabled, { GlobalAccessibilityService.instance != null }, true) }
-        if (!packageReceiverRegistered) {
-            val filter = IntentFilter().apply {
-                addAction(Intent.ACTION_PACKAGE_ADDED)
-                addAction(Intent.ACTION_PACKAGE_REMOVED)
-                addAction(Intent.ACTION_PACKAGE_REPLACED)
-                addDataScheme("package")
-            }
-            packageReceiverRegistered = runCatching {
-                ContextCompat.registerReceiver(this, packageChangeReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
-                true
-            }.getOrDefault(false)
         }
         if (brightnessWindowHost == null) {
-            brightnessWindowHost = OverlayBrightnessWindowHost(
+            brightnessWindowHost = createAndroidBrightnessWindowHost(
                 context = this,
                 windowManager = windowManager,
                 isDestroying = { windowCoordination.destroying },
                 isAuthorizationPending = { windowCoordination.authorizationPending },
-                syncPanelBrightness = { brightness ->
-                    if (panelWindowBinding.hasParams && panelParams.screenBrightness != brightness) {
-                        panelParams.screenBrightness = brightness
-                        if (panelRegistered && panelWindowBinding.hasView && panelComposeView.isAttachedToWindow) {
-                            runCatching { panelWindowBinding.updateLayout() }
-                        }
-                    }
-                },
+                syncPanelBrightness = ::syncPanelBrightnessOverride,
                 onScreenOff = {
                     if (::systemController.isInitialized) systemController.clearOverlayBrightnessOverride()
                 }
             )
         }
-        brightnessWindowHost?.registerScreenOff()
-        if (!timeChangeReceiverRegistered) {
-            val tf = IntentFilter().apply { addAction(Intent.ACTION_TIME_CHANGED); addAction(Intent.ACTION_TIMEZONE_CHANGED) }
-            timeChangeReceiverRegistered = runCatching {
-                ContextCompat.registerReceiver(this, timeChangeReceiver, tf, ContextCompat.RECEIVER_NOT_EXPORTED); true
-            }.getOrDefault(false)
+    }
+
+    private fun syncPanelBrightnessOverride(brightness: Float) {
+        if (!panelWindowBinding.hasParams || panelParams.screenBrightness == brightness) return
+        panelParams.screenBrightness = brightness
+        if (panelRegistered && panelWindowBinding.hasView && panelComposeView.isOverlayWindowAttached()) {
+            updatePanelLayoutSafely("PANEL_BRIGHTNESS_UPDATE_FAIL")
         }
-        // Mark once before starting collectors, which can immediately emit current state.
-        initialized = true
-        serviceScope.launch {
-            systemController.externalAuthorizationPending.collect { pending ->
-                setExternalAuthorizationPending(windowCoordination.requestAuthorization(
-                    OverlayWindowCoordination.AuthorizationSource.SYSTEM_CONTROLS, pending
-                ))
+    }
+
+    private fun launchBootstrapKeepAlive() {
+        if (bootstrapKeepAliveJob?.isActive == true) return
+        bootstrapKeepAliveJob = launchAccessibilityKeepAlive(reason = "bootstrap")
+    }
+
+    private fun launchAccessibilityKeepAlive(reason: String): Job = serviceScope.launch(Dispatchers.IO) {
+        runCatchingCancellable {
+            AccessibilityKeepAliveManager.ensureAccessibilityAliveIfOptedIn(
+                context = this@OverlayService,
+                serviceEnabled = repository.state.value.triggerConfig.serviceEnabled,
+                isConnected = { GlobalAccessibilityService.instance != null },
+                allowZombiePulse = true
+            )
+        }.onFailure { failure ->
+            AppRuntimeLogStore.warn(
+                RuntimeLogCategory.OVERLAY,
+                "A11Y_KEEPALIVE_FAIL",
+                "reason=$reason ${failure.javaClass.simpleName}: ${failure.message.orEmpty().take(120)}"
+            )
+        }
+    }
+
+    private fun startHostCollectors() {
+        val startedJobs = mutableListOf<Job>()
+        var allStarted = false
+        try {
+            startedJobs += serviceScope.launch {
+                systemController.externalAuthorizationPending.collectWhileActive({ windowCoordination.destroying }) { pending ->
+                    setExternalAuthorizationPending(windowCoordination.requestAuthorization(
+                        OverlayWindowCoordination.AuthorizationSource.SYSTEM_CONTROLS, pending
+                    ))
+                }
             }
-        }
-        serviceScope.launch {
-            ExternalAuthorizationGate.pending.collect { pending ->
-                setExternalAuthorizationPending(windowCoordination.requestAuthorization(
-                    OverlayWindowCoordination.AuthorizationSource.PRIVILEGED_PROMPTS, pending))
+            startedJobs += serviceScope.launch {
+                ExternalAuthorizationGate.pending.collectWhileActive({ windowCoordination.destroying }) { pending ->
+                    setExternalAuthorizationPending(windowCoordination.requestAuthorization(
+                        OverlayWindowCoordination.AuthorizationSource.PRIVILEGED_PROMPTS, pending
+                    ))
+                }
             }
-        }
-        serviceScope.launch {
-            systemController.overlayBrightnessOverride.collect { brightness ->
-                brightnessWindowHost?.apply(brightness)
+            startedJobs += serviceScope.launch {
+                systemController.overlayBrightnessOverride.collectWhileActive({ windowCoordination.destroying }) { brightness ->
+                    brightnessWindowHost?.apply(brightness)
+                }
             }
-        }
-        serviceScope.launch {
-            GlobalAccessibilityService.connectedState.collect { connected ->
-                if (!connected) { accessibilityMouse?.exit(); repository.updateForegroundPackage("") }
-                overlayLayerSyncCoordinator.onAccessibilityConnectionChanged(connected)
+            startedJobs += serviceScope.launch {
+                GlobalAccessibilityService.connectedState.collectWhileActive({ windowCoordination.destroying }) { connected ->
+                    if (!connected) { accessibilityMouse?.exit(); repository.updateForegroundPackage("") }
+                    overlayLayerSyncCoordinator.onAccessibilityConnectionChanged(connected)
+                }
             }
-        }
-        serviceScope.launch {
-            OverlayReconcileSignal.requests.collect { reason ->
-                reconcileOverlayHealth(reason, refreshWindows = true)
+            startedJobs += serviceScope.launch {
+                OverlayReconcileSignal.requests.collectWhileActive({ windowCoordination.destroying }) { reason ->
+                    reconcileOverlayHealth(reason, refreshWindows = true)
+                }
             }
+            observeRepository(startedJobs)
+            allStarted = true
+        } finally {
+            if (!allStarted) startedJobs.forEach { it.cancel() }
         }
-        observeRepository()
     }
 
     private fun settleTransientPanelOnScreenOff() {
@@ -438,29 +470,19 @@ class OverlayService : Service() {
         val clearedGhost = clearGhostPanelProgressIfNeeded(reason)
         val serviceEnabled = repository.state.value.triggerConfig.serviceEnabled
         val canRun = serviceEnabled && Settings.canDrawOverlays(this)
-        if (refreshWindows && canRun && !triggerCoordinator.hasActiveEdgeDrag()) {
-            recoverPanelWindow()
-            updateTriggerViews()
-            updateSuspensionBallView()
-            publishRunningState()
-        } else {
-            if (refreshWindows && canRun) overlayLayerSyncCoordinator.deferTriggerSync()
-            if (clearedGhost) {
+        if (refreshWindows && canRun) {
+            if (!overlayLayerSyncCoordinator.requestWindowReconcileSync() && clearedGhost) {
                 updateTriggerViewsVisibility()
                 publishRunningState()
             }
+        } else if (clearedGhost) {
+            updateTriggerViewsVisibility()
+            publishRunningState()
         }
         if (reason == "user_present" && serviceEnabled &&
             GlobalAccessibilityService.instance == null && userPresentKeepAliveJob?.isActive != true
         ) {
-            userPresentKeepAliveJob = serviceScope.launch(Dispatchers.IO) {
-                AccessibilityKeepAliveManager.ensureAccessibilityAliveIfOptedIn(
-                    context = this@OverlayService,
-                    serviceEnabled = repository.state.value.triggerConfig.serviceEnabled,
-                    isConnected = { GlobalAccessibilityService.instance != null },
-                    allowZombiePulse = true
-                )
-            }
+            userPresentKeepAliveJob = launchAccessibilityKeepAlive(reason = "user_present")
         }
     }
 
@@ -479,11 +501,32 @@ class OverlayService : Service() {
         repository.setOverlayServiceRunning(windowsReady())
     }
 
+    private fun applyConfigurationRestoredRefresh(windowsAlreadySynced: Boolean = false) {
+        activeSessionState.value = ActivePanelSession(anchor = activeAnchorState.value)
+        if (!windowsAlreadySynced) {
+            updateTriggerViews()
+            updateSuspensionBallView()
+        }
+        updateEyeProtectionWindow()
+        applyBlurSettings()
+        if (!windowsAlreadySynced) {
+            updateTriggerViewsVisibility()
+            publishRunningState()
+        }
+    }
+
+    private var inFlightPendingPodToken: Long = 0L
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
-        val warmFastAction = (action == ACTION_OPEN_PANEL || action == ACTION_CLOSE_PANEL ||
-            action == ACTION_TOGGLE_PANEL || action == ACTION_REGION_SCREENSHOT ||
-            action == ACTION_SCREEN_ASSISTANT || action == ACTION_BREENO_TOUCH)
+        val pendingPodToken = intent?.getLongExtra(EXTRA_PENDING_POD_TOKEN, 0L) ?: 0L
+        if (!lifecycleState.canAcceptStartCommand()) {
+            clearPendingPanelPodOnFailure(pendingPodToken)
+            OverlayStartOutcomeBus.publish(false)
+            stopSelfResult(startId)
+            return START_NOT_STICKY
+        }
+        val warmFastAction = action in WARM_FAST_ACTIONS
         val accepted = handleOverlayStart(
             startId = startId,
             shouldRun = action != ACTION_STOP &&
@@ -508,10 +551,11 @@ class OverlayService : Service() {
             },
             publishRunning = repository::setOverlayServiceRunning,
             stopById = ::stopSelfResult,
-            onFailure = { failure -> Log.e(TAG, "Cannot start overlay windows", failure) }
+            onFailure = { failure -> logOverlayFailure("OVERLAY_START_WINDOW_FAIL", "Cannot start overlay windows", failure) }
         )
         OverlayStartOutcomeBus.publish(accepted)
         if (!accepted) {
+            clearPendingPanelPodOnFailure(pendingPodToken)
             if (action != ACTION_STOP) {
                 com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.warn(
                     com.example.globalminusone.data.diagnostics.RuntimeLogCategory.OVERLAY,
@@ -521,19 +565,34 @@ class OverlayService : Service() {
             }
             return START_NOT_STICKY
         }
-        dispatchOverlayAction(action)
+        dispatchOverlayAction(action, pendingPodToken)
         return START_STICKY
     }
 
-    private fun dispatchOverlayAction(action: String?) {
+    private fun clearPendingPanelPodOnFailure(pendingPodToken: Long) {
+        if (pendingPodToken > 0L && inFlightPendingPodToken == pendingPodToken) {
+            inFlightPendingPodToken = 0L
+        }
+        clearPendingPanelPodForToken(pendingPodToken)
+    }
+
+    private fun dispatchOverlayAction(action: String?, pendingPodToken: Long = 0L) {
         when (action) {
-            ACTION_OPEN_PANEL -> animateOpenPanel()
+            ACTION_OPEN_PANEL -> animateOpenPanel(pendingPodToken = pendingPodToken)
             ACTION_CLOSE_PANEL -> animateClosePanel()
             ACTION_TOGGLE_PANEL -> {
                 clearGhostPanelProgressIfNeeded("toggle_panel")
                 if (openProgressState.floatValue > 0.3f) animateClosePanel() else animateOpenPanel()
             }
             ACTION_ENTER_EDIT_MODE -> if (repository.setEditMode(true)) animateOpenPanel()
+            ACTION_OPEN_TRIGGER_ZONE_OVERLAY -> {
+                if (!repository.state.value.advancedConfig.layoutLocked) {
+                    if (repository.state.value.editMode || repository.setEditMode(true)) {
+                        triggerZoneRequestTokenState.intValue += 1
+                        animateOpenPanel()
+                    }
+                }
+            }
             ACTION_REGION_SCREENSHOT, ACTION_SCREEN_ASSISTANT -> requestCapture(action)
             ACTION_BREENO_TOUCH -> startBreenoTouch()
             ACTION_START -> Unit
@@ -544,66 +603,74 @@ class OverlayService : Service() {
         super.onConfigurationChanged(newConfig)
         if (!initialized || windowCoordination.destroying) return
         accessibilityMouse?.exit()
-        captureSession.cancelRegionCapture()
-        captureSession.cancelBreenoLaunch()
-        underlyingScrollJob?.cancel()
-        underlyingScrollJob = null
-        hideBrowseResumePill()
-        regionScreenshotOverlay?.dismiss()
-        screenAssistantOverlay?.dismiss()
-        captureSession.clearSnapshot()
+        captureHost?.onConfigurationChanged()
         val isLandscape = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE
         val isLargeScreen = isLargeScreenConfiguration(newConfig)
         val isPanelOpenOrOpening = openProgressState.floatValue > 0f ||
             (panelWindowBinding.hasView && panelComposeView.visibility == View.VISIBLE)
-        if (OverlayVisibilityPolicy.shouldAutoClosePanelInLandscape(
-                repository.state.value, isLandscape, isPanelOpenOrOpening, isLargeScreen
-            ) && !windowCoordination.panelClosing
+        val shouldLandscapeAutoClose = OverlayVisibilityPolicy.shouldAutoClosePanelInLandscape(
+            repository.state.value, isLandscape, isPanelOpenOrOpening, isLargeScreen
+        )
+        if (shouldAutoClosePanelDuringVisibilitySync(
+                blacklistedOrAutoClose = shouldLandscapeAutoClose,
+                panelVisibleNow = isPanelOpenOrOpening,
+                panelClosing = windowCoordination.panelClosing,
+                hasActiveEdgeDrag = triggerCoordinator.hasActiveEdgeDrag()
+            )
         ) {
             animateClosePanel()
         }
-        if (panelWindowBinding.hasView && panelComposeView.isAttachedToWindow) {
-            runCatching { panelWindowBinding.updateLayout() }; panelComposeView.requestLayout(); panelComposeView.invalidate()
+        if (panelWindowBinding.hasView && panelComposeView.isOverlayWindowAttached()) {
+            updatePanelLayoutSafely("PANEL_CONFIG_UPDATE_FAIL")
+            panelComposeView.requestLayout()
+            panelComposeView.invalidate()
         }
         if (::applicationWindows.isInitialized) applicationWindows.onConfigurationChanged()
         GlobalAccessibilityService.instance?.reevaluateActiveScenario()
-        updateTriggerViews(newConfig); updateSuspensionBallView(newConfig); publishRunningState()
+        overlayLayerSyncCoordinator.requestConfigurationChangeSync {
+            updateTriggerViews(newConfig)
+            updateSuspensionBallView(newConfig)
+            publishRunningState()
+        }
     }
 
     override fun onDestroy() {
         val wasInitialized = initialized
         val wasForegroundReady = foregroundReady
         val wasPanelRegistered = panelRegistered
+        val danglingPodToken = inFlightPendingPodToken
+        inFlightPendingPodToken = 0L
+        clearPendingPanelPodForToken(danglingPodToken)
+        if (!lifecycleState.beginDestroy()) {
+            super.onDestroy()
+            return
+        }
         windowCoordination.beginDestroying()
-        foregroundReady = false
         overlayLayerSyncCoordinator.cancel()
         accessibilityMouse?.exit()
         Log.d(TAG, "OverlayService onDestroy")
-        com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.info(
-            com.example.globalminusone.data.diagnostics.RuntimeLogCategory.OVERLAY,
+        AppRuntimeLogStore.info(
+            RuntimeLogCategory.OVERLAY,
             "OVERLAY_DESTROY",
             "reason=onDestroy initialized=$wasInitialized foregroundReady=$wasForegroundReady panelRegistered=$wasPanelRegistered"
         )
-        repository.setOverlayServiceRunning(false)
-        repository.setPanelExpanded(false)
-        repository.flushPendingPersistenceAsync()
+        if (::repository.isInitialized) {
+            repository.setOverlayServiceRunning(false)
+            repository.setPanelExpanded(false)
+            repository.flushPendingPersistenceAsync()
+        }
         panelMotionController.cancel(resetVelocity = true)
-        tempDisableJob?.cancel(); triggerPauseClock.clearSessionPause()
-        if (timeChangeReceiverRegistered) { timeChangeReceiverRegistered = false; runCatching { unregisterReceiver(timeChangeReceiver) } }
-        if (packageReceiverRegistered) { packageReceiverRegistered = false; runCatching { unregisterReceiver(packageChangeReceiver) } }
+        tempDisableJob?.cancel(); tempDisableJob = null
+        userPresentKeepAliveJob?.cancel(); userPresentKeepAliveJob = null
+        bootstrapKeepAliveJob?.cancel(); bootstrapKeepAliveJob = null
+        iconPrewarmJob?.cancel(); iconPrewarmJob = null
+        triggerPauseClock.clearSessionPause()
+        systemReceivers?.unregisterAll()
+        systemReceivers = null
         brightnessWindowHost?.destroy()
         brightnessWindowHost = null
-        captureSession.cancelRegionCapture()
-        captureSession.cancelBreenoLaunch()
-        underlyingScrollJob?.cancel()
-        underlyingScrollJob = null
-        hideBrowseResumePill()
-        com.example.globalminusone.screenassistant.ShizukuBreenoSession.close()
-        regionScreenshotOverlay?.dismiss()
-        screenAssistantOverlay?.dismiss()
-        captureSession.clearSnapshot()
-        regionScreenshotOverlay = null
-        screenAssistantOverlay = null
+        captureHost?.destroy()
+        captureHost = null
         if (::systemController.isInitialized) {
             systemController.activeEmbeddedWindowBackHandler = null
         }
@@ -611,13 +678,14 @@ class OverlayService : Service() {
 
         triggerCoordinator.removeAll()
 
-        eyeProtectionView?.let {
-            try { windowManager.removeView(it) } catch (_: Exception) {}
-            eyeProtectionView = null
-        }
+        eyeProtectionWindowHost?.destroy()
+        eyeProtectionWindowHost = null
 
-        panelWindowBinding.destroy()
-        repository.updateOverlayLayerStatus(OverlayLayerStatus())
+        panelWindowHost.destroy()
+        backRegistry.clear()
+        if (::repository.isInitialized) {
+            repository.updateOverlayLayerStatus(OverlayLayerStatus())
+        }
 
         powerGuard?.destroy()
         powerGuard = null
@@ -630,22 +698,23 @@ class OverlayService : Service() {
         }
 
         serviceScope.cancel()
+        lifecycleState.markDestroyed()
         super.onDestroy()
     }
 
     // --- 状态与前台包名监听 ---
-    private fun observeRepository() {
-        serviceScope.launch {
-            repository.persistedDiskRevision.collect { rev ->
+    private fun observeRepository(startedJobs: MutableList<Job>) {
+        startedJobs += serviceScope.launch {
+            repository.persistedDiskRevision.collectWhileActive({ windowCoordination.destroying }) { rev ->
                 widgetReconciler?.onDiskRevisionCommitted(
                     rev, repository.committedDiskWidgetIds(), repository.retainedWidgetIdsForHost()
                 )
             }
         }
-        serviceScope.launch {
+        startedJobs += serviceScope.launch {
             var previous: com.example.globalminusone.data.GlobalMinusOneState? = null
             var retainedWidgetIds = repository.retainedWidgetIdsForHost()
-            repository.state.collect { current ->
+            repository.state.collectWhileActive({ windowCoordination.destroying }) { current ->
                 val currentRetainedWidgetIds = repository.retainedWidgetIdsForHost()
                 if (currentRetainedWidgetIds != retainedWidgetIds) {
                     widgetReconciler?.onMemoryRetainedChanged(
@@ -659,16 +728,32 @@ class OverlayService : Service() {
                 val overlayLayerChanged = prev != null &&
                     prev.advancedConfig.highestOverlayLevel != current.advancedConfig.highestOverlayLevel
                 if (overlayLayerChanged) {
-                    resetAccessibilityLayerFailures()
-                    if (panelWindowBinding.hasParams) recoverPanelWindow()
-                    updateTriggerViews()
-                    updateSuspensionBallView()
+                    if (!overlayLayerSyncCoordinator.requestWindowReconcileSync(resetFailures = true) &&
+                        !windowCoordination.destroying && !triggerCoordinator.hasActiveEdgeDrag()
+                    ) {
+                        resetAccessibilityLayerFailures()
+                        if (panelWindowBinding.hasParams) recoverPanelWindow()
+                        updateTriggerViews()
+                        updateSuspensionBallView()
+                    }
                 }
                 if (changes.triggers) scenarioConditionMonitor?.syncRules(current)
-                if (changes.triggers && !overlayLayerChanged) { updateTriggerViews(); checkTempDisabled() }
-                else if (changes.triggers) checkTempDisabled()
+                if (changes.triggers && !overlayLayerChanged) {
+                    if (!overlayLayerSyncCoordinator.requestTriggerSync() &&
+                        !windowCoordination.destroying && !triggerCoordinator.hasActiveEdgeDrag()
+                    ) {
+                        updateTriggerViews()
+                    }
+                    checkTempDisabled()
+                } else if (changes.triggers) {
+                    checkTempDisabled()
+                }
                 if (changes.ball && !overlayLayerChanged) {
-                    updateSuspensionBallView()
+                    if (!overlayLayerSyncCoordinator.requestBallSync() &&
+                        !windowCoordination.destroying && !triggerCoordinator.hasActiveEdgeDrag()
+                    ) {
+                        updateSuspensionBallView()
+                    }
                 }
                 if (changes.eye) updateEyeProtectionWindow()
                 if (changes.blur) applyBlurSettings()
@@ -679,19 +764,31 @@ class OverlayService : Service() {
                     val snapshotPages = current.pages
                     val snapshotOverrides = current.appAppearanceOverrides
                     val snapshotRevisions = repository.imageAccessRevisions.value
-                    serviceScope.launch(Dispatchers.IO) {
-                        val packages = linkedSetOf<String>()
-                        val uris = linkedSetOf<String>()
-                        snapshotPages.forEach { page ->
-                            collectComponentTreeIcons(page.components, packages, uris)
-                        }
-                        snapshotOverrides.values.forEach { override ->
-                            override.iconUri.trim().takeIf { it.isNotEmpty() }?.let { uris.add(it) }
-                        }
-                        AppAndIntentLauncher.syncPinnedPackages(packages)
-                        coroutineScope {
-                            if (uris.isNotEmpty()) launch { UserIconCache.prewarm(applicationContext, uris, snapshotRevisions) }
-                            if (packages.isNotEmpty()) launch { AppAndIntentLauncher.prewarmPackages(applicationContext, packages) }
+                    iconPrewarmJob?.cancel()
+                    iconPrewarmJob = serviceScope.launch(Dispatchers.IO) {
+                        runCatchingCancellable {
+                            val iconAssets = collectPanelIconAssetTargets(snapshotPages, snapshotOverrides)
+                            AppAndIntentLauncher.syncPinnedPackages(iconAssets.packages)
+                            coroutineScope {
+                                if (iconAssets.iconUris.isNotEmpty()) {
+                                    launch {
+                                        overlayHostBridgeOrNull()?.prewarmUserIcons(
+                                            applicationContext,
+                                            iconAssets.iconUris,
+                                            snapshotRevisions
+                                        )
+                                    }
+                                }
+                                if (iconAssets.packages.isNotEmpty()) {
+                                    launch { AppAndIntentLauncher.prewarmPackages(applicationContext, iconAssets.packages) }
+                                }
+                            }
+                        }.onFailure { failure ->
+                            AppRuntimeLogStore.warn(
+                                RuntimeLogCategory.OVERLAY,
+                                "ICON_PREWARM_FAIL",
+                                "${failure.javaClass.simpleName}: ${failure.message.orEmpty().take(120)}"
+                            )
                         }
                     }
                 }
@@ -699,9 +796,18 @@ class OverlayService : Service() {
                 previous = current
             }
         }
-        serviceScope.launch {
+        startedJobs += serviceScope.launch {
+            var lastRestoreGen = repository.configurationRestoreGeneration.value
+            repository.configurationRestoreGeneration.collectWhileActive({ windowCoordination.destroying }) { gen ->
+                if (gen != lastRestoreGen && initialized && panelWindowBinding.hasParams) {
+                    lastRestoreGen = gen
+                    overlayLayerSyncCoordinator.requestConfigurationRestoreSync()
+                }
+            }
+        }
+        startedJobs += serviceScope.launch {
             var lastNarrowEdge = false
-            repository.currentForegroundPackage.collect { pkg ->
+            repository.currentForegroundPackage.collectWhileActive({ windowCoordination.destroying }) { pkg ->
                 systemController.onForegroundPackageChanged(pkg)
                 val st = repository.state.value
                 val narrowNow = resolveScenarioTriggerProtection(
@@ -716,78 +822,43 @@ class OverlayService : Service() {
     }
 
     private fun checkTempDisabled() {
+        if (windowCoordination.destroying) return
         val until = repository.state.value.triggerConfig.tempDisabledUntilMs
         val status = triggerPauseClock.evaluate(until, System.currentTimeMillis(), android.os.SystemClock.elapsedRealtime())
-        if (status.paused) {
-            tempDisableJob?.cancel()
-            tempDisableJob = serviceScope.launch {
-                while (true) {
-                    val cur = triggerPauseClock.evaluate(
-                        repository.state.value.triggerConfig.tempDisabledUntilMs,
-                        System.currentTimeMillis(),
-                        android.os.SystemClock.elapsedRealtime()
-                    )
-                    if (!cur.paused) break
-                    delay(cur.remainingMs.coerceAtLeast(100L))
-                }
-                if (repository.state.value.triggerConfig.tempDisabledUntilMs > 0L) repository.resumeTriggerNow()
-                updateTriggerViewsVisibility()
-            }
-        } else {
+        if (!status.paused) {
             tempDisableJob?.cancel()
             tempDisableJob = null
             if (until > 0L) repository.resumeTriggerNow()
+            return
         }
+        tempDisableJob?.cancel()
+        tempDisableJob = serviceScope.launch { awaitTempDisableExpiry() }
+    }
+
+    private suspend fun awaitTempDisableExpiry() {
+        while (!windowCoordination.destroying) {
+            val cur = triggerPauseClock.evaluate(
+                repository.state.value.triggerConfig.tempDisabledUntilMs,
+                System.currentTimeMillis(),
+                android.os.SystemClock.elapsedRealtime()
+            )
+            if (!cur.paused) break
+            delay(cur.remainingMs.coerceAtLeast(100L))
+        }
+        if (windowCoordination.destroying) return
+        if (repository.state.value.triggerConfig.tempDisabledUntilMs > 0L) repository.resumeTriggerNow()
+        updateTriggerViewsVisibility()
     }
 
     // --- 全局护眼滤镜窗口 ---
 
     private fun updateEyeProtectionWindow() {
         val advanced = repository.state.value.advancedConfig
-        if (advanced.eyeProtectionEnabled) {
-            val color = advanced.eyeProtectionColorHex.toInt()
-            val params = WindowManager.LayoutParams(
-                    WindowManager.LayoutParams.MATCH_PARENT,
-                    WindowManager.LayoutParams.MATCH_PARENT,
-                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-                    PixelFormat.TRANSLUCENT
-                ).apply {
-                    gravity = Gravity.TOP or Gravity.START
-                    configureFullscreenCutout(this)
-                }
-            eyeProtectionView = ensureOverlayWindowRegistered(
-                existing = eyeProtectionView,
-                create = { View(this).apply {
-                    setBackgroundColor(color)
-                    visibility = if (windowCoordination.authorizationPending) View.GONE else View.VISIBLE
-                } },
-                update = { windowManager.updateViewLayout(it, params) },
-                remove = { windowManager.removeViewImmediate(it) },
-                add = { windowManager.addView(it, params) },
-                onFailure = {
-                    com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.warn(
-                        com.example.globalminusone.data.diagnostics.RuntimeLogCategory.OVERLAY,
-                        "EYE_PROTECTION_FAIL",
-                        it.message ?: it.javaClass.simpleName
-                    )
-                }
-            )
-            eyeProtectionView?.let {
-                it.setBackgroundColor(color)
-                it.visibility = if (windowCoordination.authorizationPending) View.GONE else View.VISIBLE
-            }
-        } else {
-            eyeProtectionView?.let {
-                try {
-                    windowManager.removeView(it)
-                } catch (_: Exception) {}
-                eyeProtectionView = null
-            }
-        }
+        eyeProtectionWindowHost?.sync(
+            enabled = advanced.eyeProtectionEnabled,
+            colorArgb = advanced.eyeProtectionColorHex.toInt(),
+            authorizationPending = windowCoordination.authorizationPending
+        )
     }
 
     // --- 全屏负一屏面板宿主窗口 ---
@@ -820,41 +891,40 @@ class OverlayService : Service() {
                 (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(windowToken, 0)
             }
             override fun clearComposeInputFocus() { clearHostInputFocus?.invoke() }
-            override fun handleModalBack(): Boolean = com.example.globalminusone.ui.panel.PanelModalBackHandler.handleBack()
-            override fun handleBrowserBack(): Boolean = com.example.globalminusone.ui.panel.PanelBrowserBackHandler.handleBack()
-            override fun handleFileBack(): Boolean = com.example.globalminusone.system.file.PanelFileBrowser.handleBack()
-            override fun handleEditorBack(): Boolean = com.example.globalminusone.ui.panel.gesture.PanelEditorBackHandler.handleBack()
+            override fun handleContentBack(): Boolean = backRegistry.dispatchBack()
             override fun animateClosePanel() = this@OverlayService.animateClosePanel()
         }
-        return createPanelWindowInstance(windowContext, freshParams, inputHost) {
-            val focusManager = LocalFocusManager.current
-            DisposableEffect(focusManager) {
-                clearHostInputFocus = { focusManager.clearFocus(force = true) }
-                onDispose { clearHostInputFocus = null }
+        val mountSpec = OverlayPanelMountSpec(
+            repository = repository,
+            systemController = systemController,
+            widgetHostManager = widgetHostManager,
+            openProgressProvider = { openProgressState.floatValue },
+            activeSideProvider = { activeSideState.value },
+            activeAnchorProvider = { activeAnchorState.value },
+            activeSessionProvider = { activeSessionState.value },
+            openSessionTokenProvider = { openSessionTokenState.intValue },
+            triggerZoneRequestTokenProvider = { triggerZoneRequestTokenState.intValue },
+            onBindClearInputFocus = { clearAction -> clearHostInputFocus = clearAction },
+            onDragCloseProgress = { progress -> panelMotionController.setDragProgress(progress) },
+            onSettleDragClose = { shouldClose, velocityProg ->
+                if (shouldClose) animateClosePanel(velocityProg)
+                else animateOpenPanelAnchor(activeAnchorState.value, velocityProg)
+            },
+            onOpenEmbeddedApplication = { component, label ->
+                applicationWindows.open(component, label)
+                animateClosePanel()
+            },
+            onBrowserHostInputAllowed = { allowed -> setBrowserInputOwner(!allowed) },
+            onFloatingWorkspaceInputMode = { active -> setFloatingWorkspaceInputMode(active) },
+            onRequestClose = { animateClosePanel() },
+            onOpenMainApp = { openMainApp(); animateClosePanel() },
+            onRequestBindWidget = { request ->
+                animateClosePanel()
+                openWidgetPicker(request)
             }
-            MinusOneOverlayContainer(
-                repository = repository,
-                systemController = systemController,
-                widgetHostManager = widgetHostManager,
-                openProgressProvider = { openProgressState.floatValue },
-                activeSide = activeSideState.value,
-                activeAnchor = activeAnchorState.value,
-                activeSession = activeSessionState.value,
-                onDragCloseProgress = { progress -> panelMotionController.setDragProgress(progress) },
-                onSettleDragClose = { shouldClose, velocityProg ->
-                    if (shouldClose) animateClosePanel(velocityProg)
-                    else animateOpenPanelAnchor(activeAnchorState.value, velocityProg)
-                },
-                openSessionToken = openSessionTokenState.intValue,
-                onOpenEmbeddedApplication = { target -> applicationWindows.open(target); animateClosePanel() },
-                onBrowserHostInputAllowed = { allowed -> setBrowserInputOwner(!allowed) },
-                onFloatingWorkspaceInputMode = { active -> setFloatingWorkspaceInputMode(active) },
-                onRequestClose = { animateClosePanel() },
-                onOpenMainApp = { openMainApp(); animateClosePanel() },
-                onRequestBindWidget = { pageId, containerId, beforeId, targetGridCell ->
-                    animateClosePanel(); openWidgetPicker(pageId, containerId, beforeId, targetGridCell)
-                }
-            )
+        )
+        return createPanelWindowInstance(windowContext, freshParams, inputHost) { composeView ->
+            requireOverlayHostBridge().mountMainPanel(composeView, mountSpec, backRegistry)
         }
     }
 
@@ -876,8 +946,8 @@ class OverlayService : Service() {
             activeAccessibilityTarget = null
         }
         applyBlurSettings(updateLayout = false)
-        if (panelWindowBinding.hasView && panelComposeView.isAttachedToWindow) {
-            runCatching { panelWindowBinding.updateLayout() }
+        if (panelWindowBinding.hasView && panelComposeView.isOverlayWindowAttached()) {
+            updatePanelLayoutSafely("PANEL_RECOVER_UPDATE_FAIL")
             panelComposeView.requestLayout()
             panelComposeView.invalidate()
         }
@@ -895,6 +965,7 @@ class OverlayService : Service() {
     }
 
     private fun setFloatingWorkspaceInputMode(active: Boolean) {
+        if (!panelWindowBinding.hasParams) return
         // API 30+ supplies IME insets even with ADJUST_NOTHING. Floating windows
         // already avoid those insets themselves; platform resize/pan would move
         // the shared host a second time and can leave its title above the screen.
@@ -909,11 +980,12 @@ class OverlayService : Service() {
         )
         if (previousMode == mode) return
         panelParams.softInputMode = mode
+        if (!panelWindowBinding.hasView || !panelComposeView.isOverlayWindowAttached()) return
         try {
-            if (panelComposeView.isAttachedToWindow) panelWindowBinding.updateLayout()
+            panelWindowBinding.updateLayout()
         } catch (failure: Exception) {
             panelParams.softInputMode = previousMode
-            Log.e(TAG, "Cannot update floating workspace input mode", failure)
+            logOverlayFailure("PANEL_WORKSPACE_IME_FAIL", "Cannot update floating workspace input mode", failure)
         }
     }
 
@@ -936,12 +1008,32 @@ class OverlayService : Service() {
             panelParams.blurBehindRadius = 0
         }
         val changed = panelParams.flags != previousFlags || panelParams.blurBehindRadius != previousRadius
-        if (updateLayout && changed && panelRegistered && panelWindowBinding.hasView && panelComposeView.isAttachedToWindow) {
-            try {
-                panelWindowBinding.updateLayout()
-            } catch (_: Exception) {}
+        val panelAttached = panelRegistered && panelWindowBinding.hasView && panelComposeView.isOverlayWindowAttached()
+        if (updateLayout && changed && panelAttached) {
+            updatePanelLayoutSafely("PANEL_BLUR_UPDATE_FAIL")
         }
         return changed
+    }
+
+    private fun updatePanelLayoutSafely(errorCode: String): Boolean {
+        val failure = runCatching { panelWindowBinding.updateLayout() }.exceptionOrNull() ?: return true
+        if (failure is Error) throw failure
+        if (failure is IllegalArgumentException) return false
+        AppRuntimeLogStore.warn(
+            RuntimeLogCategory.OVERLAY,
+            errorCode,
+            "${failure.javaClass.simpleName}: ${failure.message.orEmpty().take(120)}"
+        )
+        return false
+    }
+
+    private fun logOverlayFailure(code: String, message: String, failure: Throwable?) {
+        val detail = if (failure != null) {
+            "$message (${failure.javaClass.simpleName}: ${failure.message.orEmpty().take(100)})"
+        } else {
+            message
+        }
+        AppRuntimeLogStore.warn(RuntimeLogCategory.OVERLAY, code, detail)
     }
 
     private fun getScreenSize(): Pair<Int, Int> {
@@ -955,65 +1047,73 @@ class OverlayService : Service() {
         }
     }
 
-    fun ensurePanelFocusableForInput() {
-        syncPanelFocusAndBlur(updateFocus = true, updateBlur = false)
+    private val panelFocusBlurSyncTarget = object : PanelFocusBlurSyncTarget {
+        override val hasView: Boolean get() = panelWindowBinding.hasView
+        override val isAttached: Boolean get() = panelComposeView.isOverlayWindowAttached()
+        override val isViewVisible: Boolean get() = panelComposeView.visibility == View.VISIBLE
+        override val openProgress: Float get() = openProgressState.floatValue
+        override var windowFlags: Int
+            get() = panelParams.flags
+            set(value) { panelParams.flags = value }
+        override val supportsBlur: Boolean get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+        override var blurBehindRadius: Int
+            get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) panelParams.blurBehindRadius else 0
+            set(value) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) panelParams.blurBehindRadius = value
+            }
+        override val hasFocus: Boolean get() = panelComposeView.hasFocus()
+        override fun applyBlurWithoutLayout(): Boolean = applyBlurSettings(updateLayout = false)
+        override fun updateLayout() { panelWindowBinding.updateLayout() }
+        override fun requestFocus() { panelComposeView.requestFocus() }
+        override fun onUpdateFailure(focusChanged: Boolean, failure: Throwable) {
+            if (focusChanged) {
+                logOverlayFailure("PANEL_FOCUS_RESTORE_FAIL", "Cannot restore browser host input window", failure)
+                Toast.makeText(this@OverlayService, "无法激活输入窗口，请关闭浏览窗口后重试", Toast.LENGTH_SHORT).show()
+            } else {
+                logOverlayFailure("PANEL_LAYOUT_SYNC_FAIL", "Cannot sync panel layout attributes", failure)
+            }
+        }
     }
+
+    fun ensurePanelFocusableForInput(): Boolean =
+        syncPanelFocusAndBlur(updateFocus = true, updateBlur = false)
 
     private fun syncPanelFocusAndBlur(
         updateFocus: Boolean = true,
         updateBlur: Boolean = true,
         forceLayoutUpdate: Boolean = false
-    ) {
-        if (!panelWindowBinding.hasView) return
-        val previousFlags = panelParams.flags
-        val supportsBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-        val previousBlurRadius = if (supportsBlur) panelParams.blurBehindRadius else 0
-        val focusChanged = if (updateFocus && !windowCoordination.remoteOwnsInput && !windowCoordination.authorizationPending) {
-            val focusFlags = embeddedHostFocusFlags(previousFlags, remoteInput = false)
-            if (focusFlags != previousFlags) {
-                panelParams.flags = focusFlags
-                true
-            } else false
-        } else false
-        val blurChanged = if (updateBlur) applyBlurSettings(updateLayout = false) else false
-        if ((focusChanged || blurChanged || forceLayoutUpdate) && panelComposeView.isAttachedToWindow) {
-            try {
-                panelWindowBinding.updateLayout()
-            } catch (failure: Exception) {
-                panelParams.flags = previousFlags
-                if (updateBlur && supportsBlur) panelParams.blurBehindRadius = previousBlurRadius
-                if (focusChanged) {
-                    Log.e(TAG, "Cannot restore browser host input window", failure)
-                    Toast.makeText(this, "无法激活输入窗口，请关闭浏览窗口后重试", Toast.LENGTH_SHORT).show()
-                }
-                return
-            }
-            // Restore window eligibility before a DOWN reaches an editor. Do not
-            // steal its Compose/native focus from a later onFocusChanged callback.
-            if (focusChanged && !panelComposeView.hasFocus()) panelComposeView.requestFocus()
-        }
-    }
+    ): Boolean = syncPanelFocusAndBlurState(
+        coordination = windowCoordination,
+        target = panelFocusBlurSyncTarget,
+        updateFocus = updateFocus,
+        updateBlur = updateBlur,
+        forceLayoutUpdate = forceLayoutUpdate
+    )
 
     private fun setBrowserInputOwner(ownsInput: Boolean) {
+        val previousOwner = windowCoordination.remoteOwnsInput
         windowCoordination.setRemoteInputOwner(ownsInput)
+        if (!panelWindowBinding.hasView) return
         if (!ownsInput) {
             if (windowCoordination.canRestoreHostFocus(panelComposeView.visibility == View.VISIBLE, openProgressState.floatValue)) {
-                ensurePanelFocusableForInput()
+                if (!ensurePanelFocusableForInput()) {
+                    windowCoordination.setRemoteInputOwner(previousOwner)
+                }
             }
             return
         }
         // A focusable host steals the IME before the forwarded key DOWN reaches
         // Chrome. Keep all window controls touchable, but let Chrome own input.
-        val flags = embeddedHostFocusFlags(panelParams.flags, remoteInput = true)
+        val flags = windowCoordination.resolvePanelWindowFlags(panelParams.flags)
         if (panelParams.flags != flags) {
             val previousFlags = panelParams.flags
             panelParams.flags = flags
             try {
-                if (panelComposeView.isAttachedToWindow) panelWindowBinding.updateLayout()
+                if (panelComposeView.isOverlayWindowAttached()) panelWindowBinding.updateLayout()
             } catch (failure: Exception) {
                 panelParams.flags = previousFlags
-                windowCoordination.setRemoteInputOwner(false)
-                Log.e(TAG, "Cannot transfer browser input ownership", failure)
+                windowCoordination.setRemoteInputOwner(previousOwner)
+                logOverlayFailure("PANEL_BROWSER_INPUT_FAIL", "Cannot transfer browser input ownership", failure)
                 Toast.makeText(this, "无法切换 Chrome 输入窗口，请断开后重试", Toast.LENGTH_SHORT).show()
             }
         }
@@ -1027,20 +1127,8 @@ class OverlayService : Service() {
         if (windowCoordination.destroying) return
         if (::applicationWindows.isInitialized) applicationWindows.setAuthorizationUiHidden(pending)
         if (panelWindowBinding.hasParams) {
-            if (pending) {
-                panelParams.alpha = 0f
-                panelParams.flags = panelParams.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-            } else {
-                panelParams.alpha = windowCoordination.authorizationAlpha
-                if (panelWindowBinding.hasView && windowCoordination.canRestoreHostFocus(
-                        panelComposeView.visibility == View.VISIBLE, openProgressState.floatValue
-                    )
-                ) {
-                    panelParams.flags = panelParams.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
-                    if (!windowCoordination.remoteOwnsInput) panelParams.flags = embeddedHostFocusFlags(panelParams.flags, remoteInput = false)
-                }
-            }
+            panelParams.alpha = if (pending) 0f else windowCoordination.authorizationAlpha
+            panelParams.flags = windowCoordination.resolvePanelWindowFlags(panelParams.flags)
         }
         // Even a small trigger outside the dialog can mark a permission touch as
         // partially obscured. The filter also owns a separate full-screen window.
@@ -1051,38 +1139,46 @@ class OverlayService : Service() {
             brightnessWindowHost?.apply(systemController.overlayBrightnessOverride.value)
         }
         if (!panelWindowBinding.hasView) return
-        if (!pending && !windowCoordination.panelClosing && panelComposeView.visibility == View.VISIBLE) {
+        if (!pending && windowCoordination.canRestoreHostFocus(
+                panelComposeView.visibility == View.VISIBLE, openProgressState.floatValue
+            )
+        ) {
             syncPanelFocusAndBlur(forceLayoutUpdate = true)
         } else {
             applyBlurSettings(updateLayout = false)
-            if (panelComposeView.isAttachedToWindow) panelWindowBinding.updateLayout()
+            if (panelComposeView.isOverlayWindowAttached()) updatePanelLayoutSafely("PANEL_AUTH_UPDATE_FAIL")
         }
+    }
+
+    private val panelHiddenResetTarget = object : PanelHiddenResetTarget {
+        override val hasView: Boolean get() = panelWindowBinding.hasView
+        override var windowFlags: Int
+            get() = panelParams.flags
+            set(value) { panelParams.flags = value }
+        override val isViewVisible: Boolean get() = panelComposeView.visibility != View.GONE
+        override fun clearFocusAndHideView() {
+            if (panelComposeView.hasFocus()) panelComposeView.clearFocus()
+            panelComposeView.visibility = View.GONE
+        }
+        override fun resetRefreshRateHint(): Boolean =
+            applyPanelRefreshRateHint(panelParams, active = false, maxRefreshRate = 0f)
+        override fun resetBlur(): Boolean = applyBlurSettings(updateLayout = false)
+        override fun commitLayout() { updatePanelLayoutSafely("PANEL_HIDE_UPDATE_FAIL") }
+        override fun onPowerGuardHidden() { powerGuard?.onPanelExpandedChanged(false) }
     }
 
     private fun ensurePanelGoneAndUnfocused() {
-        powerGuard?.onPanelExpandedChanged(false)
-        if (!panelWindowBinding.hasView) return
-        val targetFlags = panelParams.flags or
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-        val wasVisible = panelComposeView.visibility != View.GONE
-        val flagsChanged = panelParams.flags != targetFlags
-        panelParams.flags = targetFlags
-        panelComposeView.visibility = View.GONE
-        val refreshChanged = applyPanelRefreshRateHint(panelParams, active = false, maxRefreshRate = 0f)
-        val blurChanged = applyBlurSettings(updateLayout = false)
-        if (flagsChanged || wasVisible || blurChanged || refreshChanged) {
-            try { panelWindowBinding.updateLayout() } catch (_: Exception) {}
-        }
+        applyPanelHiddenWindowState(windowCoordination, panelHiddenResetTarget)
     }
 
-    private fun applyPreparedPanelWindowParams(forEdgeDrag: Boolean, maxHz: Float): Boolean {
+    private fun rollbackFailedPanelOpen() {
+        panelMotionController.snapTo(0f)
+        ensurePanelGoneAndUnfocused()
+    }
+
+    private fun applyPreparedPanelWindowParams(maxHz: Float): Boolean {
         if (panelComposeView.visibility != View.VISIBLE) panelComposeView.visibility = View.VISIBLE
-        val flags = computePanelFlagsForPrepare(
-            currentFlags = panelParams.flags,
-            authorizationPending = windowCoordination.authorizationPending,
-            forEdgeDrag = forEdgeDrag
-        )
+        val flags = windowCoordination.resolvePanelWindowFlags(panelParams.flags)
         val flagsChanged = panelParams.flags != flags
         panelParams.flags = flags
         val refreshChanged = applyPanelRefreshRateHint(panelParams, active = true, maxRefreshRate = maxHz)
@@ -1091,24 +1187,35 @@ class OverlayService : Service() {
     }
 
     private fun recoverAndReapplyPreparedPanel(forEdgeDrag: Boolean, maxHz: Float, failure: Exception): Boolean {
-        com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.warn(
-            com.example.globalminusone.data.diagnostics.RuntimeLogCategory.OVERLAY,
+        AppRuntimeLogStore.warn(
+            RuntimeLogCategory.OVERLAY,
             "PANEL_PREPARE_UPDATE_FAIL",
             "forEdgeDrag=$forEdgeDrag ${failure.javaClass.simpleName}: ${failure.message.orEmpty().take(120)}"
         )
         recoverPanelWindow()
         if (!panelRegistered || !panelWindowBinding.hasView) {
-            openProgressState.floatValue = 0f
+            rollbackFailedPanelOpen()
             repository.setPanelExpanded(false)
             return false
         }
-        if (forEdgeDrag) overlayLayerSyncCoordinator.deferTriggerSync()
-        applyPreparedPanelWindowParams(forEdgeDrag, maxHz)
-        if (runCatching { panelWindowBinding.updateLayout() }.isFailure) {
-            openProgressState.floatValue = 0f
+        applyPreparedPanelWindowParams(maxHz)
+        if (!updatePanelLayoutSafely("PANEL_PREPARE_RETRY_FAIL")) {
+            rollbackFailedPanelOpen()
             repository.setPanelExpanded(false)
+            syncTriggerAfterPanelPrepare(
+                forEdgeDrag = forEdgeDrag,
+                windowRecovered = true,
+                prepareSucceeded = false,
+                coordinator = overlayLayerSyncCoordinator
+            )
             return false
         }
+        syncTriggerAfterPanelPrepare(
+            forEdgeDrag = forEdgeDrag,
+            windowRecovered = true,
+            prepareSucceeded = true,
+            coordinator = overlayLayerSyncCoordinator
+        )
         return true
     }
 
@@ -1121,24 +1228,35 @@ class OverlayService : Service() {
             if (it.pageIndex != st.currentPageIndex) repository.setCurrentPageIndex(it.pageIndex)
         }
         panelMotionController.cancel(resetVelocity = false)
-        windowCoordination.beginOpening()
-        val needsRecover = !panelRegistered || !panelWindowBinding.hasView || !panelComposeView.isAttachedToWindow
+        if (forEdgeDrag) windowCoordination.beginEdgeDrag() else windowCoordination.beginOpening()
+        val needsRecover = !panelRegistered || !panelWindowBinding.hasView || !panelComposeView.isOverlayWindowAttached()
         if (needsRecover) recoverPanelWindow()
         if (!panelRegistered || !panelWindowBinding.hasView) {
-            openProgressState.floatValue = 0f
+            rollbackFailedPanelOpen()
             repository.setPanelExpanded(false)
             return false
         }
-        if (needsRecover && forEdgeDrag) overlayLayerSyncCoordinator.deferTriggerSync()
         val maxHz = resolveDisplayMaxRefreshRate(this)
-        if (applyPreparedPanelWindowParams(forEdgeDrag, maxHz)) {
+        if (applyPreparedPanelWindowParams(maxHz)) {
             return try {
                 panelWindowBinding.updateLayout()
+                syncTriggerAfterPanelPrepare(
+                    forEdgeDrag = forEdgeDrag,
+                    windowRecovered = needsRecover,
+                    prepareSucceeded = true,
+                    coordinator = overlayLayerSyncCoordinator
+                )
                 true
             } catch (failure: Exception) {
                 recoverAndReapplyPreparedPanel(forEdgeDrag, maxHz, failure)
             }
         }
+        syncTriggerAfterPanelPrepare(
+            forEdgeDrag = forEdgeDrag,
+            windowRecovered = needsRecover,
+            prepareSucceeded = true,
+            coordinator = overlayLayerSyncCoordinator
+        )
         return true
     }
 
@@ -1160,8 +1278,9 @@ class OverlayService : Service() {
         setActivePanelAnchor(session.anchor)
     }
 
-    fun animateOpenPanel(side: TriggerSide? = null, initialVelocity: Float = 0f) {
+    fun animateOpenPanel(side: TriggerSide? = null, initialVelocity: Float = 0f, pendingPodToken: Long = 0L) {
         if (OverlayVisibilityPolicy.isBlacklisted(repository.state.value, repository.currentForegroundPackage.value)) {
+            clearPendingPanelPodOnFailure(pendingPodToken)
             updateTriggerViewsVisibility()
             return
         }
@@ -1169,7 +1288,7 @@ class OverlayService : Service() {
             ?: resolveTriggerOpenAnchor(repository.state.value.triggerConfig.triggerPosition)
         activeSessionState.value = ActivePanelSession(anchor = resolvedAnchor)
         openSessionTokenState.intValue += 1
-        animateOpenPanelAnchor(resolvedAnchor, initialVelocity)
+        animateOpenPanelAnchor(resolvedAnchor, initialVelocity, pendingPodToken)
     }
 
     fun animateOpenPanelSession(session: ActivePanelSession, initialVelocity: Float = 0f) {
@@ -1182,13 +1301,21 @@ class OverlayService : Service() {
         animateOpenPanelAnchor(session.anchor, initialVelocity)
     }
 
-    fun animateOpenPanelAnchor(anchor: PanelAnchor, initialVelocity: Float = 0f) {
+    fun animateOpenPanelAnchor(anchor: PanelAnchor, initialVelocity: Float = 0f, pendingPodToken: Long = 0L) {
         if (OverlayVisibilityPolicy.isBlacklisted(repository.state.value, repository.currentForegroundPackage.value)) {
+            clearPendingPanelPodOnFailure(pendingPodToken)
             updateTriggerViewsVisibility()
             return
         }
         setActivePanelAnchor(anchor)
-        if (!preparePanelForDragging()) { updateTriggerViewsVisibility(); return }
+        if (!preparePanelForDragging()) {
+            clearPendingPanelPodOnFailure(pendingPodToken)
+            updateTriggerViewsVisibility()
+            return
+        }
+        if (pendingPodToken > 0L) {
+            inFlightPendingPodToken = pendingPodToken
+        }
 
         panelMotionController.animateTo(
             target = 1f,
@@ -1196,23 +1323,27 @@ class OverlayService : Service() {
             animationDurationMs = repository.state.value.themeConfig.resolvedPanelOpenCloseMs(),
             closing = false
         ) {
-            if (!panelRegistered || !panelWindowBinding.hasView) {
-                openProgressState.floatValue = 0f; repository.setPanelExpanded(false)
-                updateTriggerViewsVisibility(); return@animateTo
-            }
-            syncPanelFocusAndBlur()
-            repository.setPanelExpanded(true)
-            powerGuard?.onPanelExpandedChanged(true)
-            updateTriggerViewsVisibility()
+            settlePanelOpenAnimationEnd(
+                coordination = windowCoordination,
+                panelReady = panelRegistered && panelWindowBinding.hasView,
+                syncFocusAndBlur = { syncPanelFocusAndBlur() },
+                rollbackToHidden = {
+                    clearPendingPanelPodOnFailure(pendingPodToken)
+                    rollbackFailedPanelOpen()
+                },
+                setPanelExpanded = { repository.setPanelExpanded(it) },
+                onPowerGuardExpanded = { powerGuard?.onPanelExpandedChanged(it) },
+                updateTriggerViewsVisibility = { updateTriggerViewsVisibility() }
+            )
         }
     }
 
     fun animateClosePanel(initialVelocity: Float = 0f) {
         windowCoordination.beginClosing()
         if (panelWindowBinding.hasParams) {
-            panelParams.flags = panelParams.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            panelParams.flags = windowCoordination.resolvePanelWindowFlags(panelParams.flags)
             applyBlurSettings(updateLayout = false)
-            runCatching { panelWindowBinding.updateLayout() }
+            updatePanelLayoutSafely("PANEL_CLOSE_UPDATE_FAIL")
         }
 
         val finishClose = {
@@ -1236,272 +1367,57 @@ class OverlayService : Service() {
     }
 
     private fun openMainApp(openScreen: String? = null) {
-        AppAndIntentLauncher.launchMainSettings(this, openScreen)
+        val handled = activityEntryRequestsOrNull()?.openMainSettings(openScreen = openScreen, forceSettings = true)
+        if (handled == null) {
+            AppAndIntentLauncher.launchMainSettings(this, openScreen)
+        }
     }
 
-    private val capturePipeline = OverlayScreenCapturePipeline(
-        scope = serviceScope,
-        captureSession = captureSession,
-        backend = AndroidOverlayCaptureBackend(this),
-        settings = object : OverlayCaptureSettings {
-            override fun readCaptureConfig(): OverlayCaptureConfig {
-                val advConfig = repository.state.value.advancedConfig
-                val saConfig = advConfig.screenAssistantConfig
-                return OverlayCaptureConfig(saConfig.usePrivilegedCapture, advConfig.rootModeEnabled)
-            }
-            override fun trackedForegroundPackage(): String =
-                repository.currentForegroundPackage.value.takeIf { it.isNotBlank() && it != packageName }.orEmpty()
-            override fun allowBreenoPrivilegedShell(): Boolean {
-                val state = repository.state.value.advancedConfig
-                return state.rootModeEnabled || state.screenAssistantConfig.breenoUsePrivilegedShell
-            }
-        },
-        ui = object : OverlayCaptureUi {
-            override val destroying: Boolean get() = windowCoordination.destroying
-            override val panelVisible: Boolean
-                get() = panelWindowBinding.hasView && panelComposeView.visibility == View.VISIBLE
-            override fun dismissCaptureTools() {
-                regionScreenshotOverlay?.dismiss()
-                screenAssistantOverlay?.dismiss()
-            }
-            override fun prepareCaptureSurface(): CaptureSurfaceState {
-                // Close ONLY the expanded panel immediately (no blur-fade race), keeping floating ball, triggers, and mouse intact.
-                val closedPanelNow = closePanelImmediatelyForCapture()
-                val orbObstructions = collectSelfFloatingOrbObstructions()
-                val eyeProtectionWasVisible = eyeProtectionView?.visibility == View.VISIBLE
-                if (eyeProtectionWasVisible) {
-                    eyeProtectionView?.visibility = View.GONE
-                }
-                return CaptureSurfaceState(closedPanelNow, eyeProtectionWasVisible, orbObstructions)
-            }
-            override fun restoreCaptureSurface() {
-                if (repository.state.value.advancedConfig.eyeProtectionEnabled) {
-                    eyeProtectionView?.visibility = if (windowCoordination.authorizationPending) View.GONE else View.VISIBLE
-                }
-                updateTriggerViewsVisibility()
-            }
-            override fun requestAccessibilityPermission(closePanel: Boolean) {
-                if (closePanel) closePanelImmediatelyForCapture()
-                systemController.promptAccessibilityPermission()
-            }
-            override fun animateClosePanel() = this@OverlayService.animateClosePanel()
-            override fun showMessage(message: String, long: Boolean) {
-                Toast.makeText(this@OverlayService, message, if (long) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
-            }
-            override fun reportCaptureFailure(failure: Throwable) {
-                Log.e(TAG, "Screen capture tool failed", failure)
-            }
+    private val captureHostCallbacks = object : OverlayCaptureHostCallbacks {
+        override fun isServiceReadyForCapture(): Boolean =
+            initialized && !windowCoordination.destroying && foregroundReady &&
+                repository.state.value.triggerConfig.serviceEnabled
+
+        override fun isServiceActive(): Boolean = initialized && !windowCoordination.destroying
+
+        override fun isDestroying(): Boolean = windowCoordination.destroying
+
+        override fun isPanelVisible(): Boolean =
+            panelWindowBinding.hasView && panelComposeView.visibility == View.VISIBLE
+
+        override fun getScreenSize(): Pair<Int, Int> = this@OverlayService.getScreenSize()
+
+        override fun closePanelImmediatelyForCapture(): Boolean =
+            this@OverlayService.closePanelImmediatelyForCapture()
+
+        override fun collectFloatingOrbObstructions(): List<com.example.globalminusone.screenassistant.ExtractedSubImageCandidate> =
+            triggerCoordinator.collectFloatingOrbObstructions()
+
+        override fun hideEyeProtectionForCapture(): Boolean =
+            eyeProtectionWindowHost?.hideForCapture() == true
+
+        override fun restoreEyeProtectionAfterCapture() {
+            eyeProtectionWindowHost?.restoreAfterCapture(
+                enabled = repository.state.value.advancedConfig.eyeProtectionEnabled,
+                authorizationPending = windowCoordination.authorizationPending
+            )
         }
-    )
+
+        override fun updateTriggerViewsVisibility() = this@OverlayService.updateTriggerViewsVisibility()
+
+        override fun promptAccessibilityPermission() = systemController.promptAccessibilityPermission()
+
+        override fun animateClosePanel() = this@OverlayService.animateClosePanel()
+    }
 
     /** The panel already runs in this service. Keep its capture requests in the same lifecycle. */
-    internal fun requestCapture(action: String): Boolean {
-        if (!initialized || windowCoordination.destroying || !foregroundReady ||
-            !repository.state.value.triggerConfig.serviceEnabled
-        ) {
-            Toast.makeText(this, "悬浮服务尚未就绪，请重新打开面板后重试", Toast.LENGTH_SHORT).show()
-            return false
-        }
-        return when (action) {
-            ACTION_REGION_SCREENSHOT -> startRegionScreenshot()
-            ACTION_SCREEN_ASSISTANT -> startScreenAssistant()
-            else -> false
-        }
-    }
-
-    private fun startRegionScreenshot(): Boolean {
-        underlyingScrollJob?.cancel()
-        underlyingScrollJob = null
-        hideBrowseResumePill()
-        return capturePipeline.captureWithEnrichment(
-            featureLabel = "区域截屏",
-            onEnrichedSnapshot = null
-        ) { bitmap, snapshot, enriched ->
-            checkNotNull(regionScreenshotOverlay).show(bitmap, ScreenAssistantFrameSnapshot(snapshot, enriched))
-        } != null
-    }
-
-    private fun openCroppedScreenAssistant(
-        bitmap: android.graphics.Bitmap,
-        cropRect: android.graphics.Rect,
-        mode: ScreenAssistantMode,
-        source: ScreenAssistantFrameSnapshot
-    ) {
-        captureSession.clearSnapshot()
-        val shown = screenAssistantOverlay?.show(
-            bitmap = bitmap,
-            snapshot = source.initial,
-            initialMode = mode,
-            isCroppedRegion = true,
-            snapshotDeferred = source.enriched,
-            snapshotCrop = android.graphics.Rect(cropRect).apply {
-                source.displayCrop?.let { offset(it.left, it.top) }
-            }
-        ) == true
-        if (!shown) {
-            source.enriched?.cancel()
-            if (!bitmap.isRecycled) bitmap.recycle()
-            Toast.makeText(this, "未能打开全局识屏窗口，请重试", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    private fun startScreenAssistant(
-        initialMode: ScreenAssistantMode = ScreenAssistantMode.TEXT_SELECT,
-        cancelPendingScroll: Boolean = true
-    ): Boolean {
-        if (cancelPendingScroll) {
-            underlyingScrollJob?.cancel()
-            underlyingScrollJob = null
-        }
-        hideBrowseResumePill()
-        val advConfig = repository.state.value.advancedConfig
-        val ocrCfg = advConfig.screenAssistantConfig
-        if (initialMode != ScreenAssistantMode.SUB_IMAGES &&
-            (ocrCfg.ocrEngine == com.example.globalminusone.data.ScreenOcrEngine.AUTO ||
-                ocrCfg.ocrEngine.isInstallFreeEngine())
-        ) {
-            com.example.globalminusone.screenassistant.NativeOcrRunner.prewarmAsync(
-                context = this,
-                config = ocrCfg,
-                allowRootAutoConnect = advConfig.rootModeEnabled || ocrCfg.usePrivilegedCapture
-            )
-        }
-        val captureStarted = android.os.SystemClock.elapsedRealtime()
-        return capturePipeline.captureWithEnrichment(
-            featureLabel = "全局识屏",
-            onEnrichedSnapshot = { enriched ->
-                captureSession.retainSnapshot(enriched)
-            }
-        ) { bitmap, snapshot, deferred ->
-            val frameDelivered = android.os.SystemClock.elapsedRealtime()
-            captureSession.retainSnapshot(snapshot)
-            check(screenAssistantOverlay?.show(
-                bitmap = bitmap,
-                snapshot = snapshot,
-                initialMode = initialMode,
-                isCroppedRegion = false,
-                snapshotDeferred = deferred
-            ) == true) { "全局识屏窗口未挂载" }
-            Log.d(TAG, "Screen assistant capture=${frameDelivered - captureStarted}ms " +
-                "window=${android.os.SystemClock.elapsedRealtime() - frameDelivered}ms")
-        } != null
-    }
-
-    private fun scrollUnderlyingAndReopenScreenAssistant(
-        mode: ScreenAssistantMode,
-        startX: Float,
-        startY: Float,
-        endX: Float,
-        endY: Float
-    ) {
-        if (!initialized || windowCoordination.destroying) return
-        underlyingScrollJob?.cancel()
-        underlyingScrollJob = null
-
-        val accService = GlobalAccessibilityService.instance
-        val rootAlreadyGranted = com.example.globalminusone.system.privilege.UserRootSession.authorizedEpoch() != null
-        val adv = repository.state.value.advancedConfig
-        val preferPrivileged = adv.screenAssistantConfig.usePrivilegedCapture || adv.rootModeEnabled
-        val canTryRoot = rootAlreadyGranted || (
-            preferPrivileged &&
-                com.example.globalminusone.system.privilege.UserRootSession.status.value ==
-                com.example.globalminusone.system.privilege.RootStatus.NotRequested
-            )
-        if (accService == null && !canTryRoot) {
-            pauseScreenAssistantForManualBrowse(
-                savedMode = mode,
-                toastMessage = "未开启无障碍手势，已暂隐识屏；滑动原页面后点右上「继续」重新识别"
-            )
-            return
-        }
-
-        captureSession.cancelRegionCapture()
-        screenAssistantOverlay?.dismiss()
-        hideBrowseResumePill()
-        captureSession.clearSnapshot()
-
-        underlyingScrollJob = serviceScope.launch {
-            delay(55L)
-            var scrolled = false
-            if (accService != null) {
-                val gate = kotlinx.coroutines.CompletableDeferred<Boolean>()
-                accService.dispatchSwipeGesture(startX, startY, endX, endY, durationMs = 280L) { ok ->
-                    gate.complete(ok)
-                }
-                scrolled = withTimeoutOrNull(950L) { gate.await() } == true
-            }
-            if (!scrolled && canTryRoot) {
-                val rootReady = if (com.example.globalminusone.system.privilege.UserRootSession.authorizedEpoch() != null) {
-                    true
-                } else {
-                    runCatching { com.example.globalminusone.system.privilege.UserRootSession.requestAuthorization().succeeded }.getOrDefault(false)
-                }
-                if (rootReady) {
-                    scrolled = com.example.globalminusone.system.privilege.UserRootSession.injectTouchSwipe(
-                        x0 = startX.roundToInt(),
-                        y0 = startY.roundToInt(),
-                        x1 = endX.roundToInt(),
-                        y1 = endY.roundToInt(),
-                        durationMs = 280
-                    )
-                }
-            }
-            if (!scrolled) {
-                if (initialized && !windowCoordination.destroying) {
-                    showBrowseResumePill(mode)
-                    Toast.makeText(
-                        this@OverlayService,
-                        "底层滑动受限，已暂隐识屏；手动滑动后点右上继续",
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
-                return@launch
-            }
-            delay(340L)
-            if (initialized && !windowCoordination.destroying) {
-                underlyingScrollJob = null
-                startScreenAssistant(
-                    initialMode = mode,
-                    cancelPendingScroll = false
-                )
-            }
-        }
-    }
-
-    private fun pauseScreenAssistantForManualBrowse(
-        savedMode: ScreenAssistantMode,
-        toastMessage: String = "已暂隐识屏，可自由滑动/点击原页面；点右上「继续」重新识屏"
-    ) {
-        if (!initialized || windowCoordination.destroying) return
-        underlyingScrollJob?.cancel()
-        underlyingScrollJob = null
-        captureSession.cancelRegionCapture()
-        screenAssistantOverlay?.dismiss()
-        captureSession.clearSnapshot()
-        showBrowseResumePill(savedMode)
-        Toast.makeText(this, toastMessage, Toast.LENGTH_SHORT).show()
-    }
-
-    private fun showBrowseResumePill(savedMode: ScreenAssistantMode) {
-        val pill = browseResumePill ?: ScreenAssistantBrowseResumePill(
-            context = this,
-            windowManager = windowManager,
-            screenSize = ::getScreenSize,
-            canAttach = { initialized && !windowCoordination.destroying },
-            onResume = { mode -> startScreenAssistant(initialMode = mode) }
-        ).also { browseResumePill = it }
-        pill.show(savedMode)
-    }
-
-    private fun hideBrowseResumePill() {
-        browseResumePill?.hide()
+    internal fun requestCapture(action: String): Boolean = captureHost?.requestCapture(action) ?: run {
+        Toast.makeText(this, "悬浮服务尚未就绪，请重新打开面板后重试", Toast.LENGTH_SHORT).show()
+        false
     }
 
     private fun startBreenoTouch() {
-        underlyingScrollJob?.cancel()
-        underlyingScrollJob = null
-        hideBrowseResumePill()
-        capturePipeline.launchBreeno()
+        captureHost?.startBreenoTouch()
     }
 
     private fun closePanelImmediatelyForCapture(): Boolean {
@@ -1518,21 +1434,10 @@ class OverlayService : Service() {
         return true
     }
 
-    private fun collectSelfFloatingOrbObstructions(): List<com.example.globalminusone.screenassistant.ExtractedSubImageCandidate> =
-        triggerCoordinator.collectFloatingOrbObstructions()
-
-    private fun openWidgetPicker(pageId: String, containerId: String?, beforeId: String?, targetGridCell: Pair<Int, Int>? = null) {
-        try {
-            val intent = Intent(this, WidgetPickerActivity::class.java).apply {
-                putExtra("target_page_id", pageId)
-                putExtra("container_id", containerId)
-                putExtra("before_component_id", beforeId)
-                targetGridCell?.let { putExtra("target_grid_col", it.first); putExtra("target_grid_row", it.second) }
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
-            }
-            startActivity(intent)
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to launch WidgetPickerActivity", e)
+    private fun openWidgetPicker(request: WidgetPickerRequest) {
+        val launched = activityEntryRequestsOrNull()?.openWidgetPicker(request) ?: false
+        if (!launched) {
+            logOverlayFailure("WIDGET_PICKER_HOST_FAIL", "Failed to launch widget picker for page=${request.pageId}", null)
         }
     }
 
@@ -1571,7 +1476,15 @@ class OverlayService : Service() {
         override fun setOpenProgress(progress: Float) = panelMotionController.setDragProgress(progress)
         override fun setActiveSession(session: ActivePanelSession) = this@OverlayService.setActivePanelSession(session)
         override fun preparePanelForDragging() = this@OverlayService.preparePanelForDragging(forEdgeDrag = true)
-        override fun onEdgeDragFinished() = overlayLayerSyncCoordinator.onEdgeDragFinished()
+        override fun onEdgeDragFinished() {
+            if (!triggerCoordinator.hasActiveEdgeDrag()) {
+                windowCoordination.endEdgeDrag()
+            }
+            val flushedSync = overlayLayerSyncCoordinator.onEdgeDragFinished()
+            if (!flushedSync && initialized && !windowCoordination.destroying) {
+                updateTriggerViewsVisibility()
+            }
+        }
         override fun animateOpenPanelSession(session: ActivePanelSession, initialVelocity: Float) =
             this@OverlayService.animateOpenPanelSession(session, initialVelocity)
         override fun animateClosePanel(initialVelocity: Float) = this@OverlayService.animateClosePanel(initialVelocity)
@@ -1592,7 +1505,9 @@ class OverlayService : Service() {
             System.currentTimeMillis(),
             android.os.SystemClock.elapsedRealtime()
         ).paused
-        override fun logFailure(message: String, failure: Throwable) { Log.e(TAG, message, failure) }
+        override fun logFailure(message: String, failure: Throwable) {
+            logOverlayFailure("TRIGGER_WINDOW_FAIL", message, failure)
+        }
     }
 
     // --- 前台服务常驻通知 ---
@@ -1613,20 +1528,46 @@ class OverlayService : Service() {
         const val ACTION_CLOSE_PANEL = "com.example.globalminusone.action.CLOSE_PANEL"
         const val ACTION_TOGGLE_PANEL = "com.example.globalminusone.action.TOGGLE_PANEL"
         const val ACTION_ENTER_EDIT_MODE = "com.example.globalminusone.action.ENTER_EDIT_MODE"
+        const val ACTION_OPEN_TRIGGER_ZONE_OVERLAY = "com.example.globalminusone.action.OPEN_TRIGGER_ZONE_OVERLAY"
         const val ACTION_REGION_SCREENSHOT = "com.example.globalminusone.action.REGION_SCREENSHOT"
         const val ACTION_SCREEN_ASSISTANT = "com.example.globalminusone.action.SCREEN_ASSISTANT"
         const val ACTION_BREENO_TOUCH = "com.example.globalminusone.action.BREENO_TOUCH"
+        internal const val EXTRA_PENDING_POD_TOKEN = "com.example.globalminusone.extra.PENDING_POD_TOKEN"
+
+        private val WARM_FAST_ACTIONS = setOf(
+            ACTION_OPEN_PANEL,
+            ACTION_CLOSE_PANEL,
+            ACTION_TOGGLE_PANEL,
+            ACTION_OPEN_TRIGGER_ZONE_OVERLAY,
+            ACTION_REGION_SCREENSHOT,
+            ACTION_SCREEN_ASSISTANT,
+            ACTION_BREENO_TOUCH
+        )
 
         fun start(context: Context, action: String = ACTION_START, silentOnReject: Boolean = false): Boolean =
             dispatch(context, action, silentOnReject).accepted
 
-        internal fun dispatch(context: Context, action: String = ACTION_START, silentOnReject: Boolean = false): OverlayStartReceipt {
+        internal fun dispatch(
+            context: Context,
+            action: String = ACTION_START,
+            silentOnReject: Boolean = false,
+            pendingPodToken: Long = 0L
+        ): OverlayStartReceipt {
             if (action == ACTION_STOP) { stop(context); return OverlayStartReceipt.REQUEST_ACCEPTED }
             val repo = MinusOneRepository.getInstance(context)
             return dispatchOverlayForegroundCommand(
-                context, OverlayService::class.java, action, repo.state.value.triggerConfig.serviceEnabled,
-                repo.isOverlayServiceRunning.value, repo.isPanelExpanded.value, silentOnReject,
-                action == ACTION_SCREEN_ASSISTANT || action == ACTION_REGION_SCREENSHOT, ACTION_OPEN_PANEL
+                context = context,
+                serviceClass = OverlayService::class.java,
+                action = action,
+                serviceEnabled = repo.state.value.triggerConfig.serviceEnabled,
+                isServiceRunning = repo.isOverlayServiceRunning.value,
+                isPanelExpanded = repo.isPanelExpanded.value,
+                silentOnReject = silentOnReject,
+                isCaptureAction = action == ACTION_SCREEN_ASSISTANT || action == ACTION_REGION_SCREENSHOT,
+                openPanelAction = ACTION_OPEN_PANEL,
+                extraConfigurer = if (pendingPodToken > 0L) {
+                    { intent -> intent.putExtra(EXTRA_PENDING_POD_TOKEN, pendingPodToken) }
+                } else null
             ) { failure, silent ->
                 reportOverlayStartRejected(context, TAG, failure, silent) {
                     MinusOneRepository.getInstance(context.applicationContext).setOverlayServiceRunning(false)
@@ -1648,4 +1589,15 @@ class OverlayService : Service() {
             }
         }
     }
+}
+
+internal fun clearPendingPanelPodForToken(
+    pendingPodToken: Long,
+    clearByToken: (Long) -> Unit = { token ->
+        com.example.globalminusone.system.ai.ScreenCaptureAiBridge.clearPendingPanelPod(token)
+    }
+): Boolean {
+    if (pendingPodToken <= 0L) return false
+    clearByToken(pendingPodToken)
+    return true
 }

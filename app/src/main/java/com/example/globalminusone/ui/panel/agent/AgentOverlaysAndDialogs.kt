@@ -17,13 +17,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -37,6 +33,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -44,17 +41,25 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.ScreenAssistantConfig
+import com.example.globalminusone.ui.panel.PanelConfirmDialog
+import com.example.globalminusone.ui.shared.GmoConfirmSpec
 import com.example.globalminusone.data.agent.AgentPrivacySettings
 import com.example.globalminusone.data.agent.AgentSessionSummary
 import com.example.globalminusone.data.agent.filterAndGroupAgentSessions
 import com.example.globalminusone.data.ai.AiModelPoolPolicy
 import com.example.globalminusone.data.ai.AiUsageSlot
 import com.example.globalminusone.data.ai.ResolvedAiTarget
+import com.example.globalminusone.data.style.GmoMetricsDp
 import com.example.globalminusone.system.agent.SelfAgentOrchestrator
 import com.example.globalminusone.system.ai.AiModelPoolStore
+import com.example.globalminusone.theme.GmoTheme
 import com.example.globalminusone.ui.AppIcons as Icons
-import com.example.globalminusone.ui.settings.AiModelPoolEditorBody
-import com.example.globalminusone.ui.settings.SearchableAiModelPickerModal
+import com.example.globalminusone.ui.shared.AiModelPoolEditorBody
+import com.example.globalminusone.ui.shared.GmoCompactSwitch
+import com.example.globalminusone.ui.shared.GmoHairlineDivider
+import com.example.globalminusone.ui.shared.GmoSectionCard
+import com.example.globalminusone.ui.shared.SearchableAiModelPickerModal
+import com.example.globalminusone.ui.shared.WorkspaceDialogFrame
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -117,6 +122,34 @@ internal fun ActiveModelSelectorPill(
                         }
                     }
                 }
+            },
+            dialogHost = { title, subtitle, onDialogDismiss, onDialogManage, body ->
+                if (com.example.globalminusone.ui.panel.LocalPanelModalHostOrNull.current != null) {
+                    com.example.globalminusone.ui.panel.PanelAlertDialog(
+                        onDismissRequest = onDialogDismiss,
+                        title = { Text(title, fontWeight = FontWeight.Bold, fontSize = 15.sp) },
+                        text = body,
+                        confirmButton = {
+                            TextButton(onClick = { onDialogDismiss(); onDialogManage() }) { Text("管理模型池") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = onDialogDismiss) { Text("取消") }
+                        },
+                        allowScrollableChrome = false
+                    )
+                } else {
+                    WorkspaceDialogFrame(
+                        title = title,
+                        subtitle = subtitle,
+                        onDismiss = onDialogDismiss,
+                        confirmButton = {
+                            FilledTonalButton(onClick = { onDialogDismiss(); onDialogManage() }) { Text("管理模型池") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = onDialogDismiss) { Text("取消") }
+                        }
+                    ) { body() }
+                }
             }
         )
     }
@@ -129,12 +162,13 @@ private fun ModelSelectorPillChip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val gmo = GmoTheme.colors
     Surface(
         onClick = onClick,
         modifier = modifier,
-        shape = RoundedCornerShape(999.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant)
+        shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp),
+        color = gmo.surfaceWell,
+        contentColor = gmo.textPrimary
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -145,11 +179,12 @@ private fun ModelSelectorPillChip(
                 text = active?.let { "${it.profile.name} · ${it.model}" } ?: "配置模型",
                 fontSize = 11.5.sp,
                 fontWeight = FontWeight.Medium,
+                color = gmo.textPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
-            Icon(Icons.Rounded.ArrowDropDown, "切换模型", Modifier.size(16.dp))
+            Icon(Icons.Rounded.ArrowDropDown, "切换模型", Modifier.size(16.dp), tint = gmo.textSecondary)
         }
     }
 }
@@ -177,7 +212,7 @@ private fun CrossProviderSwitchConfirmDialog(
             }
         )
     } else {
-        com.example.globalminusone.ui.settings.WorkspaceDialogFrame(
+        WorkspaceDialogFrame(
             title = "切换至其他模型服务商",
             onDismiss = onDismiss,
             confirmButton = { TextButton(onClick = { onConfirm(target, true) }) { Text("开启新对话") } },
@@ -196,10 +231,11 @@ internal fun AgentMoreActionSheet(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val gmo = GmoTheme.colors
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.28f))
+            .background(Color.Black.copy(alpha = 0.34f))
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss),
         contentAlignment = Alignment.BottomCenter
     ) {
@@ -207,13 +243,13 @@ internal fun AgentMoreActionSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {}),
-            shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant)
+            shape = RoundedCornerShape(topStart = GmoMetricsDp.SHEET_RADIUS.dp, topEnd = GmoMetricsDp.SHEET_RADIUS.dp),
+            color = gmo.sheetBg,
+            contentColor = gmo.textPrimary
         ) {
             Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 MoreActionSheetRow(Icons.Rounded.History, "历史对话", "查看、切换或删除过往会话") {
                     onDismiss(); onOpenOverlay(AgentActiveOverlay.SESSIONS)
@@ -249,23 +285,25 @@ internal fun AgentMoreActionSheet(
 @NonRestartableComposable
 @Composable
 private fun MoreActionSheetRow(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit) {
+    val gmo = GmoTheme.colors
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow
+        shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp),
+        color = gmo.surfaceCard,
+        contentColor = gmo.textPrimary
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = 10.dp, vertical = 7.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(icon, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+            Icon(icon, null, Modifier.size(18.dp), tint = gmo.accent)
             Column(Modifier.weight(1f)) {
-                Text(title, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                Text(title, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = gmo.textPrimary)
                 Text(
                     subtitle,
                     fontSize = 10.5.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = gmo.textSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -278,37 +316,58 @@ private fun MoreActionSheetRow(icon: ImageVector, title: String, subtitle: Strin
 internal fun AgentOverlayScrimCard(
     title: String,
     onDismiss: () -> Unit,
+    busy: Boolean = false,
+    dismissOnClickOutside: Boolean = !busy,
     content: @Composable () -> Unit
 ) {
+    val gmo = GmoTheme.colors
+    val scrimDismissEnabled = !busy && dismissOnClickOutside
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.42f))
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss),
+            .background(Color.Black.copy(alpha = 0.42f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = { if (scrimDismissEnabled) onDismiss() }
+            ),
         contentAlignment = Alignment.BottomCenter
     ) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp)
+                .padding(12.dp)
                 .heightIn(max = 460.dp)
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {}),
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant)
+            shape = RoundedCornerShape(GmoMetricsDp.CARD_RADIUS.dp),
+            color = gmo.sheetBg,
+            contentColor = gmo.textPrimary
         ) {
             Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(title, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                    TextButton(onClick = onDismiss) { Text("关闭", fontSize = 12.sp) }
-                }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                AgentOverlayScrimHeader(title = title, busy = busy, onDismiss = onDismiss)
+                GmoHairlineDivider(colors = gmo)
                 content()
             }
+        }
+    }
+}
+
+@NonRestartableComposable
+@Composable
+private fun AgentOverlayScrimHeader(
+    title: String,
+    busy: Boolean,
+    onDismiss: () -> Unit
+) {
+    val gmo = GmoTheme.colors
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(title, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = gmo.textPrimary)
+        TextButton(enabled = !busy, onClick = onDismiss) {
+            Text(if (busy) "处理中…" else "关闭", fontSize = 12.sp, color = if (busy) gmo.textMuted else gmo.accentText)
         }
     }
 }
@@ -321,6 +380,7 @@ internal fun AgentSessionsOverlayBody(
     onSelectSession: (String) -> Unit,
     onDeleteSession: (String) -> Unit
 ) {
+    val gmo = GmoTheme.colors
     var searchQuery by remember { mutableStateOf("") }
     val grouped = remember(sessions, searchQuery) { filterAndGroupAgentSessions(sessions, searchQuery) }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -329,13 +389,13 @@ internal fun AgentSessionsOverlayBody(
             sessions.isEmpty() -> Text(
                 "暂无已保存会话（发送消息后自动保存在本地）",
                 fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = gmo.textSecondary,
                 modifier = Modifier.padding(vertical = 12.dp)
             )
             grouped.isEmpty() -> Text(
                 "未找到匹配「$searchQuery」的历史对话",
                 fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = gmo.textSecondary,
                 modifier = Modifier.padding(vertical = 12.dp)
             )
             else -> LazyColumn(
@@ -346,7 +406,7 @@ internal fun AgentSessionsOverlayBody(
                     item(key = "grp_$groupLabel") {
                         Text(
                             groupLabel, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 2.dp, bottom = 1.dp)
+                            color = gmo.textSecondary, modifier = Modifier.padding(start = 4.dp, top = 2.dp, bottom = 1.dp)
                         )
                     }
                     items(list, key = { it.id }) { s ->
@@ -365,26 +425,39 @@ private fun SessionSearchBarRow(
     onQueryChange: (String) -> Unit,
     onNewSession: () -> Unit
 ) {
+    val gmo = GmoTheme.colors
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-        OutlinedTextField(
+        com.example.globalminusone.ui.shared.GmoTextField(
             value = query,
             onValueChange = onQueryChange,
-            placeholder = { Text("搜索对话标题或正文…", fontSize = 11.5.sp) },
-            leadingIcon = { Icon(Icons.Rounded.Search, null, Modifier.size(16.dp)) },
+            placeholder = { Text("搜索对话标题或正文…", fontSize = 11.5.sp, color = gmo.textMuted) },
+            leadingIcon = { Icon(Icons.Rounded.Search, null, Modifier.size(16.dp), tint = gmo.textSecondary) },
             trailingIcon = {
                 if (query.isNotEmpty()) {
                     IconButton(onClick = { onQueryChange("") }, modifier = Modifier.size(24.dp)) {
-                        Icon(Icons.Rounded.Close, "清空", Modifier.size(14.dp))
+                        Icon(Icons.Rounded.Close, "清空", Modifier.size(14.dp), tint = gmo.textSecondary)
                     }
                 }
             },
             singleLine = true,
-            shape = RoundedCornerShape(10.dp),
+            shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp),
+            colors = gmo,
             modifier = Modifier.weight(1f)
         )
-        FilledTonalButton(onClick = onNewSession) {
-            Icon(Icons.Rounded.Add, null, Modifier.size(15.dp))
-            Text(" 新对话", fontSize = 11.5.sp)
+        Surface(
+            onClick = onNewSession,
+            shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp),
+            color = gmo.surfaceControl,
+            contentColor = gmo.textPrimary
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Icon(Icons.Rounded.Add, null, Modifier.size(15.dp), tint = gmo.accent)
+                Text("新对话", fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+            }
         }
     }
 }
@@ -396,14 +469,16 @@ private fun SessionHistoryRow(
     onSelect: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val gmo = GmoTheme.colors
     val time = remember(summary.updatedAtMs) {
         SimpleDateFormat("MM-dd HH:mm", Locale.ROOT).format(Date(summary.updatedAtMs))
     }
     Surface(
         onClick = onSelect,
-        shape = RoundedCornerShape(10.dp),
-        color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(0.6.dp, if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant)
+        shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp),
+        color = if (active) gmo.accentSoft else gmo.surfaceCard,
+        contentColor = gmo.textPrimary,
+        border = if (active) BorderStroke(1.dp, gmo.accentRing) else null
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 7.dp),
@@ -411,12 +486,19 @@ private fun SessionHistoryRow(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                Text(summary.title, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    summary.title,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = if (active) gmo.accentText else gmo.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
                 if (summary.lastPreview.isNotBlank()) {
                     Text(
                         summary.lastPreview,
                         fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = gmo.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -424,17 +506,29 @@ private fun SessionHistoryRow(
                 Text(
                     "$time · ${summary.messageCount} 条消息",
                     fontSize = 10.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = gmo.textMuted
                 )
             }
-            IconButton(onClick = onDelete, modifier = Modifier.size(28.dp)) {
-                Icon(Icons.Rounded.DeleteOutline, "删除", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
+            var confirmDeleteSession by remember(summary.id) { mutableStateOf(false) }
+            IconButton(onClick = { confirmDeleteSession = true }, modifier = Modifier.size(28.dp)) {
+                Icon(Icons.Rounded.DeleteOutline, "删除", Modifier.size(16.dp), tint = gmo.destructive)
+            }
+            if (confirmDeleteSession) {
+                PanelConfirmDialog(
+                    spec = GmoConfirmSpec(
+                        title = "删除 AI 会话记录？",
+                        message = "确定要删除「${summary.title}」（共 ${summary.messageCount} 条消息）吗？删除后无法恢复。",
+                        confirmLabel = "确认删除",
+                        destructive = true,
+                        onConfirm = onDelete
+                    ),
+                    onDismiss = { confirmDeleteSession = false }
+                )
             }
         }
     }
 }
 
-@NonRestartableComposable
 @Composable
 internal fun AgentPrivacyOverlayBody(
     privacy: AgentPrivacySettings,
@@ -442,49 +536,80 @@ internal fun AgentPrivacyOverlayBody(
     hasMessages: Boolean = false,
     onStartFreshSession: (() -> Unit)? = null
 ) {
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    val gmo = GmoTheme.colors
+    var confirmClearSession by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
             "默认全部关闭。仅当对应开关开启时，AI 才能读取该模块内容；API Key 永不开放读取。撤权仅停止后续读取并自动隔离撤权前历史上下文，已发给模型的内容无法撤回。",
             fontSize = 11.5.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            color = gmo.textSecondary
         )
-        PrivacyToggleRow("允许 AI 读取负一屏便签", privacy.allowReadNotes) {
-            onUpdatePrivacy(privacy.copy(allowReadNotes = it))
-        }
-        PrivacyToggleRow("允许 AI 读取剪贴板历史", privacy.allowReadClipboard) {
-            onUpdatePrivacy(privacy.copy(allowReadClipboard = it))
-        }
-        PrivacyToggleRow("允许 AI 读取待办清单", privacy.allowReadTodos) {
-            onUpdatePrivacy(privacy.copy(allowReadTodos = it))
-        }
-        PrivacyToggleRow("允许 AI 读取临时中转站", privacy.allowReadStash) {
-            onUpdatePrivacy(privacy.copy(allowReadStash = it))
+        GmoSectionCard(contentSpacing = 6.dp, colors = gmo) {
+            PrivacyToggleRow("允许 AI 读取负一屏便签", privacy.allowReadNotes) {
+                onUpdatePrivacy(privacy.copy(allowReadNotes = it))
+            }
+            GmoHairlineDivider(colors = gmo)
+            PrivacyToggleRow("允许 AI 读取剪贴板历史", privacy.allowReadClipboard) {
+                onUpdatePrivacy(privacy.copy(allowReadClipboard = it))
+            }
+            GmoHairlineDivider(colors = gmo)
+            PrivacyToggleRow("允许 AI 读取待办清单", privacy.allowReadTodos) {
+                onUpdatePrivacy(privacy.copy(allowReadTodos = it))
+            }
+            GmoHairlineDivider(colors = gmo)
+            PrivacyToggleRow("允许 AI 读取临时中转站", privacy.allowReadStash) {
+                onUpdatePrivacy(privacy.copy(allowReadStash = it))
+            }
         }
         if (hasMessages && onStartFreshSession != null) {
-            FilledTonalButton(onClick = onStartFreshSession, modifier = Modifier.fillMaxWidth()) {
+            FilledTonalButton(onClick = { confirmClearSession = true }, modifier = Modifier.fillMaxWidth()) {
                 Text("清空历史上下文并开启新对话", fontSize = 12.sp)
             }
         }
+    }
+    if (confirmClearSession && onStartFreshSession != null) {
+        PanelConfirmDialog(
+            spec = GmoConfirmSpec(
+                title = "清空当前对话上下文？",
+                message = "将清空当前会话上下文并开启全新对话，确定继续吗？",
+                confirmLabel = "确认清空",
+                destructive = true,
+                onConfirm = onStartFreshSession
+            ),
+            onDismiss = { confirmClearSession = false }
+        )
     }
 }
 
 @NonRestartableComposable
 @Composable
 private fun PrivacyToggleRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    val gmo = GmoTheme.colors
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(label, fontSize = 12.5.sp)
-        Switch(checked = checked, onCheckedChange = onChange)
+        Text(label, fontSize = 12.5.sp, color = gmo.textPrimary, modifier = Modifier.weight(1f))
+        GmoCompactSwitch(checked = checked, onCheckedChange = onChange, colors = gmo)
     }
 }
 
 @NonRestartableComposable
 @Composable
-internal fun AgentModelPoolOverlayBody(saConfig: ScreenAssistantConfig) {
+internal fun AgentModelPoolOverlayBody(
+    saConfig: ScreenAssistantConfig,
+    onDirtyStateChange: ((Boolean) -> Unit)? = null,
+    onBusyStateChange: ((Boolean) -> Unit)? = null
+) {
     Box(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
-        AiModelPoolEditorBody(fallbackSaConfig = saConfig)
+        AiModelPoolEditorBody(
+            fallbackSaConfig = saConfig,
+            onDirtyStateChange = onDirtyStateChange,
+            onBusyStateChange = onBusyStateChange,
+            confirmDialogHost = { spec, isBusy, dismiss ->
+                PanelConfirmDialog(spec = spec, busy = isBusy, onDismiss = dismiss)
+            }
+        )
     }
 }

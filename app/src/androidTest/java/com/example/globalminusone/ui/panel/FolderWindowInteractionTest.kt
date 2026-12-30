@@ -27,8 +27,12 @@ import com.example.globalminusone.data.GlobalMinusOneState
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.PageConfig
 import com.example.globalminusone.ui.panel.cards.AppContextMenuTarget
-import com.example.globalminusone.ui.panel.container.FolderContainerCard
-import com.example.globalminusone.ui.panel.container.NestedContainerComponents
+import com.example.globalminusone.ui.panel.cards.rememberCardLayoutActions
+import com.example.globalminusone.ui.panel.cards.rememberLegacyContainerActions
+import com.example.globalminusone.ui.panel.container.FolderContainerContent
+import com.example.globalminusone.ui.panel.container.NestedContainerContent
+import com.example.globalminusone.ui.panel.editor.rememberCardDestinationPicker
+import com.example.globalminusone.ui.panel.editor.rememberCardPropertyEditors
 
 /** Actual Compose measurement and pointer-chain regressions. Requires device execution;
  * JVM policy tests cannot prove either window visibility or hold continuity. */
@@ -53,8 +57,17 @@ class FolderWindowInteractionTest {
                 CompositionLocalProvider(LocalPanelPalette provides palette) {
                     // Reproduce the real anchor constraint, rather than mounting a full-screen modal directly.
                     Box(Modifier.size(72.dp, 84.dp)) {
-                        FolderContainerCard(current, 0, state, repo, null, false, {}, {}) {
-                            NestedContainerComponents(current, 0, state, repo, {}) { item ->
+                        val layoutActions = rememberCardLayoutActions(repo)
+                        FolderContainerContent(
+                            current, 0,
+                            layoutActions,
+                            rememberCardPropertyEditors(repo, null),
+                            rememberCardDestinationPicker(repo),
+                            rememberLegacyContainerActions(repo, null),
+                            state.advancedConfig.eyeProtectionEnabled,
+                            false, {}, {}
+                        ) { snapshot ->
+                            NestedContainerContent(current, 0, snapshot, layoutActions, {}) { item ->
                                 AppContextMenuTarget("", item.title, true, {}, Modifier.fillMaxSize().testTag("folder-child")) {
                                     Text(item.title)
                                 }

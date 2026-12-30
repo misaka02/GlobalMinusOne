@@ -21,7 +21,6 @@ import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.encodeToString
 
 @Serializable
 enum class BackupExportMode(val label: String) {
@@ -125,21 +124,16 @@ fun sanitizeExternalBackupShellCards(state: GlobalMinusOneState): GlobalMinusOne
     val sanitizedLibrary = state.subPanelLibrary.map { tpl ->
         tpl.copy(pages = tpl.pages.map { p -> p.copy(components = sanitizeShellComponents(p.components)) })
     }
-    val sanitizedProfiles = state.profiles.map { profile ->
-        if (profile.stateJson.isBlank()) {
-            profile
-        } else {
-            val decoded = runCatching { NativeBackupCodec.json.decodeFromString<GlobalMinusOneState>(profile.stateJson) }.getOrNull()
-                ?: return@map profile
-            val cleanedSnapshot = decoded.copy(
-                pages = decoded.pages.map { p -> p.copy(components = sanitizeShellComponents(p.components)) },
-                subPanelLibrary = decoded.subPanelLibrary.map { tpl ->
-                    tpl.copy(pages = tpl.pages.map { p -> p.copy(components = sanitizeShellComponents(p.components)) })
-                }
-            )
-            if (cleanedSnapshot == decoded) profile
-            else profile.copy(stateJson = NativeBackupCodec.json.encodeToString(cleanedSnapshot))
-        }
+    val sanitizedProfiles = NativeBackupCodec.transformProfileSnapshots(
+        state.profiles,
+        contextTag = "sanitizeExternalBackupShellCards"
+    ) { decoded ->
+        decoded.copy(
+            pages = decoded.pages.map { p -> p.copy(components = sanitizeShellComponents(p.components)) },
+            subPanelLibrary = decoded.subPanelLibrary.map { tpl ->
+                tpl.copy(pages = tpl.pages.map { p -> p.copy(components = sanitizeShellComponents(p.components)) })
+            }
+        )
     }
     return state.copy(pages = sanitizedPages, subPanelLibrary = sanitizedLibrary, profiles = sanitizedProfiles)
 }
@@ -191,15 +185,39 @@ fun buildBackupSourceSummary(
     )
 }
 
+/** Minimal host layout dimensions required for backup compatibility checks without copying full state. */
+data class BackupHostDimensions(
+    val panelWidthPercent: Int,
+    val panelHeightPercent: Int,
+    val gridColumns: Int,
+    val pageCount: Int = 1
+)
+
 /** Detects layout/dimension mismatches between imported backup and the host device's panel settings. */
 fun analyzeBackupCompatibility(
     incoming: GlobalMinusOneState,
     current: GlobalMinusOneState,
     selectedPageIds: Set<String> = emptySet()
+): List<BackupCompatibilityIssue> = analyzeBackupCompatibility(
+    incoming = incoming,
+    host = BackupHostDimensions(
+        panelWidthPercent = current.themeConfig.panelWidthPercent,
+        panelHeightPercent = current.themeConfig.panelHeightPercent,
+        gridColumns = current.advancedConfig.gridColumns,
+        pageCount = current.pages.size
+    ),
+    selectedPageIds = selectedPageIds
+)
+
+/** Detects layout/dimension mismatches using narrow host dimension values (zero full-state allocation). */
+fun analyzeBackupCompatibility(
+    incoming: GlobalMinusOneState,
+    host: BackupHostDimensions,
+    selectedPageIds: Set<String> = emptySet()
 ): List<BackupCompatibilityIssue> {
     val issues = mutableListOf<BackupCompatibilityIssue>()
     val inW = incoming.themeConfig.panelWidthPercent
-    val curW = current.themeConfig.panelWidthPercent
+    val curW = host.panelWidthPercent
     if (abs(inW - curW) >= 10) {
         issues += BackupCompatibilityIssue(
             title = "面板宽度差异较大",
@@ -207,7 +225,7 @@ fun analyzeBackupCompatibility(
         )
     }
     val inH = incoming.themeConfig.panelHeightPercent
-    val curH = current.themeConfig.panelHeightPercent
+    val curH = host.panelHeightPercent
     if (abs(inH - curH) >= 12) {
         issues += BackupCompatibilityIssue(
             title = "面板高度差异较大",
@@ -215,7 +233,7 @@ fun analyzeBackupCompatibility(
         )
     }
     val inCols = incoming.advancedConfig.gridColumns
-    val curCols = current.advancedConfig.gridColumns
+    val curCols = host.gridColumns
     if (inCols != curCols) {
         issues += BackupCompatibilityIssue(
             title = "自由画布网格列基数不同",

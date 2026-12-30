@@ -4,68 +4,134 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.widget.VideoView
+import android.graphics.Bitmap
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.os.Build
-import com.example.globalminusone.data.policy.Android17CompatPolicy
+import android.os.Handler
+import android.os.Looper
+import android.widget.Toast
+import android.widget.VideoView
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.layout.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.globalminusone.core.async.runCatchingCancellable
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
+import com.example.globalminusone.data.policy.Android17CompatPolicy
+import com.example.globalminusone.data.style.GmoMetricsDp
 import com.example.globalminusone.system.file.BrowserPreview
 import com.example.globalminusone.system.file.FileBrowserIo
 import com.example.globalminusone.system.media.ImageClipboard
+import com.example.globalminusone.theme.GmoTheme
+import com.example.globalminusone.theme.GmoTypography
 import com.example.globalminusone.ui.AppIcons as Icons
+import com.example.globalminusone.ui.panel.LocalFloatingWindowContentVisible
+import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
+import com.example.globalminusone.ui.shared.GmoButtonTone
+import com.example.globalminusone.ui.shared.GmoSectionCard
+import com.example.globalminusone.ui.shared.GmoSlimSliderRow
+import com.example.globalminusone.ui.shared.GmoTextButton
+import com.example.globalminusone.ui.shared.GmoTonalButton
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import com.example.globalminusone.ui.panel.LocalFloatingWindowContentVisible
-import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
 
 /** Fit uses the bitmap's aspect ratio; letterboxing is not draggable image content. */
 internal fun imagePanLimit(viewWidth: Int, viewHeight: Int, imageWidth: Int, imageHeight: Int, scale: Float): Offset {
     if (minOf(viewWidth, viewHeight, imageWidth, imageHeight) <= 0) return Offset.Zero
     val fit = minOf(viewWidth.toFloat() / imageWidth, viewHeight.toFloat() / imageHeight)
     val zoom = scale.takeIf { it.isFinite() }?.coerceIn(1f, 8f) ?: 1f
-    return Offset(((imageWidth * fit * zoom - viewWidth) / 2f).coerceAtLeast(0f),
-        ((imageHeight * fit * zoom - viewHeight) / 2f).coerceAtLeast(0f))
+    return Offset(
+        ((imageWidth * fit * zoom - viewWidth) / 2f).coerceAtLeast(0f),
+        ((imageHeight * fit * zoom - viewHeight) / 2f).coerceAtLeast(0f)
+    )
 }
 
-internal data class PdfPageControls(val page: Int, val pages: Int, val loading: Boolean,
-    val onPrevious: () -> Unit, val onNext: () -> Unit)
+internal data class PdfPageControls(
+    val page: Int,
+    val pages: Int,
+    val loading: Boolean,
+    val onPrevious: () -> Unit,
+    val onNext: () -> Unit
+)
 
 @Composable
-internal fun ZoomableFileImage(preview: BrowserPreview.Image, title: String, gif: Boolean,
-    pdfControls: PdfPageControls? = null) {
+internal fun ImagePreviewDisposableHost(preview: BrowserPreview.Image, title: String, gif: Boolean) {
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val bitmap = preview.bitmap
+    if (bitmap.isRecycled) return
+    key(bitmap) {
+        DisposableEffect(bitmap) {
+            onDispose { mainHandler.post { if (!bitmap.isRecycled) bitmap.recycle() } }
+        }
+        ZoomableFileImage(preview, title, gif)
+    }
+}
+
+@Composable
+internal fun ZoomableFileImage(
+    preview: BrowserPreview.Image,
+    title: String,
+    gif: Boolean,
+    pdfControls: PdfPageControls? = null
+) {
     val context = LocalContext.current
     val copyScope = rememberCoroutineScope()
     var imageMenu by remember { mutableStateOf(false) }
@@ -80,111 +146,173 @@ internal fun ZoomableFileImage(preview: BrowserPreview.Image, title: String, gif
     }
     LaunchedEffect(viewport, preview.bitmap) { pan = clampPan(pan) }
     Box(Modifier.fillMaxSize()) {
-    Column(Modifier.fillMaxSize()) {
-        if (pdfControls == null) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                Text("${(scale * 100).toInt()}% · 双指缩放/拖移 · 双击复位${if (gif) " · GIF首帧" else ""}",
-                    Modifier.weight(1f).padding(start = 8.dp), style = MaterialTheme.typography.labelSmall)
-                TextButton(onClick = { reset() }) { Text("复位") }
-                TextButton(onClick = { imageMenu = true }) { Text("更多") }
-            }
-        } else {
-            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                IconButton(onClick = pdfControls.onPrevious, enabled = pdfControls.page > 1 && !pdfControls.loading,
-                    modifier = Modifier.size(48.dp)) { Icon(Icons.ArrowBack, "上一页") }
-                Text("${pdfControls.page} / ${pdfControls.pages} · ${(scale * 100).toInt()}% · 双指",
-                    Modifier.weight(1f).padding(horizontal = 4.dp), maxLines = 1,
-                    overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
-                    style = MaterialTheme.typography.labelSmall)
-                IconButton(onClick = pdfControls.onNext, enabled = pdfControls.page < pdfControls.pages && !pdfControls.loading,
-                    modifier = Modifier.size(48.dp)) { Icon(Icons.ArrowForward, "下一页") }
-                IconButton(onClick = { reset() }, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.RestartAlt, "复位缩放")
+        Column(Modifier.fillMaxSize()) {
+            ZoomableImageTopBar(
+                scale = scale,
+                gif = gif,
+                pdfControls = pdfControls,
+                onReset = ::reset,
+                onOpenMenu = { imageMenu = true }
+            )
+            Box(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .clipToBounds()
+                    .onSizeChanged { viewport = it }
+                    .pointerInput(preview.bitmap) { detectTapGestures(onDoubleTap = { reset() }) }
+                    .pointerInput(preview.bitmap) {
+                        detectTransformGestures { centroid, movement, zoom, _ ->
+                            val old = scale
+                            val next = (old * zoom).coerceIn(1f, 8f)
+                            val center = Offset(viewport.width / 2f, viewport.height / 2f)
+                            val shifted = (pan + center - centroid) * (next / old) + centroid - center + movement
+                            scale = next
+                            pan = clampPan(shifted)
+                        }
+                    }
+            ) {
+                if (!preview.bitmap.isRecycled) {
+                    Image(
+                        preview.bitmap.asImageBitmap(),
+                        title,
+                        Modifier.fillMaxSize().graphicsLayer {
+                            scaleX = scale; scaleY = scale; translationX = pan.x; translationY = pan.y
+                        },
+                        contentScale = ContentScale.Fit
+                    )
                 }
             }
         }
-        Box(Modifier.weight(1f).fillMaxWidth().clipToBounds().onSizeChanged { viewport = it }
-            .pointerInput(preview.bitmap) { detectTapGestures(onDoubleTap = { reset() }) }
-            .pointerInput(preview.bitmap) {
-                detectTransformGestures { centroid, movement, zoom, _ ->
-                    val old = scale
-                    val next = (old * zoom).coerceIn(1f, 8f)
-                    val center = Offset(viewport.width / 2f, viewport.height / 2f)
-                    val shifted = (pan + center - centroid) * (next / old) + centroid - center + movement
-                    scale = next
-                    pan = clampPan(shifted)
-                }
-            }) {
-            Image(preview.bitmap.asImageBitmap(), title, Modifier.fillMaxSize().graphicsLayer {
-                scaleX = scale; scaleY = scale; translationX = pan.x; translationY = pan.y
-            }, contentScale = ContentScale.Fit)
+        if (imageMenu) {
+            FileWorkspaceActionSheet(
+                "图片操作",
+                listOf(
+                    FileWorkspaceAction("复制图片", Icons.ContentCopy, enabled = !copying) {
+                        imageMenu = false
+                        copyPreviewBitmapToClipboard(context, preview.bitmap, copyScope) { copying = it }
+                    }
+                )
+            ) { imageMenu = false }
         }
     }
-    if (imageMenu) FileWorkspaceActionSheet("图片操作", listOf(
-        FileWorkspaceAction("复制图片", Icons.ContentCopy, enabled = !copying) {
-            imageMenu = false
-            val owned = if (preview.bitmap.isRecycled) null
-            else runCatching { preview.bitmap.copy(android.graphics.Bitmap.Config.ARGB_8888, false) }.getOrNull()
-            if (owned == null) {
-                android.widget.Toast.makeText(context, "无法读取图片", android.widget.Toast.LENGTH_SHORT).show()
-            } else {
-                copying = true
-                copyScope.launch(start = CoroutineStart.UNDISPATCHED) {
-                    try {
-                        ensureActive()
-                        ImageClipboard.copy(context, owned)
-                        android.widget.Toast.makeText(context, "已复制图片", android.widget.Toast.LENGTH_SHORT).show()
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        android.widget.Toast.makeText(context, "复制图片失败", android.widget.Toast.LENGTH_SHORT).show()
-                    } finally {
-                        owned.recycle()
-                        copying = false
-                    }
-                }
-            }
+}
+
+@Composable
+private fun ZoomableImageTopBar(
+    scale: Float,
+    gif: Boolean,
+    pdfControls: PdfPageControls?,
+    onReset: () -> Unit,
+    onOpenMenu: () -> Unit
+) {
+    val gmo = GmoTheme.colors
+    if (pdfControls == null) {
+        val gifSuffix = if (gif) " · GIF首帧" else ""
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "${(scale * 100).toInt()}% · 双指缩放/拖移 · 双击复位$gifSuffix",
+                Modifier.weight(1f).padding(start = 8.dp),
+                style = GmoTypography.hint,
+                color = gmo.textSecondary
+            )
+            GmoTextButton(onClick = onReset, contentColor = gmo.accentText) { Text("复位") }
+            GmoTextButton(onClick = onOpenMenu, contentColor = gmo.accentText) { Text("更多") }
         }
-    )) { imageMenu = false }
+    } else {
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = pdfControls.onPrevious, enabled = pdfControls.page > 1 && !pdfControls.loading, modifier = Modifier.size(48.dp)) {
+                Icon(Icons.ArrowBack, "上一页", tint = gmo.textPrimary)
+            }
+            Text(
+                "${pdfControls.page} / ${pdfControls.pages} · ${(scale * 100).toInt()}% · 双指",
+                Modifier.weight(1f).padding(horizontal = 4.dp),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                style = GmoTypography.hint,
+                color = gmo.textSecondary
+            )
+            IconButton(onClick = pdfControls.onNext, enabled = pdfControls.page < pdfControls.pages && !pdfControls.loading, modifier = Modifier.size(48.dp)) {
+                Icon(Icons.ArrowForward, "下一页", tint = gmo.textPrimary)
+            }
+            IconButton(onClick = onReset, modifier = Modifier.size(48.dp)) { Icon(Icons.RestartAlt, "复位缩放", tint = gmo.textSecondary) }
+        }
+    }
+}
+
+private fun copyPreviewBitmapToClipboard(
+    context: Context,
+    source: Bitmap,
+    scope: kotlinx.coroutines.CoroutineScope,
+    onCopyingChanged: (Boolean) -> Unit
+) {
+    val owned = if (source.isRecycled) null
+    else runCatchingCancellable { source.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
+    if (owned == null) {
+        Toast.makeText(context, "无法读取图片", Toast.LENGTH_SHORT).show()
+        return
+    }
+    onCopyingChanged(true)
+    scope.launch(start = CoroutineStart.UNDISPATCHED) {
+        try {
+            ensureActive()
+            runCatchingCancellable { ImageClipboard.copy(context, owned) }.fold(
+                onSuccess = { Toast.makeText(context, "已复制图片", Toast.LENGTH_SHORT).show() },
+                onFailure = { err ->
+                    AppRuntimeLogStore.warn(RuntimeLogCategory.FILE, "IMAGE_PREVIEW_COPY_FAIL", err.message.orEmpty().take(80))
+                    Toast.makeText(context, "复制图片失败", Toast.LENGTH_SHORT).show()
+                }
+            )
+        } finally {
+            owned.recycle()
+            onCopyingChanged(false)
+        }
     }
 }
 
 @Composable
 internal fun PdfFilePreview(preview: BrowserPreview.Pdf, io: FileBrowserIo) {
     var index by remember(preview) { mutableIntStateOf(0) }
-    var bitmap by remember(preview) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var bitmap by remember(preview) { mutableStateOf<Bitmap?>(null) }
     var error by remember(preview) { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
-    val mainHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
     LaunchedEffect(preview, index) {
         bitmap = null
-        loading = true; error = null
-        try {
+        loading = true
+        error = null
+        runCatchingCancellable {
             val rendered = io.renderPdfPage(preview, index)
             if (!currentCoroutineContext().isActive) {
                 if (!rendered.isRecycled) rendered.recycle()
                 currentCoroutineContext().ensureActive()
             }
-            bitmap = rendered
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            error = e.message ?: "PDF 页面渲染失败，请使用其他应用打开"
-        } finally {
-            loading = false
-        }
+            rendered
+        }.fold(
+            onSuccess = { bitmap = it },
+            onFailure = { err ->
+                AppRuntimeLogStore.warn(RuntimeLogCategory.FILE, "PDF_PAGE_RENDER_FAIL", err.message.orEmpty().take(80))
+                error = err.message ?: "PDF 页面渲染失败，请使用其他应用打开"
+            }
+        )
+        loading = false
     }
+    val gmo = GmoTheme.colors
     Column(Modifier.fillMaxSize()) {
-        if (bitmap == null) FlowRow(Modifier.fillMaxWidth().heightIn(min = 48.dp), horizontalArrangement = Arrangement.Center) {
-            TextButton(onClick = { index-- }, enabled = index > 0 && !loading) { Text("上一页") }
-            Text("${index + 1} / ${preview.pages}", Modifier.padding(12.dp))
-            TextButton(onClick = { index++ }, enabled = index + 1 < preview.pages && !loading) { Text("下一页") }
+        if (bitmap == null) {
+            FlowRow(Modifier.fillMaxWidth().heightIn(min = 48.dp), horizontalArrangement = Arrangement.Center) {
+                GmoTextButton(onClick = { index-- }, enabled = index > 0 && !loading, contentColor = gmo.accentText) { Text("上一页") }
+                Text("${index + 1} / ${preview.pages}", Modifier.padding(12.dp), color = gmo.textPrimary, style = GmoTypography.numericValue)
+                GmoTextButton(onClick = { index++ }, enabled = index + 1 < preview.pages && !loading, contentColor = gmo.accentText) { Text("下一页") }
+            }
         }
-        if (loading) CircularProgressIndicator(Modifier.padding(16.dp))
-        error?.let { Text(it, Modifier.padding(16.dp)) }
+        if (loading) CircularProgressIndicator(Modifier.padding(16.dp), color = gmo.accent)
+        error?.let { Text(it, Modifier.padding(16.dp), color = gmo.destructive) }
         bitmap?.takeUnless { it.isRecycled }?.let { activeBitmap ->
             PdfPagePreviewContent(
-                activeBitmap, mainHandler,
+                activeBitmap,
+                mainHandler,
                 PdfPageControls(index + 1, preview.pages, loading, onPrevious = { index-- }, onNext = { index++ })
             )
         }
@@ -193,8 +321,8 @@ internal fun PdfFilePreview(preview: BrowserPreview.Pdf, io: FileBrowserIo) {
 
 @Composable
 private fun PdfPagePreviewContent(
-    activeBitmap: android.graphics.Bitmap,
-    mainHandler: android.os.Handler,
+    activeBitmap: Bitmap,
+    mainHandler: Handler,
     controls: PdfPageControls
 ) {
     key(activeBitmap) {
@@ -211,11 +339,40 @@ internal fun MediaFilePreview(preview: BrowserPreview.Media) {
     if (preview.video) VideoFilePreview(preview) else AudioFilePreview(preview)
 }
 
+private fun releaseMediaPlayerSafely(
+    old: MediaPlayer?,
+    audioManager: AudioManager?,
+    focusRequest: AudioFocusRequest
+) {
+    runCatchingCancellable { old?.setOnPreparedListener(null) }
+    runCatchingCancellable { old?.setOnCompletionListener(null) }
+    runCatchingCancellable { old?.setOnSeekCompleteListener(null) }
+    runCatchingCancellable { old?.setOnErrorListener(null) }
+    runCatchingCancellable { old?.release() }
+    runCatchingCancellable { audioManager?.abandonAudioFocusRequest(focusRequest) }
+}
+
+private fun formatAudioErrorMessage(what: Int, extra: Int): String = when (extra) {
+    MediaPlayer.MEDIA_ERROR_IO -> "音频读取失败，请检查文件是否存在和读取权限"
+    MediaPlayer.MEDIA_ERROR_UNSUPPORTED, MediaPlayer.MEDIA_ERROR_MALFORMED -> "设备不支持此音频格式，或文件已损坏"
+    else -> "音频播放失败（$what / $extra），可重试播放"
+}
+
+private fun formatAudioStatusLabel(preparing: Boolean, playing: Boolean, ready: Boolean, duration: Int, position: Int): String = when {
+    preparing -> "正在读取音频…"
+    playing -> "正在播放"
+    ready && duration > 0 && position >= duration -> "播放完毕"
+    ready -> "已暂停"
+    else -> "点击播放以读取音频"
+}
+
 /** Audio does not need (or wait for) a VideoView surface. Playback is always explicit. */
+@Suppress("CognitiveComplexMethod", "CyclomaticComplexMethod")
 @Composable
 private fun AudioFilePreview(preview: BrowserPreview.Media) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val audioManager = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }
     val windowContentVisible = LocalFloatingWindowContentVisible.current
     val latestWindowVisible by rememberUpdatedState(windowContentVisible)
@@ -227,38 +384,38 @@ private fun AudioFilePreview(preview: BrowserPreview.Media) {
     var position by remember(preview.uri) { mutableIntStateOf(0) }
     var seekPosition by remember(preview.uri) { mutableStateOf<Float?>(null) }
     var error by remember(preview.uri) { mutableStateOf<String?>(null) }
-    val attributes = remember { AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
-        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build() }
+    val attributes = remember {
+        AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+            .build()
+    }
     val focusRequest = remember(preview.uri, audioManager) {
-        AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN).setAudioAttributes(attributes)
+        AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(attributes)
             .setOnAudioFocusChangeListener { change ->
                 if (change < 0) {
-                    runCatching { player?.pause() }
-                    playing = false
+                    mainHandler.post {
+                        runCatchingCancellable { player?.pause() }
+                        playing = false
+                    }
                 }
             }.build()
     }
     fun releasePlayer() {
         val old = player
-        player = null // Invalidate asynchronous callbacks before releasing.
+        player = null
         ready = false; preparing = false; playing = false
         duration = 0; position = 0; seekPosition = null
-        runCatching { old?.setOnPreparedListener(null) }
-        runCatching { old?.setOnCompletionListener(null) }
-        runCatching { old?.setOnSeekCompleteListener(null) }
-        runCatching { old?.setOnErrorListener(null) }
-        runCatching { old?.release() }
-        runCatching { audioManager?.abandonAudioFocusRequest(focusRequest) }
+        releaseMediaPlayerSafely(old, audioManager, focusRequest)
     }
     fun startPrepared(mp: MediaPlayer) {
-        try {
+        runCatchingCancellable {
             Android17CompatPolicy.resolveAudioPreviewVisibilityError(Build.VERSION.SDK_INT, latestWindowVisible)?.let {
                 error = it; playing = false; return
             }
             val manager = audioManager ?: run {
-                error = "设备暂不支持音频播放"
-                playing = false
-                return
+                error = "设备暂不支持音频播放"; playing = false; return
             }
             if (manager.requestAudioFocus(focusRequest) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
                 error = Android17CompatPolicy.formatAudioFocusDeniedMessage(Build.VERSION.SDK_INT)
@@ -268,11 +425,11 @@ private fun AudioFilePreview(preview: BrowserPreview.Media) {
             if (duration > 0 && position >= duration) { mp.seekTo(0); position = 0 }
             mp.start()
             playing = mp.isPlaying
-            android.util.Log.d("PanelAudioPreview", "started isPlaying=$playing durationMs=$duration")
             error = null
-        } catch (e: Exception) {
+        }.onFailure { err ->
+            AppRuntimeLogStore.warn(RuntimeLogCategory.FILE, "AUDIO_PREVIEW_START_FAIL", err.message.orEmpty().take(80))
             releasePlayer()
-            error = "音频播放失败：${e.message ?: "请重试"}"
+            error = "音频播放失败：${err.message ?: "请重试"}"
         }
     }
     fun play() {
@@ -281,45 +438,44 @@ private fun AudioFilePreview(preview: BrowserPreview.Media) {
         if (ready && current != null) { startPrepared(current); return }
         releasePlayer()
         preparing = true
-        try {
+        runCatchingCancellable {
             val mp = MediaPlayer()
             player = mp
             mp.setAudioAttributes(attributes)
             mp.setOnPreparedListener { prepared ->
                 if (player === prepared) {
-                    duration = runCatching { prepared.duration }.getOrDefault(0).coerceAtLeast(0)
+                    duration = runCatchingCancellable { prepared.duration }.getOrDefault(0).coerceAtLeast(0)
                     ready = true; preparing = false
-                    android.util.Log.d("PanelAudioPreview", "prepared durationMs=$duration")
-                    startPrepared(prepared)
+                    if (MediaPreviewPolicy.shouldAutoStartPreparedAudio(latestWindowVisible)) {
+                        startPrepared(prepared)
+                    }
                 }
             }
             mp.setOnCompletionListener { completed ->
                 if (player === completed) {
                     playing = false; position = duration
-                    android.util.Log.d("PanelAudioPreview", "completed durationMs=$duration")
-                    audioManager?.abandonAudioFocusRequest(focusRequest)
+                    runCatchingCancellable { audioManager?.abandonAudioFocusRequest(focusRequest) }
                 }
             }
             mp.setOnSeekCompleteListener { completed ->
-                if (player === completed) position = runCatching { completed.currentPosition }.getOrDefault(position)
+                if (player === completed) {
+                    position = runCatchingCancellable { completed.currentPosition }.getOrDefault(position)
+                }
             }
             mp.setOnErrorListener { failed, what, extra ->
                 if (player === failed) {
+                    AppRuntimeLogStore.warn(RuntimeLogCategory.FILE, "AUDIO_PREVIEW_MEDIA_ERROR", "what=$what extra=$extra")
                     releasePlayer()
-                    error = when (extra) {
-                        MediaPlayer.MEDIA_ERROR_IO -> "音频读取失败，请检查文件是否存在和读取权限"
-                        MediaPlayer.MEDIA_ERROR_UNSUPPORTED, MediaPlayer.MEDIA_ERROR_MALFORMED -> "设备不支持此音频格式，或文件已损坏"
-                        else -> "音频播放失败（$what / $extra），可重试播放"
-                    }
+                    error = formatAudioErrorMessage(what, extra)
                 }
                 true
             }
-            // Android resolves persisted SAF single-document/tree URIs and FileProvider URIs here.
             mp.setDataSource(context, preview.uri)
             mp.prepareAsync()
-        } catch (e: Exception) {
+        }.onFailure { err ->
+            AppRuntimeLogStore.warn(RuntimeLogCategory.FILE, "AUDIO_PREVIEW_PREPARE_FAIL", err.message.orEmpty().take(80))
             releasePlayer()
-            error = "无法读取音频：${e.message ?: "请检查文件权限后重试"}"
+            error = "无法读取音频：${err.message ?: "请检查文件权限后重试"}"
         }
     }
     DisposableEffect(preview.uri, lifecycle) {
@@ -332,66 +488,143 @@ private fun AudioFilePreview(preview: BrowserPreview.Media) {
         onDispose {
             releasePlayer()
             lifecycle.removeObserver(observer)
-            runCatching { context.unregisterReceiver(receiver) }
+            runCatchingCancellable { context.unregisterReceiver(receiver) }
         }
     }
-    LaunchedEffect(playing, player, windowContentVisible) {
+    LaunchedEffect(playing, preparing, player, windowContentVisible) {
         if (!windowContentVisible) {
-            if (playing) {
-                runCatching { player?.pause() }; playing = false
-                runCatching { audioManager?.abandonAudioFocusRequest(focusRequest) }
+            seekPosition = null
+            if (preparing) {
+                releasePlayer()
+            } else if (playing) {
+                runCatchingCancellable { player?.pause() }
+                playing = false
+                runCatchingCancellable { audioManager?.abandonAudioFocusRequest(focusRequest) }
             }
             return@LaunchedEffect
         }
-        position = runCatching { player?.currentPosition ?: position }.getOrDefault(position).coerceIn(0, duration.coerceAtLeast(0))
+        position = MediaPreviewPolicy.sanitizeAudioPositionMs(
+            runCatchingCancellable { player?.currentPosition ?: position }.getOrDefault(position),
+            duration
+        )
         while (playing) {
-            position = runCatching { player?.currentPosition ?: position }.getOrDefault(position).coerceIn(0, duration.coerceAtLeast(0))
-            delay(250) // Only the visible, actively playing audio updates progress.
+            position = MediaPreviewPolicy.sanitizeAudioPositionMs(
+                runCatchingCancellable { player?.currentPosition ?: position }.getOrDefault(position),
+                duration
+            )
+            delay(250)
         }
     }
     LaunchedEffect(preparing) {
         if (preparing) {
             delay(15_000)
-            if (preparing) { releasePlayer(); error = "音频准备超时，请检查读取权限后重试" }
+            if (preparing) {
+                AppRuntimeLogStore.warn(RuntimeLogCategory.FILE, "AUDIO_PREVIEW_TIMEOUT", "prepareAsync 超过 15s")
+                releasePlayer()
+                error = "音频准备超时，请检查读取权限后重试"
+            }
         }
     }
-    Column(Modifier.fillMaxSize().ownPanelScrollGestures(true).verticalScroll(rememberScrollState()).padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text("音频预览", style = MaterialTheme.typography.titleSmall)
-        Text(if (preparing) "正在读取音频…" else if (playing) "正在播放" else if (ready && duration > 0 && position >= duration) "播放完毕" else if (ready) "已暂停" else "点击播放以读取音频",
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        FlowRow {
-            TextButton(onClick = {
-                if (playing) {
-                    runCatching { player?.pause() }
-                    playing = false
-                    android.util.Log.d("PanelAudioPreview", "paused positionMs=$position")
-                    audioManager?.abandonAudioFocusRequest(focusRequest)
-                } else play()
-            }, enabled = !preparing) { Text(if (playing) "暂停" else if (error != null) "重试播放" else "播放") }
-            TextButton(onClick = { releasePlayer(); error = null }, enabled = player != null) { Text("停止") }
+    AudioPreviewControlsView(
+        statusText = formatAudioStatusLabel(preparing, playing, ready, duration, position),
+        preparing = preparing,
+        playing = playing,
+        ready = ready,
+        hasPlayer = player != null,
+        duration = duration,
+        position = position,
+        seekPosition = seekPosition,
+        error = error,
+        onTogglePlay = {
+            if (playing) {
+                runCatchingCancellable { player?.pause() }
+                playing = false
+                runCatchingCancellable { audioManager?.abandonAudioFocusRequest(focusRequest) }
+            } else play()
+        },
+        onStop = { releasePlayer(); error = null },
+        onSeekChange = { seekPosition = it },
+        onSeekFinished = {
+            seekPosition?.toInt()?.let { target ->
+                runCatchingCancellable { player?.seekTo(target); position = target }
+                    .onFailure { error = "无法调整播放进度，请重试" }
+            }
+            seekPosition = null
         }
-        Slider(
-            value = (seekPosition ?: position.toFloat()).coerceIn(0f, duration.coerceAtLeast(1).toFloat()),
-            onValueChange = { seekPosition = it },
-            onValueChangeFinished = {
-                seekPosition?.toInt()?.let { target ->
-                    runCatching { player?.seekTo(target); position = target }
-                        .onFailure { error = "无法调整播放进度，请重试" }
+    )
+}
+
+@Composable
+private fun AudioPreviewControlsView(
+    statusText: String,
+    preparing: Boolean,
+    playing: Boolean,
+    ready: Boolean,
+    hasPlayer: Boolean,
+    duration: Int,
+    position: Int,
+    seekPosition: Float?,
+    error: String?,
+    onTogglePlay: () -> Unit,
+    onStop: () -> Unit,
+    onSeekChange: (Float) -> Unit,
+    onSeekFinished: () -> Unit
+) {
+    val gmo = GmoTheme.colors
+    val playLabel = when {
+        playing -> "暂停"
+        error != null -> "重试播放"
+        else -> "播放"
+    }
+    val maxDuration = duration.coerceAtLeast(1).toFloat()
+    val shownPos = (seekPosition ?: position.toFloat()).coerceIn(0f, maxDuration)
+    val timeLabel = "${MediaPreviewPolicy.formatMediaTime(shownPos.toInt())} / ${MediaPreviewPolicy.formatMediaTime(duration)}"
+    Column(
+        Modifier.fillMaxSize().ownPanelScrollGestures(true).verticalScroll(rememberScrollState()).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        GmoSectionCard(contentSpacing = 8.dp, colors = gmo) {
+            Text("音频预览", style = GmoTypography.rowLabel, color = gmo.textPrimary)
+            Text(statusText, style = GmoTypography.hint, color = gmo.textSecondary)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                GmoTonalButton(
+                    onClick = onTogglePlay,
+                    enabled = !preparing,
+                    tone = GmoButtonTone.ACCENT_SOFT,
+                    colors = gmo
+                ) {
+                    Text(playLabel)
                 }
-                seekPosition = null
-            },
-            valueRange = 0f..duration.coerceAtLeast(1).toFloat(), enabled = ready && duration > 0
-        )
-        Text("${audioTime(position)} / ${audioTime(duration)}", style = MaterialTheme.typography.bodySmall)
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                GmoTonalButton(
+                    onClick = onStop,
+                    enabled = hasPlayer,
+                    tone = GmoButtonTone.NEUTRAL,
+                    colors = gmo
+                ) {
+                    Text("停止")
+                }
+            }
+            GmoSlimSliderRow(
+                label = "播放进度",
+                value = shownPos,
+                valueRange = 0f..maxDuration,
+                valueText = timeLabel,
+                step = 0f,
+                showNudgeButtons = false,
+                dragPeekEnabled = false,
+                enabled = ready && duration > 0,
+                onValueChange = onSeekChange,
+                onValueChangeFinished = onSeekFinished,
+                colors = gmo
+            )
+            error?.let {
+                Text(it, color = gmo.destructive, style = GmoTypography.hint)
+            }
+        }
     }
 }
 
-private fun audioTime(milliseconds: Int): String {
-    val seconds = milliseconds.coerceAtLeast(0) / 1000
-    return "%d:%02d".format(java.util.Locale.ROOT, seconds / 60, seconds % 60)
-}
-
+@Suppress("CognitiveComplexMethod", "CyclomaticComplexMethod")
 @Composable
 private fun VideoFilePreview(preview: BrowserPreview.Media) {
     val context = LocalContext.current
@@ -408,7 +641,8 @@ private fun VideoFilePreview(preview: BrowserPreview.Media) {
     var resumeAfterCollapse by remember(preview) { mutableStateOf(false) }
     fun stop() {
         restoreAfterCollapse = false; resumeAfterCollapse = false; collapsedPosition = 0
-        view?.stopPlayback(); ready = false; playing = false
+        runCatchingCancellable { view?.stopPlayback() }
+        ready = false; playing = false
     }
     DisposableEffect(preview, lifecycle) {
         val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) stop() }
@@ -418,44 +652,79 @@ private fun VideoFilePreview(preview: BrowserPreview.Media) {
         }
         ContextCompat.registerReceiver(context, receiver, IntentFilter(Intent.ACTION_SCREEN_OFF), ContextCompat.RECEIVER_NOT_EXPORTED)
         onDispose {
-            stop(); lifecycle.removeObserver(observer); runCatching { context.unregisterReceiver(receiver) }
+            stop()
+            lifecycle.removeObserver(observer)
+            runCatchingCancellable { context.unregisterReceiver(receiver) }
         }
     }
-    Column(Modifier.fillMaxSize().padding(12.dp)) {
-        Text(if (preview.video) "视频预览 · 播放能力取决于设备解码器" else "音频预览 · 播放能力取决于设备解码器")
-        FlowRow {
-            TextButton(onClick = {
-                error = null
-                try {
-                    val player = view ?: return@TextButton
-                    if (playing) { player.pause(); playing = false }
-                    else if (ready) { player.start(); playing = true }
-                    else { player.setVideoURI(preview.uri); player.start(); playing = true }
-                } catch (e: Exception) { error = e.message ?: "无法播放，请使用其他应用打开"; stop() }
-            }) { Text(if (playing) "暂停" else "播放") }
-            TextButton(onClick = { stop() }) { Text("停止") }
-            TextButton(onClick = { view?.let { it.seekTo(maxOf(0, it.currentPosition - 10000)) } }, enabled = ready) { Text("后退10秒") }
-            TextButton(onClick = { view?.let { it.seekTo(minOf(it.duration, it.currentPosition + 10000)) } }, enabled = ready) { Text("前进10秒") }
+    val gmo = GmoTheme.colors
+    Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            if (preview.video) "视频预览 · 播放能力取决于设备解码器" else "音频预览 · 播放能力取决于设备解码器",
+            style = GmoTypography.hint,
+            color = gmo.textSecondary
+        )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            GmoTonalButton(
+                tone = GmoButtonTone.ACCENT_SOFT,
+                colors = gmo,
+                onClick = {
+                    error = null
+                    val player = view ?: return@GmoTonalButton
+                    runCatchingCancellable {
+                        if (playing) { player.pause(); playing = false }
+                        else if (ready) { player.start(); playing = true }
+                        else { player.setVideoURI(preview.uri); player.start(); playing = true }
+                    }.onFailure { err ->
+                        AppRuntimeLogStore.warn(RuntimeLogCategory.FILE, "VIDEO_PREVIEW_PLAY_FAIL", err.message.orEmpty().take(80))
+                        error = err.message ?: "无法播放，请使用其他应用打开"
+                        stop()
+                    }
+                }
+            ) { Text(if (playing) "暂停" else "播放") }
+            GmoTonalButton(tone = GmoButtonTone.NEUTRAL, colors = gmo, onClick = { stop() }) { Text("停止") }
+            GmoTextButton(
+                contentColor = gmo.accentText,
+                onClick = {
+                    view?.let { player ->
+                        runCatchingCancellable {
+                            player.seekTo(MediaPreviewPolicy.computeVideoSeekTargetMs(player.currentPosition, player.duration, -10_000))
+                        }
+                    }
+                },
+                enabled = ready
+            ) { Text("后退10秒") }
+            GmoTextButton(
+                contentColor = gmo.accentText,
+                onClick = {
+                    view?.let { player ->
+                        runCatchingCancellable {
+                            player.seekTo(MediaPreviewPolicy.computeVideoSeekTargetMs(player.currentPosition, player.duration, 10_000))
+                        }
+                    }
+                },
+                enabled = ready
+            ) { Text("前进10秒") }
         }
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        error?.let { Text(it, color = gmo.destructive, style = GmoTypography.hint) }
         LaunchedEffect(windowContentVisible, view) {
             val player = view ?: return@LaunchedEffect
             if (lastContentVisible != windowContentVisible) {
                 lastContentVisible = windowContentVisible
                 if (!windowContentVisible) {
-                    // SurfaceView may release its decoder when hidden. Snapshot before
-                    // changing visibility, then prepare/seek explicitly on expansion.
                     if (!restoreAfterCollapse) {
                         restoreAfterCollapse = ready || playing
-                        collapsedPosition = runCatching { player.currentPosition }.getOrDefault(0).coerceAtLeast(0)
+                        collapsedPosition = runCatchingCancellable { player.currentPosition }.getOrDefault(0).coerceAtLeast(0)
                         resumeAfterCollapse = playing
                     }
-                    runCatching { player.pause() }
+                    runCatchingCancellable { player.pause() }
                     ready = false; playing = false
                     player.clearFocus()
                 } else if (restoreAfterCollapse) {
-                    runCatching { player.setVideoURI(preview.uri) }.onFailure {
-                        error = "视频恢复失败，请重新播放"; stop()
+                    runCatchingCancellable { player.setVideoURI(preview.uri) }.onFailure { err ->
+                        AppRuntimeLogStore.warn(RuntimeLogCategory.FILE, "VIDEO_PREVIEW_RESTORE_FAIL", err.message.orEmpty().take(80))
+                        error = "视频恢复失败，请重新播放"
+                        stop()
                     }
                 }
             }
@@ -464,35 +733,41 @@ private fun VideoFilePreview(preview: BrowserPreview.Media) {
             update = { player ->
                 player.visibility = if (windowContentVisible) android.view.View.VISIBLE else android.view.View.INVISIBLE
             },
-            factory = { ctx -> VideoView(ctx).apply {
-                view = this
-                setOnPreparedListener {
-                    if (!latestContentVisible) {
-                        // A pre-collapse asynchronous prepare may finish while hidden.
-                        pause(); ready = false; playing = false
-                    } else {
-                        ready = true
-                        if (restoreAfterCollapse) {
-                            seekTo(collapsedPosition)
-                            if (resumeAfterCollapse) start() else pause()
-                            playing = resumeAfterCollapse
-                            restoreAfterCollapse = false
+            factory = { ctx ->
+                VideoView(ctx).apply {
+                    view = this
+                    setOnPreparedListener {
+                        if (!latestContentVisible) {
+                            runCatchingCancellable { pause() }
+                            ready = false; playing = false
+                        } else {
+                            ready = true
+                            if (restoreAfterCollapse) {
+                                seekTo(collapsedPosition)
+                                if (resumeAfterCollapse) start() else pause()
+                                playing = resumeAfterCollapse
+                                restoreAfterCollapse = false
+                            }
                         }
                     }
+                    setOnCompletionListener { playing = false }
+                    setOnErrorListener { _, what, extra ->
+                        AppRuntimeLogStore.warn(RuntimeLogCategory.FILE, "VIDEO_PREVIEW_MEDIA_ERROR", "what=$what extra=$extra")
+                        error = "设备无法解码此媒体，请使用其他应用打开"
+                        stop()
+                        true
+                    }
                 }
-                setOnCompletionListener { playing = false }
-                setOnErrorListener { _, _, _ ->
-                    error = "设备无法解码此媒体，请使用其他应用打开"; stop(); true
-                }
-            } },
+            },
             onRelease = { released ->
                 released.setOnPreparedListener(null)
                 released.setOnCompletionListener(null)
                 released.setOnErrorListener(null)
-                runCatching { released.stopPlayback() }
+                runCatchingCancellable { released.stopPlayback() }
                 if (view === released) { view = null; ready = false; playing = false }
             },
-            modifier = (if (preview.video) Modifier.fillMaxWidth().weight(1f) else Modifier.fillMaxWidth().height(160.dp)).ownPanelScrollGestures(true)
+            modifier = (if (preview.video) Modifier.fillMaxWidth().weight(1f) else Modifier.fillMaxWidth().height(160.dp))
+                .ownPanelScrollGestures(true)
         )
     }
 }

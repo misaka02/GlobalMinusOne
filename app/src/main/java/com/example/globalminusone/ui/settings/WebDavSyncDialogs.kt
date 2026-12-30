@@ -1,14 +1,13 @@
 package com.example.globalminusone.ui.settings
 
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -22,6 +21,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.backup.DEFAULT_WEB_DAV_REMOTE_PATH
 import com.example.globalminusone.data.backup.WEB_DAV_PROVIDER_PRESETS
 import com.example.globalminusone.data.backup.WEB_DAV_RETENTION_OPTIONS
@@ -30,6 +30,12 @@ import com.example.globalminusone.data.backup.WebDavSyncClient
 import com.example.globalminusone.data.backup.WebDavSyncConfig
 import com.example.globalminusone.data.backup.WebDavSyncCredentialsStore
 import com.example.globalminusone.data.backup.sanitizeHistoryRetentionCount
+import com.example.globalminusone.theme.GmoTheme
+import com.example.globalminusone.ui.shared.GmoHorizontalPresetRail
+import com.example.globalminusone.ui.shared.GmoPresetChipItem
+import com.example.globalminusone.ui.shared.GmoSegmentOption
+import com.example.globalminusone.ui.shared.GmoSegmentedControl
+import com.example.globalminusone.ui.shared.WorkspaceDialogFrame
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -56,34 +62,45 @@ internal fun WebDavConfigDialog(
 
     fun buildDraft() = initial.copy(
         serverUrl = serverUrl.trim(), username = username.trim(), password = password,
-        remotePath = remotePath.trim().ifBlank { DEFAULT_WEB_DAV_REMOTE_PATH },
+        remotePath = normalizeCloudRelativePath(remotePath).ifBlank { DEFAULT_WEB_DAV_REMOTE_PATH },
         encryptionPassphrase = passphrase,
         historyRetentionCount = historyRetention
     )
 
+    val dialogBusy = saving || testing
+    val validation = validateWebDavConfigInput(serverUrl, remotePath, passphrase)
     WorkspaceDialogFrame(
         title = "配置 WebDAV 加密同步",
         subtitle = "公网地址强制 HTTPS；加密口令仅本地持有，遗忘后无法恢复远端快照",
-        onDismiss = { if (!saving) onDismiss() },
-        dismissButton = { SyncActionButton("取消", onDismiss, enabled = !saving, style = SYNC_BTN_TEXT) },
+        onDismiss = { if (!dialogBusy) onDismiss() },
+        dismissOnClickOutside = !dialogBusy,
+        dismissButton = { SyncActionButton("取消", { if (!dialogBusy) onDismiss() }, enabled = !dialogBusy, style = SYNC_BTN_TEXT) },
         confirmButton = {
-            WebDavConfigConfirmRow(
-                testing = testing, saving = saving, canSave = passphrase.length >= 6 && serverUrl.isNotBlank(),
+            WebDavConfigConfirmActions(
+                testing = testing,
+                saving = saving,
+                canTest = validation.canTest,
+                canSave = validation.canSave,
                 onTest = {
-                    testing = true; testStatus = "正在测试连接…"
-                    scope.launch {
-                        testStatus = WebDavSyncClient.testConnection(buildDraft()).getOrElse { it.message ?: "连接失败" }
-                        testing = false
-                    }
+                    launchWebDavTest(
+                        scope = scope,
+                        busy = testing || saving,
+                        draft = buildDraft(),
+                        onTestingChanged = { testing = it },
+                        onStatus = { testStatus = it }
+                    )
                 },
                 onSave = {
-                    saving = true
-                    val updated = buildDraft()
-                    scope.launch {
-                        val ok = withContext(Dispatchers.IO) { WebDavSyncCredentialsStore.save(context, updated) }
-                        saving = false
-                        if (ok) onSave(updated) else onSaveError()
-                    }
+                    launchWebDavSave(
+                        scope = scope,
+                        context = context,
+                        busy = dialogBusy,
+                        updated = buildDraft(),
+                        onSavingChanged = { saving = it },
+                        onSaved = onSave,
+                        onValidationError = { testStatus = it },
+                        onSaveError = onSaveError
+                    )
                 }
             )
         }
@@ -94,30 +111,106 @@ internal fun WebDavConfigDialog(
             password = password, onPasswordChange = { password = it },
             remotePath = remotePath, onRemotePathChange = { remotePath = it },
             passphrase = passphrase, onPassphraseChange = { passphrase = it },
+            enabled = !dialogBusy,
+            serverUrlError = if (serverUrl.isNotEmpty()) validation.serverUrlError else null,
+            remotePathError = validation.remotePathError,
+            passphraseError = if (passphrase.isNotEmpty()) validation.passphraseError else null,
+            inlineBlockReason = validation.firstError(),
             testStatus = testStatus,
             headerContent = {
-                WebDavPresetSelectorRow(serverUrl, selectedPresetHint) { preset ->
+                WebDavPresetSelectorRow(serverUrl, selectedPresetHint, enabled = !dialogBusy) { preset ->
                     serverUrl = preset.serverUrl; remotePath = preset.remotePath; selectedPresetHint = preset.hint
                 }
             },
-            footerContent = { WebDavHistoryRetentionRow(historyRetention) { historyRetention = it } }
+            footerContent = {
+                WebDavHistoryRetentionRow(historyRetention, enabled = !dialogBusy) { historyRetention = it }
+            }
         )
     }
 }
 
+private fun launchWebDavTest(
+    scope: kotlinx.coroutines.CoroutineScope,
+    busy: Boolean,
+    draft: WebDavSyncConfig,
+    onTestingChanged: (Boolean) -> Unit,
+    onStatus: (String) -> Unit
+) {
+    if (busy) return
+    val validation = validateWebDavConfigInput(draft.serverUrl, draft.remotePath, draft.encryptionPassphrase)
+    if (!validation.canTest) {
+        onStatus(validation.serverUrlError ?: validation.remotePathError ?: "WebDAV 配置格式无效")
+        return
+    }
+    val sanitizedDraft = draft.copy(
+        remotePath = validation.normalizedRemotePath.ifBlank { DEFAULT_WEB_DAV_REMOTE_PATH }
+    )
+    onTestingChanged(true)
+    onStatus("正在测试连接…")
+    scope.launch {
+        try {
+            onStatus(testWebDavDraftSafely(sanitizedDraft))
+        } finally {
+            onTestingChanged(false)
+        }
+    }
+}
+
+private fun launchWebDavSave(
+    scope: kotlinx.coroutines.CoroutineScope,
+    context: android.content.Context,
+    busy: Boolean,
+    updated: WebDavSyncConfig,
+    onSavingChanged: (Boolean) -> Unit,
+    onSaved: (WebDavSyncConfig) -> Unit,
+    onValidationError: (String) -> Unit,
+    onSaveError: () -> Unit
+) {
+    if (busy) return
+    val validation = validateWebDavConfigInput(updated.serverUrl, updated.remotePath, updated.encryptionPassphrase)
+    if (!validation.canSave) {
+        onValidationError(validation.firstError() ?: "WebDAV 配置格式无效，请修正后再保存")
+        return
+    }
+    val sanitized = updated.copy(
+        remotePath = validation.normalizedRemotePath.ifBlank { DEFAULT_WEB_DAV_REMOTE_PATH }
+    )
+    onSavingChanged(true)
+    scope.launch {
+        val ok = try {
+            saveWebDavDraftSafely(context, sanitized)
+        } finally {
+            onSavingChanged(false)
+        }
+        if (ok) onSaved(sanitized) else onSaveError()
+    }
+}
+
+private suspend fun testWebDavDraftSafely(draft: WebDavSyncConfig): String =
+    runCatchingCancellable {
+        WebDavSyncClient.testConnection(draft).getOrElse { it.message ?: "连接失败" }
+    }.getOrElse { it.message ?: "连接失败" }
+
+private suspend fun saveWebDavDraftSafely(
+    context: android.content.Context,
+    updated: WebDavSyncConfig
+): Boolean = runCatchingCancellable {
+    withContext(Dispatchers.IO) { WebDavSyncCredentialsStore.save(context, updated) }
+}.getOrDefault(false)
+
+@OptIn(ExperimentalLayoutApi::class)
 @NonRestartableComposable
 @Composable
-private fun WebDavConfigConfirmRow(
+private fun FlowRowScope.WebDavConfigConfirmActions(
     testing: Boolean,
     saving: Boolean,
+    canTest: Boolean,
     canSave: Boolean,
     onTest: () -> Unit,
     onSave: () -> Unit
 ) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        SyncActionButton("测试连接", onTest, enabled = !testing && !saving, style = SYNC_BTN_TEXT)
-        SyncActionButton(if (saving) "保存中…" else "保存", onSave, enabled = !saving && canSave, style = SYNC_BTN_FILLED)
-    }
+    SyncActionButton("测试连接", onTest, enabled = !testing && !saving && canTest, style = SYNC_BTN_TEXT)
+    SyncActionButton(if (saving) "保存中…" else "保存", onSave, enabled = !testing && !saving && canSave, style = SYNC_BTN_FILLED)
 }
 
 @NonRestartableComposable
@@ -125,24 +218,23 @@ private fun WebDavConfigConfirmRow(
 private fun WebDavPresetSelectorRow(
     currentUrl: String,
     presetHint: String?,
+    enabled: Boolean,
     onSelectPreset: (WebDavProviderPreset) -> Unit
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text("常用服务商预设", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            WEB_DAV_PROVIDER_PRESETS.forEach { preset ->
-                FilterChip(
-                    selected = currentUrl.trim().equals(preset.serverUrl, ignoreCase = true),
-                    onClick = { onSelectPreset(preset) },
-                    label = { Text(preset.label) }
-                )
-            }
-        }
+    val colors = GmoTheme.colors
+    val selectedPreset = WEB_DAV_PROVIDER_PRESETS.firstOrNull {
+        currentUrl.trim().equals(it.serverUrl, ignoreCase = true)
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("常用服务商预设", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
+        GmoHorizontalPresetRail(
+            items = WEB_DAV_PROVIDER_PRESETS.map { GmoPresetChipItem(it, it.label) },
+            selected = selectedPreset,
+            onSelect = { if (enabled) onSelectPreset(it) },
+            colors = colors
+        )
         presetHint?.let { hint ->
-            Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(hint, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
         }
     }
 }
@@ -151,28 +243,55 @@ private fun WebDavPresetSelectorRow(
 @Composable
 private fun WebDavHistoryRetentionRow(
     retentionCount: Int,
+    enabled: Boolean,
     onSelectCount: (Int) -> Unit
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text("远端历史快照保留", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            WEB_DAV_RETENTION_OPTIONS.forEach { option ->
-                FilterChip(
-                    selected = retentionCount == option,
-                    onClick = { onSelectCount(option) },
-                    label = { Text(if (option == 0) "关闭" else "保留 $option 份") }
-                )
-            }
-        }
+    val colors = GmoTheme.colors
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("远端历史快照保留", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
+        WebDavHistoryRetentionSelector(
+            retentionCount = retentionCount,
+            enabled = enabled,
+            onSelectCount = onSelectCount
+        )
         Text(
             "开启后每次上传额外保留带时间戳的加密副本并自动轮转旧副本。",
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            color = colors.textSecondary
         )
     }
 }
 
-@Suppress("LongParameterList")
+@NonRestartableComposable
+@Composable
+private fun WebDavHistoryRetentionSelector(
+    retentionCount: Int,
+    enabled: Boolean,
+    onSelectCount: (Int) -> Unit
+) {
+    val colors = GmoTheme.colors
+    val handleSelect: (Int) -> Unit = { if (enabled) onSelectCount(it) }
+    if (WEB_DAV_RETENTION_OPTIONS.size in 2..4) {
+        GmoSegmentedControl(
+            options = WEB_DAV_RETENTION_OPTIONS.map { option ->
+                GmoSegmentOption(option, if (option == 0) "关闭" else "${option}份", enabled = enabled)
+            },
+            selected = retentionCount,
+            onSelect = handleSelect,
+            colors = colors
+        )
+    } else {
+        GmoHorizontalPresetRail(
+            items = WEB_DAV_RETENTION_OPTIONS.map { option ->
+                GmoPresetChipItem(option, if (option == 0) "关闭" else "保留 $option 份")
+            },
+            selected = retentionCount,
+            onSelect = handleSelect,
+            colors = colors
+        )
+    }
+}
+
 @NonRestartableComposable
 @Composable
 private fun WebDavConfigFormFields(
@@ -186,21 +305,30 @@ private fun WebDavConfigFormFields(
     onRemotePathChange: (String) -> Unit,
     passphrase: String,
     onPassphraseChange: (String) -> Unit,
+    enabled: Boolean,
+    serverUrlError: String?,
+    remotePathError: String?,
+    passphraseError: String?,
+    inlineBlockReason: String?,
     testStatus: String?,
     headerContent: @Composable () -> Unit = {},
     footerContent: @Composable () -> Unit = {}
 ) {
+    val colors = GmoTheme.colors
     Column(
         modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         headerContent()
-        SyncTextField(serverUrl, onServerUrlChange, "服务器地址（如 https://dav.jianguoyun.com/dav）")
-        SyncTextField(username, onUsernameChange, "账号 / 用户名")
-        SyncTextField(password, onPasswordChange, "WebDAV 应用密码", password = true)
-        SyncTextField(remotePath, onRemotePathChange, "远端快照路径")
-        SyncTextField(passphrase, onPassphraseChange, "端到端加密口令（至少 6 位）", password = true)
+        SyncTextField(serverUrl, onServerUrlChange, "服务器地址（如 https://dav.jianguoyun.com/dav）", enabled = enabled, errorText = serverUrlError)
+        SyncTextField(username, onUsernameChange, "账号 / 用户名", enabled = enabled)
+        SyncTextField(password, onPasswordChange, "WebDAV 应用密码", password = true, enabled = enabled)
+        SyncTextField(remotePath, onRemotePathChange, "远端快照路径", enabled = enabled, errorText = remotePathError)
+        SyncTextField(passphrase, onPassphraseChange, "端到端加密口令（至少 6 位）", password = true, enabled = enabled, errorText = passphraseError)
         footerContent()
+        inlineBlockReason?.let { reason ->
+            Text("保存前需完善：$reason", style = MaterialTheme.typography.bodySmall, color = colors.destructive)
+        }
         testStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
     }
 }

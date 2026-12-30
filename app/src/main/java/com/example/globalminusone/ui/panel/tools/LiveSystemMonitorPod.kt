@@ -22,7 +22,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.LaunchedEffect
@@ -53,6 +52,7 @@ import com.example.globalminusone.system.computeBatteryPowerWatts
 import com.example.globalminusone.system.copyTextWithToast
 import com.example.globalminusone.system.normalizeBatteryCurrentMa
 import com.example.globalminusone.system.startActivitySafely
+import com.example.globalminusone.theme.GmoTheme
 import com.example.globalminusone.ui.collectStateSlice
 import com.example.globalminusone.ui.panel.cards.LocalCardColors
 import com.example.globalminusone.ui.panel.cards.formatCompactRate
@@ -60,6 +60,8 @@ import com.example.globalminusone.ui.panel.cards.formatTotalTraffic
 import com.example.globalminusone.ui.panel.cards.queryLatestResumedActivity
 import com.example.globalminusone.ui.panel.gesture.PanelGestureAxis
 import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
+import com.example.globalminusone.ui.panel.gesture.rememberPanelFlingBehavior
+import com.example.globalminusone.ui.shared.GmoTextButton
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -84,12 +86,19 @@ internal fun LiveSystemMonitorPod(
     val bootTraffic = if (hw.totalRxBytes >= 0L && hw.totalTxBytes >= 0L) hw.totalRxBytes + hw.totalTxBytes else null
 
     val scroll = rememberScrollState()
-    val canScroll = scroll.canScrollForward || scroll.canScrollBackward
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .ownPanelScrollGestures(canScroll, axis = PanelGestureAxis.Vertical)
-            .verticalScroll(scroll)
+            .ownPanelScrollGestures(
+                enabled = true,
+                axis = PanelGestureAxis.Vertical,
+                canScrollVertically = { dy -> if (dy < 0f) scroll.canScrollForward else scroll.canScrollBackward }
+            )
+            .verticalScroll(
+                scroll,
+                enabled = true,
+                flingBehavior = rememberPanelFlingBehavior()
+            )
             .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -170,10 +179,10 @@ private fun ActiveActivitySection(
     onOpenDetails: () -> Unit,
     onOpenAccessibility: () -> Unit
 ) {
-    MonitorSectionCard(title = "当前活跃应用与活动", accent = accent, textPrimary = textPrimary) {
+    MonitorSectionCard(title = "当前活跃应用与活动", accent = accent) {
         if (!a11yConnected && pkg.isBlank()) {
             Text("辅助服务未连接，无法捕获前台应用与活动名。", color = textSecondary, fontSize = 11.5.sp)
-            TextButton(onClick = onOpenAccessibility) { Text("前往开启辅助服务", fontSize = 12.sp) }
+            GmoTextButton(onClick = onOpenAccessibility, contentColor = accent) { Text("前往开启辅助服务", fontSize = 12.sp) }
         } else {
             ActiveActivityDetails(
                 pkg = pkg,
@@ -222,15 +231,16 @@ private fun ActiveActivityDetails(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
+        val gmo = GmoTheme.colors
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             if (pkg.isNotBlank()) {
-                TextButton(onClick = { onCopy(pkg) }) { Text("复制包名", fontSize = 11.sp) }
+                GmoTextButton(onClick = { onCopy(pkg) }, contentColor = gmo.accentText) { Text("复制包名", fontSize = 11.sp) }
                 if (className.isNotBlank()) {
-                    TextButton(onClick = { onCopy("$pkg/$className") }) { Text("复制活动", fontSize = 11.sp) }
+                    GmoTextButton(onClick = { onCopy("$pkg/$className") }, contentColor = gmo.accentText) { Text("复制活动", fontSize = 11.sp) }
                 }
-                TextButton(onClick = onOpenDetails) { Text("应用详情", fontSize = 11.sp) }
+                GmoTextButton(onClick = onOpenDetails, contentColor = gmo.accentText) { Text("应用详情", fontSize = 11.sp) }
             }
-            if (!a11yConnected) TextButton(onClick = onOpenAccessibility) { Text("重连辅助服务", fontSize = 11.sp) }
+            if (!a11yConnected) GmoTextButton(onClick = onOpenAccessibility, contentColor = gmo.accentText) { Text("重连辅助服务", fontSize = 11.sp) }
         }
         if (recentActivities.isNotEmpty()) {
             RecentActivityTraceList(recentActivities, textPrimary, textSecondary, onCopy)
@@ -298,7 +308,6 @@ private fun PowerAndBatterySection(
     MonitorSectionCard(
         title = "实时功耗与电池",
         accent = accent,
-        textPrimary = textPrimary,
         headerAction = { BatteryUnitModeChip(unitMode, accent, onCycleUnitMode) }
     ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -360,7 +369,7 @@ private fun formatDisplayedPowerAndCurrent(hw: HardwareStatus, unitMode: Battery
 @NonRestartableComposable
 @Composable
 private fun NetworkSpeedSection(hw: HardwareStatus, bootTraffic: Long?, textPrimary: Color, textSecondary: Color) {
-    MonitorSectionCard(title = "实时网速与流量", accent = Color(0xFF0F766E), textPrimary = textPrimary) {
+    MonitorSectionCard(title = "实时网速与流量", accent = Color(0xFF0F766E)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             MetricTile("下行速率", "↓ ${formatCompactRate(hw.rxBytesPerSec)}", textPrimary, textSecondary)
             MetricTile("上行速率", "↑ ${formatCompactRate(hw.txBytesPerSec)}", textPrimary, textSecondary)
@@ -372,7 +381,7 @@ private fun NetworkSpeedSection(hw: HardwareStatus, bootTraffic: Long?, textPrim
 @NonRestartableComposable
 @Composable
 private fun MemoryAndStorageSection(hw: HardwareStatus, accent: Color, textPrimary: Color) {
-    MonitorSectionCard(title = "内存与存储", accent = accent, textPrimary = textPrimary) {
+    MonitorSectionCard(title = "内存与存储", accent = accent) {
         MetricProgressRow(
             label = "RAM ${hw.ramUsedGb}/${hw.ramTotalGb} GB (${hw.ramPercent}%)",
             fraction = hw.ramPercent / 100f,
@@ -394,13 +403,13 @@ private fun MemoryAndStorageSection(hw: HardwareStatus, accent: Color, textPrima
 private fun MonitorSectionCard(
     title: String,
     accent: Color,
-    textPrimary: Color,
     headerAction: (@Composable () -> Unit)? = null,
     content: @Composable () -> Unit
 ) {
+    val gmo = GmoTheme.colors
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = textPrimary.copy(alpha = 0.05f),
+        color = gmo.surfaceCard,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {

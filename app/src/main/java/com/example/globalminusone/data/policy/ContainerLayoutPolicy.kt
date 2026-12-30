@@ -54,7 +54,8 @@ fun containerGridSpanWidth(
     val slots = totalSlots.coerceIn(1, 8)
     val span = spanCols.coerceIn(1, slots)
     if (span >= slots) return count
-    val unitX = (widthDp / count).coerceAtLeast(.1f)
+    val safeWidth = widthDp.sanitizePositiveFinite(count * 10f)
+    val unitX = (safeWidth / count).coerceAtLeast(.1f)
     val gapX = ceil(itemGapDp.coerceIn(MIN_GRID_GAP_DP, MAX_GRID_GAP_DP) / unitX).toInt()
     val cellW = ((count - gapX * (slots - 1)) / slots).coerceIn(1, count)
     return (cellW * span + gapX * (span - 1)).coerceIn(1, count)
@@ -110,7 +111,9 @@ fun componentDisplayHeightDp(
     compactExpansion: Map<String, Float> = emptyMap()
 ): Float {
     val columns = gridColumns.coerceIn(8, 64)
-    val outerUnit = if (configuredHeightUnitDp > 0) configuredHeightUnitDp.toFloat() else outerWidthDp / item.w.coerceAtLeast(1)
+    val safeScale = validFontScale(fontScale)
+    val safeOuterWidth = outerWidthDp.sanitizePositiveFinite(columns.toFloat())
+    val outerUnit = if (configuredHeightUnitDp > 0) configuredHeightUnitDp.toFloat() else safeOuterWidth / item.w.coerceAtLeast(1)
     val baseSavedHeight = item.h.coerceAtLeast(1) * outerUnit
     val savedHeight = if (item.orientation == ComponentOrientation.VERTICAL &&
         supportsVerticalOrientation(item.type) &&
@@ -120,22 +123,22 @@ fun componentDisplayHeightDp(
     } else {
         baseSavedHeight
     }
-    val header = componentHeaderHeightDp(item, fontScale)
+    val header = componentHeaderHeightDp(item, safeScale)
     if (item.type == ComponentType.CONTAINER_BOX && item.containerCompact) {
         val fraction = compactExpansion[item.id]?.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
-        val collapsed = compactContainerHeaderHeightDp(fontScale) + item.marginTopDp + item.marginBottomDp
+        val collapsed = compactContainerHeaderHeightDp(safeScale) + item.marginTopDp + item.marginBottomDp
         if (fraction == 0f || depth >= MAX_COMPONENT_TREE_DEPTH) return collapsed
         // The curtain has its own padding and no ordinary card wrapper/title. Measure exactly
         // the width supplied to its action grid and nested renderer, including their row snapping.
-        val width = (outerWidthDp - item.marginLeftDp - item.marginRightDp -
+        val width = (safeOuterWidth - item.marginLeftDp - item.marginRightDp -
             2f * COMPACT_CONTAINER_HORIZONTAL_PADDING_DP).coerceAtLeast(columns.toFloat())
-        val content = containerContentHeightDp(item, width, columns, configuredHeightUnitDp, fontScale, depth, compactExpansion)
+        val content = containerContentHeightDp(item, width, columns, configuredHeightUnitDp, safeScale, depth, compactExpansion)
         val groups = (if (item.containerActions.isNotEmpty()) 1 else 0) +
             (if (item.containerComponents.isNotEmpty()) 1 else 0)
         // Non-empty collapsible containers place '+' inside the header so zero bottom add-bar space is wasted.
         // Empty containers keep a single compact empty-state touch target inside the curtain body.
         val viewport = if (groups == 0) {
-            (compactContainerAddRowHeightDp(fontScale) + 2f * COMPACT_CONTAINER_PADDING_DP)
+            (compactContainerAddRowHeightDp(safeScale) + 2f * COMPACT_CONTAINER_PADDING_DP)
                 .coerceAtMost(CONTAINER_VIEWPORT_MAX_DP)
         } else {
             (content + 2f * COMPACT_CONTAINER_PADDING_DP)
@@ -144,14 +147,13 @@ fun componentDisplayHeightDp(
         return collapsed + (COMPACT_CONTAINER_DIVIDER_DP + viewport) * fraction
     }
     if (item.autoHeight && item.type == ComponentType.TEXT_LABEL) {
-        val scale = fontScale.takeIf { it.isFinite() && it > 0f } ?: 1f
         val wrapperPadding = item.paddingTopDp.coerceIn(0, 48) + item.paddingBottomDp.coerceIn(0, 48) +
             item.marginTopDp + item.marginBottomDp
-        val textWidth = (outerWidthDp - item.marginLeftDp - item.marginRightDp -
+        val textWidth = (safeOuterWidth - item.marginLeftDp - item.marginRightDp -
             item.paddingLeftDp.coerceIn(0, 48) - item.paddingRightDp.coerceIn(0, 48) - 16f).coerceAtLeast(1f)
         // Budget one full-width glyph per 13sp. Explicit breaks and narrow slots grow the
         // body; stop at twelve display lines so unbounded text cannot grow the page forever.
-        val columnsPerLine = (textWidth / (TEXT_LABEL_FONT_SIZE_SP * scale)).toInt().coerceAtLeast(1)
+        val columnsPerLine = (textWidth / (TEXT_LABEL_FONT_SIZE_SP * safeScale)).toInt().coerceAtLeast(1)
         var lines = 1
         var column = 0
         for (char in item.textContent) {
@@ -161,8 +163,8 @@ fun componentDisplayHeightDp(
             else column++
             if (lines >= 12) { lines = 12; break }
         }
-        val body = (lines * TEXT_LABEL_LINE_HEIGHT_SP * scale).coerceAtMost(CONTAINER_VIEWPORT_MAX_DP)
-            .coerceAtLeast(TEXT_LABEL_LINE_HEIGHT_SP * scale)
+        val body = (lines * TEXT_LABEL_LINE_HEIGHT_SP * safeScale).coerceAtMost(CONTAINER_VIEWPORT_MAX_DP)
+            .coerceAtLeast(TEXT_LABEL_LINE_HEIGHT_SP * safeScale)
         return max(savedHeight, header + wrapperPadding + 16f + body)
     }
     val singleIconLauncher = isSingleIconLauncherItem(item)
@@ -176,15 +178,15 @@ fun componentDisplayHeightDp(
     if (item.autoHeight && item.type == ComponentType.FOLDER) {
         // Folder draws its own icon surface and has no wrapper padding. A small
         // panel must still leave room below the optional outer title for its icon.
-        val icon = minOf(62f, outerWidthDp.coerceAtLeast(1f))
-        val label = if (!item.showTitle && item.title.isNotBlank()) 20f * fontScale else 0f
+        val icon = minOf(62f, safeOuterWidth.coerceAtLeast(1f))
+        val label = if (!item.showTitle && item.title.isNotBlank()) 20f * safeScale else 0f
         return max(savedHeight, icon + label + header + item.marginTopDp + item.marginBottomDp)
     }
     if (item.autoHeight && (item.type in setOf(ComponentType.APP_ICON, ComponentType.CUSTOM_SHORTCUT, ComponentType.STATIC_SHORTCUT) || singleIconLauncher)) {
         val icon = if (item.type == ComponentType.APP_ICON) 36f else 34f
         // Explicit line heights match AppIconComponent/CustomShortcutComponent, even for an empty label.
-        val label = 14f * fontScale
-        val subtitle = if (item.type != ComponentType.APP_ICON && item.subtitle.isNotBlank()) 12f * fontScale else 0f
+        val label = 14f * safeScale
+        val subtitle = if (item.type != ComponentType.APP_ICON && item.subtitle.isNotBlank()) 12f * safeScale else 0f
         val innerPadding = 8f + 2f
         val wrapperPadding = item.paddingTopDp.coerceIn(0, 48) + item.paddingBottomDp.coerceIn(0, 48) + item.marginTopDp + item.marginBottomDp
         return max(savedHeight, icon + label + subtitle + innerPadding + wrapperPadding + header)
@@ -193,9 +195,9 @@ fun componentDisplayHeightDp(
         return savedHeight
     }
     val paddingX = item.marginLeftDp + item.marginRightDp + item.paddingLeftDp.coerceIn(0, 48) + item.paddingRightDp.coerceIn(0, 48) + 4
-    val contentWidth = (outerWidthDp - paddingX).coerceAtLeast(columns.toFloat())
-    val body = containerContentHeightDp(item, contentWidth, columns, configuredHeightUnitDp, fontScale, depth, compactExpansion) + 4f
-    val emptyHeight = if (item.containerComponents.isEmpty() && item.containerActions.isEmpty()) 24f + 18f * fontScale else 0f
+    val contentWidth = (safeOuterWidth - paddingX).coerceAtLeast(columns.toFloat())
+    val body = containerContentHeightDp(item, contentWidth, columns, configuredHeightUnitDp, safeScale, depth, compactExpansion) + 4f
+    val emptyHeight = if (item.containerComponents.isEmpty() && item.containerActions.isEmpty()) 24f + 18f * safeScale else 0f
     return max(body, emptyHeight).coerceAtMost(CONTAINER_VIEWPORT_MAX_DP) + header + item.paddingTopDp.coerceIn(0, 48) + item.paddingBottomDp.coerceIn(0, 48) + item.marginTopDp + item.marginBottomDp
 }
 
@@ -239,15 +241,16 @@ private fun containerContentHeightDp(item: ComponentItem, contentWidth: Float, c
 fun componentDisplayRows(item: ComponentItem, outerWidthDp: Float, stepYDp: Float, gridColumns: Int,
     configuredHeightUnitDp: Int = 0, fontScale: Float = 1f, compactExpansion: Map<String, Float> = emptyMap()): Int =
     ceil(componentDisplayHeightDp(item, outerWidthDp, gridColumns, configuredHeightUnitDp, fontScale,
-        compactExpansion = compactExpansion) / stepYDp.coerceAtLeast(0.1f)).toInt().coerceAtLeast(1)
+        compactExpansion = compactExpansion) / stepYDp.sanitizeFiniteAtLeast(0.1f, 8f)).toInt().coerceAtLeast(1)
 
 /** FREE measures only the rendered height; saved x/y/w/h remain the source of truth. */
 fun measureFreeContainerChildren(children: List<ComponentItem>, columns: Int, widthDp: Float, stepYDp: Float,
     configuredHeightUnitDp: Int = 0, fontScale: Float = 1f,
     compactExpansion: Map<String, Float> = emptyMap()): List<ComponentItem> {
     val count = columns.coerceIn(8, 64)
+    val safeWidth = widthDp.sanitizePositiveFinite(count * 10f)
     fun measure(fractions: Map<String, Float>) = children.map { child -> child.copy(h = componentDisplayRows(child,
-        widthDp * child.w.coerceIn(1, count) / count, stepYDp, count, configuredHeightUnitDp, fontScale, fractions)) }
+        safeWidth * child.w.coerceIn(1, count) / count, stepYDp, count, configuredHeightUnitDp, fontScale, fractions)) }
     val shown = measure(compactExpansion)
     return if (compactExpansion.isEmpty()) shown else displaceExpandedContainerRows(children, measure(emptyMap()), shown)
 }
@@ -257,9 +260,11 @@ fun arrangeContainerChildren(children: List<ComponentItem>, columns: Int, widthD
     configuredHeightUnitDp: Int = 0, fontScale: Float = 1f, iconColumns: Int = 0,
     compactExpansion: Map<String, Float> = emptyMap(), itemGapDp: Int = -1, itemSizeDp: Int = 0, iconSizeDp: Int = 0): List<ComponentItem> {
     val count = columns.coerceIn(8, 64)
-    val unitX = (widthDp / count).coerceAtLeast(.1f)
+    val safeWidth = widthDp.sanitizePositiveFinite(count * 10f)
+    val safeStepY = stepYDp.sanitizeFiniteAtLeast(0.1f, 8f)
+    val unitX = (safeWidth / count).coerceAtLeast(.1f)
     val gapX = ceil(itemGapDp.coerceIn(0, 48) / unitX).toInt()
-    val gapY = if (itemGapDp >= 0) ceil(itemGapDp.coerceIn(0, 48) / stepYDp.coerceAtLeast(.1f)).toInt() else 1
+    val gapY = if (itemGapDp >= 0) ceil(itemGapDp.coerceIn(0, 48) / safeStepY).toInt() else 1
     val slots = iconColumns.coerceIn(1, 8)
     val slotMaxW = ((count - gapX * (slots - 1)) / slots).coerceIn(1, count)
     val iconWidth = (if (itemSizeDp > 0 && iconSizeDp <= 0) minOf(slotMaxW, ceil(itemSizeDp.coerceIn(48, 240) / unitX).toInt())
@@ -268,14 +273,14 @@ fun arrangeContainerChildren(children: List<ComponentItem>, columns: Int, widthD
     // Folder retains its own surface/header measurement; saved icon geometry is ignored.
     val iconRows = if (iconColumns >= 1) children.filter { isContainerGridIconItem(it) }.maxOfOrNull { child ->
         if (child.type == ComponentType.FOLDER) componentDisplayRows(child.copy(w = iconWidth, h = 1, autoHeight = true),
-            widthDp * iconWidth / count, stepYDp, count, configuredHeightUnitDp, fontScale, compactExpansion)
+            safeWidth * iconWidth / count, safeStepY, count, configuredHeightUnitDp, fontScale, compactExpansion)
         else {
             val requestedIcon = if (iconSizeDp > 0) iconSizeDp.coerceIn(1, 192).toFloat() else if (itemSizeDp > 0) (itemSizeDp * .45f).toInt().coerceIn(24, 96).toFloat()
                 else if (child.type == ComponentType.APP_ICON) 36f else 34f
-            val icon = minOf(requestedIcon, (widthDp * iconWidth / count - 4f).coerceAtLeast(1f))
+            val icon = minOf(requestedIcon, (safeWidth * iconWidth / count - 4f).coerceAtLeast(1f))
             val subtitle = if (child.type != ComponentType.APP_ICON && child.subtitle.isNotBlank()) 12f * validFontScale(fontScale) else 0f
             ceil((icon + 14f * validFontScale(fontScale) + subtitle + 8f + 2f) /
-                stepYDp.coerceAtLeast(.1f)).toInt().coerceAtLeast(1)
+                safeStepY).toInt().coerceAtLeast(1)
         }
     } ?: 1 else 1
     var x = 0; var y = 0; var rowHeight = 0; var slotsInRow = 0
@@ -287,7 +292,7 @@ fun arrangeContainerChildren(children: List<ComponentItem>, columns: Int, widthD
         val singleSlotTile = !standardIcon && iconColumns >= 1 && explicitSpanCols == 0 &&
             isContainerGridTile(child.type) && child.w == child.type.defaultW
         val w = when {
-            explicitSpanCols > 0 -> containerGridSpanWidth(explicitSpanCols, slots, count, itemGapDp.coerceAtLeast(0), widthDp)
+            explicitSpanCols > 0 -> containerGridSpanWidth(explicitSpanCols, slots, count, itemGapDp.coerceAtLeast(0), safeWidth)
             (standardIcon && (iconColumns >= 1 || itemSizeDp > 0)) || singleSlotTile -> iconWidth
             else -> child.w
         }.coerceIn(1, count)
@@ -303,8 +308,8 @@ fun arrangeContainerChildren(children: List<ComponentItem>, columns: Int, widthD
         // default width. Otherwise e.g. a six-column Folder is measured shorter
         // than its actual slot and the following row overlaps it.
         val h = if (standardIcon && iconColumns >= 1 && child.gridSpanY <= 1) iconRows
-            else componentDisplayRows(child.copy(w = w), widthDp * w / count, stepYDp, count, configuredHeightUnitDp, fontScale, compactExpansion)
-        val sizeRows = if (standardIcon && itemSizeDp > 0) ceil(itemSizeDp.coerceIn(48, 240) / stepYDp.coerceAtLeast(.1f)).toInt() else 0
+            else componentDisplayRows(child.copy(w = w), safeWidth * w / count, safeStepY, count, configuredHeightUnitDp, fontScale, compactExpansion)
+        val sizeRows = if (standardIcon && itemSizeDp > 0) ceil(itemSizeDp.coerceIn(48, 240) / safeStepY).toInt() else 0
         val unitCellRows = maxOf(iconRows, sizeRows.coerceAtLeast(1)).coerceAtLeast(4)
         val spanRows = if (iconColumns >= 1 && child.gridSpanY > 0) {
             val sy = child.gridSpanY.coerceIn(1, 12)
@@ -334,13 +339,14 @@ fun displaceExpandedContainerRows(original: List<ComponentItem>, collapsed: List
 }
 
 private fun componentHeaderHeightDp(item: ComponentItem, fontScale: Float): Float =
-    if (item.showTitle && item.title.isNotBlank()) max(24f, 20f * fontScale) + 6f else 0f
+    if (item.showTitle && item.title.isNotBlank()) max(24f, 20f * validFontScale(fontScale)) + 6f else 0f
 
 /** New placement uses the same display footprint as slots, without rewriting any saved sibling. */
 fun nextComponentPlacementY(page: PageConfig, containerId: String?, gridColumns: Int,
     panelWidthDp: Float, configuredHeightUnitDp: Int = 0, fontScale: Float = 1f): Int {
     val columns = gridColumns.coerceIn(8, 64)
-    var width = (panelWidthDp - if (page.layoutType == PageLayoutType.LINEAR) 24f else 0f).coerceAtLeast(1f)
+    val safePanelW = panelWidthDp.sanitizePositiveFinite(320f)
+    var width = (safePanelW - if (page.layoutType == PageLayoutType.LINEAR) 24f else 0f).coerceAtLeast(1f)
     var stepX = width / columns
     var siblings = page.components
     if (containerId != null) {
@@ -394,8 +400,5 @@ fun resolveContainerViewportHeightPx(
  * Resolves effective animation duration in milliseconds while preserving 0 = snap (off)
  * and eliminating sluggish artificial 60-130ms floors on fast settings.
  */
-fun resolveEffectiveAnimationMs(configuredMs: Int, scale: Float = 1f, maxMs: Int = 800): Int {
-    if (configuredMs <= 0) return 0
-    val ceiling = maxMs.coerceAtLeast(16)
-    return kotlin.math.round(configuredMs * scale).toInt().coerceIn(16, ceiling)
-}
+fun resolveEffectiveAnimationMs(configuredMs: Int, scale: Float = 1f, maxMs: Int = 800): Int =
+    com.example.globalminusone.core.motion.resolveEffectiveAnimationMs(configuredMs, scale, maxMs)

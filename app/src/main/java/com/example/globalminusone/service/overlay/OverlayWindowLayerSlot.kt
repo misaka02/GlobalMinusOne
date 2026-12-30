@@ -144,6 +144,7 @@ internal class ManagedOverlaySlot<V : Any, M : Any>(
                 return existingSameLayer
             }
             val updateErr = updated.exceptionOrNull()
+            if (updateErr is Error) throw updateErr
             AppRuntimeLogStore.warn(
                 RuntimeLogCategory.OVERLAY,
                 "SLOT_REATTACH",
@@ -164,9 +165,9 @@ internal class ManagedOverlaySlot<V : Any, M : Any>(
         }
 
         val err = added.exceptionOrNull()!!
+        if (err is Error) throw err
         onFailure(err)
-        runCatching { onBeforeRemove(activeView) }
-        runCatching { removeImmediate(desiredManager, activeView) }
+        cleanupFailedAddView(desiredManager, activeView, onBeforeRemove, removeImmediate)
         if (!useAccessibility) {
             view = null
             registeredManager = null
@@ -185,9 +186,10 @@ internal class ManagedOverlaySlot<V : Any, M : Any>(
             registeredType = fallbackType
             return fallbackView
         }
-        fallbackAdded.exceptionOrNull()?.let(onFailure)
-        runCatching { onBeforeRemove(fallbackView) }
-        runCatching { removeImmediate(defaultManager, fallbackView) }
+        val fallbackErr = fallbackAdded.exceptionOrNull()
+        if (fallbackErr is Error) throw fallbackErr
+        fallbackErr?.let(onFailure)
+        cleanupFailedAddView(defaultManager, fallbackView, onBeforeRemove, removeImmediate)
         view = null
         registeredManager = null
         registeredType = null
@@ -212,14 +214,40 @@ internal class ManagedOverlaySlot<V : Any, M : Any>(
         view = null
     }
 
+    private fun cleanupFailedAddView(
+        manager: M,
+        target: V,
+        onBeforeRemove: (V) -> Unit,
+        removeImmediate: (M, V) -> Unit
+    ) {
+        val beforeErr = runCatching { onBeforeRemove(target) }.exceptionOrNull()
+        if (beforeErr is Error) throw beforeErr
+        if (beforeErr != null) {
+            AppRuntimeLogStore.warn(
+                RuntimeLogCategory.OVERLAY,
+                "SLOT_BEFORE_REMOVE_FAIL",
+                formatOverlayFailureReason(beforeErr).orEmpty()
+            )
+        }
+        val removeErr = runCatching { removeImmediate(manager, target) }.exceptionOrNull()
+        if (removeErr is Error) throw removeErr
+        if (removeErr != null && removeErr !is IllegalArgumentException) {
+            AppRuntimeLogStore.warn(
+                RuntimeLogCategory.OVERLAY,
+                "SLOT_ROLLBACK_REMOVE_FAIL",
+                formatOverlayFailureReason(removeErr).orEmpty()
+            )
+        }
+    }
+
     private fun detachFromCurrentManager(
         current: V,
         onBeforeRemove: (V) -> Unit,
         removeImmediate: (M, V) -> Unit
     ) {
-        runCatching { onBeforeRemove(current) }
-        runCatching { removeImmediate(registeredManager ?: defaultManager, current) }
+        val activeManager = registeredManager ?: defaultManager
         registeredManager = null
         registeredType = null
+        cleanupFailedAddView(activeManager, current, onBeforeRemove, removeImmediate)
     }
 }

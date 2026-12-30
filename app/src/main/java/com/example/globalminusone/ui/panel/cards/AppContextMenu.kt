@@ -51,7 +51,7 @@ import com.example.globalminusone.ui.panel.container.LocalFolderEditAction
 import com.example.globalminusone.ui.panel.container.LocalFolderGridSpacing
 import com.example.globalminusone.ui.panel.container.LocalFolderIconSizeDp
 import com.example.globalminusone.ui.panel.container.LocalFolderItemInteraction
-import com.example.globalminusone.ui.panel.container.LocalFolderReturnState
+import com.example.globalminusone.ui.panel.LocalFolderReturnState
 import com.example.globalminusone.ui.panel.LocalPanelActions
 import com.example.globalminusone.ui.panel.PanelAlertDialog
 import com.example.globalminusone.ui.AppIcons as Icons

@@ -5,6 +5,10 @@ import android.graphics.Rect
 import android.os.IBinder
 import android.os.Parcel
 import android.os.ParcelFileDescriptor
+import com.example.globalminusone.BuildConfig
+import com.example.globalminusone.core.async.runCatchingCancellable
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -24,8 +28,11 @@ import kotlin.coroutines.resume
  */
 internal object SystemViewCaptureBridge {
     const val TRANSACTION_CODE = 0x474D4F56 // 'GMOV'
-    const val DESCRIPTOR = "com.example.globalminusone.xposed.ISystemViewCapture"
+    val DESCRIPTOR: String = descriptorForApplicationId(BuildConfig.APPLICATION_ID)
     const val PROTOCOL_VERSION = 1
+
+    fun descriptorForApplicationId(applicationId: String): String =
+        "${applicationId.trim()}.xposed.ISystemViewCapture"
 
     const val OP_PING = 1
     const val OP_DUMP_TOP_WINDOW = 2
@@ -79,7 +86,7 @@ internal object SystemViewCaptureBridge {
     }
 
     @SuppressLint("PrivateApi")
-    private fun getWindowManagerBinder(): IBinder? = runCatching {
+    private fun getWindowManagerBinder(): IBinder? = runCatchingCancellable {
         val smClass = Class.forName("android.os.ServiceManager")
         val getService = smClass.getMethod("getService", String::class.java)
         getService.invoke(null, "window") as? IBinder
@@ -90,14 +97,15 @@ internal object SystemViewCaptureBridge {
             ?: return@withContext PingStatus(false, note = "无法获取系统 window 服务")
         val data = Parcel.obtain()
         val reply = Parcel.obtain()
-        try {
+        runCatchingCancellable {
             data.writeInterfaceToken(DESCRIPTOR)
             data.writeInt(OP_PING)
             val sent = binder.transact(TRANSACTION_CODE, data, reply, 0)
             if (!sent) {
-                return@withContext PingStatus(false, note = "系统框架未响应扩展事务（模块未启用或未重启）")
+                return@runCatchingCancellable PingStatus(false, note = "系统框架未响应扩展事务（模块未启用或未重启）")
             }
             reply.readException()
+            check(reply.dataAvail() >= 8) { "系统框架 Ping 回复 Parcel 截断" }
             val proto = reply.readInt()
             val sdk = reply.readInt()
             PingStatus(
@@ -110,7 +118,7 @@ internal object SystemViewCaptureBridge {
                     "协议版本不匹配 (server=$proto, client=$PROTOCOL_VERSION)"
                 }
             )
-        } catch (err: Exception) {
+        }.getOrElse { err ->
             val detail = err.message?.trim().orEmpty()
             val note = if (err is SecurityException || detail.contains("Unauthorized", ignoreCase = true)) {
                 "系统框架拒绝鉴权：$detail"
@@ -118,7 +126,7 @@ internal object SystemViewCaptureBridge {
                 "LSPosed 系统框架未激活（请在 LSPosed 仅勾选「系统框架」并重启）"
             }
             PingStatus(false, note = note)
-        } finally {
+        }.also {
             data.recycle()
             reply.recycle()
         }
@@ -143,7 +151,10 @@ internal object SystemViewCaptureBridge {
         }
         raw.fold(
             onSuccess = { parseDumpStream(it) },
-            onFailure = { DumpResult(STATUS_FAILED, it.message ?: "DUMP 通信失败", "", Rect(), "") }
+            onFailure = { err ->
+                AppRuntimeLogStore.warn(RuntimeLogCategory.OCR, "VIEW_DUMP_FAIL", err.message ?: "DUMP 通信失败")
+                DumpResult(STATUS_FAILED, err.message ?: "DUMP 通信失败", "", Rect(), "")
+            }
         )
     }
 
@@ -172,7 +183,10 @@ internal object SystemViewCaptureBridge {
         }
         raw.fold(
             onSuccess = { parseCaptureStream(it) },
-            onFailure = { CaptureBatchResult(STATUS_FAILED, it.message ?: "CAPTURE 通信失败", emptyList()) }
+            onFailure = { err ->
+                AppRuntimeLogStore.warn(RuntimeLogCategory.OCR, "VIEW_CAPTURE_FAIL", err.message ?: "CAPTURE 通信失败")
+                CaptureBatchResult(STATUS_FAILED, err.message ?: "CAPTURE 通信失败", emptyList())
+            }
         )
     }
 
@@ -183,7 +197,7 @@ internal object SystemViewCaptureBridge {
     ): Result<ByteArray> {
         val binder = getWindowManagerBinder()
             ?: return Result.failure(IllegalStateException("无法连接系统 window 服务"))
-        val pipe = runCatching { ParcelFileDescriptor.createPipe() }.getOrNull()
+        val pipe = runCatchingCancellable { ParcelFileDescriptor.createPipe() }.getOrNull()
             ?: return Result.failure(IllegalStateException("无法创建系统提图管道"))
         val readPfd = pipe[0]
         val writePfd = pipe[1]
@@ -194,38 +208,53 @@ internal object SystemViewCaptureBridge {
         }, pipePool)
         val reply = Parcel.obtain()
         try {
-            send(binder, writePfd, reply)
-            runCatching { writePfd.close() }
-            reply.readException()
-            val ack = reply.readInt()
-            if (ack == STATUS_BUSY) {
-                // Server already wrote diagnostic frame into writePfd; read it cleanly.
+            val sendRes = runCatchingCancellable {
+                send(binder, writePfd, reply)
+                closePfdQuietly(writePfd)
+                reply.readException()
+                check(reply.dataAvail() >= 4) { "系统提图回复 Parcel 截断" }
+                reply.readInt()
             }
-            val bytes = withTimeoutOrNull(timeoutMs) {
-                suspendCancellableCoroutine<ByteArray> { cont ->
-                    readerFut.whenComplete { payload, err ->
-                        if (!cont.isActive) return@whenComplete
-                        if (err != null) cont.resume(ByteArray(0)) else cont.resume(payload ?: ByteArray(0))
-                    }
-                }
-            } ?: run {
-                readerFut.cancel(true)
-                runCatching { readPfd.close() }
-                return Result.failure(IllegalStateException("系统提图等待超时 (${timeoutMs}ms)"))
+            if (sendRes.isFailure) {
+                abortStreamReader(readerFut, readPfd)
+                return Result.failure(sendRes.exceptionOrNull() ?: IllegalStateException("系统提图请求失败"))
             }
+            val bytes = awaitStreamPayload(timeoutMs, readerFut, readPfd)
+                ?: return Result.failure(IllegalStateException("系统提图等待超时 (${timeoutMs}ms)"))
             return Result.success(bytes)
         } catch (c: CancellationException) {
-            readerFut.cancel(true)
-            runCatching { readPfd.close() }
+            abortStreamReader(readerFut, readPfd)
             throw c
-        } catch (err: Exception) {
-            readerFut.cancel(true)
-            runCatching { readPfd.close() }
-            return Result.failure(err)
         } finally {
             reply.recycle()
-            runCatching { writePfd.close() }
+            closePfdQuietly(writePfd)
         }
+    }
+
+    private suspend fun awaitStreamPayload(
+        timeoutMs: Long,
+        readerFut: CompletableFuture<ByteArray>,
+        readPfd: ParcelFileDescriptor
+    ): ByteArray? = withTimeoutOrNull(timeoutMs) {
+        suspendCancellableCoroutine<ByteArray> { cont ->
+            cont.invokeOnCancellation { abortStreamReader(readerFut, readPfd) }
+            readerFut.whenComplete { payload, err ->
+                if (!cont.isActive) return@whenComplete
+                if (err != null) cont.resume(ByteArray(0)) else cont.resume(payload ?: ByteArray(0))
+            }
+        }
+    } ?: run {
+        abortStreamReader(readerFut, readPfd)
+        null
+    }
+
+    private fun abortStreamReader(readerFut: CompletableFuture<ByteArray>, readPfd: ParcelFileDescriptor) {
+        readerFut.cancel(true)
+        closePfdQuietly(readPfd)
+    }
+
+    private fun closePfdQuietly(pfd: ParcelFileDescriptor) {
+        runCatchingCancellable { pfd.close() }
     }
 
     internal fun parseDumpStream(raw: ByteArray): DumpResult {

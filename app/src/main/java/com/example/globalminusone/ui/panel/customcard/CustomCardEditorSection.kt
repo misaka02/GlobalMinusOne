@@ -56,6 +56,8 @@ import com.example.globalminusone.data.customcard.CustomCardStoreRegistry
 import com.example.globalminusone.data.customcard.DeclarativeTemplateEvaluator
 import com.example.globalminusone.data.customcard.PanelCustomCardImportResult
 import com.example.globalminusone.data.customcard.StagedCustomCardPackage
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.system.file.launchCustomCardFileImportPicker
 import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.panel.LocalPanelPalette
@@ -64,7 +66,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-@Suppress("LongParameterList")
 @Composable
 internal fun AddComponentCustomCardSubPage(
     repository: MinusOneRepository,
@@ -94,6 +95,7 @@ internal fun AddComponentCustomCardSubPage(
     var showGuide by remember { mutableStateOf(false) }
     var pasteMode by remember { mutableStateOf(false) }
     var importedResult by remember { mutableStateOf<PanelCustomCardImportResult?>(null) }
+    var committingImport by remember { mutableStateOf(false) }
     var previewCardId by remember { mutableStateOf<String?>(null) }
     var previewStaged by remember { mutableStateOf<StagedCustomCardPackage?>(null) }
     val previewColors = remember(palette.isDark, accent) { previewCardColors(palette.isDark, accent) }
@@ -108,48 +110,119 @@ internal fun AddComponentCustomCardSubPage(
         onImportReady = { incoming -> importedResult = incoming; pasteMode = true },
         onPreviewLoad = { previewStaged = it }
     )
+    val toolbarBusy = committingImport || installingSamples
     fun installSamplesWithToast() {
-        if (installingSamples) return
-        installingSamples = true
-        scope.launch {
-            try {
-                val count = withContext(Dispatchers.IO) { installBuiltInTemplates(store) }
-                Toast.makeText(context, "已安装 $count 个官方示例卡片", Toast.LENGTH_SHORT).show()
-            } finally { installingSamples = false }
-        }
+        launchBuiltInTemplatesInstall(
+            blocked = toolbarBusy,
+            scope = scope,
+            store = store,
+            context = context,
+            onBusyChange = { installingSamples = it }
+        )
     }
-    Box(modifier = Modifier.fillMaxSize()) {
-        Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            CustomCardModalTopToolbar(
-                pasteMode = pasteMode,
-                onTogglePaste = {
-                    if (pasteMode) importedResult = null
-                    pasteMode = !pasteMode
-                },
-                onImportFile = {
-                    onDismissModal()
-                    launchCustomCardFileImportPicker(context, targetPageId, targetContainerId, beforeComponentId, targetGridCell)
-                },
-                onGuideClick = { showGuide = true }
-            )
-            CustomCardSubPageBody(
-                pasteMode = pasteMode, cards = cards, store = store, repository = repository,
-                listColors = CustomCardListColors(accent, primaryText, secondaryText, itemBg, itemBorderColor),
-                previewCardId = previewCardId, previewStaged = previewStaged, previewPalette = previewColors,
-                previewWebTokens = previewWeb, importedResult = importedResult,
-                onTogglePreview = { id -> previewCardId = if (previewCardId == id) null else id },
-                onExitPaste = { pasteMode = false; importedResult = null },
-                onAdd = onAdd, onInstallSamples = ::installSamplesWithToast,
-                installingSamples = installingSamples, modifier = Modifier.weight(1f)
-            )
-        }
-        if (showGuide) {
-            CustomCardPanelGuideDialog(::installSamplesWithToast, { showGuide = false }, busy = installingSamples)
+    CustomCardSubPageLayout(
+        pasteMode = pasteMode,
+        toolbarBusy = toolbarBusy,
+        showGuide = showGuide,
+        cards = cards,
+        store = store,
+        repository = repository,
+        listColors = CustomCardListColors(accent, primaryText, secondaryText, itemBg, itemBorderColor),
+        previewCardId = previewCardId,
+        previewStaged = previewStaged,
+        previewPalette = previewColors,
+        previewWebTokens = previewWeb,
+        importedResult = importedResult,
+        committingImport = committingImport,
+        installingSamples = installingSamples,
+        onCommittingImportChange = { committingImport = it },
+        onTogglePaste = {
+            if (pasteMode) importedResult = null
+            pasteMode = !pasteMode
+        },
+        onImportFile = {
+            onDismissModal()
+            launchCustomCardFileImportPicker(context, targetPageId, targetContainerId, beforeComponentId, targetGridCell)
+        },
+        onOpenGuide = { showGuide = true },
+        onDismissGuide = { showGuide = false },
+        onTogglePreview = { id -> previewCardId = if (previewCardId == id) null else id },
+        onExitPaste = { pasteMode = false; importedResult = null },
+        onAdd = onAdd,
+        onInstallSamples = ::installSamplesWithToast
+    )
+}
+
+private fun launchBuiltInTemplatesInstall(
+    blocked: Boolean,
+    scope: kotlinx.coroutines.CoroutineScope,
+    store: CustomCardPackageStore,
+    context: android.content.Context,
+    onBusyChange: (Boolean) -> Unit
+) {
+    if (blocked) return
+    onBusyChange(true)
+    scope.launch {
+        try {
+            val res = withContext(Dispatchers.IO) { installBuiltInTemplatesDetailed(store) }
+            Toast.makeText(context, formatBuiltInTemplatesInstallToast(res), Toast.LENGTH_SHORT).show()
+        } finally {
+            onBusyChange(false)
         }
     }
 }
 
-@Suppress("LongParameterList")
+@Composable
+private fun CustomCardSubPageLayout(
+    pasteMode: Boolean,
+    toolbarBusy: Boolean,
+    showGuide: Boolean,
+    cards: List<CustomCardInstallRecord>,
+    store: CustomCardPackageStore,
+    repository: MinusOneRepository,
+    listColors: CustomCardListColors,
+    previewCardId: String?,
+    previewStaged: StagedCustomCardPackage?,
+    previewPalette: com.example.globalminusone.ui.panel.cards.CardColorPalette,
+    previewWebTokens: com.example.globalminusone.system.customcard.WebCardThemeTokens,
+    importedResult: PanelCustomCardImportResult?,
+    committingImport: Boolean,
+    installingSamples: Boolean,
+    onCommittingImportChange: (Boolean) -> Unit,
+    onTogglePaste: () -> Unit,
+    onImportFile: () -> Unit,
+    onOpenGuide: () -> Unit,
+    onDismissGuide: () -> Unit,
+    onTogglePreview: (String) -> Unit,
+    onExitPaste: () -> Unit,
+    onAdd: (ComponentItem, String) -> Boolean,
+    onInstallSamples: () -> Unit
+) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            CustomCardModalTopToolbar(
+                pasteMode = pasteMode,
+                enabled = !toolbarBusy,
+                onTogglePaste = { if (!toolbarBusy) onTogglePaste() },
+                onImportFile = { if (!toolbarBusy) onImportFile() },
+                onGuideClick = { if (!toolbarBusy) onOpenGuide() }
+            )
+            CustomCardSubPageBody(
+                pasteMode = pasteMode, cards = cards, store = store, repository = repository,
+                listColors = listColors, previewCardId = previewCardId, previewStaged = previewStaged,
+                previewPalette = previewPalette, previewWebTokens = previewWebTokens,
+                importedResult = importedResult, committingImport = committingImport,
+                onCommittingImportChange = onCommittingImportChange, onTogglePreview = onTogglePreview,
+                onExitPaste = onExitPaste, onAdd = onAdd, onInstallSamples = onInstallSamples,
+                installingSamples = installingSamples, modifier = Modifier.weight(1f)
+            )
+        }
+        if (showGuide) {
+            CustomCardPanelGuideDialog(onInstallSamples, onDismissGuide, busy = toolbarBusy)
+        }
+    }
+}
+
 @Composable
 private fun BindCustomCardImportAndPreviewEffects(
     initialImport: PanelCustomCardImportResult?, previewCardId: String?, storeRevision: Long,
@@ -175,31 +248,62 @@ private fun BindCustomCardImportAndPreviewEffects(
     }
 }
 
-@Suppress("LongParameterList")
 @Composable
 private fun CustomCardSubPageBody(
     pasteMode: Boolean, cards: List<CustomCardInstallRecord>, store: CustomCardPackageStore,
     repository: MinusOneRepository, listColors: CustomCardListColors, previewCardId: String?,
     previewStaged: StagedCustomCardPackage?, previewPalette: com.example.globalminusone.ui.panel.cards.CardColorPalette,
     previewWebTokens: com.example.globalminusone.system.customcard.WebCardThemeTokens, importedResult: PanelCustomCardImportResult?,
+    committingImport: Boolean,
+    onCommittingImportChange: (Boolean) -> Unit,
     onTogglePreview: (String) -> Unit, onExitPaste: () -> Unit, onAdd: (ComponentItem, String) -> Boolean,
     onInstallSamples: () -> Unit, modifier: Modifier = Modifier, installingSamples: Boolean = false
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var importCommitError by remember(pasteMode, importedResult) { mutableStateOf<String?>(null) }
     when {
         pasteMode -> CustomCardInspectAndPreviewPanel(
             store = store, colors = previewPalette, webTokens = previewWebTokens,
-            confirmLabel = "导入并添加到面板", onCancel = onExitPaste,
+            confirmLabel = "导入并添加到面板",
+            busy = committingImport,
+            submitError = importCommitError,
+            onClearSubmitError = { importCommitError = null },
+            onCancel = {
+                if (!committingImport) {
+                    importCommitError = null
+                    onExitPaste()
+                }
+            },
             initialStaged = importedResult?.staged,
             initialRawCode = importedResult?.rawText.orEmpty(),
             initialError = importedResult?.errorMessage,
             initialFileName = importedResult?.fileName.orEmpty(),
             onConfirm = { staged ->
+                if (committingImport) return@CustomCardInspectAndPreviewPanel
+                onCommittingImportChange(true)
+                importCommitError = null
                 scope.launch {
-                    withContext(Dispatchers.IO) { store.commitImport(staged) }
-                        .onSuccess { rec -> onExitPaste(); addCustomCardComponent(rec.manifest, onAdd) }
-                        .onFailure { Toast.makeText(context, "导入失败：${it.message}", Toast.LENGTH_SHORT).show() }
+                    try {
+                        withContext(Dispatchers.IO) { store.commitImport(staged) }
+                            .onSuccess { rec ->
+                                importCommitError = null
+                                onExitPaste()
+                                addCustomCardComponent(rec.manifest, onAdd)
+                            }
+                            .onFailure { err ->
+                                val msg = formatCustomCardImportCommitError(err)
+                                AppRuntimeLogStore.warn(
+                                    RuntimeLogCategory.CUSTOM_CARD,
+                                    "PANEL_CARD_IMPORT_COMMIT_FAIL",
+                                    "${staged.manifest.id}: ${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}"
+                                )
+                                importCommitError = msg
+                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            }
+                    } finally {
+                        onCommittingImportChange(false)
+                    }
                 }
             },
             modifier = modifier
@@ -262,7 +366,8 @@ private fun CustomCardInstalledList(
                         webTokens = previewWebTokens,
                         repository = repository
                     )
-                    Button(
+                    com.example.globalminusone.ui.shared.GmoTonalButton(
+                        tone = com.example.globalminusone.ui.shared.GmoButtonTone.PRIMARY,
                         onClick = { addCustomCardComponent(record.manifest, onAdd) },
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("添加到当前面板", fontSize = 12.sp) }
@@ -271,8 +376,12 @@ private fun CustomCardInstalledList(
         }
         if (missingSamples) {
             item {
-                TextButton(enabled = !installingSamples, onClick = onInstallSamples) {
-                    Text(if (installingSamples) "正在安装官方示例…" else "补全官方示例（含 HTML/JS 示例）", color = colors.accent, fontSize = 12.sp)
+                com.example.globalminusone.ui.shared.GmoTextButton(
+                    enabled = !installingSamples,
+                    contentColor = colors.accent,
+                    onClick = onInstallSamples
+                ) {
+                    Text(if (installingSamples) "正在安装官方示例…" else "补全官方示例（含 HTML/JS 示例）", fontSize = 12.sp)
                 }
             }
         }
@@ -282,18 +391,32 @@ private fun CustomCardInstalledList(
 @Composable
 private fun CustomCardModalTopToolbar(
     pasteMode: Boolean,
+    enabled: Boolean = true,
     onTogglePaste: () -> Unit,
     onImportFile: () -> Unit,
     onGuideClick: () -> Unit
 ) {
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilledTonalButton(onClick = onTogglePaste, modifier = Modifier.weight(1.1f)) {
+        com.example.globalminusone.ui.shared.GmoTonalButton(
+            enabled = enabled,
+            tone = com.example.globalminusone.ui.shared.GmoButtonTone.ACCENT_SOFT,
+            onClick = onTogglePaste,
+            modifier = Modifier.weight(1.1f)
+        ) {
             Text(if (pasteMode) "返回列表" else "粘贴并预览", fontSize = 11.sp, maxLines = 1)
         }
-        OutlinedButton(onClick = onImportFile, modifier = Modifier.weight(1f)) {
+        com.example.globalminusone.ui.shared.GmoTonalButton(
+            enabled = enabled,
+            onClick = onImportFile,
+            modifier = Modifier.weight(1f)
+        ) {
             Text("导入文件", fontSize = 11.sp, maxLines = 1)
         }
-        OutlinedButton(onClick = onGuideClick, modifier = Modifier.weight(1f)) {
+        com.example.globalminusone.ui.shared.GmoTonalButton(
+            enabled = enabled,
+            onClick = onGuideClick,
+            modifier = Modifier.weight(1f)
+        ) {
             Text("指南/提示词", fontSize = 11.sp, maxLines = 1)
         }
     }
@@ -304,14 +427,13 @@ private fun CustomCardEmptyTemplatesBox(
     primaryText: Color,
     secondaryText: Color,
     itemBg: Color,
-    itemBorderColor: Color,
+    @Suppress("UNUSED_PARAMETER") itemBorderColor: Color,
     onInstallSamples: () -> Unit,
     installingSamples: Boolean = false
 ) {
     Surface(
         color = itemBg,
         shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(0.8.dp, itemBorderColor),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -321,7 +443,11 @@ private fun CustomCardEmptyTemplatesBox(
                 color = secondaryText,
                 fontSize = 11.sp
             )
-            FilledTonalButton(enabled = !installingSamples, onClick = onInstallSamples) {
+            com.example.globalminusone.ui.shared.GmoTonalButton(
+                enabled = !installingSamples,
+                tone = com.example.globalminusone.ui.shared.GmoButtonTone.ACCENT_SOFT,
+                onClick = onInstallSamples
+            ) {
                 Text(if (installingSamples) "正在安装官方示例…" else "安装 5 个官方示例卡片")
             }
         }
@@ -337,11 +463,12 @@ private fun InstalledCustomCardRow(
     onSelect: () -> Unit
 ) {
     val runtimeTag = if (record.manifest.runtime == CustomCardRuntime.WEBVIEW) "HTML/JS" else "JSON"
+    val gmo = com.example.globalminusone.theme.GmoTheme.colors
     Surface(
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(onClick = onSelect),
-        color = colors.itemBg,
-        border = BorderStroke(0.8.dp, if (previewing) colors.accent else colors.itemBorderColor),
-        shape = RoundedCornerShape(10.dp)
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(onClick = onSelect),
+        color = if (previewing) gmo.accentSoft else colors.itemBg,
+        border = if (previewing) BorderStroke(1.dp, gmo.accentRing) else null,
+        shape = RoundedCornerShape(12.dp)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -361,7 +488,9 @@ private fun InstalledCustomCardRow(
                     maxLines = 2, overflow = TextOverflow.Ellipsis
                 )
             }
-            TextButton(onClick = onTogglePreview) { Text(if (previewing) "收起" else "预览", color = colors.accent, fontSize = 11.sp) }
+            com.example.globalminusone.ui.shared.GmoTextButton(onClick = onTogglePreview, contentColor = colors.accent) {
+                Text(if (previewing) "收起" else "预览", fontSize = 11.sp)
+            }
             Icon(Icons.Rounded.Add, contentDescription = "添加", tint = colors.accent, modifier = Modifier.size(18.dp))
         }
     }
@@ -486,11 +615,39 @@ private fun addCustomCardComponent(m: CustomCardManifest, onAdd: (ComponentItem,
     )
 }
 
-internal fun installBuiltInTemplates(store: CustomCardPackageStore): Int {
-    var count = 0
+internal data class BuiltInTemplatesInstallResult(
+    val installedCount: Int,
+    val failedCount: Int,
+    val lastError: String? = null
+)
+
+internal fun formatBuiltInTemplatesInstallToast(result: BuiltInTemplatesInstallResult): String = when {
+    result.installedCount > 0 && result.failedCount == 0 -> "已安装 ${result.installedCount} 个官方示例卡片"
+    result.installedCount > 0 -> "已安装 ${result.installedCount} 个官方示例，${result.failedCount} 个安装失败"
+    else -> "安装官方示例失败${result.lastError?.takeIf { it.isNotBlank() }?.let { "：$it" }.orEmpty()}"
+}
+
+internal fun installBuiltInTemplatesDetailed(store: CustomCardPackageStore): BuiltInTemplatesInstallResult {
+    var installed = 0
+    var failed = 0
+    var lastError: String? = null
     for (tpl in BuiltInCustomCardTemplates.extendedAll) {
-        val staged = store.inspectPackage(tpl.rawContent.toByteArray(Charsets.UTF_8), tpl.fileName).getOrNull() ?: continue
-        if (store.commitImport(staged).isSuccess) count++
+        val inspectRes = store.inspectPackage(tpl.rawContent.toByteArray(Charsets.UTF_8), tpl.fileName)
+        val staged = inspectRes.getOrElse { err ->
+            failed++
+            lastError = err.message ?: err.javaClass.simpleName
+            AppRuntimeLogStore.warn(RuntimeLogCategory.CUSTOM_CARD, "BUILTIN_TEMPLATE_INSPECT_FAIL", "${tpl.id}: $lastError")
+            continue
+        }
+        val commitRes = store.commitImport(staged)
+        if (commitRes.isSuccess) {
+            installed++
+        } else {
+            failed++
+            val err = commitRes.exceptionOrNull()
+            lastError = err?.message ?: err?.javaClass?.simpleName ?: "写入失败"
+            AppRuntimeLogStore.warn(RuntimeLogCategory.CUSTOM_CARD, "BUILTIN_TEMPLATE_COMMIT_FAIL", "${tpl.id}: $lastError")
+        }
     }
-    return count
+    return BuiltInTemplatesInstallResult(installed, failed, lastError)
 }

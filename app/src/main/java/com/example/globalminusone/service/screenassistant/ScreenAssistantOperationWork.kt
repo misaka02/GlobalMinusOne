@@ -1,7 +1,7 @@
 package com.example.globalminusone.service.screenassistant
 
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.screenassistant.ScreenAssistantWorkSession
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 
 /** Binds provider completion and failure to the operation that requested it, within the existing session. */
@@ -18,14 +18,9 @@ internal class ScreenAssistantOperationWork(
     ): Job? {
         if (!accepts(operation)) return null
         return session.launch(label) {
-            try {
-                val result = produce()
-                if (accepts(operation)) publish(result)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Throwable) {
-                if (accepts(operation)) onFailure(label, failure)
-            }
+            runCatchingCancellable { produce() }
+                .onSuccess { result -> if (accepts(operation)) publish(result) }
+                .onFailure { failure -> if (accepts(operation)) onFailure(label, failure) }
         }
     }
 

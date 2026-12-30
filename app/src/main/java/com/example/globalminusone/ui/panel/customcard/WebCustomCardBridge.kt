@@ -25,6 +25,8 @@ import com.example.globalminusone.data.customcard.CustomCardManifestValidator
 import com.example.globalminusone.data.customcard.CustomCardPackageStore
 import com.example.globalminusone.data.customcard.CustomCardStoreRegistry
 import com.example.globalminusone.data.diagnostics.AgentLogRedactor
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.data.storage.TransferStashStore
 import com.example.globalminusone.system.copyTextWithToast
 import com.example.globalminusone.system.customcard.CustomCardBridgeGuard
@@ -32,7 +34,7 @@ import com.example.globalminusone.system.customcard.CustomCardWebBridgeHandler
 import com.example.globalminusone.system.customcard.CustomCardWebSecurity
 import com.example.globalminusone.system.customcard.WebCardHostCallbacks
 import com.example.globalminusone.system.customcard.WebCardThemeTokens
-import com.example.globalminusone.system.customcard.runCatchingCancellable
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.system.readPrimaryClipTextSafely
 import com.example.globalminusone.system.startActivitySafely
 import com.example.globalminusone.ui.panel.PanelPalette
@@ -60,7 +62,7 @@ internal fun readBoundedCardAssetBytes(file: File, maxBytes: Long = MAX_SINGLE_C
     if (!file.isFile) return null
     val len = file.length()
     if (len < 0L || len > maxBytes) return null
-    return runCatching {
+    return runCatchingCancellable {
         file.inputStream().use { input ->
             val out = java.io.ByteArrayOutputStream(len.toInt().coerceIn(0, 65_536))
             val buf = ByteArray(16_384)
@@ -113,11 +115,13 @@ internal class WebCardRuntimeBridge(
     private val bridgeGuard = CustomCardBridgeGuard()
 
     fun recordUserInteraction() {
+        if (disposed) return
         bridgeGuard.recordUserInteraction()
     }
 
     @JavascriptInterface
     fun invoke(requestId: String, method: String, payloadJson: String) {
+        if (disposed) return
         webView.post {
             if (disposed) return@post
             val currentUrl = webView.url
@@ -169,6 +173,7 @@ internal class WebCardRuntimeBridge(
 
     @JavascriptInterface
     fun reportDiagnostic(message: String) {
+        if (disposed) return
         val clean = AgentLogRedactor.redact(message, maxChars = 240)
         if (clean.isEmpty()) return
         webView.post {
@@ -187,7 +192,7 @@ internal class WebCardRuntimeBridge(
 
     private fun buildHostCallbacks(): WebCardHostCallbacks {
         val shared = buildDeclarativeHostCallbacks(config.repository)
-        return object : WebCardHostCallbacks {
+        val raw = object : WebCardHostCallbacks {
             override fun readActivePackage(): String = config.repository?.currentForegroundPackage?.value.orEmpty()
             override fun readThemeJson(): JsonObject = config.themeProvider().toJsonObject()
             override fun showToast(message: String) = Toast.makeText(appContext, message, Toast.LENGTH_SHORT).show()
@@ -198,17 +203,14 @@ internal class WebCardRuntimeBridge(
             override fun writeStash(text: String): Boolean {
                 val added = TransferStashStore.addText(appContext, text)
                 val msg = if (added) "已存入临时中转站" else "中转站已满（30 条均已置顶）"
-                bridgeScope.launch(Dispatchers.Main) { Toast.makeText(appContext, msg, Toast.LENGTH_SHORT).show() }
+                bridgeScope.launch(Dispatchers.Main) {
+                    if (!disposed) Toast.makeText(appContext, msg, Toast.LENGTH_SHORT).show()
+                }
                 return added
             }
-            override fun openUri(url: String): Boolean {
-                val ok = startActivitySafely(appContext, Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                if (ok) onExternalNavigationLaunched()
-                return ok
-            }
-            override fun onExternalNavigationLaunched() {
-                bridgeScope.launch(Dispatchers.Main) { config.onClosePanelForExternal() }
-            }
+            override fun openUri(url: String): Boolean =
+                startActivitySafely(appContext, Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            override fun onExternalNavigationLaunched() = config.onClosePanelForExternal()
             override fun requestExpandPod() = config.onExpandPod()
             override fun readClipboardHistory(limit: Int): JsonArray = shared.readClipboardHistory(limit)
             override fun readNoteText(): String = shared.readNoteText()
@@ -220,16 +222,29 @@ internal class WebCardRuntimeBridge(
             override fun openAiWindow(prompt: String): Boolean = shared.openAiWindow(prompt)
             override fun openPanelPage(target: String): Boolean = shared.openPanelPage(target)
             override fun performHaptic() {
-                bridgeScope.launch(Dispatchers.Main) {
-                    runCatching { webView.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP) }
+                runCatchingCancellable {
+                    webView.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
                 }
             }
         }
+        return GuardedWebCardHostCallbacks(
+            delegate = raw,
+            isDisposed = { disposed },
+            runOnMain = { block ->
+                if (!disposed) {
+                    bridgeScope.launch(Dispatchers.Main) {
+                        if (!disposed) block()
+                    }
+                }
+            }
+        )
     }
 
     private fun sendBridgeResultAsync(requestId: String, result: Result<JsonElement>) {
+        if (disposed) return
         val idNum = requestId.trim().toLongOrNull() ?: return
         bridgeScope.launch(Dispatchers.Default) {
+            if (disposed) return@launch
             val jsScript = result.fold(
                 onSuccess = { elem ->
                     val rawJson = Json.encodeToString(JsonElement.serializer(), elem)
@@ -245,6 +260,51 @@ internal class WebCardRuntimeBridge(
                 if (!disposed) webView.evaluateJavascript(jsScript, null)
             }
         }
+    }
+}
+
+/**
+ * Enforces post-dispose silence and main-thread dispatch for UI side-effects on [WebCardHostCallbacks].
+ */
+internal class GuardedWebCardHostCallbacks(
+    private val delegate: WebCardHostCallbacks,
+    private val isDisposed: () -> Boolean,
+    private val runOnMain: (() -> Unit) -> Unit
+) : WebCardHostCallbacks {
+    override fun readActivePackage(): String = if (isDisposed()) "" else delegate.readActivePackage()
+    override fun readThemeJson(): JsonObject = if (isDisposed()) JsonObject(emptyMap()) else delegate.readThemeJson()
+    override fun showToast(message: String) {
+        if (isDisposed()) return
+        runOnMain { if (!isDisposed()) delegate.showToast(message) }
+    }
+    override fun copyText(text: String) {
+        if (isDisposed()) return
+        runOnMain { if (!isDisposed()) delegate.copyText(text) }
+    }
+    override fun readClipboard(): String = if (isDisposed()) "" else delegate.readClipboard()
+    override fun writeStash(text: String): Boolean = if (isDisposed()) false else delegate.writeStash(text)
+    override fun openUri(url: String): Boolean = if (isDisposed()) false else delegate.openUri(url)
+    override fun onExternalNavigationLaunched() {
+        if (isDisposed()) return
+        runOnMain { if (!isDisposed()) delegate.onExternalNavigationLaunched() }
+    }
+    override fun requestExpandPod() {
+        if (isDisposed()) return
+        runOnMain { if (!isDisposed()) delegate.requestExpandPod() }
+    }
+    override fun readClipboardHistory(limit: Int): JsonArray =
+        if (isDisposed()) JsonArray(emptyList()) else delegate.readClipboardHistory(limit)
+    override fun readNoteText(): String = if (isDisposed()) "" else delegate.readNoteText()
+    override fun writeNoteText(text: String): Boolean = if (isDisposed()) false else delegate.writeNoteText(text)
+    override fun readTodos(): JsonArray = if (isDisposed()) JsonArray(emptyList()) else delegate.readTodos()
+    override fun addTodo(content: String): Boolean = if (isDisposed()) false else delegate.addTodo(content)
+    override fun toggleTodo(id: String): Boolean = if (isDisposed()) false else delegate.toggleTodo(id)
+    override fun deleteTodo(id: String): Boolean = if (isDisposed()) false else delegate.deleteTodo(id)
+    override fun openAiWindow(prompt: String): Boolean = if (isDisposed()) false else delegate.openAiWindow(prompt)
+    override fun openPanelPage(target: String): Boolean = if (isDisposed()) false else delegate.openPanelPage(target)
+    override fun performHaptic() {
+        if (isDisposed()) return
+        runOnMain { if (!isDisposed()) delegate.performHaptic() }
     }
 }
 
@@ -281,14 +341,26 @@ internal object WebCustomCardViewFactory {
     fun teardownWebView(view: WebView?, bridge: WebCardRuntimeBridge?) {
         bridge?.markDisposed()
         val wv = view ?: return
+        wv.setOnTouchListener(null)
+        wv.webChromeClient = null
         wv.webViewClient = object : WebViewClient() {
             override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean = true
         }
-        runCatching { wv.removeJavascriptInterface("_gmoNative") }
-        runCatching { wv.stopLoading() }
-        runCatching { wv.onPause() }
-        (wv.parent as? android.view.ViewGroup)?.removeView(wv)
-        runCatching { wv.destroy() }
+        teardownStep("removeJsInterface") { wv.removeJavascriptInterface("_gmoNative") }
+        teardownStep("stopLoading") { wv.stopLoading() }
+        teardownStep("onPause") { wv.onPause() }
+        teardownStep("detachParent") { (wv.parent as? android.view.ViewGroup)?.removeView(wv) }
+        teardownStep("destroy") { wv.destroy() }
+    }
+
+    private fun teardownStep(step: String, action: () -> Unit) {
+        runCatchingCancellable(action).onFailure { err ->
+            AppRuntimeLogStore.warn(
+                RuntimeLogCategory.CUSTOM_CARD,
+                "WEB_CARD_TEARDOWN_FAIL",
+                "$step: ${err.javaClass.simpleName}: ${err.message.orEmpty().take(100)}"
+            )
+        }
     }
 
     fun attachTouchHandler(view: WebView, isPodView: Boolean, bridge: WebCardRuntimeBridge) {

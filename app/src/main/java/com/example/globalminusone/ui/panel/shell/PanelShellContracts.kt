@@ -59,7 +59,10 @@ internal data class EditStudioState(
     val subPanelTitle: String?,
     val panelGeometryActive: Boolean,
     val triggerZoneActive: Boolean,
-    val isDraggingGeometry: Boolean = false
+    val isDraggingGeometry: Boolean = false,
+    val selectedCardId: String? = null,
+    val canUndo: Boolean = false,
+    val canRedo: Boolean = false
 )
 
 @Immutable
@@ -80,7 +83,9 @@ internal class EditStudioActions(
     val onSubPanelSettings: (() -> Unit)?,
     val onOpenPageMenu: (() -> Unit)? = null,
     val onOpenSelectedFolder: (() -> Unit)? = null,
-    val onDeleteSelectedCard: (() -> Unit)? = null
+    val onDeleteSelectedCard: (() -> Unit)? = null,
+    val onUndo: (() -> Unit)? = null,
+    val onRedo: (() -> Unit)? = null
 )
 
 @Immutable
@@ -126,7 +131,6 @@ internal class EditStudioInsetsState {
     fun reset() = update(0.dp, 0.dp, false)
 }
 
-@Suppress("CompositionLocalAllowlist")
 internal val LocalEditStudioInsets = staticCompositionLocalOf { EditStudioInsetsState() }
 
 @Composable

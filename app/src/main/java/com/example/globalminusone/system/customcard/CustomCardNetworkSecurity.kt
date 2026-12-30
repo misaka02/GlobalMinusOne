@@ -1,5 +1,6 @@
 package com.example.globalminusone.system.customcard
 
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.customcard.CustomCardManifest
 import com.example.globalminusone.data.customcard.CustomCardPermission
 import com.example.globalminusone.data.customcard.DeclarativeHttpSource
@@ -40,7 +41,7 @@ internal object CustomCardNetworkSecurity {
         return false
     }
 
-    fun validateHttpsUrlForCard(url: String, manifest: CustomCardManifest): Result<URL> = runCatching {
+    fun validateHttpsUrlForCard(url: String, manifest: CustomCardManifest): Result<URL> = runCatchingCancellable {
         require(CustomCardPermission.NETWORK in manifest.parsedPermissions()) {
             "卡片未声明 network 权限"
         }

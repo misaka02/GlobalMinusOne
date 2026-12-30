@@ -19,6 +19,3 @@ internal fun validateApiEndpointForConnect(
     publicHttpsMessage = PUBLIC_API_HTTPS_MSG,
     resolver = resolver
 )
-
-internal fun isLoopbackOrPrivateHost(rawHost: String): Boolean =
-    EndpointUrlPolicy.isLoopbackOrPrivateLiteral(rawHost)

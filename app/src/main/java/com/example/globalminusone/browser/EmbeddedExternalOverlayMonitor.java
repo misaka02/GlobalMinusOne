@@ -1,6 +1,7 @@
 package com.example.globalminusone.browser;
 
 import android.os.SystemClock;
+import android.util.Log;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.TimeUnit;
@@ -26,7 +27,10 @@ final class EmbeddedExternalOverlayMonitor implements AutoCloseable {
         worker = new Thread(() -> {
             boolean found = false;
             try { found = inspect(pkg, uid, displayId, expected); }
-            catch (Exception ignored) { /* Missing/denied evidence never means successful containment. */ }
+            catch (Exception sampleErr) {
+                Log.d("GmoOverlayMonitor", "External overlay attribution sample skipped: "
+                        + sampleErr.getClass().getSimpleName());
+            }
             finally {
                 synchronized (this) {
                     if (epoch == expected) { primaryOverlay = found; worker = null; }

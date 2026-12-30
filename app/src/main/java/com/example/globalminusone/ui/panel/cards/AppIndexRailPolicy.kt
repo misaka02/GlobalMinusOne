@@ -3,6 +3,12 @@ package com.example.globalminusone.ui.panel.cards
 import kotlin.math.roundToInt
 import kotlin.math.floor
 
+/** Shared capacity floor so drag interpolation and tick rendering never diverge on short rails. */
+internal fun resolveAppIndexRailCapacity(heightPx: Float, tickHeightPx: Float): Int {
+    if (!heightPx.isFinite() || !tickHeightPx.isFinite() || heightPx <= 0f || tickHeightPx <= 0f) return 1
+    return (heightPx / tickHeightPx).toInt().coerceAtLeast(1)
+}
+
 /** Sampled landmarks; all intervening groups remain reachable by interpolation. */
 internal fun appIndexRailTicks(groupCount: Int, capacity: Int): List<Int> {
     if (groupCount <= 0 || capacity <= 0) return emptyList()

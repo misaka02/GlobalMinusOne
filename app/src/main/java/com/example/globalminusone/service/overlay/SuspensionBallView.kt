@@ -2,6 +2,7 @@ package com.example.globalminusone.service.overlay
 
 import android.content.Context
 import android.graphics.Canvas
+import android.view.Choreographer
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.VelocityTracker
@@ -14,6 +15,8 @@ import com.example.globalminusone.data.ShowSideMode
 import com.example.globalminusone.data.SuspensionBallConfig
 import com.example.globalminusone.data.TriggerConfig
 import com.example.globalminusone.data.TriggerSide
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.data.isOpenPanelAction
 import com.example.globalminusone.data.policy.SuspensionBallInteractionMode
 import com.example.globalminusone.data.policy.TriggerModeProfilePolicy
@@ -61,21 +64,58 @@ internal class SuspensionBallView(context: Context, private val host: Suspension
     private var downLpX = 0
     private var downLpY = 0
 
-    private var isDragging = false
-    private var hasMoved = false
-    private var isTouched = false
-    private var longPressHandled = false
+    private val gestureState = SuspensionBallGestureState()
     private var idleFadeJob: Job? = null
     private val snapController = SuspensionBallSnapController(this, host)
     private var velocityTracker: VelocityTracker? = null
+    private var pendingDragLp: WindowManager.LayoutParams? = null
+    private var pendingDragX = 0
+    private var pendingDragY = 0
+    private var dragFramePending = false
+
+    private val dragLayoutFrameCallback = Choreographer.FrameCallback {
+        dragFramePending = false
+        flushPendingDragLayout()
+    }
+
+    private fun scheduleDragLayoutUpdate(lp: WindowManager.LayoutParams, newX: Int, newY: Int) {
+        pendingDragLp = lp
+        pendingDragX = newX
+        pendingDragY = newY
+        if (!dragFramePending) {
+            dragFramePending = true
+            Choreographer.getInstance().postFrameCallback(dragLayoutFrameCallback)
+        }
+    }
+
+    private fun flushPendingDragLayout() {
+        if (dragFramePending) {
+            dragFramePending = false
+            runCatching { Choreographer.getInstance().removeFrameCallback(dragLayoutFrameCallback) }
+        }
+        val lp = pendingDragLp ?: return
+        pendingDragLp = null
+        if (!isAttachedToWindow) return
+        if (lp.x != pendingDragX || lp.y != pendingDragY) {
+            lp.x = pendingDragX
+            lp.y = pendingDragY
+            if (!updateBallLayoutSafely(lp, "BALL_DRAG_LAYOUT_FAIL")) cancelMouseEntry()
+        }
+    }
+
+    private fun cancelPendingDragLayout() {
+        if (dragFramePending) {
+            dragFramePending = false
+            runCatching { Choreographer.getInstance().removeFrameCallback(dragLayoutFrameCallback) }
+        }
+        pendingDragLp = null
+    }
 
     val isSnapAnimating: Boolean get() = snapController.isAnimating
+    val isManuallyDragging: Boolean get() = gestureState.isDragging
     private var edgeDwell: Runnable? = null
     private var edgeAnchorX = 0f
     private var edgeAnchorY = 0f
-    private var mouseEntryAttempted = false
-    private var suppressNormalUntilUp = false
-    private var immediateSingleTapConsumed = false
     private var screenInteractive = true
 
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
@@ -97,10 +137,21 @@ internal class SuspensionBallView(context: Context, private val host: Suspension
         return true
     }
 
-    private fun setBallDragging(dragging: Boolean) {
-        if (isDragging == dragging) return
-        isDragging = dragging
-        feedback.setDragging(dragging)
+    private fun syncDragFeedback() {
+        feedback.setDragging(gestureState.isDragging)
+    }
+
+    private fun updateBallLayoutSafely(lp: WindowManager.LayoutParams, errorCode: String): Boolean {
+        val failure = runCatching { host.updateBallLayout(this, lp) }.exceptionOrNull() ?: return true
+        if (failure is Error) throw failure
+        if (failure !is IllegalArgumentException) {
+            AppRuntimeLogStore.warn(
+                RuntimeLogCategory.OVERLAY,
+                errorCode,
+                "${failure.javaClass.simpleName}: ${failure.message.orEmpty().take(120)}"
+            )
+        }
+        return false
     }
 
     private fun executeBallGesture(action: GestureAction) {
@@ -122,18 +173,16 @@ internal class SuspensionBallView(context: Context, private val host: Suspension
         )
     }
 
-    private fun shouldIgnoreTapGesture(): Boolean =
-        host.mouseActive == true || suppressNormalUntilUp || isDragging || hasMoved || longPressHandled
-
     private val gestureDetector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
             val sb = host.suspensionBallConfig
             val act = sb.singleTapAction
-            val blocked = shouldIgnoreTapGesture() ||
-                immediateSingleTapConsumed ||
-                isImmediateSingleTapBallMode(sb) ||
-                act == GestureAction.NONE
-            if (blocked) return false
+            val allowed = gestureState.canFireDetectorSingleTap(
+                mouseActive = host.mouseActive == true,
+                immediateSingleTapMode = isImmediateSingleTapBallMode(sb)
+            ) && act != GestureAction.NONE
+            if (!allowed) return false
+            gestureState.markSingleTapConfirmed()
             super@SuspensionBallView.performClick()
             if (sb.vibrate) host.performTickHaptic(sb.useSystemVibrate)
             executeBallGesture(act)
@@ -141,27 +190,29 @@ internal class SuspensionBallView(context: Context, private val host: Suspension
         }
         override fun onDoubleTap(e: MotionEvent): Boolean {
             val sb = host.suspensionBallConfig
-            if (shouldIgnoreTapGesture()) return false
+            if (!gestureState.canFireDetectorDoubleTap(mouseActive = host.mouseActive == true)) return false
             if (sb.interactionMode != SuspensionBallInteractionMode.CUSTOM_GESTURES) return false
             val act = sb.doubleTapAction
             if (act == GestureAction.NONE) return false
+            gestureState.markDoubleTapConsumed()
             if (sb.vibrate) host.performTickHaptic(sb.useSystemVibrate)
             executeBallGesture(act)
             return true
         }
         override fun onLongPress(e: MotionEvent) {
             val sb = host.suspensionBallConfig
-            if (host.mouseActive != true && !suppressNormalUntilUp && !hasMoved) {
-                val lockedAct = TriggerModeProfilePolicy.resolveBallLongPressOutcome(sb, dragged = false)
-                if (sb.positionLocked) {
-                    longPressHandled = true
+            when (gestureState.onLongPress(mouseActive = host.mouseActive == true, positionLocked = sb.positionLocked)) {
+                BallLongPressTransition.IGNORED -> Unit
+                BallLongPressTransition.EXECUTE_LOCKED_ACTION -> {
+                    val lockedAct = TriggerModeProfilePolicy.resolveBallLongPressOutcome(sb, dragged = false)
                     if (lockedAct != null) {
                         if (sb.vibrate) host.performTickHaptic(sb.useSystemVibrate)
                         executeBallGesture(lockedAct)
                     }
-                } else {
+                }
+                BallLongPressTransition.START_DRAGGING -> {
                     if (sb.vibrate) host.performTickHaptic(sb.useSystemVibrate)
-                    setBallDragging(true)
+                    syncDragFeedback()
                     invalidate()
                 }
             }
@@ -177,9 +228,12 @@ internal class SuspensionBallView(context: Context, private val host: Suspension
     private fun addRawMovement(event: MotionEvent) {
         val tracker = velocityTracker ?: return
         val raw = MotionEvent.obtain(event)
-        raw.offsetLocation(event.rawX - event.x, event.rawY - event.y)
-        tracker.addMovement(raw)
-        raw.recycle()
+        try {
+            raw.offsetLocation(event.rawX - event.x, event.rawY - event.y)
+            tracker.addMovement(raw)
+        } finally {
+            raw.recycle()
+        }
     }
 
     private fun startSpringSnap(
@@ -194,9 +248,12 @@ internal class SuspensionBallView(context: Context, private val host: Suspension
 
     fun cleanup() {
         cancelMouseEntry()
+        cancelPendingDragLayout()
         host.exitMouse()
         cancelSnapAnimation(flushPendingSave = true)
         recycleVelocityTracker()
+        gestureState.resetForCleanup()
+        syncDragFeedback()
         animate().cancel()
         alpha = 1.0f
         feedback.cleanup()
@@ -260,16 +317,13 @@ internal class SuspensionBallView(context: Context, private val host: Suspension
 
     fun onMouseModeChanged(active: Boolean) {
         cancelMouseEntry()
+        cancelPendingDragLayout()
         cancelSnapAnimation(flushPendingSave = true)
         recycleVelocityTracker()
-        if (!active && isTouched) suppressNormalUntilUp = true
-        immediateSingleTapConsumed = false
-        longPressHandled = false
-        setBallDragging(false)
-        hasMoved = true
+        gestureState.onMouseModeChanged(active)
+        syncDragFeedback()
         val cancel = MotionEvent.obtain(0L, 0L, MotionEvent.ACTION_CANCEL, 0f, 0f, 0)
-        gestureDetector.onTouchEvent(cancel)
-        cancel.recycle()
+        try { gestureDetector.onTouchEvent(cancel) } finally { cancel.recycle() }
         resetIdleFadeTimer()
         updateBreatheMode(host.suspensionBallConfig.breatheMode)
         contentDescription = if (active) "鼠标触控球，滑动移动指针，短点点击，双指或长按退出" else "悬浮球"
@@ -282,7 +336,7 @@ internal class SuspensionBallView(context: Context, private val host: Suspension
             (layoutParams as? WindowManager.LayoutParams)?.let { lp ->
                 lp.x = geom.windowX
                 lp.y = geom.windowY
-                runCatching { host.updateBallLayout(this, lp) }
+                updateBallLayoutSafely(lp, "BALL_MOUSE_RESTORE_LAYOUT_FAIL")
             }
             scheduleIdleFade()
         }
@@ -297,7 +351,7 @@ internal class SuspensionBallView(context: Context, private val host: Suspension
         val edgeMargin = (12 * density).roundToInt()
         val padPx = (BALL_HALO_PADDING_DP * density).roundToInt()
         val visualSizePx = (config.radiusDp * 2 * density).roundToInt()
-        val eligible = config.mouseMode && !mouseEntryAttempted && isDragging && hasMoved
+        val eligible = config.mouseMode && !gestureState.mouseEntryAttempted && gestureState.isDragging && gestureState.hasMoved
         if (!eligible || !AccessibilityMousePolicy.atEdge(lp.x + padPx, lp.y + padPx, visualSizePx, screenWidth, screenHeight, edgeMargin)) {
             cancelMouseEntry()
             return
@@ -310,13 +364,15 @@ internal class SuspensionBallView(context: Context, private val host: Suspension
         edgeDwell = Runnable {
             edgeDwell = null
             val current = layoutParams as? WindowManager.LayoutParams ?: return@Runnable
-            if (!isAttachedToWindow || visibility != View.VISIBLE || !isTouched || !isDragging ||
-                !host.suspensionBallConfig.mouseMode) return@Runnable
+            val dragActive = gestureState.isTouched && gestureState.isDragging
+            if (!isAttachedToWindow || visibility != View.VISIBLE || !dragActive || !host.suspensionBallConfig.mouseMode) {
+                return@Runnable
+            }
             val (width, height) = host.getScreenSize()
             if (!AccessibilityMousePolicy.atEdge(current.x + padPx, current.y + padPx, visualSizePx, width, height, edgeMargin)) {
                 return@Runnable
             }
-            mouseEntryAttempted = true
+            gestureState.markMouseEntryAttempted()
             host.enterMouse(this) // Temporary edge control position does not replace the saved normal ball position.
         }.also { postDelayed(it, AccessibilityMousePolicy.EDGE_DWELL_MS) }
     }
@@ -326,43 +382,31 @@ internal class SuspensionBallView(context: Context, private val host: Suspension
         val sb = host.suspensionBallConfig
         feedback.render(
             canvas, width, height, sb.radiusDp, sb.alpha, resources.displayMetrics.density,
-            sb.showIcon, host.mouseActive == true, isTouched || isDragging, renderer
+            sb.showIcon, host.mouseActive == true, gestureState.isTouched || gestureState.isDragging, renderer
         )
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         resetIdleFadeTimer()
+        val isUpOrCancel = event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL
         if (host.mouseActive == true) {
-            isTouched = event.actionMasked != MotionEvent.ACTION_UP && event.actionMasked != MotionEvent.ACTION_CANCEL
+            gestureState.onMouseTouchEvent(isUpOrCancel)
             return host.onMouseTouch(event) ?: true
         }
-        if (suppressNormalUntilUp) {
-            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL ||
-                event.actionMasked == MotionEvent.ACTION_DOWN) {
-                suppressNormalUntilUp = false
-                isTouched = false
-            }
-            // A new DOWN starts a genuinely new gesture; residual MOVE/UP stay consumed.
-            if (event.actionMasked != MotionEvent.ACTION_DOWN) return true
+        if (gestureState.handleSuppressedEvent(isDown = event.actionMasked == MotionEvent.ACTION_DOWN, isUpOrCancel = isUpOrCancel)) {
+            return true
         }
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-            hasMoved = false
-            longPressHandled = false
-            immediateSingleTapConsumed = false
-            isDragging = false
-            mouseEntryAttempted = false
+            gestureState.onDown()
+            syncDragFeedback()
             cancelSnapAnimation()
             recycleVelocityTracker()
             cancelMouseEntry()
         }
         gestureDetector.onTouchEvent(event)
 
-        val (screenWidth, screenHeight) = host.getScreenSize()
         val density = resources.displayMetrics.density
         val sbConfig = host.suspensionBallConfig
-        val geom = computeBallWindowGeometry(
-            screenWidth, screenHeight, sbConfig.radiusDp, density, sbConfig.posXPercent, sbConfig.posYPercent
-        )
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -371,9 +415,6 @@ internal class SuspensionBallView(context: Context, private val host: Suspension
                 val lp = layoutParams as? WindowManager.LayoutParams
                 downLpX = lp?.x ?: 0
                 downLpY = lp?.y ?: 0
-                setBallDragging(false)
-                hasMoved = false
-                isTouched = true
                 feedback.onDown()
                 velocityTracker = VelocityTracker.obtain()
                 addRawMovement(event)
@@ -385,30 +426,39 @@ internal class SuspensionBallView(context: Context, private val host: Suspension
                 val dx = event.rawX - downRawX
                 val dy = event.rawY - downRawY
                 val dist = hypot(dx, dy)
-                if (dist > touchSlop) hasMoved = true
+                val moveSlop = if (gestureState.isDragging) touchSlop.toFloat() else maxOf(touchSlop.toFloat(), 12f * density)
+                gestureState.onMove(dist > moveSlop)
 
-                if (isDragging) {
+                if (gestureState.isDragging) {
                     val lp = layoutParams as? WindowManager.LayoutParams
                     if (lp != null) {
+                        val (screenWidth, screenHeight) = host.getScreenSize()
+                        val geom = computeBallWindowGeometry(
+                            screenWidth, screenHeight, sbConfig.radiusDp, density, sbConfig.posXPercent, sbConfig.posYPercent
+                        )
                         val minX = -geom.padPx
                         val minY = -geom.padPx
                         val maxX = (screenWidth - geom.visualSizePx - geom.padPx).coerceAtLeast(minX)
                         val maxY = (screenHeight - geom.visualSizePx - geom.padPx).coerceAtLeast(minY)
                         val newX = (downLpX + dx).roundToInt().coerceIn(minX, maxX)
-                        val newY = (downLpY + dy).roundToInt().coerceIn(minY, maxY)
-                        if (lp.x != newX || lp.y != newY) {
-                            lp.x = newX
-                            lp.y = newY
-                            try {
-                                host.updateBallLayout(this, lp)
-                            } catch (_: Exception) { cancelMouseEntry() }
-                        }
+                        val newY = (downLpY + dy).roundToInt().coerceAtLeast(minY).coerceAtMost(maxY)
+                        scheduleDragLayoutUpdate(lp, newX, newY)
                         if (isAttachedToWindow) {
-                            runCatching { scheduleMouseEntry(lp, screenWidth, screenHeight) }
-                                .onFailure { cancelMouseEntry() }
+                            val mouseErr = runCatching { scheduleMouseEntry(lp, screenWidth, screenHeight) }.exceptionOrNull()
+                            if (mouseErr is Error) throw mouseErr
+                            if (mouseErr != null) {
+                                cancelMouseEntry()
+                                AppRuntimeLogStore.warn(
+                                    RuntimeLogCategory.OVERLAY,
+                                    "BALL_MOUSE_ENTRY_FAIL",
+                                    "${mouseErr.javaClass.simpleName}: ${mouseErr.message.orEmpty().take(120)}"
+                                )
+                            }
                         }
                     }
-                } else if (!longPressHandled && sbConfig.interactionMode == SuspensionBallInteractionMode.CUSTOM_GESTURES) {
+                } else if (gestureState.canFireSwipeOrImmediateTap() &&
+                    sbConfig.interactionMode == SuspensionBallInteractionMode.CUSTOM_GESTURES
+                ) {
                     val maxShift = BALL_HALO_PADDING_DP * 0.78f * density
                     val reached = TriggerGesturePolicy.reachesSwipeDistance(dist, host.triggerConfig.minimumSwipeDistanceDp, density)
                     if (feedback.onCustomSwipeMove(dx, dy, dist, touchSlop, maxShift, reached) && sbConfig.vibrate) {
@@ -422,9 +472,8 @@ internal class SuspensionBallView(context: Context, private val host: Suspension
             }
             MotionEvent.ACTION_UP -> {
                 cancelMouseEntry()
-                isTouched = false
+                flushPendingDragLayout()
                 feedback.onRelease(cancelOnly = false)
-                addRawMovement(event)
                 val vxPxPerSec = velocityTracker?.let {
                     it.computeCurrentVelocity(1000, 6000f)
                     it.xVelocity
@@ -433,10 +482,18 @@ internal class SuspensionBallView(context: Context, private val host: Suspension
                 val dx = event.rawX - downRawX
                 val dy = event.rawY - downRawY
                 val dist = hypot(dx, dy)
+                val wasDragging = gestureState.isDragging
+                val hadMoved = gestureState.hasMoved
+                val allowTapOrSwipe = gestureState.canFireSwipeOrImmediateTap()
 
-                if (isDragging) {
-                    setBallDragging(false)
-                    if (hasMoved || dist > touchSlop) {
+                if (wasDragging) {
+                    gestureState.finishGesture()
+                    syncDragFeedback()
+                    if (hadMoved || dist > touchSlop) {
+                        val (screenWidth, screenHeight) = host.getScreenSize()
+                        val geom = computeBallWindowGeometry(
+                            screenWidth, screenHeight, sbConfig.radiusDp, density, sbConfig.posXPercent, sbConfig.posYPercent
+                        )
                         val lp = layoutParams as? WindowManager.LayoutParams
                         val (rawPosX, newPosY) = computeBallPercentFromWindowOrigin(
                             lp?.x ?: 0, lp?.y ?: 0, screenWidth, screenHeight, sbConfig.radiusDp, density
@@ -468,7 +525,7 @@ internal class SuspensionBallView(context: Context, private val host: Suspension
                     }
                 } else {
                     snapController.flushPendingSaveIfNeeded()
-                    if (!longPressHandled && TriggerGesturePolicy.reachesSwipeDistance(
+                    if (allowTapOrSwipe && TriggerGesturePolicy.reachesSwipeDistance(
                             dist, host.triggerConfig.minimumSwipeDistanceDp, density
                         )
                     ) {
@@ -477,30 +534,39 @@ internal class SuspensionBallView(context: Context, private val host: Suspension
                             if (sbConfig.vibrate) host.performTickHaptic(sbConfig.useSystemVibrate)
                             executeBallGesture(act)
                         }
-                    } else if (!longPressHandled) {
-                        if (isImmediateSingleTapBallMode(sbConfig) &&
-                            sbConfig.singleTapAction != GestureAction.NONE &&
-                            TriggerGesturePolicy.isTap(hasMoved, dist, touchSlop.toFloat())
-                        ) {
-                            immediateSingleTapConsumed = true
-                            super.performClick()
-                            if (sbConfig.vibrate) host.performTickHaptic(sbConfig.useSystemVibrate)
-                            executeBallGesture(sbConfig.singleTapAction)
-                        }
+                        gestureState.finishGesture()
+                    } else if (allowTapOrSwipe &&
+                        isImmediateSingleTapBallMode(sbConfig) &&
+                        sbConfig.singleTapAction != GestureAction.NONE &&
+                        TriggerGesturePolicy.isTap(hadMoved, dist, touchSlop.toFloat())
+                    ) {
+                        gestureState.markImmediateSingleTapConsumed()
+                        super.performClick()
+                        if (sbConfig.vibrate) host.performTickHaptic(sbConfig.useSystemVibrate)
+                        executeBallGesture(sbConfig.singleTapAction)
+                        gestureState.finishGesture()
+                    } else if (allowTapOrSwipe &&
+                        !isImmediateSingleTapBallMode(sbConfig) &&
+                        !hadMoved &&
+                        dist <= touchSlop
+                    ) {
+                        // Keep state alive for ~300ms GestureDetector.onSingleTapConfirmed when double-tap is enabled.
+                        gestureState.onUpAwaitingSingleTapConfirm()
+                    } else {
+                        gestureState.finishGesture()
                     }
+                    syncDragFeedback()
                 }
-                longPressHandled = false
                 invalidate()
                 scheduleIdleFade()
                 return true
             }
             MotionEvent.ACTION_CANCEL -> {
                 cancelMouseEntry()
+                cancelPendingDragLayout()
                 recycleVelocityTracker()
-                longPressHandled = false
-                immediateSingleTapConsumed = false
-                setBallDragging(false)
-                isTouched = false
+                gestureState.finishGesture()
+                syncDragFeedback()
                 snapController.flushPendingSaveIfNeeded()
                 feedback.onRelease(cancelOnly = true)
                 invalidate()

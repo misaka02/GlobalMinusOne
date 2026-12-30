@@ -1,6 +1,6 @@
 package com.example.globalminusone.data
 
-import com.example.globalminusone.MemoryPreferences
+import com.example.globalminusone.testsupport.MemoryPreferences
 import org.junit.Assert.*
 import org.junit.Test
 import com.example.globalminusone.data.operations.UserContentOperations

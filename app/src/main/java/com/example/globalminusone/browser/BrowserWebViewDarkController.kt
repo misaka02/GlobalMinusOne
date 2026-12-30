@@ -10,6 +10,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.widget.FrameLayout
 import androidx.compose.ui.graphics.Color
+import com.example.globalminusone.core.async.runCatchingCancellable
 import java.util.WeakHashMap
 
 /**
@@ -24,7 +25,7 @@ internal class NightModeWebViewContext(
 ) : ContextWrapper(base) {
     init {
         // Ensure WebView provider APK assets are globally registered before creating Configuration contexts.
-        runCatching { WebSettings.getDefaultUserAgent(base) }
+        runCatchingCancellable { WebSettings.getDefaultUserAgent(base) }
     }
 
     private var currentNight: Boolean = initialNightMode
@@ -48,7 +49,7 @@ internal class NightModeWebViewContext(
             val cfg = Configuration(base.resources.configuration)
             val nightBits = if (night) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
             cfg.uiMode = (cfg.uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or nightBits
-            val cfgCtx = runCatching { base.createConfigurationContext(cfg) }.getOrDefault(base)
+            val cfgCtx = runCatchingCancellable { base.createConfigurationContext(cfg) }.getOrDefault(base)
             val themeRes = if (night) {
                 android.R.style.Theme_Material_NoActionBar
             } else {
@@ -73,14 +74,14 @@ internal object BrowserWebViewDarkController {
     fun setWebViewAlgorithmicDarkening(view: WebView?, allow: Boolean) {
         val target = view ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            runCatching {
+            runCatchingCancellable {
                 if (target.settings.isAlgorithmicDarkeningAllowed != allow) {
                     target.settings.isAlgorithmicDarkeningAllowed = allow
                 }
             }
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             @Suppress("DEPRECATION")
-            runCatching {
+            runCatchingCancellable {
                 val mode = if (allow) WebSettings.FORCE_DARK_ON else WebSettings.FORCE_DARK_OFF
                 if (target.settings.forceDark != mode) {
                     target.settings.forceDark = mode
@@ -142,7 +143,7 @@ internal object BrowserWebViewDarkController {
         }
         setWebViewAlgorithmicDarkening(view, allow = enabled && !isCspFallbackActive(frame))
         nightCtx?.resources?.configuration?.let { cfg ->
-            runCatching { view.dispatchConfigurationChanged(cfg) }
+            runCatchingCancellable { view.dispatchConfigurationChanged(cfg) }
         }
         view.invalidate()
     }
@@ -162,7 +163,7 @@ internal object BrowserWebViewDarkController {
             applyCspColorFilterFallback(targetView, frame, active = false, sessionNightMode = false)
             applyNativeWebViewDarkSettings(targetView, frame, nightCtx, false)
             if (syncDom && url != "about:blank" && javascriptEnabled) {
-                runCatching {
+                runCatchingCancellable {
                     targetView.evaluateJavascript(BrowserDomStyles.nightModeDomSyncScript(false), null)
                 }
             }
@@ -178,7 +179,7 @@ internal object BrowserWebViewDarkController {
             return
         }
         if (!syncDom) return
-        runCatching {
+        runCatchingCancellable {
             targetView.evaluateJavascript(BrowserDomStyles.nightModeDomSyncScript(true)) { rawResult ->
                 if (!isCurrentSessionTarget(targetView, nightMode)) return@evaluateJavascript
                 val status = rawResult?.trim()?.trim('"').orEmpty()

@@ -1,6 +1,7 @@
 package com.example.globalminusone.system.agent
 
 import android.content.Context
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.AdvancedConfig
 import com.example.globalminusone.data.AppearanceConfig
 import com.example.globalminusone.data.ComponentItem
@@ -81,13 +82,13 @@ internal object SelfAgentMutationExecutors {
         val patch = args["patch"] as? JsonObject ?: return "patch 必须为 JSON 对象"
         if (patch.isEmpty()) return "patch 不能为空"
         return when (section) {
-            "theme" -> runCatching { applyThemePatch(ThemeConfig(), patch) }.exceptionOrNull()?.message
-            "appearance" -> runCatching { applyAppearancePatch(AppearanceConfig(), patch) }.exceptionOrNull()?.message
-            "trigger" -> runCatching { applyTriggerPatch(TriggerConfig(), patch) }.exceptionOrNull()?.message
-            "ball" -> runCatching { applyBallPatch(SuspensionBallConfig(), patch) }.exceptionOrNull()?.message
-            "advanced" -> runCatching { applyAdvancedPatch(AdvancedConfig(), patch) }.exceptionOrNull()?.message
-            "screen_assistant" -> runCatching { applyScreenAssistantPatch(ScreenAssistantConfig(), patch) }.exceptionOrNull()?.message
-            "browser" -> runCatching { validateBrowserPatch(patch) }.exceptionOrNull()?.message
+            "theme" -> runCatchingCancellable { applyThemePatch(ThemeConfig(), patch) }.exceptionOrNull()?.message
+            "appearance" -> runCatchingCancellable { applyAppearancePatch(AppearanceConfig(), patch) }.exceptionOrNull()?.message
+            "trigger" -> runCatchingCancellable { applyTriggerPatch(TriggerConfig(), patch) }.exceptionOrNull()?.message
+            "ball" -> runCatchingCancellable { applyBallPatch(SuspensionBallConfig(), patch) }.exceptionOrNull()?.message
+            "advanced" -> runCatchingCancellable { applyAdvancedPatch(AdvancedConfig(), patch) }.exceptionOrNull()?.message
+            "screen_assistant" -> runCatchingCancellable { applyScreenAssistantPatch(ScreenAssistantConfig(), patch) }.exceptionOrNull()?.message
+            "browser" -> runCatchingCancellable { validateBrowserPatch(patch) }.exceptionOrNull()?.message
             else -> null
         }
     }

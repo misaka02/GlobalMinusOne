@@ -2,11 +2,15 @@
 
 package com.example.globalminusone.data.policy
 
+import com.example.globalminusone.core.color.DARK_SURFACE_LUMINANCE_THRESHOLD
+import com.example.globalminusone.core.color.isDarkSurfaceRgb
+import com.example.globalminusone.core.color.perceivedLuminance
+import com.example.globalminusone.core.color.withArgbAlpha
+import com.example.globalminusone.data.DOCK_CORNER_RADIUS_DP_MAX
 import com.example.globalminusone.data.PanelAnchor
 import com.example.globalminusone.data.ShowSideMode
 import com.example.globalminusone.data.ThemeConfig
 import com.example.globalminusone.data.TriggerPosition
-import kotlin.math.roundToInt
 
 /**
  * Pure visual style resolved for [com.example.globalminusone.ui.panel.shell.PanelThumbDock]
@@ -26,20 +30,9 @@ data class DockVisualStyle(
     val popupSurfaceArgb: Long,
     val popupBorderArgb: Long,
     val popupDividerArgb: Long,
-    val isDarkDock: Boolean
+    val isDarkDock: Boolean,
+    val pillBorderArgb: Long = popupBorderArgb
 )
-
-private fun dockRgbLuminance(argb: Long): Float {
-    val r = ((argb ushr 16) and 0xFFL) / 255f
-    val g = ((argb ushr 8) and 0xFFL) / 255f
-    val b = (argb and 0xFFL) / 255f
-    return 0.299f * r + 0.587f * g + 0.114f * b
-}
-
-private fun withArgbAlpha(rgbOrArgb: Long, alphaFraction: Float): Long {
-    val a = (alphaFraction.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255).toLong()
-    return (a shl 24) or (rgbOrArgb and 0x00FFFFFFL)
-}
 
 private fun resolveDockForegroundTriple(
     alpha: Float,
@@ -60,6 +53,8 @@ private fun resolveDockForegroundTriple(
     }
 }
 
+private const val DARK_PANEL_DOCK_TEXT_LUMINANCE_THRESHOLD: Float = 0.4f
+
 private fun resolveDockEffectiveDark(
     alpha: Float,
     baseIsDark: Boolean,
@@ -67,15 +62,28 @@ private fun resolveDockEffectiveDark(
     panelTextArgb: Long
 ): Boolean {
     if (alpha >= 0.25f) return baseIsDark
-    val panelTextLum = dockRgbLuminance(panelTextArgb and 0x00FFFFFFL)
-    return panelTextLum >= 0.5f || (isDarkPanel && panelTextLum >= 0.4f)
+    val panelTextLum = perceivedLuminance(panelTextArgb)
+    return panelTextLum >= DARK_SURFACE_LUMINANCE_THRESHOLD ||
+        (isDarkPanel && panelTextLum >= DARK_PANEL_DOCK_TEXT_LUMINANCE_THRESHOLD)
 }
+
+private const val DARK_DOCK_POPUP_SURFACE_RGB: Long = 0xFF181E27L
+private const val LIGHT_DOCK_POPUP_SURFACE_RGB: Long = 0xFFF6F7F5L
+private const val DARK_DOCK_BORDER_RGB: Long = 0xFF2E3847L
+private const val LIGHT_DOCK_BORDER_RGB: Long = 0xFFE1E4DCL
 
 private fun resolveDockPillArgb(alpha: Float, effectiveDark: Boolean): Long =
     if (alpha < 0.25f) {
         if (effectiveDark) 0x52181E27L else 0x66F6F7F5L
     } else {
         withArgbAlpha(if (effectiveDark) 0xFF262F3CL else 0xFFECEEE9L, alpha.coerceAtLeast(0.55f))
+    }
+
+private fun resolveDockPillBorderArgb(alpha: Float, effectiveDark: Boolean): Long =
+    if (alpha < 0.25f) {
+        if (effectiveDark) 0x38FFFFFFL else 0x2B141619L
+    } else {
+        withArgbAlpha(if (effectiveDark) DARK_DOCK_BORDER_RGB else LIGHT_DOCK_BORDER_RGB, alpha.coerceAtLeast(0.55f))
     }
 
 fun resolveDockVisualStyle(
@@ -85,14 +93,28 @@ fun resolveDockVisualStyle(
     panelTextArgb: Long
 ): DockVisualStyle {
     val alpha = theme.dockBgAlphaPercent.coerceIn(0, 100) / 100f
-    val cornerDp = theme.dockCornerRadiusDp.coerceIn(0, 28)
+    val cornerDp = theme.dockCornerRadiusDp.coerceIn(0, DOCK_CORNER_RADIUS_DP_MAX)
     val baseRgb = (theme.dockBgColorHex ?: fallbackSurfaceArgb) and 0x00FFFFFFL
-    val baseIsDark = dockRgbLuminance(baseRgb) < 0.45f
+    val baseIsDark = isDarkSurfaceRgb(baseRgb)
     val effectiveDark = resolveDockEffectiveDark(alpha, baseIsDark, isDarkPanel, panelTextArgb)
     val (textPrimary, textSecondary, textDisabled) = resolveDockForegroundTriple(alpha, effectiveDark, panelTextArgb)
     val showBorder = alpha >= 0.12f
-    val borderRgb = if (effectiveDark) 0xFF2E3847L else 0xFFE1E4DCL
-    val baseBorderRgb = if (baseIsDark) 0xFF2E3847L else 0xFFE1E4DCL
+    val borderRgb = if (effectiveDark) DARK_DOCK_BORDER_RGB else LIGHT_DOCK_BORDER_RGB
+    // When the dock bar itself is transparent (<25%), the quick-tools popup stays opaque and must
+    // match effectiveDark polarity rather than an invisible custom dock pigment, preventing light-on-light
+    // or dark-on-dark text clashes inside the popup.
+    val popupBaseRgb = if (alpha < 0.25f) {
+        if (effectiveDark) DARK_DOCK_POPUP_SURFACE_RGB else LIGHT_DOCK_POPUP_SURFACE_RGB
+    } else {
+        baseRgb
+    }
+    val popupBorderRgb = if (alpha < 0.25f) {
+        borderRgb
+    } else if (baseIsDark) {
+        DARK_DOCK_BORDER_RGB
+    } else {
+        LIGHT_DOCK_BORDER_RGB
+    }
     return DockVisualStyle(
         surfaceArgb = withArgbAlpha(baseRgb, alpha),
         borderArgb = withArgbAlpha(borderRgb, if (showBorder) alpha.coerceAtLeast(0.45f) else 0f),
@@ -103,10 +125,11 @@ fun resolveDockVisualStyle(
         textSecondaryArgb = textSecondary,
         textDisabledArgb = textDisabled,
         pillBgArgb = resolveDockPillArgb(alpha, effectiveDark),
-        popupSurfaceArgb = withArgbAlpha(baseRgb, maxOf(alpha, 0.94f)),
-        popupBorderArgb = withArgbAlpha(baseBorderRgb, 1f),
-        popupDividerArgb = withArgbAlpha(baseBorderRgb, 1f),
-        isDarkDock = effectiveDark
+        popupSurfaceArgb = withArgbAlpha(popupBaseRgb, maxOf(alpha, 0.96f)),
+        popupBorderArgb = withArgbAlpha(popupBorderRgb, 1f),
+        popupDividerArgb = withArgbAlpha(popupBorderRgb, 1f),
+        isDarkDock = effectiveDark,
+        pillBorderArgb = resolveDockPillBorderArgb(alpha, effectiveDark)
     )
 }
 

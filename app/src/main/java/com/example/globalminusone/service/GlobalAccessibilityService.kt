@@ -210,7 +210,11 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
     }
 
     override fun onInterrupt() {
-        Log.w(TAG, "GlobalAccessibilityService interrupted")
+        com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.warn(
+            com.example.globalminusone.data.diagnostics.RuntimeLogCategory.OVERLAY,
+            "A11Y_INTERRUPTED",
+            "GlobalAccessibilityService interrupted"
+        )
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -227,7 +231,7 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
                 }
                 // 过滤自身、SystemUI 及常见输入法窗口
                 if (isTrackableForegroundPackage(packageName, pkg)) {
-                    try {
+                    com.example.globalminusone.core.async.runCatchingCancellable {
                         val rawClass = event.className?.toString().orEmpty()
                         val verified = isVerifiedActivityClass(packageManager, pkg, rawClass, activityVerifyCache)
                         val rootFallback = !verified && !isNonActivityWindowClass(rawClass) &&
@@ -242,20 +246,28 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
                             repo.updateForegroundPackage(snap.current.packageName)
                             applyScenarioForPackage(snap.current.packageName, repo)
                         }
-                    } catch (e: Throwable) {
-                        Log.e(TAG, "Error handling window state changed: $pkg", e)
+                    }.onFailure { e ->
+                        com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.error(
+                            com.example.globalminusone.data.diagnostics.RuntimeLogCategory.OVERLAY,
+                            "A11Y_WINDOW_EVENT_FAIL",
+                            "pkg=$pkg ${e.javaClass.simpleName}: ${e.message.orEmpty().take(120)}"
+                        )
                     }
                 }
             }
             AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED -> {
-                try {
+                com.example.globalminusone.core.async.runCatchingCancellable {
                     recordNotificationStatistics(event, repo)
                     handleNotificationPreferences(event, repo)
                     if (repo.state.value.advancedConfig.autoCopyVerificationCode) {
                         handleNotificationVerificationCode(event, repo)
                     }
-                } catch (e: Throwable) {
-                    Log.e(TAG, "Error handling notification verification code", e)
+                }.onFailure { e ->
+                    com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.error(
+                        com.example.globalminusone.data.diagnostics.RuntimeLogCategory.OVERLAY,
+                        "A11Y_NOTIFICATION_FAIL",
+                        "${e.javaClass.simpleName}: ${e.message.orEmpty().take(120)}"
+                    )
                 }
             }
         }
@@ -476,7 +488,6 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
     override fun performNotifications(): Boolean = performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
     override fun performQuickSettings(): Boolean = performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
     override fun performPowerDialog(): Boolean = performGlobalAction(GLOBAL_ACTION_POWER_DIALOG)
-    override fun performSplitScreen(): Boolean = performGlobalAction(GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN)
 
     fun dismissNotificationShade(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
         performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)

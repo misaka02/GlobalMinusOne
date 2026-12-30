@@ -10,7 +10,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import com.example.globalminusone.ui.AppIcons as Icons
-import androidx.compose.material3.*
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -22,21 +24,27 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.policy.ShellCommandSpec
 import com.example.globalminusone.data.policy.ShellExecutionMode
 import com.example.globalminusone.system.privilege.AppShellExecutor
 import com.example.globalminusone.system.privilege.AppShellResult
 import com.example.globalminusone.system.privilege.ShellExecutionStatus
-import kotlinx.coroutines.CancellationException
+import com.example.globalminusone.theme.GmoTheme
+import com.example.globalminusone.ui.shared.GmoButtonTone
+import com.example.globalminusone.ui.shared.GmoTextButton
+import com.example.globalminusone.ui.shared.GmoTonalButton
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import com.example.globalminusone.ui.panel.LocalPanelPalette
 import com.example.globalminusone.ui.panel.PanelAlertDialog
 
 internal fun clearPendingJobIfCurrent(currentPending: Job?, finishedJob: Job?): Job? =
     if (currentPending === finishedJob) null else currentPending
+
+internal fun isShellExecutionSuccess(result: AppShellResult?): Boolean =
+    result?.status == ShellExecutionStatus.COMPLETED && result.exitCode == 0 && !result.timedOut
 
 @Composable
 internal fun ShellCommandCard(item: ComponentItem, enabled: Boolean) {
@@ -57,19 +65,21 @@ internal fun ShellCommandCard(item: ComponentItem, enabled: Boolean) {
 
     fun launchExecution(openDialog: Boolean = spec.showOutputDialog || !isCompactTile) {
         if (spec.command.isBlank()) {
+            lastResult = null
             lastStatus = "尚未配置命令"
-            lastOutput = "请在编辑模式下长按此卡片，打开「属性」填写 Shell 命令。"
+            lastOutput = "请进入编辑模式点选此卡片并打开底部「属性」，或长按卡片选择「编辑 Shell 命令卡片」填写命令。"
             showOutputDialog = true
             return
         }
         pending?.cancel()
+        lastResult = null
         if (openDialog) showOutputDialog = true
         lastStatus = "正在以 ${spec.mode.label} 执行…"
         lastOutput = ""
         val launched = scope.launch(start = CoroutineStart.LAZY) {
             val currentJob = coroutineContext[Job]
             try {
-                val res = runCatching {
+                val res = runCatchingCancellable {
                     AppShellExecutor.execute(
                         context = context,
                         command = spec.command,
@@ -77,7 +87,6 @@ internal fun ShellCommandCard(item: ComponentItem, enabled: Boolean) {
                         timeoutSec = spec.timeoutSec
                     )
                 }.getOrElse { err ->
-                    if (err is CancellationException) throw err
                     AppShellResult(
                         exitCode = null,
                         output = "执行失败或已取消：${err.message.orEmpty()}",
@@ -86,6 +95,7 @@ internal fun ShellCommandCard(item: ComponentItem, enabled: Boolean) {
                         status = ShellExecutionStatus.ERROR
                     )
                 }
+                if (pending !== currentJob) return@launch
                 lastResult = res
                 lastStatus = when (res.status) {
                     ShellExecutionStatus.COMPLETED -> "执行成功 · 退出码 0 (${res.elapsedMs}ms)"
@@ -127,6 +137,13 @@ internal fun ShellCommandCard(item: ComponentItem, enabled: Boolean) {
         }
     }
 
+    fun cancelExecution() {
+        pending?.cancel()
+        pending = null
+        lastResult = null
+        lastStatus = "已取消执行"
+    }
+
     val modeTint = when (spec.mode) {
         ShellExecutionMode.NORMAL -> Color(0xFF1E88E5)
         ShellExecutionMode.SHIZUKU -> Color(0xFFFF8F00)
@@ -164,7 +181,11 @@ internal fun ShellCommandCard(item: ComponentItem, enabled: Boolean) {
             packageName = "",
             label = item.title.ifBlank { "Shell 命令" },
             enabled = enabled,
-            onClick = ::triggerAction,
+            onClick = {
+                if (lastStatus.isNotBlank() || lastOutput.isNotBlank() || pending != null) {
+                    showOutputDialog = true
+                }
+            },
             modifier = Modifier.fillMaxSize(),
             editLabel = "编辑 Shell 命令卡片"
         ) {
@@ -240,9 +261,7 @@ internal fun ShellCommandCard(item: ComponentItem, enabled: Boolean) {
                         .clip(RoundedCornerShape(6.dp))
                         .clickable(enabled = enabled) {
                             if (pending != null) {
-                                pending?.cancel()
-                                pending = null
-                                lastStatus = "已取消执行"
+                                cancelExecution()
                             } else {
                                 triggerAction()
                             }
@@ -277,7 +296,7 @@ internal fun ShellCommandCard(item: ComponentItem, enabled: Boolean) {
                     .padding(horizontal = 8.dp, vertical = 5.dp)
             ) {
                 Text(
-                    text = if (spec.command.isBlank()) "点击编辑命令内容…" else "$ ${spec.command}",
+                    text = if (spec.command.isBlank()) "未配置命令 · 长按卡片或进入编辑态属性设置" else "$ ${spec.command}",
                     color = if (spec.command.isBlank()) cardColors.textSecondary else cardColors.textPrimary.copy(alpha = 0.9f),
                     fontFamily = FontFamily.Monospace,
                     fontSize = 11.sp,
@@ -287,7 +306,7 @@ internal fun ShellCommandCard(item: ComponentItem, enabled: Boolean) {
             }
 
             if (lastStatus.isNotBlank() || lastOutput.isNotBlank()) {
-                val ok = lastResult?.exitCode == 0 && lastResult?.timedOut != true
+                val ok = isShellExecutionSuccess(lastResult)
                 val preview = lastOutput.lineSequence().firstOrNull { it.isNotBlank() }?.take(72).orEmpty()
                 Text(
                     text = if (preview.isNotBlank()) "$lastStatus · $preview" else lastStatus,
@@ -309,6 +328,7 @@ internal fun ShellCommandCard(item: ComponentItem, enabled: Boolean) {
                 Text(if (highRisk) "高危命令执行确认 · ${item.title}" else "确认执行 · ${item.title}")
             },
             text = {
+                val gmo = GmoTheme.colors
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = if (highRisk) {
@@ -316,15 +336,16 @@ internal fun ShellCommandCard(item: ComponentItem, enabled: Boolean) {
                         } else {
                             "将以「${spec.mode.label}」执行以下脚本（超时 ${spec.timeoutSec}s）："
                         },
-                        color = if (highRisk) Color(0xFFD32F2F) else LocalPanelPalette.current.textPrimary,
+                        color = if (highRisk) gmo.destructive else gmo.textPrimary,
                         fontSize = 12.sp
                     )
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant
+                        shape = RoundedCornerShape(10.dp),
+                        color = gmo.surfaceWell
                     ) {
                         Text(
                             text = spec.command,
+                            color = gmo.textPrimary,
                             fontFamily = FontFamily.Monospace,
                             fontSize = 11.sp,
                             modifier = Modifier.fillMaxWidth().padding(10.dp)
@@ -333,43 +354,47 @@ internal fun ShellCommandCard(item: ComponentItem, enabled: Boolean) {
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    showConfirmDialog = false
-                    launchExecution(openDialog = spec.showOutputDialog)
-                }) {
-                    Text("确认执行", color = if (highRisk) Color(0xFFD32F2F) else LocalPanelPalette.current.accent)
+                GmoTonalButton(
+                    tone = if (highRisk) GmoButtonTone.DESTRUCTIVE else GmoButtonTone.PRIMARY,
+                    onClick = {
+                        showConfirmDialog = false
+                        launchExecution(openDialog = spec.showOutputDialog)
+                    }
+                ) {
+                    Text("确认执行")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showConfirmDialog = false }) { Text("取消") }
+                GmoTextButton(contentColor = GmoTheme.colors.textSecondary, onClick = { showConfirmDialog = false }) {
+                    Text("取消")
+                }
             }
         )
     }
 
     if (showOutputDialog) {
         PanelAlertDialog(
-            onDismissRequest = {
-                pending?.cancel()
-                showOutputDialog = false
-            },
+            onDismissRequest = { showOutputDialog = false },
             title = {
+                val gmo = GmoTheme.colors
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(item.title.ifBlank { "Shell 命令" })
                     if (lastStatus.isNotBlank()) {
                         Text(
                             text = "${spec.mode.badge} · $lastStatus",
                             fontSize = 11.sp,
-                            color = LocalPanelPalette.current.textSecondary
+                            color = gmo.textSecondary
                         )
                     }
                     Text(
                         text = spec.mode.outputLimitDescription(),
                         fontSize = 10.sp,
-                        color = LocalPanelPalette.current.textSecondary
+                        color = gmo.textMuted
                     )
                 }
             },
             text = {
+                val gmo = GmoTheme.colors
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -379,11 +404,12 @@ internal fun ShellCommandCard(item: ComponentItem, enabled: Boolean) {
                 ) {
                     if (spec.command.isNotBlank()) {
                         Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                            shape = RoundedCornerShape(8.dp),
+                            color = gmo.surfaceCard
                         ) {
                             Text(
                                 text = "$ ${spec.command}",
+                                color = gmo.textSecondary,
                                 fontFamily = FontFamily.Monospace,
                                 fontSize = 11.sp,
                                 modifier = Modifier.fillMaxWidth().padding(8.dp)
@@ -391,11 +417,12 @@ internal fun ShellCommandCard(item: ComponentItem, enabled: Boolean) {
                         }
                     }
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant
+                        shape = RoundedCornerShape(10.dp),
+                        color = gmo.surfaceWell
                     ) {
                         Text(
                             text = lastOutput.ifBlank { if (pending != null) "正在等待命令输出…" else "点击下方执行命令" },
+                            color = gmo.textPrimary,
                             fontFamily = FontFamily.Monospace,
                             fontSize = 11.sp,
                             modifier = Modifier.fillMaxWidth().padding(10.dp)
@@ -404,16 +431,17 @@ internal fun ShellCommandCard(item: ComponentItem, enabled: Boolean) {
                 }
             },
             confirmButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (lastOutput.isNotBlank()) {
-                        TextButton(onClick = {
+                        GmoTextButton(onClick = {
                             copyTextWithToast(context, item.title, lastOutput, "已复制命令输出")
                         }) {
                             Text("复制结果")
                         }
                     }
-                    TextButton(
+                    GmoTonalButton(
                         enabled = pending == null && spec.command.isNotBlank(),
+                        tone = GmoButtonTone.PRIMARY,
                         onClick = {
                             if (mustConfirm) {
                                 showOutputDialog = false
@@ -428,11 +456,16 @@ internal fun ShellCommandCard(item: ComponentItem, enabled: Boolean) {
                 }
             },
             dismissButton = {
-                TextButton(onClick = {
-                    pending?.cancel()
-                    showOutputDialog = false
-                }) {
-                    Text(if (pending != null) "取消执行" else "关闭")
+                val gmo = GmoTheme.colors
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (pending != null) {
+                        GmoTextButton(contentColor = gmo.destructive, onClick = ::cancelExecution) {
+                            Text("停止执行")
+                        }
+                    }
+                    GmoTextButton(contentColor = gmo.textSecondary, onClick = { showOutputDialog = false }) {
+                        Text(if (pending != null) "后台运行" else "关闭")
+                    }
                 }
             }
         )

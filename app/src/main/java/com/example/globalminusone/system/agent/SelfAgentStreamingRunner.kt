@@ -1,6 +1,7 @@
 package com.example.globalminusone.system.agent
 
 import android.content.Context
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.agent.AgentAttachedCaptureSummary
 import com.example.globalminusone.data.agent.AgentChatUiMessage
@@ -248,7 +249,6 @@ internal suspend fun runStreamingAgentLoop(
     }
 }
 
-@Suppress("LongParameterList")
 private suspend fun invokeStreamingStep(
     cfg: AgentStreamConfig,
     llmHistory: List<AiChatMessage>,
@@ -310,7 +310,6 @@ private fun resolveStreamingStatus(isThinking: Boolean, answerText: String): Str
     else -> ""
 }
 
-@Suppress("LongParameterList")
 private suspend fun finishLoopSuccess(
     cfg: AgentStreamConfig,
     assistantId: Long,
@@ -344,7 +343,6 @@ private suspend fun finishLoopSuccess(
     }
 }
 
-@Suppress("LongParameterList")
 private fun executeToolStep(
     cfg: AgentStreamConfig,
     llmHistory: MutableList<AiChatMessage>,
@@ -388,7 +386,6 @@ internal fun buildUserAttachSummary(attachment: CapturedScreenAttachment?): Agen
         AgentAttachedCaptureSummary(it.sourceLabel, it.width, it.height, it.imageBase64Jpeg.isNotBlank(), it.ocrText.take(120))
     }
 
-@Suppress("LongParameterList")
 private fun joinReasoningSegments(prior: String, current: String): String = when {
     prior.isBlank() -> current.trimStart()
     current.isBlank() -> prior
@@ -414,7 +411,7 @@ private fun dispatchToolCall(
         loopState.traces += AgentToolExecutionTrace(call.name, "工具参数 JSON 不完整或格式错误", isError = true)
         return "{\"error\":\"工具参数不是合法 JSON 对象（可能被截断），请重新输出完整 JSON 参数\"}"
     }
-    return runCatching {
+    return runCatchingCancellable {
         if (spec.tier == AgentSafetyTier.READ_ONLY) {
             val currentPrivacy = cfg.privacyProvider()
             val res = cfg.readToolExecutor?.invoke(call.name, args, currentPrivacy, loopState.attachment)
@@ -454,11 +451,11 @@ private fun dispatchToolCall(
 private fun parseToolArgsObject(raw: String): JsonObject? {
     val trimmed = raw.trim()
     if (trimmed.isEmpty()) return JsonObject(emptyMap())
-    return runCatching { streamArgsJson.parseToJsonElement(trimmed) as? JsonObject }.getOrNull()
+    return runCatchingCancellable { streamArgsJson.parseToJsonElement(trimmed) as? JsonObject }.getOrNull()
 }
 
 private fun extractToolErrorSummary(outputJson: String): String {
-    val obj = runCatching { streamArgsJson.parseToJsonElement(outputJson) as? JsonObject }.getOrNull()
+    val obj = runCatchingCancellable { streamArgsJson.parseToJsonElement(outputJson) as? JsonObject }.getOrNull()
     val err = (obj?.get("error") as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
     return err.take(80).ifBlank { "校验未通过，等待自修" }
 }
@@ -486,7 +483,7 @@ private fun tryStageFallbackCardFromReply(
 
 private fun stageFallbackCardBlock(cfg: AgentStreamConfig, block: String): PendingAgentAction? {
     val isHtml = block.contains("gmo-manifest", ignoreCase = true)
-    val obj = if (!isHtml) runCatching { streamArgsJson.parseToJsonElement(block) as? JsonObject }.getOrNull() else null
+    val obj = if (!isHtml) runCatchingCancellable { streamArgsJson.parseToJsonElement(block) as? JsonObject }.getOrNull() else null
     val isCardJson = obj != null && obj["manifest"] is JsonObject && (obj["spec"] != null || obj["runtime"] != null)
     if (!isHtml && !isCardJson) return null
     val args = buildJsonObject {
